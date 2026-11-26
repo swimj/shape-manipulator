@@ -4,9 +4,17 @@ Nov 25, 2026 · Justin
 
 This spec turns [the vision doc](vision.md) into a buildable v1: an event-sourced control plane on the Mac mini, reached by agents through an MCP server, with Claude shaping and Codex implementing.
 
+> **Changes after the first build (Nov 26, 2026).** The project is named shape-manipulator: the
+> spec's `cp` command is `sm`, `~/.control-plane/` is `~/.shape-manipulator/`, and `cp/` branches
+> are `sm/`. Each instance manages exactly one project, so the `project` field, handle parameters
+> and per-project config are gone. Rejected packets return their items to open.
+
 ## Scope and principles
 
-v1 runs entirely on one always-on Mac mini, serves one person, and does one approved packet at a time per codeline.
+v1 runs entirely on one always-on Mac mini, serves one person, and does one approved packet at a time.
+
+- **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
+- **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. They meet only through two pipes: dispatch (packet out) and harvest (merged PR back).
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
@@ -56,7 +64,6 @@ Every state change is one row. Rows are never updated or deleted.
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:front-door` |
 | subject | text | id of the item, packet, tension or page it's about |
-| project | text | which codeline it belongs to |
 | payload | text (JSON) | event-specific fields |
 
 Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
@@ -78,12 +85,12 @@ Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 
 The projector applies each event to the index tables in the same transaction as the insert. `cp rebuild-index` drops the index and replays the whole log; the result must be identical.
 
-- **items:** id, project, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
-- **packets:** id, project, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
-- **tensions:** id, project, title, body, item_ids, state (open, resolved), resolution.
+- **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
+- **packets:** id, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
+- **tensions:** id, title, body, item_ids, state (open, resolved), resolution.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database; `cp wiki export <dir>` writes them out as markdown for browsing.
 - **pending_deltas:** completion events not yet ingested into the wiki.
-- **cursors:** role, project, last_seq. A role advances its cursor only after its run succeeds.
+- **cursors:** role, last_seq. A role advances its cursor only after its run succeeds.
 
 The cursor table is the one mutable table outside the projection; losing it only means a role re-reads some events.
 
@@ -116,14 +123,14 @@ Roles: **front** (Claude sessions you talk to), **shaper**, **compactor** (both 
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
-| `intake_add(text, project?, refs?)` | front | item_added; returns the item id |
-| `status(project?)` | front, shaper | digest: proposals awaiting a decision, open tensions, in-flight packet, completions since last look |
-| `packet_get(id)` / `packet_list(state?, project?)` | front, shaper, compactor | read packets |
+| `intake_add(text, refs?)` | front | item_added; returns the item id |
+| `status()` | front, shaper | digest: proposals awaiting a decision, open tensions, in-flight packet, completions since last look |
+| `packet_get(id)` / `packet_list(state?)` | front, shaper, compactor | read packets |
 | `packet_decide(id, decision, note?)` | front | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word |
 | `tension_resolve(id, resolution)` | front, shaper | tension_resolved |
 | `intervention_log(packet_id, what_happened, why_premature)` | front | premature_delegation |
-| `request_shape(project?)` / `request_compact()` | front | asks for a run before the next timer |
-| `shaper_context(project?)` | shaper | new events since its cursor, open items, packets and tensions, the wiki index, recent interventions, policy settings |
+| `request_shape()` / `request_compact()` | front | asks for a run before the next timer |
+| `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, the wiki index, recent interventions, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale)` | shaper | packet_proposed; the items move to in_packet |
 | `packet_revise(id, body_md, rationale)` | shaper | packet_revised (after a discuss) |
 | `tension_open(title, body, item_ids)` | shaper | tension_opened |
@@ -152,7 +159,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
-- **One in flight per codeline.** The dispatcher starts nothing while a packet for that project is queued, in progress or has an open PR.
+- **One in flight.** The dispatcher starts nothing while a packet is queued, in progress or has an open PR.
 - **Lock files.** Each timer job takes a lock (`~/.control-plane/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **Run records.** Every agent run's stdout and stderr go to `~/.control-plane/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
 
@@ -249,13 +256,13 @@ On merge, each follow-up becomes an intake item with the PR as its ref, so new t
 
 ## Operations
 
-Everything runs under your user account on the mini, with state in `~/.control-plane/` and settings in one config file.
+Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.control-plane/<project>/`.
 
-### Config (`~/.control-plane/config.toml`)
+### Config (`~/.control-plane/<project>/config.toml`)
 
 - `[server]`: host `127.0.0.1`, port, database path
 - `[roles]`: one bearer token per role (front, shaper, compactor, implementer), generated by `cp init`
-- `[projects.<name>]`: codeline repo path on disk, GitHub `owner/repo`, base branch, worktree root
+- `[project]`: the one codeline: name, repo path on disk, GitHub `owner/repo`, base branch, worktree root
 - `[policy]`: `build_bias_hours`, `max_pending_proposals`, shaper and compactor intervals
 - `[agents]`: the command lines for the shaper, compactor and implementer, so switching Claude and Codex is a config change
 
@@ -319,7 +326,5 @@ Build in this order; each milestone ends with its check passing.
 None of these block milestones 1 to 3; settle them as real use shows the answer.
 
 - How should you hear about proposals waiting for a decision: only via `status` in the front door, or a push notification?
-- Does each codeline get its own wiki, or is there one wiki with a section per project?
-- Should a rejected packet's items return to open, be held, or be retired by default?
 - When Codex fails a packet twice, does it go back to the shaper as a tension, or straight to you?
 - Exact `claude -p` and `codex exec` flags for tool restriction and sandboxing: confirm against the installed versions on the mini.

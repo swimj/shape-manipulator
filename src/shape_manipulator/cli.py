@@ -17,7 +17,7 @@ def _store(cfg: config.Config) -> Store:
 
 
 def _core(cfg: config.Config) -> Core:
-    return Core(_store(cfg), policy=cfg.policy, default_project=cfg.default_project)
+    return Core(_store(cfg), policy=cfg.policy)
 
 
 def _print(value: Any) -> None:
@@ -53,36 +53,39 @@ def cmd_call(args: argparse.Namespace) -> int:
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    kwargs: dict[str, Any] = {"text": " ".join(args.text)}
-    if args.project:
-        kwargs["project"] = args.project
-    return _invoke(config.load(), "front", "intake_add", kwargs)
+    return _invoke(config.load(), "front", "intake_add", {"text": " ".join(args.text)})
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    return _invoke(config.load(), "front", "status", {"project": args.project})
+    return _invoke(config.load(), "front", "status", {})
 
 
 def cmd_events(args: argparse.Namespace) -> int:
     store = _store(config.load())
     after = max(store.max_seq() - args.last, 0) if args.after is None else args.after
-    for e in store.events(after=after, project=args.project):
+    for e in store.events(after=after):
         print(f"{e.seq:>6} {e.ts[:19]} {e.ledger:<12} {e.kind:<20} {e.subject:<32} {e.actor}")
         if args.payload:
             print("       " + json.dumps(e.payload, ensure_ascii=False))
     return 0
 
 
-def mcp_client_config(cfg: config.Config, role: str, run_id: str | None = None) -> dict[str, Any]:
-    """MCP config for `claude --mcp-config` (also the shape `.mcp.json` uses)."""
+def mcp_client_config(
+    cfg: config.Config, role: str, run_id: str | None = None, name: str = "sm"
+) -> dict[str, Any]:
+    """MCP config for `claude --mcp-config` (also the shape `.mcp.json` uses).
+
+    Headless role runs connect to one instance and use the name `sm` (tools: mcp__sm__*).
+    Interactive sessions that see several instances need a distinct name per instance.
+    """
     headers = {"Authorization": f"Bearer {cfg.tokens[role]}"}
     if run_id:
         headers["X-SM-Run"] = run_id
-    return {"mcpServers": {"sm": {"type": "http", "url": cfg.mcp_url, "headers": headers}}}
+    return {"mcpServers": {name: {"type": "http", "url": cfg.mcp_url, "headers": headers}}}
 
 
 def cmd_mcp_config(args: argparse.Namespace) -> int:
-    text = json.dumps(mcp_client_config(config.load(), args.role, args.run_id), indent=2)
+    text = json.dumps(mcp_client_config(config.load(), args.role, args.run_id, args.name), indent=2)
     if args.out:
         import os
 
@@ -106,11 +109,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    cfg, created = config.init(force=args.force)
+    config.select(args.project)
+    cfg, created = config.init(force=args.force, project_name=args.project, port=args.port)
     _store(cfg).close()
     where = config.config_path()
     print(f"{'Created' if created else 'Already exists:'} {where}")
     print(f"Database: {cfg.db_path}")
+    print(f"Project: {cfg.name}   MCP: {cfg.mcp_url}")
     return 0
 
 
@@ -135,10 +140,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sm", description="shape-manipulator control plane")
+    parser.add_argument("-i", "--instance", help="project instance to act on (or set SM_INSTANCE)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("init", help="create config, role tokens and database")
+    sub.add_parser("instances", help="list instances and their ports").set_defaults(func=cmd_instances)
+
+    p = sub.add_parser("init", help="create an instance for one project: config, role tokens, database")
     p.add_argument("--force", action="store_true", help="overwrite config and regenerate tokens")
+    p.add_argument("project", help="name of the one project (codeline) this instance manages")
+    p.add_argument("--port", type=int, help=f"MCP port; give each instance its own (default {config.DEFAULT_PORT})")
     p.set_defaults(func=cmd_init)
 
     sub.add_parser("rebuild-index", help="drop the index and replay the log").set_defaults(
@@ -157,17 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("add", help="add an intake item (front role)")
     p.add_argument("text", nargs="+")
-    p.add_argument("--project")
     p.set_defaults(func=cmd_add)
 
-    p = sub.add_parser("status", help="status digest (front role)")
-    p.add_argument("--project")
-    p.set_defaults(func=cmd_status)
+    sub.add_parser("status", help="status digest (front role)").set_defaults(func=cmd_status)
 
     p = sub.add_parser("events", help="print the event log")
     p.add_argument("--after", type=int, help="print events after this seq")
     p.add_argument("--last", type=int, default=30, help="print the last N events (default 30)")
-    p.add_argument("--project")
     p.add_argument("--payload", action="store_true", help="also print payloads")
     p.set_defaults(func=cmd_events)
 
@@ -178,14 +184,31 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("mcp-config", help="print an MCP client config for a role (contains its token)")
     p.add_argument("role", choices=config.ROLES)
     p.add_argument("--run-id", help="sent as X-SM-Run so events record <role>:<run id>")
+    p.add_argument("--name", default="sm", help="MCP server name (default sm; use sm-<project> when a "
+                   "session connects to several instances)")
     p.add_argument("--out", help="write to this file with mode 0600 instead of stdout")
     p.set_defaults(func=cmd_mcp_config)
     return parser
 
 
+def cmd_instances(args: argparse.Namespace) -> int:
+    names = config.instances()
+    if not names:
+        print(f"No instances under {config.root()}. Create one with `sm init <project>`.")
+    for name in names:
+        cfg = config.load(config.root() / name / "config.toml")
+        print(f"{name:<24} {cfg.mcp_url}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    config.select(args.instance)
+    try:
+        return args.func(args)
+    except (config.InstanceError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

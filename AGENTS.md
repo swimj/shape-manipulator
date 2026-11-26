@@ -50,10 +50,11 @@ The spec was written with the working name "control plane". The project is named
 | --- | --- |
 | package `control_plane` | `shape_manipulator` |
 | CLI `cp` (shadows Unix `cp`) | `sm` |
-| state dir `~/.control-plane/` | `~/.shape-manipulator/` |
+| state dir `~/.control-plane/` | `~/.shape-manipulator/<project>/`, one per instance |
 | branch `cp/<packet id>` | `sm/<packet id>` |
 | fenced block `cp-meta` | `sm-meta` |
-| MCP server name | `sm` (tools appear as `mcp__sm__<tool>`) |
+| MCP server name | `sm` for headless roles (tools `mcp__sm__<tool>`); `sm-<project>` in interactive sessions |
+| `project` field, `[projects.<name>]` | gone: one instance = one project; `[project]` in config |
 
 ## Repo layout
 
@@ -66,7 +67,7 @@ src/shape_manipulator/
   store.py               # SQLite event log (WAL): append, read by cursor, cursors
   projector.py           # event -> index updates; full replay; verify
   core.py                # every handle as a plain function, with role checks
-  config.py              # ~/.shape-manipulator/config.toml, role tokens
+  config.py              # instance selection, config.toml, role tokens, ports
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
 tests/                   # pytest + hypothesis
@@ -74,26 +75,44 @@ tests/                   # pytest + hypothesis
 
 Not built yet (milestones 4+): `dispatch.py`, `harvest.py`, `agents.py`, `prompts/`, `ops/launchd/`.
 
-## Runtime state
+## Instances
 
-Everything lives in `~/.shape-manipulator/` (override with `SM_HOME`): `config.toml` (role tokens:
-secret), `state.db`, `locks/`, `runs/`. It must never be committed. `.gitignore` blocks
-`config.toml`, `*.db*` and `mcp-*.json` as a backstop.
+Each instance manages exactly **one project** (codeline) and is fully independent: its own folder
+`~/.shape-manipulator/<project>/` (`config.toml` with role tokens: secret; `state.db`; `locks/`;
+`runs/`), its own MCP server and its own port. Nothing in the code is multi-project. Never commit
+anything from an instance folder; `.gitignore` blocks `config.toml`, `*.db*` and `mcp-*.json` as a
+backstop.
+
+Which instance a command acts on: `SM_HOME` (an explicit folder), else `sm -i <project>` or
+`SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
+
+## Live vs dev: don't step on running instances
+
+This repo is for working on the framework itself. **Live instances never run from this checkout.**
+
+- Live: install a pinned copy and run instances from it:
+  `uv tool install git+https://github.com/swimj/shape-manipulator@<tag>` puts `sm` on PATH.
+  Upgrading a live install is a deliberate step (`uv tool install --reinstall ...@<newer tag>`,
+  then restart its servers). Schema changes need a migration or a fresh instance.
+- Dev: `uv run sm ...` from this repo, against a throwaway instance
+  (`SM_HOME=$(mktemp -d) uv run sm init scratch --port 8799`). Tests isolate themselves via
+  `tests/conftest.py` (temporary `SM_ROOT`) and never read `~/.shape-manipulator`.
 
 ## Commands
 
 ```bash
-uv sync                         # install deps (Python 3.12)
-uv run pytest                   # run all tests
-uv run sm init                  # create ~/.shape-manipulator/config.toml + DB, generate role tokens
-uv run sm serve                 # MCP server at http://127.0.0.1:<port>/mcp
-uv run sm rebuild-index         # drop the index and replay the log
-uv run sm verify                # replay into a scratch DB and compare with the live index
-uv run sm mcp-config <role>     # MCP client config JSON for a role (contains its token)
-uv run sm add "idea"            # intake as the front role
-uv run sm status                # status digest as the front role
-uv run sm call <handle> k=v     # any handle; --role to pick the role
-uv run sm events --payload      # tail the event log
+uv sync                          # install deps (Python 3.12)
+uv run pytest                    # run all tests
+sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
+sm instances                     # list instances and MCP URLs
+sm -i <project> serve            # that instance's MCP server at http://127.0.0.1:<port>/mcp
+sm -i <project> rebuild-index    # drop the index and replay the log
+sm -i <project> verify           # replay into a scratch DB and compare with the live index
+sm -i <project> mcp-config <role> [--name sm-<project>]   # client config (contains the token)
+sm -i <project> add "idea"       # intake as the front role
+sm -i <project> status           # status digest as the front role
+sm -i <project> call <handle> k=v   # any handle; --role to pick the role
+sm -i <project> events --payload # tail the event log
 ```
 
 ## Agent CLI flags (verified on the mini, Nov 25 2026)
@@ -114,8 +133,8 @@ Claude Code `2.1.326`:
 - **Auth for headless runs:** from inside a Claude desktop session, a child `claude -p` reports
   "Not logged in" (even with a clean env). The headless roles need the standalone CLI logged in
   for the launchd user (e.g. `claude setup-token` or `/login` in a terminal). Settle this in milestone 4.
-- Interactive front door: `claude mcp add --transport http sm http://127.0.0.1:<port>/mcp
-  --header "Authorization: Bearer <front token>" --scope user` (or use `sm mcp-config front`).
+- Interactive front door, one registration per instance: `claude mcp add --transport http
+  sm-<project> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <front token>" --scope user`.
 
 Codex CLI `0.167.2`:
 

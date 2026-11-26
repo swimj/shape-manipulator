@@ -1,4 +1,4 @@
-"""The `sm` command, against a scratch SM_HOME."""
+"""The `sm` command, against a scratch instance."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from shape_manipulator import cli
 @pytest.fixture(autouse=True)
 def sm_home(tmp_path, monkeypatch):
     monkeypatch.setenv("SM_HOME", str(tmp_path / "home"))
-    assert cli.main(["init"]) == 0
+    assert cli.main(["init", "demo"]) == 0
     return tmp_path / "home"
 
 
@@ -32,7 +32,7 @@ def test_init_writes_private_config(sm_home):
 
 def test_init_is_idempotent(sm_home, capsys):
     before = (sm_home / "config.toml").read_text()
-    assert run(capsys, "init")[0] == 0
+    assert run(capsys, "init", "demo")[0] == 0
     assert (sm_home / "config.toml").read_text() == before
 
 
@@ -64,3 +64,37 @@ def test_add_status_call_events_verify(capsys):
 def test_refused_role_exits_nonzero(capsys):
     code, _, err = run(capsys, "call", "--role", "shaper", "packet_decide", "id=pkt_x", "decision=go")
     assert code == 2 and "may not call packet_decide" in err
+
+
+def test_named_instances(isolated_root, monkeypatch, capsys):
+    monkeypatch.delenv("SM_HOME")
+    assert run(capsys, "init", "app-one")[0] == 0
+    assert run(capsys, "init", "app-two")[0] == 0
+    assert (isolated_root / "app-one" / "config.toml").is_file()
+
+    code, out, _ = run(capsys, "instances")
+    assert "app-one" in out and "app-two" in out
+    ports = {line.split()[0]: line.split()[1] for line in out.strip().splitlines()}
+    assert ports["app-one"] != ports["app-two"]  # each instance gets its own port
+
+    code, _, err = run(capsys, "status")  # two instances: must pick one
+    assert code == 2 and "sm -i" in err
+
+    code, out, _ = run(capsys, "-i", "app-one", "add", "only in app-one")
+    assert code == 0
+    _, out, _ = run(capsys, "-i", "app-two", "status")
+    assert json.loads(out)["items"]["open"] == 0
+    _, out, _ = run(capsys, "-i", "app-one", "status")
+    assert json.loads(out)["items"]["open"] == 1
+
+
+def test_single_instance_is_picked_automatically(isolated_root, monkeypatch, capsys):
+    monkeypatch.delenv("SM_HOME")
+    assert run(capsys, "init", "solo")[0] == 0
+    assert run(capsys, "add", "hello")[0] == 0
+    assert (isolated_root / "solo" / "state.db").is_file()
+
+
+def test_mcp_config_name(capsys):
+    _, out, _ = run(capsys, "mcp-config", "front", "--name", "sm-demo")
+    assert list(json.loads(out)["mcpServers"]) == ["sm-demo"]

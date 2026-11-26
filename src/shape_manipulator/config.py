@@ -1,4 +1,14 @@
-"""Settings in `~/.shape-manipulator/config.toml` (override the directory with SM_HOME).
+"""Instance settings.
+
+One instance serves exactly one project (codeline). Each instance lives in its own
+folder, `~/.shape-manipulator/<project>/` (config.toml, state.db, locks/, runs/), and
+runs its own MCP server on its own port. The instance folder is chosen by:
+
+1. SM_HOME: an explicit folder (tests and scratch use this), else
+2. `sm -i <project>` (config.select) or SM_INSTANCE: `<root>/<project>`, else
+3. the only instance under the root, if there is exactly one.
+
+The root is `~/.shape-manipulator`, overridable with SM_ROOT.
 
 The file holds the role bearer tokens, so `init` writes it with mode 0600 and it
 must never be copied into the repo.
@@ -45,20 +55,76 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
 }
 
 
+class InstanceError(RuntimeError):
+    """No instance could be selected."""
+
+
+_selected: str | None = None
+
+
+def select(name: str | None) -> None:
+    """Pick an instance for this process (what `sm -i <project>` does)."""
+    global _selected
+    _selected = name
+
+
+def root() -> Path:
+    return Path(os.environ.get("SM_ROOT", Path.home() / ".shape-manipulator")).expanduser()
+
+
+def instances() -> list[str]:
+    if not root().is_dir():
+        return []
+    return sorted(d.name for d in root().iterdir() if (d / "config.toml").is_file())
+
+
 def home() -> Path:
-    return Path(os.environ.get("SM_HOME", Path.home() / ".shape-manipulator")).expanduser()
+    if os.environ.get("SM_HOME"):
+        return Path(os.environ["SM_HOME"]).expanduser()
+    name = _selected or os.environ.get("SM_INSTANCE")
+    if name:
+        return root() / name
+    found = instances()
+    if len(found) == 1:
+        return root() / found[0]
+    if not found:
+        raise InstanceError(f"no instances under {root()}; create one with `sm init <project>`")
+    raise InstanceError(f"several instances ({', '.join(found)}); pick one with `sm -i <project>`")
+
+
+def used_ports() -> set[int]:
+    ports = set()
+    for name in instances():
+        try:
+            data = tomllib.loads((root() / name / "config.toml").read_text())
+            ports.add(int(data.get("server", {}).get("port", DEFAULT_PORT)))
+        except (OSError, ValueError, tomllib.TOMLDecodeError):
+            continue
+    return ports
+
+
+def next_free_port() -> int:
+    used, port = used_ports(), DEFAULT_PORT
+    while port in used:
+        port += 1
+    return port
 
 
 @dataclass
 class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
-    db_path: Path = field(default_factory=lambda: home() / "state.db")
+    db_path: Path = Path("state.db")  # set from the instance folder by init/load
     tokens: dict[str, str] = field(default_factory=dict)
-    default_project: str = "default"
-    projects: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The one codeline this instance manages: name, repo_path, github, base_branch, worktree_root.
+    project: dict[str, Any] = field(default_factory=dict)
     policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_POLICY))
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
+
+    @property
+    def name(self) -> str:
+        """The project this instance manages; also its MCP server name suffix."""
+        return str(self.project.get("name") or "default")
 
     @property
     def mcp_url(self) -> str:
@@ -84,10 +150,9 @@ def load(path: Path | None = None) -> Config:
     return Config(
         host=server.get("host", "127.0.0.1"),
         port=int(server.get("port", DEFAULT_PORT)),
-        db_path=Path(server.get("db_path", home() / "state.db")).expanduser(),
+        db_path=Path(server.get("db_path", path.parent / "state.db")).expanduser(),
         tokens=dict(data.get("roles", {})),
-        default_project=data.get("default_project", "default"),
-        projects=dict(data.get("projects", {})),
+        project=dict(data.get("project", {})),
         policy={**DEFAULT_POLICY, **data.get("policy", {})},
         agents={**DEFAULT_AGENTS, **data.get("agents", {})},
     )
@@ -107,7 +172,6 @@ def _toml_value(value: Any) -> str:
 def render(cfg: Config) -> str:
     lines = [
         "# shape-manipulator config. Holds role tokens: keep private, never commit.",
-        f"default_project = {_toml_value(cfg.default_project)}",
         "",
         "[server]",
         f"host = {_toml_value(cfg.host)}",
@@ -124,24 +188,31 @@ def render(cfg: Config) -> str:
         *(f"{k} = {_toml_value(v)}" for k, v in cfg.agents.items()),
         "",
     ]
-    for name, proj in cfg.projects.items():
-        lines.append(f"[projects.{name}]")
-        lines.extend(f"{k} = {_toml_value(v)}" for k, v in proj.items())
+    if cfg.project:
+        lines.append("[project]")
+        lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items())
         lines.append("")
-    if not cfg.projects:
+    else:
         lines += [
-            "# One table per codeline (milestone 5):",
-            "# [projects.myapp]",
+            "# The one codeline this instance manages (repo fields are used from milestone 5):",
+            "# [project]",
+            '# name = "myapp"',
             '# repo_path = "~/dev/myapp"',
             '# github = "owner/myapp"',
             '# base_branch = "main"',
-            '# worktree_root = "~/.shape-manipulator/worktrees/myapp"',
+            '# worktree_root = "~/.shape-manipulator/worktrees"',
             "",
         ]
     return "\n".join(lines)
 
 
-def init(path: Path | None = None, *, force: bool = False) -> tuple[Config, bool]:
+def init(
+    path: Path | None = None,
+    *,
+    force: bool = False,
+    project_name: str | None = None,
+    port: int | None = None,
+) -> tuple[Config, bool]:
     """Create the config with fresh role tokens. Returns (config, created)."""
     path = path or config_path()
     if path.exists() and not force:
@@ -150,7 +221,9 @@ def init(path: Path | None = None, *, force: bool = False) -> tuple[Config, bool
     os.chmod(path.parent, 0o700)
     for sub in ("locks", "runs"):
         (path.parent / sub).mkdir(exist_ok=True)
-    cfg = Config(db_path=path.parent / "state.db")
+    cfg = Config(db_path=path.parent / "state.db", port=port or next_free_port())
+    if project_name:
+        cfg.project = {"name": project_name}
     cfg.tokens = {role: secrets.token_urlsafe(32) for role in ROLES}
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:

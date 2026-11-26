@@ -66,7 +66,7 @@ EXAMPLE_ARGS = {
 
 @pytest.fixture
 def core() -> Core:
-    return Core(Store(":memory:"), default_project="alpha")
+    return Core(Store(":memory:"))
 
 
 def propose(core: Core, item_ids: list[str], **kw) -> str:
@@ -104,7 +104,7 @@ def test_unknown_role_and_handle():
 
 def test_intake_add(core):
     out = core.intake_add(FRONT, "dark mode toggle", refs=["https://x"])
-    assert out["id"].startswith("itm_") and out["project"] == "alpha"
+    assert out["id"].startswith("itm_")
     ev = core.store.events()[-1]
     assert (ev.kind, ev.actor, ev.subject) == ("item_added", "human:front-door", out["id"])
     with pytest.raises(HandleError):
@@ -121,7 +121,7 @@ def test_status_digest_and_completions_since_last_look(core):
     assert s["items"]["in_packet"] == 1
 
     core.packet_decide(FRONT, pkt, "go")
-    core.store.append("packet_merged", actor="harvester", subject=pkt, project="alpha",
+    core.store.append("packet_merged", actor="harvester", subject=pkt,
                       payload={"pr_url": "u", "completion": {"summary": "did it"}})
     s = core.status(FRONT)
     assert [c["packet_id"] for c in s["completions_since_last_look"]] == [pkt]
@@ -137,7 +137,7 @@ def test_packet_get_and_list(core):
     got = core.packet_get(COMPACTOR, pkt)
     assert got["items"][0]["text"] == "a" and got["state"] == "proposed"
     assert [p["id"] for p in core.packet_list(FRONT, state="proposed")] == [pkt]
-    assert core.packet_list(FRONT, project="beta") == []
+    assert core.packet_list(FRONT, state="merged") == []
     with pytest.raises(HandleError):
         core.packet_get(FRONT, "pkt_nope")
 
@@ -177,7 +177,7 @@ def test_intervention_log_feeds_shaper_context(core):
 
 
 def test_requests(core):
-    core.request_shape(FRONT, "alpha")
+    core.request_shape(FRONT)
     core.request_compact(FRONT)
     assert [e.kind for e in core.store.events()] == ["shape_requested", "compact_requested"]
 
@@ -211,11 +211,10 @@ def test_item_age_uses_clock(core):
 
 def test_packet_propose_validation(core):
     a = core.intake_add(FRONT, "a")["id"]
-    b = core.intake_add(FRONT, "b", project="beta")["id"]
     with pytest.raises(HandleError):
         propose(core, [a], size="XL")
     with pytest.raises(HandleError):
-        propose(core, [a, b])  # mixed projects
+        propose(core, [a, "itm_missing"])
     with pytest.raises(HandleError):
         propose(core, [])
     pkt = propose(core, [a], wiki_refs=["index.md"])
@@ -243,10 +242,12 @@ def test_packet_revise_only_after_discuss(core):
     assert out["state"] == "proposed" and core._packet(pkt)["body_md"] == "new body"
 
 
-def test_tension_open_takes_project_from_items(core):
-    b = core.intake_add(FRONT, "b", project="beta")["id"]
-    assert core.tension_open(SHAPER, "t", "body", [b])["project"] == "beta"
-    assert core.tension_open(SHAPER, "t", "body", [])["project"] == "alpha"
+def test_tension_open_checks_items(core):
+    b = core.intake_add(FRONT, "b")["id"]
+    assert core.tension_open(SHAPER, "t", "body", [b])["id"].startswith("ten_")
+    assert core.tension_open(SHAPER, "t", "body", [])["id"].startswith("ten_")
+    with pytest.raises(HandleError):
+        core.tension_open(SHAPER, "t", "body", ["itm_missing"])
 
 
 def test_item_hold_and_subsume(core):
@@ -270,7 +271,7 @@ def test_wiki_cycle(core):
     assert core.wiki_read(IMPLEMENTER)["exists"] is False
     pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
     merged = core.store.append(
-        "packet_merged", actor="harvester", subject=pkt, project="alpha",
+        "packet_merged", actor="harvester", subject=pkt,
         payload={"wiki_delta": [{"page": "decisions.md", "change": "x"}]},
     )
     pending = core.wiki_pending(COMPACTOR)

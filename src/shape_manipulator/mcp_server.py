@@ -25,7 +25,8 @@ from .core import Caller, Core, HandleError, RoleError
 log = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
-shape-manipulator control plane: intake, shaping, go/no-go decisions and the project wiki.
+shape-manipulator control plane for ONE project: intake, shaping, go/no-go decisions and its wiki.
+Each project has its own instance; check which one you are connected to before adding intake.
 All state changes go through these tools; your role token limits which ones you may call.
 packet_decide records Justin's decision: call it only on his explicit word, never on your own judgment.
 Read docs/spec.md in the shape-manipulator repo for the full model."""
@@ -56,7 +57,7 @@ def _bearer(headers: Any) -> str | None:
 def build_server(core: Core, cfg: Config) -> MCPServer:
     base = f"http://{cfg.host}:{cfg.port}"
     mcp = MCPServer(
-        name="sm",
+        name=f"sm-{cfg.name}",
         instructions=INSTRUCTIONS,
         token_verifier=RoleTokenVerifier(cfg),
         # Role tokens are static and ours; the verifier is the authority, not an audience claim.
@@ -92,17 +93,15 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     # -- front door ---------------------------------------------------------------
 
     @mcp.tool()
-    async def intake_add(
-        ctx: Context, text: str, project: str | None = None, refs: list[str] | None = None
-    ) -> dict[str, Any]:
+    async def intake_add(ctx: Context, text: str, refs: list[str] | None = None) -> dict[str, Any]:
         """Capture an idea as an intake item. Cheap and unstructured; no shaping needed. [front]"""
-        return await call(ctx, "intake_add", text=text, project=project, refs=refs)
+        return await call(ctx, "intake_add", text=text, refs=refs)
 
     @mcp.tool()
-    async def status(ctx: Context, project: str | None = None) -> dict[str, Any]:
+    async def status(ctx: Context) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, open tensions, in-flight and failed packets,
         and completions since this role last looked. [front, shaper]"""
-        return await call(ctx, "status", project=project)
+        return await call(ctx, "status")
 
     @mcp.tool()
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
@@ -110,12 +109,10 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "packet_get", id=id)
 
     @mcp.tool()
-    async def packet_list(
-        ctx: Context, state: str | None = None, project: str | None = None
-    ) -> list[dict[str, Any]]:
+    async def packet_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
         """Packet summaries, optionally filtered by state (proposed, discuss, approved, queued,
-        running, pr_open, merged, failed, rejected, abandoned) and project. [front, shaper, compactor]"""
-        return await call(ctx, "packet_list", state=state, project=project)
+        running, pr_open, merged, failed, rejected, abandoned). [front, shaper, compactor]"""
+        return await call(ctx, "packet_list", state=state)
 
     @mcp.tool()
     async def packet_decide(ctx: Context, id: str, decision: str, note: str | None = None) -> dict[str, Any]:
@@ -137,9 +134,9 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         )
 
     @mcp.tool()
-    async def request_shape(ctx: Context, project: str | None = None) -> dict[str, Any]:
+    async def request_shape(ctx: Context) -> dict[str, Any]:
         """Ask for a shaper run before the next timer. [front]"""
-        return await call(ctx, "request_shape", project=project)
+        return await call(ctx, "request_shape")
 
     @mcp.tool()
     async def request_compact(ctx: Context) -> dict[str, Any]:
@@ -149,10 +146,10 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     # -- shaper -------------------------------------------------------------------
 
     @mcp.tool()
-    async def shaper_context(ctx: Context, project: str | None = None) -> dict[str, Any]:
+    async def shaper_context(ctx: Context) -> dict[str, Any]:
         """Everything a shaper run needs: new events since its cursor, open and held items with ages,
         active packets, open tensions, the wiki index, recent interventions, policy. [shaper]"""
-        return await call(ctx, "shaper_context", project=project)
+        return await call(ctx, "shaper_context")
 
     @mcp.tool()
     async def packet_propose(
@@ -177,11 +174,9 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale)
 
     @mcp.tool()
-    async def tension_open(
-        ctx: Context, title: str, body: str, item_ids: list[str], project: str | None = None
-    ) -> dict[str, Any]:
+    async def tension_open(ctx: Context, title: str, body: str, item_ids: list[str]) -> dict[str, Any]:
         """Open a tension: an open question, a contradiction, or research worth doing. [shaper]"""
-        return await call(ctx, "tension_open", title=title, body=body, item_ids=item_ids, project=project)
+        return await call(ctx, "tension_open", title=title, body=body, item_ids=item_ids)
 
     @mcp.tool()
     async def item_hold(ctx: Context, id: str, reason: str) -> dict[str, Any]:
@@ -194,11 +189,9 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "item_subsume", id=id, by=by, rationale=rationale)
 
     @mcp.tool()
-    async def run_complete(
-        ctx: Context, role: str, through_seq: int, project: str | None = None
-    ) -> dict[str, Any]:
+    async def run_complete(ctx: Context, role: str, through_seq: int) -> dict[str, Any]:
         """Finish a run: advance this role's cursor to through_seq (from shaper_context). [shaper, compactor]"""
-        return await call(ctx, "run_complete", role=role, through_seq=through_seq, project=project)
+        return await call(ctx, "run_complete", role=role, through_seq=through_seq)
 
     # -- wiki ---------------------------------------------------------------------
 

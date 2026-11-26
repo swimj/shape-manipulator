@@ -1,5 +1,7 @@
 """The event log: one append-only `events` table in SQLite (WAL), plus role cursors.
 
+One store serves exactly one project (codeline), so events carry no project field.
+
 Every append runs the projector in the same transaction, so the derived index is
 always consistent with the log. Rows in `events` are never updated or deleted.
 """
@@ -49,18 +51,14 @@ CREATE TABLE IF NOT EXISTS events (
     kind    TEXT NOT NULL,
     actor   TEXT NOT NULL,
     subject TEXT NOT NULL,
-    project TEXT NOT NULL,
     payload TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS events_project_seq ON events (project, seq);
 CREATE INDEX IF NOT EXISTS events_subject ON events (subject);
 
 -- The one mutable table outside the projection. Losing it only means re-reading events.
 CREATE TABLE IF NOT EXISTS cursors (
-    role     TEXT NOT NULL,
-    project  TEXT NOT NULL,
-    last_seq INTEGER NOT NULL,
-    PRIMARY KEY (role, project)
+    role     TEXT PRIMARY KEY,
+    last_seq INTEGER NOT NULL
 );
 
 -- Guard against accidental edits of the log.
@@ -79,7 +77,6 @@ class Event:
     kind: str
     actor: str
     subject: str
-    project: str
     payload: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -91,7 +88,6 @@ class Event:
             kind=row["kind"],
             actor=row["actor"],
             subject=row["subject"],
-            project=row["project"],
             payload=json.loads(row["payload"]),
         )
 
@@ -103,7 +99,6 @@ class Event:
             "kind": self.kind,
             "actor": self.actor,
             "subject": self.subject,
-            "project": self.project,
             "payload": self.payload,
         }
 
@@ -166,7 +161,6 @@ class Store:
         *,
         actor: str,
         subject: str,
-        project: str,
         payload: dict[str, Any] | None = None,
         ts: str | None = None,
     ) -> Event:
@@ -177,9 +171,9 @@ class Store:
         ts = ts or now_iso()
         with self.transaction() as conn:
             cur = conn.execute(
-                "INSERT INTO events (ts, ledger, kind, actor, subject, project, payload)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (ts, ledger, kind, actor, subject, project, dumps(payload)),
+                "INSERT INTO events (ts, ledger, kind, actor, subject, payload)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (ts, ledger, kind, actor, subject, dumps(payload)),
             )
             event = Event(
                 seq=int(cur.lastrowid or 0),
@@ -188,7 +182,6 @@ class Store:
                 kind=kind,
                 actor=actor,
                 subject=subject,
-                project=project,
                 payload=json.loads(dumps(payload)),
             )
             projector.apply(conn, event)
@@ -199,7 +192,6 @@ class Store:
         *,
         after: int = 0,
         through: int | None = None,
-        project: str | None = None,
         kinds: list[str] | None = None,
         limit: int | None = None,
     ) -> list[Event]:
@@ -208,9 +200,6 @@ class Store:
         if through is not None:
             sql += " AND seq <= ?"
             params.append(through)
-        if project is not None:
-            sql += " AND project = ?"
-            params.append(project)
         if kinds:
             sql += f" AND kind IN ({','.join('?' * len(kinds))})"
             params.extend(kinds)
@@ -238,18 +227,16 @@ class Store:
 
     # -- cursors ------------------------------------------------------------
 
-    def get_cursor(self, role: str, project: str = "") -> int:
-        row = self.query_one(
-            "SELECT last_seq FROM cursors WHERE role = ? AND project = ?", (role, project)
-        )
+    def get_cursor(self, role: str) -> int:
+        row = self.query_one("SELECT last_seq FROM cursors WHERE role = ?", (role,))
         return int(row[0]) if row else 0
 
-    def set_cursor(self, role: str, project: str, last_seq: int) -> None:
+    def set_cursor(self, role: str, last_seq: int) -> None:
         with self.transaction() as conn:
             conn.execute(
-                "INSERT INTO cursors (role, project, last_seq) VALUES (?, ?, ?)"
-                " ON CONFLICT (role, project) DO UPDATE SET last_seq = excluded.last_seq",
-                (role, project, last_seq),
+                "INSERT INTO cursors (role, last_seq) VALUES (?, ?)"
+                " ON CONFLICT (role) DO UPDATE SET last_seq = excluded.last_seq",
+                (role, last_seq),
             )
 
     # -- maintenance ----------------------------------------------------------

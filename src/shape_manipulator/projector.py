@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 INDEX_SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
     id          TEXT PRIMARY KEY,
-    project     TEXT NOT NULL,
     text        TEXT NOT NULL,
     refs        TEXT NOT NULL,           -- JSON list
     state       TEXT NOT NULL,           -- open | held | in_packet | subsumed
@@ -31,7 +30,6 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE TABLE IF NOT EXISTS packets (
     id            TEXT PRIMARY KEY,
-    project       TEXT NOT NULL,
     title         TEXT NOT NULL,
     size          TEXT NOT NULL,         -- S | M | L
     body_md       TEXT NOT NULL,
@@ -49,7 +47,6 @@ CREATE TABLE IF NOT EXISTS packets (
 );
 CREATE TABLE IF NOT EXISTS tensions (
     id          TEXT PRIMARY KEY,
-    project     TEXT NOT NULL,
     title       TEXT NOT NULL,
     body        TEXT NOT NULL,
     item_ids    TEXT NOT NULL,           -- JSON list
@@ -66,7 +63,6 @@ CREATE TABLE IF NOT EXISTS wiki_pages (
 );
 CREATE TABLE IF NOT EXISTS pending_deltas (
     seq        INTEGER PRIMARY KEY,      -- the packet_merged event
-    project    TEXT NOT NULL,
     packet_id  TEXT NOT NULL,
     pr_url     TEXT,
     completion TEXT NOT NULL,            -- JSON: parsed completion packet
@@ -74,7 +70,6 @@ CREATE TABLE IF NOT EXISTS pending_deltas (
 );
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
-    project       TEXT NOT NULL,
     packet_id     TEXT NOT NULL,
     what_happened TEXT NOT NULL,
     why_premature TEXT NOT NULL
@@ -139,9 +134,9 @@ def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, **cols: Any) -> 
 def _item_added(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     conn.execute(
-        "INSERT OR IGNORE INTO items (id, project, text, refs, state, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, ?, 'open', ?, ?)",
-        (e.subject, e.project, _str(p.get("text")), _json(_list(p.get("refs"))), e.seq, e.seq),
+        "INSERT OR IGNORE INTO items (id, text, refs, state, created_seq, updated_seq)"
+        " VALUES (?, ?, ?, 'open', ?, ?)",
+        (e.subject, _str(p.get("text")), _json(_list(p.get("refs"))), e.seq, e.seq),
     )
 
 
@@ -150,12 +145,11 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     item_ids = [i for i in _list(p.get("item_ids")) if isinstance(i, str)]
     conn.execute(
-        "INSERT OR IGNORE INTO packets (id, project, title, size, body_md, item_ids, wiki_refs,"
+        "INSERT OR IGNORE INTO packets (id, title, size, body_md, item_ids, wiki_refs,"
         " rationale, state, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)",
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)",
         (
             e.subject,
-            e.project,
             _str(p.get("title")),
             _str(p.get("size"), "M"),
             _str(p.get("body_md")),
@@ -182,11 +176,10 @@ def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
 def _tension_opened(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     conn.execute(
-        "INSERT OR IGNORE INTO tensions (id, project, title, body, item_ids, state,"
-        " created_seq, updated_seq) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
+        "INSERT OR IGNORE INTO tensions (id, title, body, item_ids, state,"
+        " created_seq, updated_seq) VALUES (?, ?, ?, ?, 'open', ?, ?)",
         (
             e.subject,
-            e.project,
             _str(p.get("title")),
             _str(p.get("body")),
             _json(_list(p.get("item_ids"))),
@@ -282,11 +275,10 @@ def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
     if pr_url:
         _set_packet(conn, e, pr_url=pr_url)
     conn.execute(
-        "INSERT OR IGNORE INTO pending_deltas (seq, project, packet_id, pr_url, completion, wiki_delta)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO pending_deltas (seq, packet_id, pr_url, completion, wiki_delta)"
+        " VALUES (?, ?, ?, ?, ?)",
         (
             e.seq,
-            e.project,
             e.subject,
             pr_url,
             _json(p.get("completion") if isinstance(p.get("completion"), dict) else {}),
@@ -319,9 +311,9 @@ def _deltas_ingested(conn: sqlite3.Connection, e: Event) -> None:
 def _premature_delegation(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     conn.execute(
-        "INSERT OR IGNORE INTO interventions (seq, project, packet_id, what_happened, why_premature)"
-        " VALUES (?, ?, ?, ?, ?)",
-        (e.seq, e.project, e.subject, _str(p.get("what_happened")), _str(p.get("why_premature"))),
+        "INSERT OR IGNORE INTO interventions (seq, packet_id, what_happened, why_premature)"
+        " VALUES (?, ?, ?, ?)",
+        (e.seq, e.subject, _str(p.get("what_happened")), _str(p.get("why_premature"))),
     )
 
 

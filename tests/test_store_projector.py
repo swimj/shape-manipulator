@@ -21,7 +21,6 @@ ITEMS = [f"itm_{i}" for i in range(6)]
 PACKETS = [f"pkt_{i}" for i in range(4)]
 TENSIONS = [f"ten_{i}" for i in range(3)]
 PAGES = ["index.md", "decisions.md", "architecture/core.md"]
-PROJECTS = ["alpha", "beta"]
 
 text = st.text(max_size=20)
 # Payload values sometimes have the wrong type: the projector must tolerate them.
@@ -85,13 +84,13 @@ def subject_for(kind: str) -> st.SearchStrategy[str]:
 
 
 event_strategy = st.sampled_from(sorted(KIND_TO_LEDGER)).flatmap(
-    lambda kind: st.tuples(st.just(kind), subject_for(kind), st.sampled_from(PROJECTS), payload_for(kind))
+    lambda kind: st.tuples(st.just(kind), subject_for(kind), payload_for(kind))
 )
 
 
 def fill(store: Store, events: list[tuple]) -> None:
-    for kind, subject, project, payload in events:
-        store.append(kind, actor="test", subject=subject, project=project, payload=payload)
+    for kind, subject, payload in events:
+        store.append(kind, actor="test", subject=subject, payload=payload)
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -128,7 +127,7 @@ def test_every_kind_has_a_projector_handler():
 
 def test_events_are_append_only(tmp_path):
     store = Store(tmp_path / "state.db")
-    store.append("item_added", actor="t", subject="itm_1", project="p", payload={"text": "x"})
+    store.append("item_added", actor="t", subject="itm_1", payload={"text": "x"})
     with pytest.raises(sqlite3.IntegrityError):
         store.conn.execute("UPDATE events SET kind = 'x'")
     with pytest.raises(sqlite3.IntegrityError):
@@ -143,7 +142,7 @@ def test_wal_mode_on_file_db(tmp_path):
 def test_unknown_kind_rejected():
     store = Store(":memory:")
     with pytest.raises(ValueError):
-        store.append("item_deleted", actor="t", subject="itm_1", project="p")
+        store.append("item_deleted", actor="t", subject="itm_1")
     assert store.max_seq() == 0
 
 
@@ -151,7 +150,7 @@ def test_failed_transaction_rolls_back_event_and_index():
     store = Store(":memory:")
     with pytest.raises(RuntimeError):
         with store.transaction():
-            store.append("item_added", actor="t", subject="itm_1", project="p", payload={"text": "x"})
+            store.append("item_added", actor="t", subject="itm_1", payload={"text": "x"})
             raise RuntimeError("boom")
     assert store.max_seq() == 0
     assert store.query("SELECT * FROM items") == []
@@ -159,38 +158,37 @@ def test_failed_transaction_rolls_back_event_and_index():
 
 def test_projection_basics():
     store = Store(":memory:")
-    store.append("item_added", actor="t", subject="itm_a", project="p", payload={"text": "a"})
-    store.append("item_added", actor="t", subject="itm_b", project="p", payload={"text": "b"})
+    store.append("item_added", actor="t", subject="itm_a", payload={"text": "a"})
+    store.append("item_added", actor="t", subject="itm_b", payload={"text": "b"})
     store.append(
         "packet_proposed",
         actor="t",
         subject="pkt_1",
-        project="p",
         payload={"title": "T", "size": "S", "body_md": "B", "item_ids": ["itm_a", "itm_b"], "rationale": "r"},
     )
     rows = {r["id"]: r for r in store.query("SELECT * FROM items")}
     assert rows["itm_a"]["state"] == "in_packet" and rows["itm_a"]["packet_id"] == "pkt_1"
 
-    store.append("packet_no_go", actor="t", subject="pkt_1", project="p", payload={"note": "later"})
+    store.append("packet_no_go", actor="t", subject="pkt_1", payload={"note": "later"})
     rows = {r["id"]: r for r in store.query("SELECT * FROM items")}
     assert rows["itm_a"]["state"] == "open" and rows["itm_a"]["packet_id"] is None
     assert store.query_one("SELECT state FROM packets WHERE id='pkt_1'")[0] == "rejected"
 
     merged = store.append(
-        "packet_merged", actor="t", subject="pkt_1", project="p", payload={"wiki_delta": [{"page": "x"}]}
+        "packet_merged", actor="t", subject="pkt_1", payload={"wiki_delta": [{"page": "x"}]}
     )
     assert store.query_one("SELECT seq FROM pending_deltas")[0] == merged.seq
-    store.append("deltas_ingested", actor="t", subject="", project="p", payload={"seqs": [merged.seq]})
+    store.append("deltas_ingested", actor="t", subject="", payload={"seqs": [merged.seq]})
     assert store.query("SELECT * FROM pending_deltas") == []
 
 
 def test_cursors():
     store = Store(":memory:")
-    assert store.get_cursor("shaper", "p") == 0
-    store.set_cursor("shaper", "p", 7)
-    store.set_cursor("shaper", "p", 9)
-    assert store.get_cursor("shaper", "p") == 9
-    assert store.get_cursor("shaper", "") == 0
+    assert store.get_cursor("shaper") == 0
+    store.set_cursor("shaper", 7)
+    store.set_cursor("shaper", 9)
+    assert store.get_cursor("shaper") == 9
+    assert store.get_cursor("compactor") == 0
 
 
 def test_ids():
@@ -204,5 +202,5 @@ def test_ids():
 def test_out_of_range_seq_does_not_break_projection():
     """Found by hypothesis: a seq past SQLite's INTEGER range used to crash the projector."""
     store = Store(":memory:")
-    store.append("deltas_ingested", actor="t", subject="", project="p", payload={"seqs": [2**63, -1, True]})
+    store.append("deltas_ingested", actor="t", subject="", payload={"seqs": [2**63, -1, True]})
     assert store.verify() == []

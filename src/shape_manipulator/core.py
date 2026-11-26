@@ -2,6 +2,7 @@
 
 Each write handle validates against the current index, then appends events.
 No handle edits index tables directly; the projector does that.
+One shape-manipulator instance serves exactly one project, so no handle takes a project.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from .store import Store
 ALL_ROLES = ROLES
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
-AWAITING_DECISION_STATES = ("proposed",)
+AWAITING_DECISION_STATES = ("proposed", "discuss")
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {"go": "packet_go", "no_go": "packet_no_go", "discuss": "packet_discuss"}
 JSON_COLUMNS = {"refs", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
@@ -113,12 +114,10 @@ class Core:
         store: Store,
         *,
         policy: dict[str, Any] | None = None,
-        default_project: str = "default",
         clock: Callable[[], datetime] | None = None,
     ):
         self.store = store
         self.policy = {**DEFAULT_POLICY, **(policy or {})}
-        self.default_project = default_project
         self.clock = clock or (lambda: datetime.now(UTC))
 
     def call(self, caller: Caller, name: str, **kwargs: Any) -> Any:
@@ -144,32 +143,24 @@ class Core:
         _require(t is not None, f"no tension {tension_id!r}")
         return t  # type: ignore[return-value]
 
-    def _items_project(self, item_ids: list[str], *, states: tuple[str, ...] | None) -> str:
+    def _check_items(self, item_ids: list[str], *, states: tuple[str, ...] | None) -> None:
         _require(isinstance(item_ids, list) and len(item_ids) > 0, "item_ids must be a non-empty list")
         _require(len(set(item_ids)) == len(item_ids), "item_ids has duplicates")
         items = [self._item(i) for i in item_ids]
-        projects = {i["project"] for i in items}
-        _require(len(projects) == 1, f"items span several projects: {sorted(projects)}")
         if states:
             bad = [f"{i['id']} ({i['state']})" for i in items if i["state"] not in states]
             _require(not bad, f"items must be {'/'.join(states)}; not: {', '.join(bad)}")
-        return projects.pop()
 
-    def _where_project(self, project: str | None, sql: str, params: list) -> tuple[str, list]:
-        if project is not None:
-            sql += " AND project = ?"
-            params.append(project)
-        return sql, params
-
-    def _packets(self, states: tuple[str, ...], project: str | None) -> list[dict[str, Any]]:
-        sql, params = self._where_project(
-            project, f"SELECT * FROM packets WHERE state IN ({_placeholders(states)})", list(states)
+    def _packets(self, states: tuple[str, ...]) -> list[dict[str, Any]]:
+        return _rows(
+            self.store.query(
+                f"SELECT * FROM packets WHERE state IN ({_placeholders(states)}) ORDER BY created_seq",
+                list(states),
+            )
         )
-        return _rows(self.store.query(sql + " ORDER BY created_seq", params))
 
-    def _open_tensions(self, project: str | None) -> list[dict[str, Any]]:
-        sql, params = self._where_project(project, "SELECT * FROM tensions WHERE state = 'open'", [])
-        return _rows(self.store.query(sql + " ORDER BY created_seq", params))
+    def _open_tensions(self) -> list[dict[str, Any]]:
+        return _rows(self.store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
 
     def _event_ts(self, seq: int) -> str | None:
         row = self.store.query_one("SELECT ts FROM events WHERE seq = ?", (seq,))
@@ -184,61 +175,49 @@ class Core:
 
     @staticmethod
     def _summary(p: dict[str, Any]) -> dict[str, Any]:
-        keys = ("id", "project", "title", "size", "state", "item_ids", "pr_url", "decision_note", "failure")
+        keys = ("id", "title", "size", "state", "item_ids", "pr_url", "decision_note", "failure")
         return {k: p.get(k) for k in keys}
 
     # -- front door -----------------------------------------------------------
 
     @handle("front", writes=True)
-    def intake_add(
-        self, caller: Caller, text: str, project: str | None = None, refs: list[str] | None = None
-    ) -> dict[str, Any]:
+    def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None) -> dict[str, Any]:
         _nonempty(text, "text")
         refs = refs or []
         _require(isinstance(refs, list) and all(isinstance(r, str) for r in refs), "refs must be a list of strings")
         item_id = new_id("itm")
         ev = self.store.append(
-            "item_added",
-            actor=caller.actor,
-            subject=item_id,
-            project=project or self.default_project,
-            payload={"text": text, "refs": refs},
+            "item_added", actor=caller.actor, subject=item_id, payload={"text": text, "refs": refs}
         )
-        return {"id": item_id, "seq": ev.seq, "project": ev.project}
+        return {"id": item_id, "seq": ev.seq}
 
     @handle("front", "shaper")
-    def status(self, caller: Caller, project: str | None = None) -> dict[str, Any]:
+    def status(self, caller: Caller) -> dict[str, Any]:
         cursor_role = f"{caller.role}:status"
-        cursor_project = project or ""
-        last_look = self.store.get_cursor(cursor_role, cursor_project)
+        last_look = self.store.get_cursor(cursor_role)
         completions = [
             {
                 "seq": e.seq,
                 "packet_id": e.subject,
-                "project": e.project,
                 "pr_url": e.payload.get("pr_url"),
                 "summary": (e.payload.get("completion") or {}).get("summary")
                 if isinstance(e.payload.get("completion"), dict)
                 else None,
             }
-            for e in self.store.events(after=last_look, project=project, kinds=["packet_merged"])
+            for e in self.store.events(after=last_look, kinds=["packet_merged"])
         ]
         through = self.store.max_seq()
-        self.store.set_cursor(cursor_role, cursor_project, through)
+        self.store.set_cursor(cursor_role, through)
 
         def count(state: str) -> int:
-            sql, params = self._where_project(project, "SELECT COUNT(*) FROM items WHERE state = ?", [state])
-            return int(self.store.query_one(sql, params)[0])  # type: ignore[index]
+            return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
 
         return {
-            "project": project,
-            "awaiting_decision": [self._summary(p) for p in self._packets(AWAITING_DECISION_STATES, project)],
-            "in_discussion": [self._summary(p) for p in self._packets(("discuss",), project)],
-            "open_tensions": [
-                {k: t[k] for k in ("id", "project", "title", "item_ids")} for t in self._open_tensions(project)
-            ],
-            "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES, project)],
-            "failed": [self._summary(p) for p in self._packets(("failed",), project)],
+            "awaiting_decision": [self._summary(p) for p in self._packets(("proposed",))],
+            "in_discussion": [self._summary(p) for p in self._packets(("discuss",))],
+            "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids")} for t in self._open_tensions()],
+            "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
+            "failed": [self._summary(p) for p in self._packets(("failed",))],
             "completions_since_last_look": completions,
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "through_seq": through,
@@ -258,14 +237,11 @@ class Core:
         return p
 
     @handle("front", "shaper", "compactor")
-    def packet_list(
-        self, caller: Caller, state: str | None = None, project: str | None = None
-    ) -> list[dict[str, Any]]:
-        sql, params = "SELECT * FROM packets WHERE 1=1", []
+    def packet_list(self, caller: Caller, state: str | None = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM packets", []
         if state is not None:
-            sql += " AND state = ?"
+            sql += " WHERE state = ?"
             params.append(state)
-        sql, params = self._where_project(project, sql, params)
         return [self._summary(p) for p in _rows(self.store.query(sql + " ORDER BY created_seq", params))]
 
     @handle("front", writes=True)
@@ -274,9 +250,7 @@ class Core:
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
         p = self._packet(id)
         _require(p["state"] == "proposed", f"packet {id} is {p['state']}; only proposed packets can be decided")
-        ev = self.store.append(
-            DECISIONS[decision], actor=caller.actor, subject=id, project=p["project"], payload={"note": note}
-        )
+        ev = self.store.append(DECISIONS[decision], actor=caller.actor, subject=id, payload={"note": note})
         return {"id": id, "state": self._packet(id)["state"], "seq": ev.seq}
 
     @handle("front", "shaper", writes=True)
@@ -285,8 +259,7 @@ class Core:
         t = self._tension(id)
         _require(t["state"] == "open", f"tension {id} is already resolved")
         ev = self.store.append(
-            "tension_resolved", actor=caller.actor, subject=id, project=t["project"],
-            payload={"resolution": resolution},
+            "tension_resolved", actor=caller.actor, subject=id, payload={"resolution": resolution}
         )
         return {"id": id, "state": "resolved", "seq": ev.seq}
 
@@ -296,47 +269,43 @@ class Core:
     ) -> dict[str, Any]:
         _nonempty(what_happened, "what_happened")
         _nonempty(why_premature, "why_premature")
-        p = self._packet(packet_id)
+        self._packet(packet_id)
         ev = self.store.append(
-            "premature_delegation", actor=caller.actor, subject=packet_id, project=p["project"],
+            "premature_delegation", actor=caller.actor, subject=packet_id,
             payload={"what_happened": what_happened, "why_premature": why_premature},
         )
         return {"seq": ev.seq}
 
     @handle("front", writes=True)
-    def request_shape(self, caller: Caller, project: str | None = None) -> dict[str, Any]:
-        ev = self.store.append("shape_requested", actor=caller.actor, subject=project or "", project=project or "")
-        return {"seq": ev.seq}
+    def request_shape(self, caller: Caller) -> dict[str, Any]:
+        return {"seq": self.store.append("shape_requested", actor=caller.actor, subject="").seq}
 
     @handle("front", writes=True)
     def request_compact(self, caller: Caller) -> dict[str, Any]:
-        ev = self.store.append("compact_requested", actor=caller.actor, subject="", project="")
-        return {"seq": ev.seq}
+        return {"seq": self.store.append("compact_requested", actor=caller.actor, subject="").seq}
 
     # -- shaper ---------------------------------------------------------------
 
+    def _awaiting_count(self) -> int:
+        return len(self._packets(AWAITING_DECISION_STATES))
+
     @handle("shaper")
-    def shaper_context(self, caller: Caller, project: str | None = None) -> dict[str, Any]:
-        cursor = self.store.get_cursor("shaper", project or "")
+    def shaper_context(self, caller: Caller) -> dict[str, Any]:
+        cursor = self.store.get_cursor("shaper")
         through = self.store.max_seq()
-        sql, params = self._where_project(
-            project, "SELECT * FROM items WHERE state IN ('open', 'held')", []
-        )
-        items = _rows(self.store.query(sql + " ORDER BY created_seq", params))
+        items = _rows(self.store.query("SELECT * FROM items WHERE state IN ('open', 'held') ORDER BY created_seq"))
         for item in items:
             item["age_hours"] = self._age_hours(item["created_seq"])
             item["idle_hours"] = self._age_hours(item["updated_seq"])
-        sql, params = self._where_project(project, "SELECT * FROM interventions WHERE 1=1", [])
-        interventions = _rows(self.store.query(sql + " ORDER BY seq DESC LIMIT 20", params))
-        awaiting = len(self._packets(AWAITING_DECISION_STATES + ("discuss",), None))
+        interventions = _rows(self.store.query("SELECT * FROM interventions ORDER BY seq DESC LIMIT 20"))
+        awaiting = self._awaiting_count()
         return {
-            "project": project,
             "cursor": cursor,
             "through_seq": through,
-            "new_events": [e.as_dict() for e in self.store.events(after=cursor, through=through, project=project)],
+            "new_events": [e.as_dict() for e in self.store.events(after=cursor, through=through)],
             "open_items": items,
-            "packets": self._packets(ACTIVE_PACKET_STATES, project),
-            "open_tensions": self._open_tensions(project),
+            "packets": self._packets(ACTIVE_PACKET_STATES),
+            "open_tensions": self._open_tensions(),
             "wiki_index": self._wiki_page("index.md"),
             "recent_interventions": interventions,
             "policy": {
@@ -362,8 +331,8 @@ class Core:
         _nonempty(body_md, "body_md")
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
-        project = self._items_project(item_ids, states=("open", "held"))
-        awaiting = len(self._packets(AWAITING_DECISION_STATES + ("discuss",), None))
+        self._check_items(item_ids, states=("open", "held"))
+        awaiting = self._awaiting_count()
         limit = self.policy["max_pending_proposals"]
         _require(
             awaiting < limit,
@@ -375,7 +344,6 @@ class Core:
             "packet_proposed",
             actor=caller.actor,
             subject=packet_id,
-            project=project,
             payload={
                 "title": title,
                 "size": size,
@@ -385,7 +353,7 @@ class Core:
                 "wiki_refs": wiki_refs or [],
             },
         )
-        return {"id": packet_id, "seq": ev.seq, "project": project}
+        return {"id": packet_id, "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def packet_revise(self, caller: Caller, id: str, body_md: str, rationale: str) -> dict[str, Any]:
@@ -394,37 +362,31 @@ class Core:
         p = self._packet(id)
         _require(p["state"] == "discuss", f"packet {id} is {p['state']}; only packets in discuss can be revised")
         ev = self.store.append(
-            "packet_revised", actor=caller.actor, subject=id, project=p["project"],
-            payload={"body_md": body_md, "rationale": rationale},
+            "packet_revised", actor=caller.actor, subject=id, payload={"body_md": body_md, "rationale": rationale}
         )
         return {"id": id, "state": "proposed", "seq": ev.seq}
 
     @handle("shaper", writes=True)
-    def tension_open(
-        self, caller: Caller, title: str, body: str, item_ids: list[str], project: str | None = None
-    ) -> dict[str, Any]:
+    def tension_open(self, caller: Caller, title: str, body: str, item_ids: list[str]) -> dict[str, Any]:
         _nonempty(title, "title")
         _nonempty(body, "body")
         if item_ids:
-            project = self._items_project(item_ids, states=None)
+            self._check_items(item_ids, states=None)
         tension_id = new_id("ten")
         ev = self.store.append(
             "tension_opened",
             actor=caller.actor,
             subject=tension_id,
-            project=project or self.default_project,
             payload={"title": title, "body": body, "item_ids": item_ids or []},
         )
-        return {"id": tension_id, "seq": ev.seq, "project": ev.project}
+        return {"id": tension_id, "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def item_hold(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
         _nonempty(reason, "reason")
         item = self._item(id)
         _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open items can be held")
-        ev = self.store.append(
-            "item_held", actor=caller.actor, subject=id, project=item["project"], payload={"reason": reason}
-        )
+        ev = self.store.append("item_held", actor=caller.actor, subject=id, payload={"reason": reason})
         return {"id": id, "state": "held", "seq": ev.seq}
 
     @handle("shaper", writes=True)
@@ -434,24 +396,20 @@ class Core:
         item, newer = self._item(id), self._item(by)
         _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be subsumed")
         _require(newer["state"] != "subsumed", f"item {by} is itself subsumed")
-        _require(item["project"] == newer["project"], "items belong to different projects")
         ev = self.store.append(
-            "item_subsumed", actor=caller.actor, subject=id, project=item["project"],
-            payload={"by": by, "rationale": rationale},
+            "item_subsumed", actor=caller.actor, subject=id, payload={"by": by, "rationale": rationale}
         )
         return {"id": id, "state": "subsumed", "seq": ev.seq}
 
     @handle("shaper", "compactor", writes=True)
-    def run_complete(
-        self, caller: Caller, role: str, through_seq: int, project: str | None = None
-    ) -> dict[str, Any]:
+    def run_complete(self, caller: Caller, role: str, through_seq: int) -> dict[str, Any]:
         _require(role == caller.role, f"a {caller.role} run can only complete its own cursor, not {role!r}")
         _require(isinstance(through_seq, int) and through_seq >= 0, "through_seq must be a non-negative int")
         _require(through_seq <= self.store.max_seq(), f"through_seq {through_seq} is past the end of the log")
-        current = self.store.get_cursor(role, project or "")
+        current = self.store.get_cursor(role)
         _require(through_seq >= current, f"cursor is already at {current}; cursors only move forward")
-        self.store.set_cursor(role, project or "", through_seq)
-        return {"role": role, "project": project, "last_seq": through_seq}
+        self.store.set_cursor(role, through_seq)
+        return {"role": role, "last_seq": through_seq}
 
     # -- wiki -----------------------------------------------------------------
 
@@ -484,7 +442,7 @@ class Core:
             "source_seqs must be a list of event seqs",
         )
         ev = self.store.append(
-            "page_written", actor=caller.actor, subject=path, project="",
+            "page_written", actor=caller.actor, subject=path,
             payload={"content": content, "source_seqs": source_seqs},
         )
         return {"path": path, "seq": ev.seq}
@@ -495,7 +453,5 @@ class Core:
         pending = {r[0] for r in self.store.query("SELECT seq FROM pending_deltas")}
         missing = [s for s in seqs if s not in pending]
         _require(not missing, f"not pending: {missing}")
-        ev = self.store.append(
-            "deltas_ingested", actor=caller.actor, subject="", project="", payload={"seqs": seqs}
-        )
+        ev = self.store.append("deltas_ingested", actor=caller.actor, subject="", payload={"seqs": seqs})
         return {"seq": ev.seq, "ingested": seqs}
