@@ -201,8 +201,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "wiki_read", path=path)
 
     @mcp.tool()
-    async def wiki_pending(ctx: Context) -> list[dict[str, Any]]:
-        """Completion packets and wiki deltas not yet ingested. [compactor]"""
+    async def wiki_pending(ctx: Context) -> dict[str, Any]:
+        """Completion deltas and reported wiki gaps not yet ingested. [compactor]"""
         return await call(ctx, "wiki_pending")
 
     @mcp.tool()
@@ -211,8 +211,14 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "wiki_write", path=path, content=content, source_seqs=source_seqs)
 
     @mcp.tool()
+    async def wiki_gap(ctx: Context, missing: str, found_at: str, page: str | None = None) -> dict[str, Any]:
+        """Report a fact you needed that the wiki lacked: what was missing, where you found it
+        (file path or doc section), and the page that should hold it. [front, shaper]"""
+        return await call(ctx, "wiki_gap", missing=missing, found_at=found_at, page=page)
+
+    @mcp.tool()
     async def wiki_mark_ingested(ctx: Context, seqs: list[int]) -> dict[str, Any]:
-        """Mark pending deltas (by packet_merged seq) as ingested into the wiki. [compactor]"""
+        """Mark pending deltas and gaps (by their event seq) as ingested into the wiki. [compactor]"""
         return await call(ctx, "wiki_mark_ingested", seqs=seqs)
 
     return mcp

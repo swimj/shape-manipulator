@@ -271,7 +271,7 @@ Everything runs under your user account on the mini. Each instance keeps its sta
 ### Agent configuration
 
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
-- Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm__*"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
+- Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - Codex runs in a fresh worktree per packet: `codex exec -s workspace-write -C <worktree>`, with the implementer token for `wiki_read` passed as the MCP server's bearer-token environment variable.
 - Interactive front-door sessions register each instance under its own name, `sm-<project>`, with that instance's front token.
 

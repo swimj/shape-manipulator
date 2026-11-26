@@ -66,6 +66,7 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "page_written": st.fixed_dictionaries({"content": text, "source_seqs": seqs}),
         "deltas_ingested": st.fixed_dictionaries({"seqs": st.one_of(seqs, junk)}),
         "premature_delegation": st.fixed_dictionaries({"what_happened": text, "why_premature": text}),
+        "gap_reported": st.fixed_dictionaries({"missing": text, "found_at": text}),
     }.get(kind, st.just({}))
     # Occasionally add or replace keys with junk.
     return st.one_of(p, p.flatmap(lambda d: st.dictionaries(st.sampled_from(sorted(d) or ["x"]), junk).map(lambda j: {**d, **j})))
@@ -76,7 +77,7 @@ def subject_for(kind: str) -> st.SearchStrategy[str]:
         return st.sampled_from(ITEMS)
     if kind.startswith("tension"):
         return st.sampled_from(TENSIONS)
-    if kind == "page_written":
+    if kind in ("page_written", "gap_reported"):
         return st.sampled_from(PAGES)
     if kind in ("shape_requested", "compact_requested", "deltas_ingested", "rebuild_diffed"):
         return st.sampled_from(["", "alpha"])

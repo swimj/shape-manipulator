@@ -55,6 +55,7 @@ src/shape_manipulator/
   config.py              # instance selection, config.toml, role tokens, ports
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
+  prompts/               # role prompts, shipped in the package (front door, bootstrap)
 tests/                   # pytest + hypothesis
 ```
 
@@ -70,6 +71,21 @@ backstop.
 
 Which instance a command acts on: `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
+
+## Experiments (not in the spec yet)
+
+Tried first, written into `docs/spec.md` once they hold up:
+
+- **Wiki bootstrap** (`prompts/bootstrap.md`): a one-time, by-hand ingest of an existing
+  codeline's docs into an empty wiki. First run: `csa` (chinese-study-app), Nov 25, 2026.
+- **Transition mode** (`[project] transition = true`, `repo_path`): while the wiki is young, the
+  front door and shaper may read the codeline. Every fact they needed that the wiki lacked is
+  reported with `wiki_gap` (roles front, shaper); `wiki_pending` returns deltas and gaps for the
+  compactor; `status` shows gap counts per day. Turn it off when gaps dry up.
+- **`sm -i <project> front`**: launches the interactive front door. Strict MCP config with the front
+  token, Edit/Write/NotebookEdit/Bash denied (`--allow-bash` re-enables Bash with prompts), and
+  `prompts/front.md` appended to the system prompt. In transition mode it starts in the codeline;
+  otherwise in the instance folder, so it sees only the wiki.
 
 ## Live vs dev: don't step on running instances
 
@@ -105,7 +121,7 @@ sm -i <project> events --payload # tail the event log
 Claude Code `2.1.326`:
 
 - Headless shaper/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
-  --tools "" --allowedTools "mcp__sm__*"`. `--restricted` removes Bash/code-running tools and
+  --tools "" --allowedTools "mcp__sm"`. `--restricted` removes Bash/code-running tools and
   WebFetch and ignores user/project settings; `--tools ""` removes all built-in tools;
   `--strict-mcp-config` ignores every MCP server except the ones in `--mcp-config`.
 - MCP config file: `{"mcpServers": {"sm": {"type": "http", "url": "http://127.0.0.1:<port>/mcp",

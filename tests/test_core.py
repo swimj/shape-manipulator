@@ -37,6 +37,7 @@ SPEC_ROLES = {
     "wiki_pending": {"compactor"},
     "wiki_write": {"compactor"},
     "wiki_mark_ingested": {"compactor"},
+    "wiki_gap": {"front", "shaper"},
 }
 
 # Plausible arguments for each handle; the role check must fire before validation.
@@ -61,6 +62,7 @@ EXAMPLE_ARGS = {
     "wiki_pending": {},
     "wiki_write": {"path": "index.md", "content": "c", "source_seqs": []},
     "wiki_mark_ingested": {"seqs": [1]},
+    "wiki_gap": {"missing": "m", "found_at": "f"},
 }
 
 
@@ -274,13 +276,13 @@ def test_wiki_cycle(core):
         "packet_merged", actor="harvester", subject=pkt,
         payload={"wiki_delta": [{"page": "decisions.md", "change": "x"}]},
     )
-    pending = core.wiki_pending(COMPACTOR)
+    pending = core.wiki_pending(COMPACTOR)["deltas"]
     assert [p["seq"] for p in pending] == [merged.seq]
     assert pending[0]["wiki_delta"][0]["page"] == "decisions.md"
 
     core.wiki_write(COMPACTOR, "index.md", "# Alpha\n", [merged.seq])
     core.wiki_mark_ingested(COMPACTOR, [merged.seq])
-    assert core.wiki_pending(COMPACTOR) == []
+    assert core.wiki_pending(COMPACTOR) == {"deltas": [], "gaps": []}
     assert core.wiki_read(IMPLEMENTER)["content"] == "# Alpha\n"
     assert core.shaper_context(SHAPER)["wiki_index"]["content"] == "# Alpha\n"
     with pytest.raises(HandleError):
@@ -293,3 +295,32 @@ def test_wiki_cycle(core):
 def test_index_still_matches_replay_after_handles(core):
     test_wiki_cycle(core)
     assert core.store.verify() == []
+
+
+# -- transition mode (experimental) ---------------------------------------------
+
+
+def test_wiki_gap_flow(core):
+    gap = core.wiki_gap(FRONT, "where lookups are stored", "spikes/x/reader-ledger.ts", page="architecture/reader.md")
+    core.wiki_gap(SHAPER, "which slices are built", "design/delivery.md")
+    pending = core.wiki_pending(COMPACTOR)["gaps"]
+    assert [g["page"] for g in pending] == ["architecture/reader.md", ""]
+    assert pending[0]["actor"] == "human:front-door"
+    stats = core.status(FRONT)["wiki_gaps"]
+    assert stats["open"] == 2 and stats["reported_by_day"][0]["reported"] == 2
+
+    core.wiki_mark_ingested(COMPACTOR, [gap["seq"]])
+    assert len(core.wiki_pending(COMPACTOR)["gaps"]) == 1
+    assert core.status(FRONT)["wiki_gaps"]["open"] == 1
+    with pytest.raises(HandleError):
+        core.wiki_gap(FRONT, "", "x")
+    assert core.store.verify() == []
+
+
+def test_transition_context():
+    off = Core(Store(":memory:"))
+    assert off.shaper_context(SHAPER)["transition"] == {"on": False}
+    on = Core(Store(":memory:"), project={"name": "csa", "transition": True, "repo_path": "~/dev/csa"})
+    t = on.shaper_context(SHAPER)["transition"]
+    assert t["on"] and t["repo_path"] == "~/dev/csa" and "wiki_gap" in t["instructions"]
+    assert on.status(FRONT)["transition"]["on"] is True

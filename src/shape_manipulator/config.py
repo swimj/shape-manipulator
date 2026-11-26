@@ -41,11 +41,11 @@ DEFAULT_POLICY: dict[str, Any] = {
 DEFAULT_AGENTS: dict[str, list[str]] = {
     "shaper": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--tools", "", "--allowedTools", "mcp__sm__*", "--append-system-prompt", "{prompt_text}",
+        "--tools", "", "--allowedTools", "mcp__sm", "--append-system-prompt", "{prompt_text}",
     ],
     "compactor": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--tools", "", "--allowedTools", "mcp__sm__*", "--append-system-prompt", "{prompt_text}",
+        "--tools", "", "--allowedTools", "mcp__sm", "--append-system-prompt", "{prompt_text}",
     ],
     "implementer": [
         "codex", "exec", "-s", "workspace-write", "-C", "{worktree}",
@@ -184,8 +184,12 @@ def render(cfg: Config) -> str:
         "[policy]",
         *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()),
         "",
-        "[agents]",
-        *(f"{k} = {_toml_value(v)}" for k, v in cfg.agents.items()),
+        "# [agents]: override the shaper / compactor / implementer command lines here.",
+        *(
+            ["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in cfg.agents.items() if v != DEFAULT_AGENTS.get(k))]
+            if any(v != DEFAULT_AGENTS.get(k) for k, v in cfg.agents.items())
+            else []
+        ),
         "",
     ]
     if cfg.project:

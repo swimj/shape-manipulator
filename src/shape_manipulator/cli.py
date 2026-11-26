@@ -17,7 +17,7 @@ def _store(cfg: config.Config) -> Store:
 
 
 def _core(cfg: config.Config) -> Core:
-    return Core(_store(cfg), policy=cfg.policy)
+    return Core(_store(cfg), policy=cfg.policy, project=cfg.project)
 
 
 def _print(value: Any) -> None:
@@ -108,6 +108,60 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+FRONT_DENIED_TOOLS = ["Edit", "Write", "NotebookEdit", "Bash"]
+
+
+def _prompt(name: str) -> str:
+    from importlib.resources import files
+
+    return (files("shape_manipulator") / "prompts" / name).read_text()
+
+
+def front_command(cfg: config.Config, instance_dir: "Path", allow_bash: bool = False) -> tuple["Path", list[str], "Path"]:
+    """(working directory, argv, mcp config path) for an interactive front-door session."""
+    from pathlib import Path
+
+    transition = bool(cfg.project.get("transition"))
+    if transition:
+        repo = cfg.project.get("repo_path")
+        if not repo:
+            raise SystemExit("transition = true needs [project] repo_path in config.toml")
+        cwd = Path(repo).expanduser()
+        mode = _prompt("front-transition.md")
+    else:
+        cwd = instance_dir
+        mode = _prompt("front-wiki-only.md")
+    prompt = _prompt("front.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
+    mcp_path = instance_dir / "mcp-front.json"
+    denied = [t for t in FRONT_DENIED_TOOLS if not (allow_bash and t == "Bash")]
+    argv = [
+        "claude",
+        "--strict-mcp-config", "--mcp-config", str(mcp_path),
+        "--allowedTools", "mcp__sm",
+        "--disallowedTools", *denied,
+        "--append-system-prompt", prompt,
+    ]
+    return cwd, argv, mcp_path
+
+
+def cmd_front(args: argparse.Namespace) -> int:
+    import os
+
+    cfg = config.load()
+    instance_dir = config.config_path().parent
+    cwd, argv, mcp_path = front_command(cfg, instance_dir, allow_bash=args.allow_bash)
+    if args.dry_run:
+        print(f"cd {cwd}")
+        print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in argv[:-1]) + " <front prompt>")
+        return 0
+    fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(mcp_client_config(cfg, "front"), indent=2))
+    os.chdir(cwd)
+    os.execvp(argv[0], argv)
+    return 0  # not reached
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     config.select(args.project)
     cfg, created = config.init(force=args.force, project_name=args.project, port=args.port)
@@ -180,6 +234,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", help="run the MCP server (streamable HTTP, localhost only)")
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("front", help="start an interactive front-door Claude session for this instance")
+    p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
+    p.add_argument("--allow-bash", action="store_true", help="allow Bash (asks per command); denied by default")
+    p.set_defaults(func=cmd_front)
 
     p = sub.add_parser("mcp-config", help="print an MCP client config for a role (contains its token)")
     p.add_argument("role", choices=config.ROLES)

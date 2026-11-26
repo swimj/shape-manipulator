@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS pending_deltas (
     completion TEXT NOT NULL,            -- JSON: parsed completion packet
     wiki_delta TEXT NOT NULL             -- JSON list of {page, change}
 );
+CREATE TABLE IF NOT EXISTS wiki_gaps (
+    seq       INTEGER PRIMARY KEY,       -- the gap_reported event
+    page      TEXT NOT NULL,             -- the page that should have had it ('' if unsure)
+    missing   TEXT NOT NULL,
+    found_at  TEXT NOT NULL,             -- where the agent found it (file path, doc section)
+    actor     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,
@@ -83,6 +90,7 @@ INDEX_TABLES: dict[str, str] = {
     "tensions": "id",
     "wiki_pages": "path",
     "pending_deltas": "seq",
+    "wiki_gaps": "seq",
     "interventions": "seq",
 }
 
@@ -305,6 +313,16 @@ def _deltas_ingested(conn: sqlite3.Connection, e: Event) -> None:
         if isinstance(s, int) and not isinstance(s, bool) and 0 < s < 2**63  # SQLite INTEGER range
     ]
     conn.executemany("DELETE FROM pending_deltas WHERE seq = ?", [(s,) for s in seqs])
+    conn.executemany("DELETE FROM wiki_gaps WHERE seq = ?", [(s,) for s in seqs])
+
+
+@_on("gap_reported")
+def _gap_reported(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute(
+        "INSERT OR IGNORE INTO wiki_gaps (seq, page, missing, found_at, actor) VALUES (?, ?, ?, ?, ?)",
+        (e.seq, e.subject, _str(p.get("missing")), _str(p.get("found_at")), e.actor),
+    )
 
 
 @_on("premature_delegation")

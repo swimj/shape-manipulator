@@ -114,10 +114,12 @@ class Core:
         store: Store,
         *,
         policy: dict[str, Any] | None = None,
+        project: dict[str, Any] | None = None,
         clock: Callable[[], datetime] | None = None,
     ):
         self.store = store
         self.policy = {**DEFAULT_POLICY, **(policy or {})}
+        self.project = dict(project or {})
         self.clock = clock or (lambda: datetime.now(UTC))
 
     def call(self, caller: Caller, name: str, **kwargs: Any) -> Any:
@@ -220,6 +222,8 @@ class Core:
             "failed": [self._summary(p) for p in self._packets(("failed",))],
             "completions_since_last_look": completions,
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
+            "wiki_gaps": self._gap_stats(),
+            "transition": self._transition(),
             "through_seq": through,
         }
 
@@ -308,6 +312,7 @@ class Core:
             "open_tensions": self._open_tensions(),
             "wiki_index": self._wiki_page("index.md"),
             "recent_interventions": interventions,
+            "transition": self._transition(),
             "policy": {
                 "build_bias_hours": self.policy["build_bias_hours"],
                 "max_pending_proposals": self.policy["max_pending_proposals"],
@@ -426,8 +431,48 @@ class Core:
         return {**page, "exists": True}
 
     @handle("compactor")
-    def wiki_pending(self, caller: Caller) -> list[dict[str, Any]]:
-        return _rows(self.store.query("SELECT * FROM pending_deltas ORDER BY seq"))
+    def wiki_pending(self, caller: Caller) -> dict[str, Any]:
+        return {
+            "deltas": _rows(self.store.query("SELECT * FROM pending_deltas ORDER BY seq")),
+            "gaps": _rows(self.store.query("SELECT * FROM wiki_gaps ORDER BY seq")),
+        }
+
+    # -- transition mode (experimental) -----------------------------------------
+    # While the wiki is young, the front door and shaper may read the codeline.
+    # Every fact they needed that the wiki lacked is reported as a gap, the
+    # compactor folds gaps into pages, and a falling gap count says when to stop.
+
+    def _transition(self) -> dict[str, Any]:
+        on = bool(self.project.get("transition"))
+        out: dict[str, Any] = {"on": on}
+        if on:
+            out["repo_path"] = self.project.get("repo_path")
+            out["instructions"] = (
+                "You may read the codeline (read-only) to ground your work. Whenever you needed a "
+                "fact the wiki did not have, report it with wiki_gap."
+            )
+        return out
+
+    def _gap_stats(self) -> dict[str, Any]:
+        open_count = int(self.store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0])  # type: ignore[index]
+        by_day = [
+            {"day": r[0], "reported": r[1]}
+            for r in self.store.query(
+                "SELECT substr(ts, 1, 10) AS day, COUNT(*) FROM events WHERE kind = 'gap_reported'"
+                " GROUP BY day ORDER BY day DESC LIMIT 14"
+            )
+        ]
+        return {"open": open_count, "reported_by_day": by_day}
+
+    @handle("front", "shaper", writes=True)
+    def wiki_gap(self, caller: Caller, missing: str, found_at: str, page: str | None = None) -> dict[str, Any]:
+        _nonempty(missing, "missing")
+        _nonempty(found_at, "found_at")
+        ev = self.store.append(
+            "gap_reported", actor=caller.actor, subject=page or "",
+            payload={"missing": missing, "found_at": found_at},
+        )
+        return {"seq": ev.seq}
 
     @handle("compactor", writes=True)
     def wiki_write(self, caller: Caller, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
@@ -450,7 +495,7 @@ class Core:
     @handle("compactor", writes=True)
     def wiki_mark_ingested(self, caller: Caller, seqs: list[int]) -> dict[str, Any]:
         _require(isinstance(seqs, list) and len(seqs) > 0, "seqs must be a non-empty list")
-        pending = {r[0] for r in self.store.query("SELECT seq FROM pending_deltas")}
+        pending = {r[0] for r in self.store.query("SELECT seq FROM pending_deltas UNION SELECT seq FROM wiki_gaps")}
         missing = [s for s in seqs if s not in pending]
         _require(not missing, f"not pending: {missing}")
         ev = self.store.append("deltas_ingested", actor=caller.actor, subject="", payload={"seqs": seqs})

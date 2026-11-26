@@ -98,3 +98,31 @@ def test_single_instance_is_picked_automatically(isolated_root, monkeypatch, cap
 def test_mcp_config_name(capsys):
     _, out, _ = run(capsys, "mcp-config", "front", "--name", "sm-demo")
     assert list(json.loads(out)["mcpServers"]) == ["sm-demo"]
+
+
+def test_front_dry_run_wiki_only(sm_home, capsys):
+    code, out, _ = run(capsys, "front", "--dry-run")
+    assert code == 0
+    assert out.splitlines()[0] == f"cd {sm_home}"  # outside any codebase
+    assert "--strict-mcp-config" in out and "Edit Write NotebookEdit Bash" in out
+
+
+def test_front_transition_starts_in_repo(sm_home, tmp_path, capsys):
+    from shape_manipulator import config
+
+    cfg = config.load(sm_home / "config.toml")
+    cfg.project = {"name": "demo", "transition": True, "repo_path": str(tmp_path)}
+    (sm_home / "config.toml").write_text(config.render(cfg))
+    code, out, _ = run(capsys, "front", "--dry-run", "--allow-bash")
+    assert out.splitlines()[0] == f"cd {tmp_path}"
+    assert "Bash" not in out.split("--disallowedTools")[1].split("--append")[0]
+
+
+def test_front_prompt_renders(sm_home):
+    from shape_manipulator import cli, config
+
+    cfg = config.load(sm_home / "config.toml")
+    cfg.project = {"name": "demo", "transition": True, "repo_path": "/tmp"}
+    _, argv, _ = cli.front_command(cfg, sm_home)
+    prompt = argv[-1]
+    assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
