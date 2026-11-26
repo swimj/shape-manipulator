@@ -1,13 +1,38 @@
 import SwiftUI
+#if SM_UPDATES
+import Sparkle
+
+@MainActor
+private final class AppUpdates: ObservableObject {
+    let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    @Published private(set) var canCheck = false
+
+    init() {
+        controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
+    }
+}
+#endif
 
 // Use the property wrapper on Command Line Tools installations without SwiftUI macros.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 @main
 struct ShapeMonitor: App {
+    #if SM_UPDATES
+    @StateObject private var updates = AppUpdates()
+    #endif
+
     var body: some Scene {
         Window("Shape Manipulator", id: "overview") { Overview() }
             .defaultSize(width: 740, height: 580)
+            #if SM_UPDATES
+            .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") { updates.controller.checkForUpdates(nil) }
+                        .disabled(!updates.canCheck)
+                }
+            }
+            #endif
     }
 }
 

@@ -4,7 +4,7 @@ An event-sourced control plane that shapes intake into work packets for coding a
 
 ## Releases
 
-Every new version is published to [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) with a `vX.Y.Z` tag, a Python wheel, and a Mac app ZIP. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance.
+Every new version is published to [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) with a `vX.Y.Z` tag, a Python wheel, and a Mac app ZIP. For the Mac client, follow the [update publishing guide](macos/UPDATES.md) to build the release ZIP and publish its signed feed on the mini. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance.
 
 ## On the mini
 
@@ -16,7 +16,7 @@ The pinned `sm` installation runs one instance per project. Install the server a
 
 ## On the laptop
 
-Download the Mac app ZIP from the same GitHub Release, unzip it on the laptop, and open **Shape Manipulator.app**. It supports Intel and Apple silicon on macOS 14 or later. This personal build is ad-hoc signed. A downloaded copy that macOS asks you to approve can be opened through Privacy & Security after the first launch attempt. For development builds, run `macos/build.sh` on a Mac with the Xcode Command Line Tools.
+Download the Mac app ZIP from the same GitHub Release, unzip it on the laptop, and move **Shape Manipulator.app** to Applications. After the first updater-enabled release, use **Shape Manipulator → Check for Updates…** while connected to the tailnet. It supports Intel and Apple silicon on macOS 14 or later. This personal build is ad-hoc signed. A downloaded copy that macOS asks you to approve can be opened through Privacy & Security after the first launch attempt. For development builds, run `macos/build.sh` on a Mac with the Xcode Command Line Tools.
 
 In a laptop terminal, connect to the mini once using your normal SSH host or alias and verify its host key. The app uses that SSH configuration and key-based login. With `sm` 0.8 installed on the mini, check the backend from the laptop with:
 

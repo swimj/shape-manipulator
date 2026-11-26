@@ -271,6 +271,8 @@ The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` o
 
 Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.shape-manipulator/<project>/`.
 
+The Mac client checks for app updates on user request. The mini serves a signed Sparkle feed and the versioned Mac ZIP from GitHub Releases over private HTTPS. Publishing the feed and upgrading an instance are independent operations.
+
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 
 - `[server]`: host `127.0.0.1`, port, database path

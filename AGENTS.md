@@ -112,6 +112,8 @@ This repo is for working on the framework itself. **Live instances never run fro
 - **Publish every new version to GitHub Releases.** Tag the tested commit with an annotated
   `vX.Y.Z` tag matching `pyproject.toml`. Push the commit and tag, publish a GitHub Release
   with the Python wheel and Mac app ZIP built from that commit, and verify both downloads.
+  Build the release ZIP with `macos/build.sh --updates` and publish the signed app feed
+  from that GitHub asset as described in [macos/UPDATES.md](macos/UPDATES.md).
   Justin manages live upgrades and service restarts manually.
 - Live: install a pinned copy and run instances from it:
   `uv tool install git+https://github.com/swimj/shape-manipulator@<tag>` puts `sm` on PATH.
