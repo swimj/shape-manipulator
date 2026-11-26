@@ -55,3 +55,19 @@ python3 macos/publish_update.py "$tag" "$feed_url" "$site" dist/Shape-Manipulato
 The publisher downloads the ZIP from the published GitHub Release and compares it byte-for-byte with the local build. It signs and verifies the feed and archive, installs the versioned ZIP, then atomically replaces the feed. Each feed advertises the current release. Older ZIPs stay available for clients with an update in progress. Re-running the publish command with the same artifacts is safe. If publication is interrupted after the GitHub release, resume with the publish command alone.
 
 On a tailnet-connected laptop, `curl -fsS "$feed_url"` should return the signed XML. For the first updater-enabled release, download the GitHub ZIP once, quit the older app, and move the extracted app to Applications. Later releases install through **Check for Updates…**.
+
+## Unattended signing on the mini
+
+Run `macos/setup-release-key.sh` once from Justin's account. It requests administrator authorization, creates the standard `smrelease` account if necessary, and exports the existing signing identity into its private home directory. Enter the new account password at the account-creation prompt. Approve Sparkle's export in Keychain. The installed clients keep trusting the same key.
+
+For unattended publishing, use a checkout owned by `smrelease` and provision GitHub release access for that account. Build from the release tag using `public_key=$(cat "$HOME/.sm-signing/public.key")` in the build command above. Use a site directory owned by the release account. After publishing the GitHub release, run under that account over SSH or from a release job:
+
+```sh
+site="$HOME/Library/Application Support/Shape Manipulator Updates/site"
+python3 macos/publish_update.py "$tag" "$feed_url" "$site" dist/Shape-Manipulator-macOS.zip \
+    --signing-dir "$HOME/.sm-signing"
+```
+
+After the first successful publication there, use the administrator account to point the existing Tailscale Serve path at that populated directory. Keep the same HTTPS URL. Keep release credentials and the checkout used for signing under the release account.
+
+For subsequent tagged releases, `macos/release-on-mini.sh "$tag" "$feed_url"` runs the build, GitHub publication, signing and feed publication steps together. Run one release at a time in the release checkout. The script retains the exact build artifacts for retries.

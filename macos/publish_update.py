@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import re
+import stat
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -90,6 +91,7 @@ def main():
     parser.add_argument("feed_url", help="HTTPS URL embedded in the release app")
     parser.add_argument("site", type=Path, help="static site directory on the mini")
     parser.add_argument("built_zip", type=Path, help="the exact ZIP uploaded to the release")
+    parser.add_argument("--signing-dir", type=Path, help="release account directory containing ed25519.key and public.key")
     args = parser.parse_args()
     if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
         parser.error("expected a vX.Y.Z release tag")
@@ -100,11 +102,21 @@ def main():
     with tempfile.TemporaryDirectory(dir=site.parent) as staging, tempfile.TemporaryDirectory() as sdk:
         subprocess.run([Path(__file__).with_name("sparkle.sh").resolve(), sdk], check=True)
         tools = Path(sdk) / "bin"
-        public_key = subprocess.check_output(
-            [tools / "generate_keys", "--account", ACCOUNT, "-p"], text=True).strip()
+        if args.signing_dir:
+            private = args.signing_dir.resolve() / "ed25519.key"
+            metadata = private.lstat()
+            if (private.is_relative_to(site) or not stat.S_ISREG(metadata.st_mode)
+                    or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077):
+                raise ValueError("Signing key must be an owner-only file outside the update site")
+            public_key = (private.parent / "public.key").read_text().strip()
+            signing_args = ["--ed-key-file", private]
+        else:
+            public_key = subprocess.check_output(
+                [tools / "generate_keys", "--account", ACCOUNT, "-p"], text=True).strip()
+            signing_args = ["--account", ACCOUNT]
         archive = Path(staging) / f"Shape-Manipulator-{version}-macOS.zip"
         fetch_release(args.tag, args.built_zip, archive)
-        feed = signed_feed(archive, version, args.feed_url, public_key, tools, ["--account", ACCOUNT])
+        feed = signed_feed(archive, version, args.feed_url, public_key, tools, signing_args)
         install_feed(site, version, archive, feed)
     print(f"Published {args.tag} at {args.feed_url}")
 
