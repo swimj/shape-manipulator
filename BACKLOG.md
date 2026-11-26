@@ -24,6 +24,10 @@ this repo, so the backlog lives here rather than in a tracker. Move an item into
 - **Shaper token budget.** Token usage per run is now recorded (`sm runs`, `status`). Next: watch
   how the shaper's cost grows with intake and wiki size, and decide whether it needs a budget or
   cheaper context (for example only new events plus summaries).
+- **Front-door cost.** Interactive front-door sessions are part of sm's overhead but aren't
+  recorded: only headless runs write `run_recorded`. Have `sm front` record each session's tokens
+  and cost when it ends (as a `run_recorded` with role `front`), so `sm runs` and `status` show the
+  whole Claude overhead.
 - **Status page (milestone 8).** Read-only view of proposals, tensions, in-flight work, recent
   events and run costs.
 - **Failed packets.** Decide what happens after a failure: retry, back to the shaper as a tension,
