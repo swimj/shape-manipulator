@@ -59,7 +59,7 @@ src/shape_manipulator/
 tests/                   # pytest + hypothesis
 ```
 
-Not built yet (milestones 4+): `dispatch.py`, `harvest.py`, `agents.py`, `prompts/`, `ops/launchd/`.
+Not built yet: `dispatch.py`, `harvest.py`, `ops/launchd/`, and the compactor runner.
 
 ## Instances
 
@@ -86,6 +86,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   token, Edit/Write/NotebookEdit/Bash denied (`--allow-bash` re-enables Bash with prompts), and
   `prompts/front.md` appended to the system prompt. In transition mode it starts in the codeline;
   otherwise in the instance folder, so it sees only the wiki.
+
+- **`sm -i <project> tick shaper`** (`agents.py`, `prompts/shaper*.md`): one headless shaper pass
+  if anything new arrived (`--force` to run anyway, `--dry-run` to print the command). Takes the
+  role lock, logs to `runs/<run id>.log`, and deletes its token-bearing MCP config afterwards. In
+  transition mode it runs in the codeline with Read/Grep/Glob; otherwise with no file tools.
 
 ## Live vs dev: don't step on running instances
 

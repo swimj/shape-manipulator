@@ -162,6 +162,31 @@ def cmd_front(args: argparse.Namespace) -> int:
     return 0  # not reached
 
 
+def cmd_tick(args: argparse.Namespace) -> int:
+    from . import agents
+
+    cfg = config.load()
+    instance_dir = config.config_path().parent
+    store = _store(cfg)
+    if not args.force and not agents.has_work(store, args.role):
+        print(f"{args.role}: nothing new since the last run")
+        return 0
+    plan = agents.plan_run(cfg, instance_dir, args.role)
+    if args.dry_run:
+        print(f"cd {plan.cwd}")
+        print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")
+        return 0
+    try:
+        with agents.locked(instance_dir, args.role):
+            print(f"{args.role} run {plan.run_id} started; log: {plan.log_path}")
+            code = agents.execute(cfg, plan, timeout=args.timeout)
+    except agents.LockBusy as exc:
+        print(str(exc))
+        return 0
+    print(f"{args.role} run {plan.run_id} exited {code}")
+    return code
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     config.select(args.project)
     cfg, created = config.init(force=args.force, project_name=args.project, port=args.port)
@@ -234,6 +259,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", help="run the MCP server (streamable HTTP, localhost only)")
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("tick", help="run one headless role pass if there is new work")
+    p.add_argument("role", choices=["shaper"])
+    p.add_argument("--force", action="store_true", help="run even with nothing new")
+    p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
+    p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")
+    p.set_defaults(func=cmd_tick)
 
     p = sub.add_parser("front", help="start an interactive front-door Claude session for this instance")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
