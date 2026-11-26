@@ -1,13 +1,8 @@
-# Control Plane v1: Implementation Spec
+# shape-manipulator v1: Implementation Spec
 
 Nov 25, 2026 · Justin
 
-This spec turns [the vision doc](vision.md) into a buildable v1: an event-sourced control plane on the Mac mini, reached by agents through an MCP server, with Claude shaping and Codex implementing.
-
-> **Changes after the first build (Nov 26, 2026).** The project is named shape-manipulator: the
-> spec's `cp` command is `sm`, `~/.control-plane/` is `~/.shape-manipulator/`, and `cp/` branches
-> are `sm/`. Each instance manages exactly one project, so the `project` field, handle parameters
-> and per-project config are gone. Rejected packets return their items to open.
+This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulator, an event-sourced control plane on the Mac mini, reached by agents through an MCP server, with Claude shaping and Codex implementing.
 
 ## Scope and principles
 
@@ -35,7 +30,7 @@ flowchart TB
     Front["Front door<br/>interactive Claude"] --> MCP
     Shaper["Shaper<br/>claude -p, every 3 h"] --> MCP
     Compactor["Compactor<br/>claude -p, daily"] --> MCP
-    MCP["MCP server<br/>cp serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
+    MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
     Dispatcher["Dispatcher<br/>script · one packet at a time"] -->|launches| Impl["Implementer<br/>codex exec in a worktree"]
@@ -83,12 +78,12 @@ Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 
 ### The derived index
 
-The projector applies each event to the index tables in the same transaction as the insert. `cp rebuild-index` drops the index and replays the whole log; the result must be identical.
+The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
 - **packets:** id, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
 - **tensions:** id, title, body, item_ids, state (open, resolved), resolution.
-- **wiki_pages:** path, content, updated_seq. Pages live in the database; `cp wiki export <dir>` writes them out as markdown for browsing.
+- **wiki_pages:** path, content, updated_seq. Pages live in the database; `sm wiki export <dir>` writes them out as markdown for browsing.
 - **pending_deltas:** completion events not yet ingested into the wiki.
 - **cursors:** role, last_seq. A role advances its cursor only after its run succeeds.
 
@@ -111,9 +106,10 @@ stateDiagram-v2
   running --> failed: run fails
   pr_open --> merged: PR merged
   pr_open --> failed: PR closed
+  failed --> abandoned: abandon
 ```
 
-Go, no-go and discuss are your decisions, recorded through the front door. A revised packet returns to proposed. What happens to a failed packet is an open question (below).
+Go, no-go and discuss are your decisions, recorded through the front door. A revised packet returns to proposed. A rejected packet's items return to open intake ("no-go: back to intake"); a packet's items leave intake only by being proposed. What happens to a failed packet is an open question (below).
 
 ## Handles
 
@@ -131,7 +127,7 @@ Roles: **front** (Claude sessions you talk to), **shaper**, **compactor** (both 
 | `intervention_log(packet_id, what_happened, why_premature)` | front | premature_delegation |
 | `request_shape()` / `request_compact()` | front | asks for a run before the next timer |
 | `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, the wiki index, recent interventions, policy settings |
-| `packet_propose(title, size, body_md, item_ids, rationale)` | shaper | packet_proposed; the items move to in_packet |
+| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?)` | shaper | packet_proposed; the items move to in_packet. Refused past `max_pending_proposals` |
 | `packet_revise(id, body_md, rationale)` | shaper | packet_revised (after a discuss) |
 | `tension_open(title, body, item_ids)` | shaper | tension_opened |
 | `item_hold(id, reason)` / `item_subsume(id, by, rationale)` | shaper | item_held / item_subsumed |
@@ -151,17 +147,17 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | --- | --- | --- | --- | --- |
 | Front door | interactive Claude session on the mini | you | status, packets, tensions, wiki | intake, decisions, interventions, resolutions, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h) or a shape request (checked every 10 min) | `shaper_context` | proposals, revisions, tensions, holds, subsumes; then `run_complete` |
-| Dispatcher | script `cp dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started; launches the implementer |
-| Implementer | `codex exec` in a git worktree with `prompts/implementer.md` | launched by the dispatcher | the packet body, `wiki_read` | a branch `cp/<packet id>` and a PR whose body holds the completion packet |
-| Harvester | script `cp harvest --once` | timer (every 10 min) | `gh` PR state for `cp/*` branches | pr_opened, packet_merged (with the parsed completion packet), run_failed |
+| Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started; launches the implementer |
+| Implementer | `codex exec` in a git worktree with `prompts/implementer.md` | launched by the dispatcher | the packet body, `wiki_read` | a branch `sm/<packet id>` and a PR whose body holds the completion packet |
+| Harvester | script `sm harvest --once` | timer (every 10 min) | `gh` PR state for `sm/*` branches | pr_opened, packet_merged (with the parsed completion packet), run_failed |
 | Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | page_written, deltas_ingested; then `run_complete` |
 
 Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
 - **One in flight.** The dispatcher starts nothing while a packet is queued, in progress or has an open PR.
-- **Lock files.** Each timer job takes a lock (`~/.control-plane/locks/<role>.lock`) so overlapping timer firings exit at once.
-- **Run records.** Every agent run's stdout and stderr go to `~/.control-plane/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
+- **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
+- **Run records.** Every agent run's stdout and stderr go to `~/.shape-manipulator/<project>/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
 
 ## Shaper policy v1
 
@@ -232,7 +228,7 @@ What was done, in two or three sentences.
 ## Follow-ups
 - Work this suggests (becomes intake on merge)
 
-~~~cp-meta
+~~~sm-meta
 packet: pkt_...
 ~~~
 
@@ -256,47 +252,49 @@ On merge, each follow-up becomes an intake item with the PR as its ref, so new t
 
 ## Operations
 
-Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.control-plane/<project>/`.
+Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.shape-manipulator/<project>/`.
 
-### Config (`~/.control-plane/<project>/config.toml`)
+### Config (`~/.shape-manipulator/<project>/config.toml`)
 
 - `[server]`: host `127.0.0.1`, port, database path
-- `[roles]`: one bearer token per role (front, shaper, compactor, implementer), generated by `cp init`
+- `[roles]`: one bearer token per role (front, shaper, compactor, implementer), generated by `sm init <project>`, which also picks a free port
 - `[project]`: the one codeline: name, repo path on disk, GitHub `owner/repo`, base branch, worktree root
 - `[policy]`: `build_bias_hours`, `max_pending_proposals`, shaper and compactor intervals
 - `[agents]`: the command lines for the shaper, compactor and implementer, so switching Claude and Codex is a config change
 
 ### Processes (launchd, in `ops/launchd/`)
 
-- `cp serve`: the MCP server over streamable HTTP, plus a read-only status page. `KeepAlive` and `RunAtLoad`.
-- Timers (`StartInterval`): `cp tick shaper`, `cp dispatch --once`, `cp harvest --once`, `cp tick compactor`. Each exits fast if its lock is taken or it has nothing to do.
-- `cp install-launchd` renders the plists from config and loads them.
+- `sm -i <project> serve`: the MCP server over streamable HTTP, plus a read-only status page. `KeepAlive` and `RunAtLoad`.
+- Timers (`StartInterval`): `sm tick shaper`, `sm dispatch --once`, `sm harvest --once`, `sm tick compactor`, one set per instance. Each exits fast if its lock is taken or it has nothing to do.
+- `sm install-launchd` renders the plists from config and loads them.
 
 ### Agent configuration
 
-- Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file passed to `claude -p`.
-- Headless Claude runs allow only the control-plane MCP tools; the shaper and compactor need no shell or file access.
-- Codex runs in a fresh worktree per packet, in its sandboxed workspace-write mode, with the implementer token for `wiki_read`.
-- Interactive front-door sessions get the front token through their MCP settings.
+- Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
+- Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm__*"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
+- Codex runs in a fresh worktree per packet: `codex exec -s workspace-write -C <worktree>`, with the implementer token for `wiki_read` passed as the MCP server's bearer-token environment variable.
+- Interactive front-door sessions register each instance under its own name, `sm-<project>`, with that instance's front token.
 
 ### Safety and durability
 
 - The MCP server binds to localhost only.
-- The implementer can touch only its worktree and its own PR; it has no control-plane write tools.
-- `cp backup` runs SQLite's online backup nightly to a second location off the machine.
-- `cp rebuild-index` and `cp verify` (replay the log and compare with the live index) catch projector bugs.
+- The implementer can touch only its worktree and its own PR; it has no write tools on the instance.
+- `sm backup` runs SQLite's online backup nightly to a second location off the machine.
+- `sm rebuild-index` and `sm verify` (replay the log and compare with the live index) catch projector bugs.
 - The mini must not sleep, and the launchd services must start at login after a reboot.
 
 ## Repo layout and milestones
 
-The control plane is a Python 3.12 package managed with `uv`, using stdlib `sqlite3` and the official MCP Python SDK.
+shape-manipulator is a Python 3.12 package managed with `uv`, using stdlib `sqlite3` and the official MCP Python SDK. Live instances run a `uv tool install` of a tagged release; the repo checkout is only for developing the framework.
 
 ```text
-control-plane/
+shape-manipulator/
   AGENTS.md            # context for any coding agent; CLAUDE.md points here
   docs/vision.md       # the vision doc
   docs/spec.md         # this spec
-  src/control_plane/
+  src/shape_manipulator/
+    ids.py             # prefixed ULIDs
+    config.py          # instance selection, config.toml, role tokens, ports
     store.py           # event log: append, read by cursor, transactions
     projector.py       # event -> index updates; full replay
     core.py            # the handles as plain functions, with role checks
@@ -304,7 +302,7 @@ control-plane/
     dispatch.py        # dispatcher
     harvest.py         # harvester + completion-packet parser
     agents.py          # launching claude -p / codex exec runs
-    cli.py             # the cp command
+    cli.py             # the sm command
   prompts/             # shaper.md, compactor.md, implementer.md, templates
   ops/launchd/         # plist templates
   tests/
@@ -312,19 +310,19 @@ control-plane/
 
 Build in this order; each milestone ends with its check passing.
 
-1. **Store and projector.** Event log, index tables, `cp rebuild-index`, `cp verify`. Check: property-style tests that random event sequences replay to an identical index.
+1. **Store and projector.** Event log, index tables, `sm rebuild-index`, `sm verify`. Check: property-style tests that random event sequences replay to an identical index.
 2. **Core handles and CLI.** Every tool in the handles table as a function with role checks. Check: unit tests per handle, including refused calls for the wrong role.
-3. **MCP server.** `cp serve` with role tokens. Check: an interactive Claude session on the mini can call `intake_add` and `status`; a shaper-token client is refused `packet_decide`.
+3. **MCP server.** `sm serve` with role tokens. Check: an interactive Claude session on the mini can call `intake_add` and `status`; a shaper-token client is refused `packet_decide`.
 4. **Manual shaping.** Run the shaper prompt by hand on real intake. Check: you approve at least one proposed packet through the front door. Tune `prompts/shaper.md` here.
-5. **Dispatch and harvest.** `cp dispatch --once` runs Codex in a worktree and opens a PR; `cp harvest --once` records the merge and parses the completion packet. Check: one real packet goes from go to merged, and its follow-ups appear as intake.
+5. **Dispatch and harvest.** `sm dispatch --once` runs Codex in a worktree and opens a PR; `sm harvest --once` records the merge and parses the completion packet. Check: one real packet goes from go to merged, and its follow-ups appear as intake.
 6. **Timers.** launchd plists for the server and all ticks. Check: a day of unattended operation with no duplicate proposals and no overlapping runs.
 7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper's runs read it instead of the repo.
 8. **Status page.** Read-only view of proposals, tensions, in-flight work and recent events.
 
 ## Open questions
 
-None of these block milestones 1 to 3; settle them as real use shows the answer.
+Settle these as real use shows the answer.
 
 - How should you hear about proposals waiting for a decision: only via `status` in the front door, or a push notification?
 - When Codex fails a packet twice, does it go back to the shaper as a tension, or straight to you?
-- Exact `claude -p` and `codex exec` flags for tool restriction and sandboxing: confirm against the installed versions on the mini.
+- How do headless `claude -p` runs authenticate under launchd (a long-lived token from `claude setup-token`, or a logged-in CLI)?

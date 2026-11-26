@@ -41,21 +41,6 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
 
-## Naming (differs from the spec)
-
-The spec was written with the working name "control plane". The project is named
-**shape-manipulator**, so:
-
-| Spec | Here |
-| --- | --- |
-| package `control_plane` | `shape_manipulator` |
-| CLI `cp` (shadows Unix `cp`) | `sm` |
-| state dir `~/.control-plane/` | `~/.shape-manipulator/<project>/`, one per instance |
-| branch `cp/<packet id>` | `sm/<packet id>` |
-| fenced block `cp-meta` | `sm-meta` |
-| MCP server name | `sm` for headless roles (tools `mcp__sm__<tool>`); `sm-<project>` in interactive sessions |
-| `project` field, `[projects.<name>]` | gone: one instance = one project; `[project]` in config |
-
 ## Repo layout
 
 ```text
