@@ -1,0 +1,124 @@
+# AGENTS.md
+
+Context for any coding agent (Claude, Codex, or other) working on this repo. Read this first,
+then **read `docs/spec.md` before changing behavior.** `docs/vision.md` explains why the system exists.
+
+## What this is
+
+shape-manipulator is a personal **control plane** for agentic development. It sits beside real
+project codebases ("codelines") and manages the work that flows into them:
+
+- **Intake**: ideas captured cheaply, in any order.
+- **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
+  (questions, contradictions, research).
+- **Go/no-go**: Justin approves or rejects shaped packets through a front-door Claude session.
+- **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
+  back as completion records.
+- **Wiki** (compaction 2): completion deltas are compacted into a living project wiki that the
+  shaper reads instead of re-reading the repo.
+
+It is modeled on an LSM tree; see `docs/vision.md`.
+
+## Who and where
+
+- One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
+  always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
+- **Codex is the default implementer.** Claude fills the front door, shaper and wiki-compactor roles.
+
+## Principles (from `docs/spec.md`, "Scope and principles")
+
+- **Control plane vs data plane.** This repo and its store are the control plane. Codelines are
+  the data plane. They meet only through two pipes: dispatch (approved packet out) and harvest
+  (merged PR back). Do not touch codeline repos from here except through those pipes.
+- **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
+  is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
+  this repo's source code. No PRs or GitHub Actions as a control mechanism.
+- **Handles, not files.** Agents change control state only through typed MCP tools. Each agent
+  process has a role, and the server limits which tools a role may call.
+- **Agents are roles, not processes.** Only the MCP server stays running. Each role run rebuilds
+  its context from the store, does one job and exits.
+- **Learn formats by building.** Packet, completion-packet and wiki formats are minimal on purpose.
+- Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
+  only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
+
+## Naming (differs from the spec)
+
+The spec was written with the working name "control plane". The project is named
+**shape-manipulator**, so:
+
+| Spec | Here |
+| --- | --- |
+| package `control_plane` | `shape_manipulator` |
+| CLI `cp` (shadows Unix `cp`) | `sm` |
+| state dir `~/.control-plane/` | `~/.shape-manipulator/` |
+| branch `cp/<packet id>` | `sm/<packet id>` |
+| fenced block `cp-meta` | `sm-meta` |
+| MCP server name | `sm` (tools appear as `mcp__sm__<tool>`) |
+
+## Repo layout
+
+```text
+AGENTS.md / CLAUDE.md    # this file; CLAUDE.md points here
+docs/vision.md           # the why
+docs/spec.md             # the implementation contract
+src/shape_manipulator/
+  ids.py                 # prefixed ULIDs (itm_, pkt_, ten_, run_)
+  store.py               # SQLite event log (WAL): append, read by cursor, cursors
+  projector.py           # event -> index updates; full replay; verify
+  core.py                # every handle as a plain function, with role checks
+  config.py              # ~/.shape-manipulator/config.toml, role tokens
+  mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
+  cli.py                 # the `sm` command
+tests/                   # pytest + hypothesis
+```
+
+Not built yet (milestones 4+): `dispatch.py`, `harvest.py`, `agents.py`, `prompts/`, `ops/launchd/`.
+
+## Runtime state
+
+Everything lives in `~/.shape-manipulator/` (override with `SM_HOME`): `config.toml` (role tokens:
+secret), `state.db`, `locks/`, `runs/`. It must never be committed. `.gitignore` blocks
+`config.toml`, `*.db*` and `mcp-*.json` as a backstop.
+
+## Commands
+
+```bash
+uv sync                         # install deps (Python 3.12)
+uv run pytest                   # run all tests
+uv run sm init                  # create ~/.shape-manipulator/config.toml + DB, generate role tokens
+uv run sm serve                 # MCP server at http://127.0.0.1:<port>/mcp
+uv run sm rebuild-index         # drop the index and replay the log
+uv run sm verify                # replay into a scratch DB and compare with the live index
+uv run sm mcp-config <role>     # print an MCP client config JSON for a role
+```
+
+## Agent CLI flags (verified on the mini, Nov 25 2026)
+
+Claude Code `2.1.326`:
+
+- Headless shaper/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
+  --tools "" --allowedTools "mcp__sm__*"`. `--restricted` removes Bash/code-running tools and
+  WebFetch and ignores user/project settings; `--tools ""` removes all built-in tools;
+  `--strict-mcp-config` ignores every MCP server except the ones in `--mcp-config`.
+- MCP config file: `{"mcpServers": {"sm": {"type": "http", "url": "http://127.0.0.1:<port>/mcp",
+  "headers": {"Authorization": "Bearer <role token>"}}}}`. `sm mcp-config <role>` prints this.
+- Also available: `--append-system-prompt`, `--output-format json|stream-json`, `--model`,
+  `--permission-mode`.
+
+Codex CLI `0.167.2`:
+
+- Implementer: `codex exec -s workspace-write -C <worktree> "<prompt>"` (`-s/--sandbox` accepts
+  `read-only | workspace-write | danger-full-access`; `-C/--cd` sets the working root).
+- MCP over streamable HTTP: `codex mcp add sm --url <url> --bearer-token-env-var SM_TOKEN`, or per
+  run `-c 'mcp_servers.sm.url="<url>"' -c 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"'`
+  (key name inferred from the `mcp add` flag; confirm in milestone 5).
+- Useful: `--ephemeral`, `--json`, `-o/--output-last-message <file>`, `--output-schema <file>`.
+  It also has `--worktree` (Codex-managed worktree), but the spec has the dispatcher own the worktree.
+
+## Working rules
+
+- Read `docs/spec.md` before changing behavior. If the spec doesn't hold up, tell Justin rather than
+  silently working around it, and update the spec with him.
+- Every write is an event append; never edit index tables directly. The projector is the only
+  writer of index tables, and `sm verify` must pass after any change to it.
+- Keep commits small and reviewable. Never commit secrets or anything from `~/.shape-manipulator/`.

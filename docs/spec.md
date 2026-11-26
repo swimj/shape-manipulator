@@ -1,0 +1,325 @@
+# Control Plane v1: Implementation Spec
+
+Nov 25, 2026 · Justin
+
+This spec turns [the vision doc](vision.md) into a buildable v1: an event-sourced control plane on the Mac mini, reached by agents through an MCP server, with Claude shaping and Codex implementing.
+
+## Scope and principles
+
+v1 runs entirely on one always-on Mac mini, serves one person, and does one approved packet at a time per codeline.
+
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. They meet only through two pipes: dispatch (packet out) and harvest (merged PR back).
+- **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
+- **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
+- **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
+- **Codex implements, Claude plans.** Claude fills the front door, shaper and wiki compactor roles. Codex fills the implementer role. Either can be swapped by changing config.
+- **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
+
+**Out of v1:** parallel implementation, a cloud deployment, notifications beyond the status digest, risk-tiered review, and a tracking UI beyond a read-only status page.
+
+## Runtime on the Mac mini
+
+One long-lived MCP server fronts one SQLite store; every other piece is a short run started by you or a launchd timer.
+
+```mermaid
+flowchart TB
+  subgraph CP["Control plane · Mac mini"]
+    Front["Front door<br/>interactive Claude"] --> MCP
+    Shaper["Shaper<br/>claude -p, every 3 h"] --> MCP
+    Compactor["Compactor<br/>claude -p, daily"] --> MCP
+    MCP["MCP server<br/>cp serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
+  end
+  subgraph DP["Data plane · codelines"]
+    Dispatcher["Dispatcher<br/>script · one packet at a time"] -->|launches| Impl["Implementer<br/>codex exec in a worktree"]
+    Impl -->|opens PR| GH["Codeline on GitHub<br/>one branch and PR per packet"]
+    GH --> Harvester["Harvester<br/>script · polls merged PRs"]
+  end
+  Store -->|"dispatch pipe: approved packet"| Dispatcher
+  Harvester -->|"harvest pipe: completion record"| Store
+```
+
+Claude roles reach the store only through the MCP server. The two pipes cross between the planes: the dispatcher sends approved packets out to Codex, and the harvester brings merged PRs back as completion records. (The dispatcher and harvester call the core library directly, not through MCP.)
+
+## Data model
+
+One SQLite file holds a single append-only `events` table, plus index tables that a projector derives from it.
+
+### The event log
+
+Every state change is one row. Rows are never updated or deleted.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| seq | integer, autoincrement | global order; cursors point at it |
+| ts | text (ISO 8601 UTC) | when it was written |
+| ledger | text | intake, shaping, decision, dispatch, completion, wiki, intervention, request |
+| kind | text | event type within the ledger (below) |
+| actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:front-door` |
+| subject | text | id of the item, packet, tension or page it's about |
+| project | text | which codeline it belongs to |
+| payload | text (JSON) | event-specific fields |
+
+Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
+
+### Ledgers and event kinds
+
+| Ledger | Kinds | Written by |
+| --- | --- | --- |
+| intake | item_added | front door; harvester (PR follow-ups) |
+| shaping | packet_proposed, packet_revised, tension_opened, tension_resolved, item_held, item_subsumed | shaper (tension_resolved also front door) |
+| decision | packet_go, packet_no_go, packet_discuss | front door, on the human's word only |
+| dispatch | packet_queued, run_started, pr_opened, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
+| completion | packet_merged | harvester |
+| wiki | page_written, deltas_ingested, rebuild_diffed | wiki compactor |
+| intervention | premature_delegation | front door |
+| request | shape_requested, compact_requested | front door |
+
+### The derived index
+
+The projector applies each event to the index tables in the same transaction as the insert. `cp rebuild-index` drops the index and replays the whole log; the result must be identical.
+
+- **items:** id, project, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
+- **packets:** id, project, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
+- **tensions:** id, project, title, body, item_ids, state (open, resolved), resolution.
+- **wiki_pages:** path, content, updated_seq. Pages live in the database; `cp wiki export <dir>` writes them out as markdown for browsing.
+- **pending_deltas:** completion events not yet ingested into the wiki.
+- **cursors:** role, project, last_seq. A role advances its cursor only after its run succeeds.
+
+The cursor table is the one mutable table outside the projection; losing it only means a role re-reads some events.
+
+## Packet lifecycle
+
+A packet moves forward only on your go; everything after that is driven by the dispatcher and harvester.
+
+```mermaid
+stateDiagram-v2
+  [*] --> proposed
+  proposed --> approved: go
+  proposed --> discuss: discuss
+  discuss --> proposed: revised
+  proposed --> rejected: no-go
+  approved --> queued: picked up
+  queued --> running: started
+  running --> pr_open: PR opened
+  running --> failed: run fails
+  pr_open --> merged: PR merged
+  pr_open --> failed: PR closed
+```
+
+Go, no-go and discuss are your decisions, recorded through the front door. A revised packet returns to proposed. What happens to a failed packet is an open question (below).
+
+## Handles
+
+The MCP server exposes these tools, and each client's role token decides which ones it can call. Every write tool appends events; none edits the index directly.
+
+Roles: **front** (Claude sessions you talk to), **shaper**, **compactor** (both Claude, headless), **implementer** (Codex). The dispatcher and harvester are plain scripts that call the same core library directly, not through MCP.
+
+| Tool | Roles | Effect |
+| --- | --- | --- |
+| `intake_add(text, project?, refs?)` | front | item_added; returns the item id |
+| `status(project?)` | front, shaper | digest: proposals awaiting a decision, open tensions, in-flight packet, completions since last look |
+| `packet_get(id)` / `packet_list(state?, project?)` | front, shaper, compactor | read packets |
+| `packet_decide(id, decision, note?)` | front | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word |
+| `tension_resolve(id, resolution)` | front, shaper | tension_resolved |
+| `intervention_log(packet_id, what_happened, why_premature)` | front | premature_delegation |
+| `request_shape(project?)` / `request_compact()` | front | asks for a run before the next timer |
+| `shaper_context(project?)` | shaper | new events since its cursor, open items, packets and tensions, the wiki index, recent interventions, policy settings |
+| `packet_propose(title, size, body_md, item_ids, rationale)` | shaper | packet_proposed; the items move to in_packet |
+| `packet_revise(id, body_md, rationale)` | shaper | packet_revised (after a discuss) |
+| `tension_open(title, body, item_ids)` | shaper | tension_opened |
+| `item_hold(id, reason)` / `item_subsume(id, by, rationale)` | shaper | item_held / item_subsumed |
+| `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
+| `wiki_read(path?)` | all roles | the index page with no path, else that page |
+| `wiki_pending()` | compactor | completion packets and deltas not yet ingested |
+| `wiki_write(path, content, source_seqs)` | compactor | page_written |
+| `wiki_mark_ingested(seqs)` | compactor | deltas_ingested |
+
+The implementer gets `wiki_read` only. Its completion packet travels in the PR body, so it never writes control state.
+
+## Role contracts
+
+Each role has a fixed trigger, a fixed input and a fixed output, so any of them can be rerun safely.
+
+| Role | Runs as | Trigger | Reads | Writes |
+| --- | --- | --- | --- | --- |
+| Front door | interactive Claude session on the mini | you | status, packets, tensions, wiki | intake, decisions, interventions, resolutions, requests |
+| Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h) or a shape request (checked every 10 min) | `shaper_context` | proposals, revisions, tensions, holds, subsumes; then `run_complete` |
+| Dispatcher | script `cp dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started; launches the implementer |
+| Implementer | `codex exec` in a git worktree with `prompts/implementer.md` | launched by the dispatcher | the packet body, `wiki_read` | a branch `cp/<packet id>` and a PR whose body holds the completion packet |
+| Harvester | script `cp harvest --once` | timer (every 10 min) | `gh` PR state for `cp/*` branches | pr_opened, packet_merged (with the parsed completion packet), run_failed |
+| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | page_written, deltas_ingested; then `run_complete` |
+
+Rules that keep runs safe:
+
+- **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
+- **One in flight per codeline.** The dispatcher starts nothing while a packet for that project is queued, in progress or has an open PR.
+- **Lock files.** Each timer job takes a lock (`~/.control-plane/locks/<role>.lock`) so overlapping timer firings exit at once.
+- **Run records.** Every agent run's stdout and stderr go to `~/.control-plane/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
+
+## Shaper policy v1
+
+The shaper turns new and open intake into a few concrete outcomes per run, guided by readiness signals and a bias to build.
+
+Per item or group of items, one outcome:
+
+- **Propose a packet** when the group forms a coherent unit of work.
+- **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a valid result on its own, not a failure to shape.
+- **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
+- **Hold** when it needs more time or context; record why.
+- **Leave it** when there is nothing new to say.
+
+Readiness signals weigh on proposals; none is a hard gate:
+
+- decision-complete: no open question only the human can answer
+- stable: unchanged for a while, or confirmed by related intake
+- no conflict with the in-flight packet's area
+- serves the current priority, if the wiki records one
+- not like a past premature delegation in the intervention log
+
+The bias to build: an item sized S that has been open for at least `build_bias_hours` (default 4) with no open question is proposed, whatever its strategic timing.
+
+Guardrails (all in config):
+
+- at most `max_pending_proposals` (default 5) packets awaiting a decision; past that, the shaper only opens tensions, holds and subsumes
+- prefer small packets; an L packet must say why it can't be split
+- every proposal cites its item ids and the wiki pages it relied on
+
+## Formats v1
+
+These are starting templates in markdown, kept in `prompts/` so changing them doesn't need a code change.
+
+### Work packet (`body_md`)
+
+```markdown
+## Goal
+One or two sentences: what should be true when this is done.
+
+## Context
+Why now, and links to the wiki pages that matter.
+
+## Scope
+In: ...
+Out: ...
+
+## Acceptance
+- [ ] Observable checks the implementer must meet
+
+## Notes
+Constraints, risks, things to avoid.
+```
+
+### Completion packet (PR body)
+
+The implementer writes this as the PR description. The harvester parses the two fenced blocks.
+
+```markdown
+## Summary
+What was done, in two or three sentences.
+
+## Changes
+- Notable changes, by area
+
+## Decisions
+- Choices made during implementation, and why
+
+## Follow-ups
+- Work this suggests (becomes intake on merge)
+
+~~~cp-meta
+packet: pkt_...
+~~~
+
+~~~wiki-delta
+- page: architecture/<area>.md
+  change: what is now true that wasn't before
+- page: decisions.md
+  change: decision recorded, with the PR link
+~~~
+```
+
+On merge, each follow-up becomes an intake item with the PR as its ref, so new thoughts from implementation flow back into shaping.
+
+### Wiki layout
+
+- `index.md`: what the project is, its current priority, and one line per page. The only page every role reads.
+- `architecture/<area>.md`: how each area works now.
+- `decisions.md`: dated decisions with links, newest first.
+- `open-questions.md`: mirrors open tensions for context.
+- `in-flight.md`: written by the compactor from the index: the current packet and what it touches.
+
+## Operations
+
+Everything runs under your user account on the mini, with state in `~/.control-plane/` and settings in one config file.
+
+### Config (`~/.control-plane/config.toml`)
+
+- `[server]`: host `127.0.0.1`, port, database path
+- `[roles]`: one bearer token per role (front, shaper, compactor, implementer), generated by `cp init`
+- `[projects.<name>]`: codeline repo path on disk, GitHub `owner/repo`, base branch, worktree root
+- `[policy]`: `build_bias_hours`, `max_pending_proposals`, shaper and compactor intervals
+- `[agents]`: the command lines for the shaper, compactor and implementer, so switching Claude and Codex is a config change
+
+### Processes (launchd, in `ops/launchd/`)
+
+- `cp serve`: the MCP server over streamable HTTP, plus a read-only status page. `KeepAlive` and `RunAtLoad`.
+- Timers (`StartInterval`): `cp tick shaper`, `cp dispatch --once`, `cp harvest --once`, `cp tick compactor`. Each exits fast if its lock is taken or it has nothing to do.
+- `cp install-launchd` renders the plists from config and loads them.
+
+### Agent configuration
+
+- Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file passed to `claude -p`.
+- Headless Claude runs allow only the control-plane MCP tools; the shaper and compactor need no shell or file access.
+- Codex runs in a fresh worktree per packet, in its sandboxed workspace-write mode, with the implementer token for `wiki_read`.
+- Interactive front-door sessions get the front token through their MCP settings.
+
+### Safety and durability
+
+- The MCP server binds to localhost only.
+- The implementer can touch only its worktree and its own PR; it has no control-plane write tools.
+- `cp backup` runs SQLite's online backup nightly to a second location off the machine.
+- `cp rebuild-index` and `cp verify` (replay the log and compare with the live index) catch projector bugs.
+- The mini must not sleep, and the launchd services must start at login after a reboot.
+
+## Repo layout and milestones
+
+The control plane is a Python 3.12 package managed with `uv`, using stdlib `sqlite3` and the official MCP Python SDK.
+
+```text
+control-plane/
+  AGENTS.md            # context for any coding agent; CLAUDE.md points here
+  docs/vision.md       # the vision doc
+  docs/spec.md         # this spec
+  src/control_plane/
+    store.py           # event log: append, read by cursor, transactions
+    projector.py       # event -> index updates; full replay
+    core.py            # the handles as plain functions, with role checks
+    mcp_server.py      # thin MCP layer over core.py + status page
+    dispatch.py        # dispatcher
+    harvest.py         # harvester + completion-packet parser
+    agents.py          # launching claude -p / codex exec runs
+    cli.py             # the cp command
+  prompts/             # shaper.md, compactor.md, implementer.md, templates
+  ops/launchd/         # plist templates
+  tests/
+```
+
+Build in this order; each milestone ends with its check passing.
+
+1. **Store and projector.** Event log, index tables, `cp rebuild-index`, `cp verify`. Check: property-style tests that random event sequences replay to an identical index.
+2. **Core handles and CLI.** Every tool in the handles table as a function with role checks. Check: unit tests per handle, including refused calls for the wrong role.
+3. **MCP server.** `cp serve` with role tokens. Check: an interactive Claude session on the mini can call `intake_add` and `status`; a shaper-token client is refused `packet_decide`.
+4. **Manual shaping.** Run the shaper prompt by hand on real intake. Check: you approve at least one proposed packet through the front door. Tune `prompts/shaper.md` here.
+5. **Dispatch and harvest.** `cp dispatch --once` runs Codex in a worktree and opens a PR; `cp harvest --once` records the merge and parses the completion packet. Check: one real packet goes from go to merged, and its follow-ups appear as intake.
+6. **Timers.** launchd plists for the server and all ticks. Check: a day of unattended operation with no duplicate proposals and no overlapping runs.
+7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper's runs read it instead of the repo.
+8. **Status page.** Read-only view of proposals, tensions, in-flight work and recent events.
+
+## Open questions
+
+None of these block milestones 1 to 3; settle them as real use shows the answer.
+
+- How should you hear about proposals waiting for a decision: only via `status` in the front door, or a push notification?
+- Does each codeline get its own wiki, or is there one wiki with a section per project?
+- Should a rejected packet's items return to open, be held, or be retired by default?
+- When Codex fails a packet twice, does it go back to the shaper as a tension, or straight to you?
+- Exact `claude -p` and `codex exec` flags for tool restriction and sandboxing: confirm against the installed versions on the mini.

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.hypothesis/
+dist/
+*.egg-info/
+# Runtime state, config and role tokens live in ~/.shape-manipulator/, never in the repo.
+.shape-manipulator/
+*.db
+*.db-wal
+*.db-shm
+config.toml
+mcp-*.json
