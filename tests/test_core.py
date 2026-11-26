@@ -1,0 +1,294 @@
+"""Milestone 2: every handle, including refused calls for the wrong role."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from shape_manipulator.config import ROLES
+from shape_manipulator.core import HANDLES, Caller, Core, HandleError, RoleError
+from shape_manipulator.store import Store
+
+FRONT = Caller.for_role("front")
+SHAPER = Caller.for_role("shaper", "run_test")
+COMPACTOR = Caller.for_role("compactor", "run_test")
+IMPLEMENTER = Caller.for_role("implementer", "run_test")
+
+# The roles table from docs/spec.md, "Handles". Changing it is a spec change.
+SPEC_ROLES = {
+    "intake_add": {"front"},
+    "status": {"front", "shaper"},
+    "packet_get": {"front", "shaper", "compactor"},
+    "packet_list": {"front", "shaper", "compactor"},
+    "packet_decide": {"front"},
+    "tension_resolve": {"front", "shaper"},
+    "intervention_log": {"front"},
+    "request_shape": {"front"},
+    "request_compact": {"front"},
+    "shaper_context": {"shaper"},
+    "packet_propose": {"shaper"},
+    "packet_revise": {"shaper"},
+    "tension_open": {"shaper"},
+    "item_hold": {"shaper"},
+    "item_subsume": {"shaper"},
+    "run_complete": {"shaper", "compactor"},
+    "wiki_read": {"front", "shaper", "compactor", "implementer"},
+    "wiki_pending": {"compactor"},
+    "wiki_write": {"compactor"},
+    "wiki_mark_ingested": {"compactor"},
+}
+
+# Plausible arguments for each handle; the role check must fire before validation.
+EXAMPLE_ARGS = {
+    "intake_add": {"text": "x"},
+    "status": {},
+    "packet_get": {"id": "pkt_x"},
+    "packet_list": {},
+    "packet_decide": {"id": "pkt_x", "decision": "go"},
+    "tension_resolve": {"id": "ten_x", "resolution": "r"},
+    "intervention_log": {"packet_id": "pkt_x", "what_happened": "w", "why_premature": "y"},
+    "request_shape": {},
+    "request_compact": {},
+    "shaper_context": {},
+    "packet_propose": {"title": "t", "size": "S", "body_md": "b", "item_ids": ["itm_x"], "rationale": "r"},
+    "packet_revise": {"id": "pkt_x", "body_md": "b", "rationale": "r"},
+    "tension_open": {"title": "t", "body": "b", "item_ids": []},
+    "item_hold": {"id": "itm_x", "reason": "r"},
+    "item_subsume": {"id": "itm_x", "by": "itm_y", "rationale": "r"},
+    "run_complete": {"role": "shaper", "through_seq": 0},
+    "wiki_read": {},
+    "wiki_pending": {},
+    "wiki_write": {"path": "index.md", "content": "c", "source_seqs": []},
+    "wiki_mark_ingested": {"seqs": [1]},
+}
+
+
+@pytest.fixture
+def core() -> Core:
+    return Core(Store(":memory:"), default_project="alpha")
+
+
+def propose(core: Core, item_ids: list[str], **kw) -> str:
+    args = {"title": "T", "size": "S", "body_md": "## Goal\nx", "item_ids": item_ids, "rationale": "r", **kw}
+    return core.packet_propose(SHAPER, **args)["id"]
+
+
+# -- role checks -----------------------------------------------------------------
+
+
+def test_handle_roles_match_spec():
+    assert {name: set(spec.roles) for name, spec in HANDLES.items()} == SPEC_ROLES
+
+
+@pytest.mark.parametrize(
+    "name,role",
+    [(n, r) for n, roles in SPEC_ROLES.items() for r in ROLES if r not in roles],
+)
+def test_wrong_role_is_refused_and_writes_nothing(core, name, role):
+    before = core.store.max_seq()
+    with pytest.raises(RoleError):
+        core.call(Caller.for_role(role, "run_test"), name, **EXAMPLE_ARGS[name])
+    assert core.store.max_seq() == before
+
+
+def test_unknown_role_and_handle():
+    with pytest.raises(RoleError):
+        Caller.for_role("admin")
+    with pytest.raises(HandleError):
+        Core(Store(":memory:")).call(FRONT, "drop_tables")
+
+
+# -- front door -------------------------------------------------------------------
+
+
+def test_intake_add(core):
+    out = core.intake_add(FRONT, "dark mode toggle", refs=["https://x"])
+    assert out["id"].startswith("itm_") and out["project"] == "alpha"
+    ev = core.store.events()[-1]
+    assert (ev.kind, ev.actor, ev.subject) == ("item_added", "human:front-door", out["id"])
+    with pytest.raises(HandleError):
+        core.intake_add(FRONT, "   ")
+
+
+def test_status_digest_and_completions_since_last_look(core):
+    a = core.intake_add(FRONT, "a")["id"]
+    pkt = propose(core, [a])
+    core.tension_open(SHAPER, "Q?", "which way", [a])
+    s = core.status(FRONT)
+    assert [p["id"] for p in s["awaiting_decision"]] == [pkt]
+    assert len(s["open_tensions"]) == 1
+    assert s["items"]["in_packet"] == 1
+
+    core.packet_decide(FRONT, pkt, "go")
+    core.store.append("packet_merged", actor="harvester", subject=pkt, project="alpha",
+                      payload={"pr_url": "u", "completion": {"summary": "did it"}})
+    s = core.status(FRONT)
+    assert [c["packet_id"] for c in s["completions_since_last_look"]] == [pkt]
+    assert s["completions_since_last_look"][0]["summary"] == "did it"
+    assert core.status(FRONT)["completions_since_last_look"] == []  # already seen
+    # Each role has its own "last look".
+    assert len(core.status(SHAPER)["completions_since_last_look"]) == 1
+
+
+def test_packet_get_and_list(core):
+    a = core.intake_add(FRONT, "a")["id"]
+    pkt = propose(core, [a])
+    got = core.packet_get(COMPACTOR, pkt)
+    assert got["items"][0]["text"] == "a" and got["state"] == "proposed"
+    assert [p["id"] for p in core.packet_list(FRONT, state="proposed")] == [pkt]
+    assert core.packet_list(FRONT, project="beta") == []
+    with pytest.raises(HandleError):
+        core.packet_get(FRONT, "pkt_nope")
+
+
+@pytest.mark.parametrize("decision,state", [("go", "approved"), ("no-go", "rejected"), ("discuss", "discuss")])
+def test_packet_decide(core, decision, state):
+    a = core.intake_add(FRONT, "a")["id"]
+    pkt = propose(core, [a])
+    assert core.packet_decide(FRONT, pkt, decision, note="n")["state"] == state
+    with pytest.raises(HandleError):
+        core.packet_decide(FRONT, pkt, "go")  # no longer proposed
+    if decision == "no-go":
+        assert core._item(a)["state"] == "open"  # back to intake
+
+
+def test_packet_decide_rejects_bad_decision(core):
+    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    with pytest.raises(HandleError):
+        core.packet_decide(FRONT, pkt, "maybe")
+
+
+def test_tension_resolve(core):
+    t = core.tension_open(SHAPER, "Q", "body", [])["id"]
+    core.tension_resolve(FRONT, t, "use B")
+    assert core._tension(t)["resolution"] == "use B"
+    with pytest.raises(HandleError):
+        core.tension_resolve(SHAPER, t, "again")
+
+
+def test_intervention_log_feeds_shaper_context(core):
+    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    core.intervention_log(FRONT, pkt, "redid the API", "the schema wasn't settled")
+    ctx = core.shaper_context(SHAPER)
+    assert ctx["recent_interventions"][0]["why_premature"] == "the schema wasn't settled"
+    with pytest.raises(HandleError):
+        core.intervention_log(FRONT, "pkt_nope", "w", "y")
+
+
+def test_requests(core):
+    core.request_shape(FRONT, "alpha")
+    core.request_compact(FRONT)
+    assert [e.kind for e in core.store.events()] == ["shape_requested", "compact_requested"]
+
+
+# -- shaper -----------------------------------------------------------------------
+
+
+def test_shaper_context_and_run_complete(core):
+    a = core.intake_add(FRONT, "a")["id"]
+    ctx = core.shaper_context(SHAPER)
+    assert ctx["cursor"] == 0 and ctx["through_seq"] == 1
+    assert [e["subject"] for e in ctx["new_events"]] == [a]
+    assert ctx["open_items"][0]["id"] == a and ctx["open_items"][0]["age_hours"] is not None
+    assert ctx["policy"]["may_propose"] is True
+
+    core.run_complete(SHAPER, "shaper", ctx["through_seq"])
+    assert core.shaper_context(SHAPER)["new_events"] == []
+    with pytest.raises(HandleError):
+        core.run_complete(SHAPER, "compactor", 1)  # someone else's cursor
+    with pytest.raises(HandleError):
+        core.run_complete(SHAPER, "shaper", 0)  # backwards
+    with pytest.raises(HandleError):
+        core.run_complete(SHAPER, "shaper", 99)  # past the end
+
+
+def test_item_age_uses_clock(core):
+    core.intake_add(FRONT, "a")
+    core.clock = lambda: datetime.now(UTC) + timedelta(hours=5)
+    assert core.shaper_context(SHAPER)["open_items"][0]["age_hours"] >= 4.9
+
+
+def test_packet_propose_validation(core):
+    a = core.intake_add(FRONT, "a")["id"]
+    b = core.intake_add(FRONT, "b", project="beta")["id"]
+    with pytest.raises(HandleError):
+        propose(core, [a], size="XL")
+    with pytest.raises(HandleError):
+        propose(core, [a, b])  # mixed projects
+    with pytest.raises(HandleError):
+        propose(core, [])
+    pkt = propose(core, [a], wiki_refs=["index.md"])
+    assert core._packet(pkt)["wiki_refs"] == ["index.md"]
+    with pytest.raises(HandleError):
+        propose(core, [a])  # already in a packet: no duplicate proposals
+
+
+def test_max_pending_proposals(core):
+    core.policy["max_pending_proposals"] = 2
+    items = [core.intake_add(FRONT, str(i))["id"] for i in range(3)]
+    propose(core, [items[0]])
+    propose(core, [items[1]])
+    assert core.shaper_context(SHAPER)["policy"]["may_propose"] is False
+    with pytest.raises(HandleError, match="max_pending_proposals"):
+        propose(core, [items[2]])
+
+
+def test_packet_revise_only_after_discuss(core):
+    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    with pytest.raises(HandleError):
+        core.packet_revise(SHAPER, pkt, "new", "why")
+    core.packet_decide(FRONT, pkt, "discuss", note="split it")
+    out = core.packet_revise(SHAPER, pkt, "new body", "split as asked")
+    assert out["state"] == "proposed" and core._packet(pkt)["body_md"] == "new body"
+
+
+def test_tension_open_takes_project_from_items(core):
+    b = core.intake_add(FRONT, "b", project="beta")["id"]
+    assert core.tension_open(SHAPER, "t", "body", [b])["project"] == "beta"
+    assert core.tension_open(SHAPER, "t", "body", [])["project"] == "alpha"
+
+
+def test_item_hold_and_subsume(core):
+    old = core.intake_add(FRONT, "old idea")["id"]
+    new = core.intake_add(FRONT, "newer idea")["id"]
+    core.item_hold(SHAPER, old, "wait for design")
+    assert core._item(old)["state"] == "held"
+    core.item_subsume(SHAPER, old, new, "newer covers it")
+    item = core._item(old)
+    assert (item["state"], item["subsumed_by"]) == ("subsumed", new)
+    with pytest.raises(HandleError):
+        core.item_hold(SHAPER, old, "again")
+    with pytest.raises(HandleError):
+        core.item_subsume(SHAPER, new, new, "self")
+
+
+# -- wiki -------------------------------------------------------------------------
+
+
+def test_wiki_cycle(core):
+    assert core.wiki_read(IMPLEMENTER)["exists"] is False
+    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    merged = core.store.append(
+        "packet_merged", actor="harvester", subject=pkt, project="alpha",
+        payload={"wiki_delta": [{"page": "decisions.md", "change": "x"}]},
+    )
+    pending = core.wiki_pending(COMPACTOR)
+    assert [p["seq"] for p in pending] == [merged.seq]
+    assert pending[0]["wiki_delta"][0]["page"] == "decisions.md"
+
+    core.wiki_write(COMPACTOR, "index.md", "# Alpha\n", [merged.seq])
+    core.wiki_mark_ingested(COMPACTOR, [merged.seq])
+    assert core.wiki_pending(COMPACTOR) == []
+    assert core.wiki_read(IMPLEMENTER)["content"] == "# Alpha\n"
+    assert core.shaper_context(SHAPER)["wiki_index"]["content"] == "# Alpha\n"
+    with pytest.raises(HandleError):
+        core.wiki_mark_ingested(COMPACTOR, [merged.seq])  # no longer pending
+    for bad in ("/etc/x.md", "../x.md", "notes.txt"):
+        with pytest.raises(HandleError):
+            core.wiki_write(COMPACTOR, bad, "c", [])
+
+
+def test_index_still_matches_replay_after_handles(core):
+    test_wiki_cycle(core)
+    assert core.store.verify() == []

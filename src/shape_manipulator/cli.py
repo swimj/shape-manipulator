@@ -3,14 +3,74 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+from typing import Any
 
 from . import config
+from .core import HANDLES, Caller, Core, HandleError, RoleError
 from .store import Store
 
 
 def _store(cfg: config.Config) -> Store:
     return Store(cfg.db_path)
+
+
+def _core(cfg: config.Config) -> Core:
+    return Core(_store(cfg), policy=cfg.policy, default_project=cfg.default_project)
+
+
+def _print(value: Any) -> None:
+    print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
+
+
+def _parse_kv(pairs: list[str]) -> dict[str, Any]:
+    """key=value pairs; values are parsed as JSON when they parse, else kept as strings."""
+    out: dict[str, Any] = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep:
+            raise SystemExit(f"expected key=value, got {pair!r}")
+        try:
+            out[key] = json.loads(raw)
+        except json.JSONDecodeError:
+            out[key] = raw
+    return out
+
+
+def _invoke(cfg: config.Config, role: str, name: str, kwargs: dict[str, Any]) -> int:
+    try:
+        _print(_core(cfg).call(Caller.for_role(role, "cli"), name, **kwargs))
+    except (RoleError, HandleError, TypeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_call(args: argparse.Namespace) -> int:
+    kwargs = json.loads(args.json) if args.json else _parse_kv(args.args)
+    return _invoke(config.load(), args.role, args.handle, kwargs)
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    kwargs: dict[str, Any] = {"text": " ".join(args.text)}
+    if args.project:
+        kwargs["project"] = args.project
+    return _invoke(config.load(), "front", "intake_add", kwargs)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    return _invoke(config.load(), "front", "status", {"project": args.project})
+
+
+def cmd_events(args: argparse.Namespace) -> int:
+    store = _store(config.load())
+    after = max(store.max_seq() - args.last, 0) if args.after is None else args.after
+    for e in store.events(after=after, project=args.project):
+        print(f"{e.seq:>6} {e.ts[:19]} {e.ledger:<12} {e.kind:<20} {e.subject:<32} {e.actor}")
+        if args.payload:
+            print("       " + json.dumps(e.payload, ensure_ascii=False))
+    return 0
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -55,6 +115,29 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("verify", help="compare the live index with a replay of the log").set_defaults(
         func=cmd_verify
     )
+
+    p = sub.add_parser("call", help="call any handle as a role, e.g. sm call packet_list state=proposed")
+    p.add_argument("handle", choices=sorted(HANDLES))
+    p.add_argument("args", nargs="*", help="key=value arguments (values parsed as JSON if possible)")
+    p.add_argument("--role", default="front", choices=config.ROLES)
+    p.add_argument("--json", help="arguments as one JSON object instead of key=value pairs")
+    p.set_defaults(func=cmd_call)
+
+    p = sub.add_parser("add", help="add an intake item (front role)")
+    p.add_argument("text", nargs="+")
+    p.add_argument("--project")
+    p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("status", help="status digest (front role)")
+    p.add_argument("--project")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("events", help="print the event log")
+    p.add_argument("--after", type=int, help="print events after this seq")
+    p.add_argument("--last", type=int, default=30, help="print the last N events (default 30)")
+    p.add_argument("--project")
+    p.add_argument("--payload", action="store_true", help="also print payloads")
+    p.set_defaults(func=cmd_events)
     return parser
 
 
