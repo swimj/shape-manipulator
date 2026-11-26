@@ -1,3 +1,27 @@
 # shape-manipulator
 
 An event-sourced control plane that shapes intake into work packets for coding agents. See [AGENTS.md](AGENTS.md), [docs/vision.md](docs/vision.md) and [docs/spec.md](docs/spec.md).
+
+## Releases
+
+Every new version is published to [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) with a `vX.Y.Z` tag, a Python wheel, and a Mac app ZIP. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance.
+
+## On the mini
+
+To install a release on the mini, pin its tag explicitly. For example, `uv tool install git+https://github.com/swimj/shape-manipulator@v0.8.0` installs 0.8.0. When choosing to upgrade an existing install, add `--reinstall` and restart its servers once current jobs finish.
+
+The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
+
+`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. Page updates, source acknowledgements, and the review diff commit together. `sm -i <project> wiki-rebuild` compares an independent reading of the merged base branch and decision history against the current wiki. The comparison is available for review in the Mac app.
+
+## On the laptop
+
+Download the Mac app ZIP from the same GitHub Release, unzip it on the laptop, and open **Shape Manipulator.app**. It supports Intel and Apple silicon on macOS 14 or later. This personal build is ad-hoc signed. A downloaded copy that macOS asks you to approve can be opened through Privacy & Security after the first launch attempt. For development builds, run `macos/build.sh` on a Mac with the Xcode Command Line Tools.
+
+In a laptop terminal, connect to the mini once using your normal SSH host or alias and verify its host key. The app uses that SSH configuration and key-based login. With `sm` 0.8 installed on the mini, check the backend from the laptop with:
+
+```sh
+ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
+```
+
+Open Connection Settings in the app, enter the same host and instance, and connect. **Work** shows packets and open questions, with activity and run costs under a disclosure. **Wiki** shows pages, the last five compaction diffs, and the latest weekly comparison. Refresh with ⌘R. Each refresh reads one SQLite snapshot on the mini. Role tokens stay on the mini.

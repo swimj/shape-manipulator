@@ -18,7 +18,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and does one appr
 - **Codex implements, Claude plans.** Claude fills the front door, shaper and wiki compactor roles. Codex fills the implementer role by default (headless `codex exec`). Either can be swapped by changing config.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
-**Out of v1:** parallel implementation, a cloud deployment, notifications beyond the status digest, risk-tiered review, and a tracking UI beyond a read-only status page.
+**Out of v1:** parallel implementation, a cloud deployment, notifications beyond the status digest, risk-tiered review, and a tracking UI beyond a read-only status view.
 
 ## Runtime on the Mac mini
 
@@ -72,7 +72,7 @@ Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 | decision | packet_go, packet_no_go, packet_discuss | front door, on the human's word only |
 | dispatch | packet_queued, run_started, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
 | completion | packet_merged | harvester |
-| wiki | page_written, deltas_ingested, rebuild_diffed | wiki compactor |
+| wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation | front door |
 | request | shape_requested, compact_requested | front door |
 | run | run_recorded | runners: each headless run's exit, duration, tokens and cost |
@@ -84,7 +84,8 @@ The projector applies each event to the index tables in the same transaction as 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
 - **packets:** id, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
 - **tensions:** id, title, body, item_ids, state (open, resolved), resolution.
-- **wiki_pages:** path, content, updated_seq. Pages live in the database; `sm wiki export <dir>` writes them out as markdown for browsing.
+- **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
+- **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
 - **cursors:** role, last_seq. A role advances its cursor only after its run succeeds.
 
@@ -138,6 +139,7 @@ Roles: **front** (Claude sessions you talk to), **shaper**, **compactor** (both 
 | `wiki_read(path?)` | all roles | the index page with no path, else that page |
 | `wiki_pending()` | compactor | completion packets and deltas not yet ingested |
 | `wiki_write(path, content, source_seqs)` | compactor | page_written |
+| `wiki_publish(through_seq, pages, seqs)` | compactor | atomically publishes a managed batch and its review diff |
 | `wiki_mark_ingested(seqs)` | compactor | deltas_ingested |
 
 The implementer gets `wiki_read` only. Its completion packet travels in the PR body, so it never writes control state.
@@ -153,7 +155,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the worktree the run created; opens a PR itself only if the run left work and no PR; pr_opened or run_failed |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in a worktree, with `prompts/implementer.md` as developer instructions (or by config `codex exec --worktree`, `claude -p -w`) | launched by the dispatcher | the packet body, Justin's decision note, the codeline's own agent guidance, `wiki_read` | commits in the worktree, and one or more PRs, each carrying the completion packet; it delivers them itself, following the codeline's rules. When only Justin can decide something, it stops with `SM-BLOCKED: <question>` |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`: its id in a PR body, or the fallback branch `sm/<packet id>` | pr_opened; packet_merged once none of its PRs is open and one merged, with their completion packets combined; each follow-up as intake; run_failed if all closed unmerged |
-| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | page_written, deltas_ingested; then `run_complete` |
+| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with page replacements, acknowledged sources and the cursor |
 
 Rules that keep runs safe:
 
@@ -253,6 +255,18 @@ On merge, each follow-up becomes an intake item with the PR as its ref, so new t
 - `open-questions.md`: mirrors open tensions for context.
 - `in-flight.md`: written by the compactor from the index: the current packet and what it touches.
 
+### Wiki compaction and review
+
+A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages, and the open tensions and in-flight packets. It publishes all page replacements and acknowledges the batch with one `wiki_publish` call. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
+
+The projector compares the complete wiki immediately before and after each publication. The starting sequence identifies the old snapshot and the publication sequence identifies the final snapshot. The latest five per-page unified diffs are kept in the derived index, including empty diffs for completed passes with no text changes. The page revisions in the append-only log allow replay without retaining a second permanent copy of every snapshot or patch.
+
+A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. The compactor rebuilds a candidate from those sources, the decision log, and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. Publishing a correction goes through normal compaction.
+
+### Read-only native Mac client
+
+The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions, and the most recent independent comparison.
+
 ## Operations
 
 Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.shape-manipulator/<project>/`.
@@ -267,7 +281,7 @@ Everything runs under your user account on the mini. Each instance keeps its sta
 
 ### Processes (launchd, in `ops/launchd/`)
 
-- `sm -i <project> serve`: the MCP server over streamable HTTP, plus a read-only status page. `KeepAlive` and `RunAtLoad`.
+- `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
 - Timers (`StartInterval`): `sm tick shaper`, `sm dispatch --once`, `sm harvest --once`, `sm tick compactor`, one set per instance. Each exits fast if its lock is taken or it has nothing to do.
 - `sm install-launchd` renders the plists from config and loads them.
 
@@ -303,13 +317,14 @@ shape-manipulator/
     store.py           # event log: append, read by cursor, transactions
     projector.py       # event -> index updates; full replay
     core.py            # the handles as plain functions, with role checks
-    mcp_server.py      # thin MCP layer over core.py + status page
+    mcp_server.py      # thin MCP layer over core.py
     dispatch.py        # dispatcher
     harvest.py         # harvester + completion-packet parser
     agents.py          # launching claude -p / codex exec runs
     cli.py             # the sm command
   prompts/             # shaper.md, compactor.md, implementer.md, templates
   ops/launchd/         # plist templates
+  macos/               # native read-only status app
   tests/
 ```
 
@@ -322,7 +337,7 @@ Build in this order; each milestone ends with its check passing.
 5. **Dispatch and harvest.** `sm dispatch --once` runs the implementer in a worktree, which opens the PR; `sm harvest --once` records the merge and parses the completion packet. Check: one real packet goes from go to merged, and its follow-ups appear as intake.
 6. **Timers.** launchd plists for the server and all ticks. Check: a day of unattended operation with no duplicate proposals and no overlapping runs.
 7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper's runs read it instead of the repo.
-8. **Status page.** Read-only view of proposals, tensions, in-flight work and recent events.
+8. **Native Mac status view.** A read-only SwiftUI app shows proposals, tensions, in-flight work and recent events over SSH.
 
 ## Open questions
 

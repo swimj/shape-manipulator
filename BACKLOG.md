@@ -6,11 +6,8 @@ this repo, so the backlog lives here rather than in a tracker. Move an item into
 
 ## Next
 
-- **Timers (milestone 6).** launchd plists for `sm serve` and the ticks (`sm tick shaper`,
-  `sm dispatch --once`, `sm harvest --once`, later `sm tick compactor`), rendered per instance by
-  `sm install-launchd`. Until then every tick is run by hand.
-- **Wiki compactor runner (milestone 7).** `sm tick compactor`: folds pending deltas and reported
-  wiki gaps into pages, plus the periodic rebuild-and-diff (the "lint" pass).
+- **Milestone 6 operational check.** Confirm a full day under launchd with no duplicate proposals or overlapping role runs. The installer and timer jobs are implemented.
+
 ## Ideas
 
 - **The shaper suggests interventions.** It may notice likely premature delegations: a new item
@@ -30,7 +27,5 @@ this repo, so the backlog lives here rather than in a tracker. Move an item into
   recorded: only headless runs write `run_recorded`. Have `sm front` record each session's tokens
   and cost when it ends (as a `run_recorded` with role `front`), so `sm runs` and `status` show the
   whole Claude overhead.
-- **Status page (milestone 8).** Read-only view of proposals, tensions, in-flight work, recent
-  events and run costs.
 - **Failed packets.** Decide what happens after a failure: retry, back to the shaper as a tension,
   or straight to Justin; and a front-door way to abandon one.

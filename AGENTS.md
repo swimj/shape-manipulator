@@ -63,7 +63,7 @@ src/shape_manipulator/
 tests/                   # pytest + hypothesis
 ```
 
-Not built yet: `ops/launchd/` timers and the compactor runner. See BACKLOG.md.
+The launchd installer, wiki compactor and weekly comparison are implemented. The read-only SwiftUI client lives in `macos/` and uses `sm snapshot` over SSH. See README.md and ops/launchd/README.md.
 
 ## Instances
 
@@ -109,6 +109,10 @@ Tried first, written into `docs/spec.md` once they hold up:
 
 This repo is for working on the framework itself. **Live instances never run from this checkout.**
 
+- **Publish every new version to GitHub Releases.** Tag the tested commit with an annotated
+  `vX.Y.Z` tag matching `pyproject.toml`. Push the commit and tag, publish a GitHub Release
+  with the Python wheel and Mac app ZIP built from that commit, and verify both downloads.
+  Justin manages live upgrades and service restarts manually.
 - Live: install a pinned copy and run instances from it:
   `uv tool install git+https://github.com/swimj/shape-manipulator@<tag>` puts `sm` on PATH.
   Upgrading a live install is a deliberate step (`uv tool install --reinstall ...@<newer tag>`,
