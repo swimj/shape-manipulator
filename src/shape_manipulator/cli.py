@@ -105,7 +105,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if state == "running":
                 who = "you, attached" if p["execution"] == "attached" else "the implementer"
                 log = instance_dir / "runs" / f"{p['run_id']}.log" if p.get("run_id") not in (None, "attached") else None
-                out.append(f"      {who}" + (f"; log when done: {log}" if log else ""))
+                out.append(f"      {who}" + (f"; watch: tail -f {log}" if log else ""))
             if p.get("pr_url"):
                 out.append(f"      {p['pr_url']}")
             if p.get("worktree") and state in ("pr_open", "failed"):
@@ -254,7 +254,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
         return 0
     try:
         with agents.locked(instance_dir, args.role):
-            print(f"{args.role} run {plan.run_id} started; log: {plan.log_path}", flush=True)
+            print(f"{args.role} run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
             result = agents.execute(cfg, plan, timeout=args.timeout)
             agents.record(store, plan, result)
     except agents.LockBusy as exc:

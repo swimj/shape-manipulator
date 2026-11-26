@@ -82,3 +82,25 @@ def test_parse_codex_jsonl():
     assert text == "## Summary\ndone"
     assert usage == {"input_tokens": 100, "cache_read_tokens": 900, "output_tokens": 50, "num_turns": 1}
     assert agents.parse_output(["codex", "exec"], out)[0] == text
+
+
+def test_live_log_streams_harness_output(tmp_path):
+    """A fake harness prints codex-style JSONL; the log is readable and the result parsed."""
+    script = tmp_path / "fake_codex"
+    script.write_text(
+        "#!/bin/sh\n"
+        "cat > /dev/null\n"
+        "echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"npm test\",\"exit_code\":0}}'\n"
+        "echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"## Summary\\\\ndone\"}}'\n"
+        "echo '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"cached_input_tokens\":4,\"output_tokens\":3}}'\n"
+        "echo oops >&2\n"
+    )
+    script.chmod(0o755)
+    c = Config(tokens={"implementer": "t"}, project={"name": "demo"})
+    plan = agents.RunPlan("implementer", "run_x", tmp_path, [str(script).replace("fake_codex", "fake_codex")], "task",
+                          tmp_path / "run_x.log", tmp_path / "run_x.mcp.json", subject="pkt_1")
+    plan.argv = [str(script)]
+    result = agents.execute(c, plan)
+    log = plan.log_path.read_text()
+    assert "$ npm test  (exit 0)" in log and "agent: ## Summary" in log and "oops" in log
+    assert result.exit_code == 0 and not plan.mcp_path.exists()

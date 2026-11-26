@@ -38,7 +38,9 @@ When Justin explicitly asks for something to be done now, not just captured ("do
   work, recent completions, and what runs have cost. Use `packet_get` to show a packet in full.
 - `packet_decide` records **Justin's** decision on a proposed packet. Call it only when he
   explicitly says go, no-go or discuss for a specific packet. Never infer a decision or decide on his
-  behalf. Put his words in `note`; they travel with the packet.
+  behalf. Use `note` only for what he says beyond the decision itself (a condition, a preference, a
+  reason), in his words; it travels with the packet to the implementer. "go 1" or "approve it" has
+  no note.
   - **go:** approved. It is dispatched to an agent. Any note goes to the implementer with the packet.
     Pass `execution` when he says how it should run: `handoff` or `attached`.
   - **discuss:** back to the shaper with his note, which revises the packet and proposes it again.

@@ -178,7 +178,31 @@ def parse_output(argv: list[str], stdout: str) -> tuple[str, dict[str, Any]]:
     return parse_claude_json(stdout)
 
 
+def live_line(line: str) -> str | None:
+    """A readable line for the live log from one line of harness output, or None to skip it."""
+    try:
+        e = json.loads(line)
+    except json.JSONDecodeError:
+        return line.rstrip() or None
+    if not isinstance(e, dict):
+        return None
+    item = e.get("item") if isinstance(e.get("item"), dict) else {}
+    if e.get("type") == "item.completed":
+        if item.get("type") == "agent_message":
+            return "agent: " + str(item.get("text") or "").strip()
+        if item.get("type") == "command_execution":
+            return f"$ {item.get('command')}  (exit {item.get('exit_code')})"
+        if item.get("type") == "file_change":
+            return "edit: " + ", ".join(str(c.get("path")) for c in item.get("changes") or [] if isinstance(c, dict))
+    if e.get("type") in ("turn.failed", "error"):
+        return "error: " + json.dumps(e)[:500]
+    return None  # e.g. claude's single JSON result: summarized at the end
+
+
 def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, str] | None = None) -> RunResult:
+    """Run the harness, writing a readable live log as it goes (`tail -f` it)."""
+    import threading
+
     from .cli import mcp_client_config
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,28 +210,46 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(mcp_client_config(cfg, plan.role, plan.run_id)))
     started = time.monotonic()
+    out_lines: list[str] = []
+    err_lines: list[str] = []
+    log = open(plan.log_path, "w", buffering=1)
+    log.write(f"# {plan.role} run {plan.run_id}{' for ' + plan.subject if plan.subject else ''}\n# cwd: {plan.cwd}\n\n")
     try:
-        proc = subprocess.run(
-            plan.argv, cwd=plan.cwd, input=plan.task, text=True, capture_output=True,
-            timeout=timeout, env={**os.environ, **plan.env, **(env or {})},
+        proc = subprocess.Popen(
+            plan.argv, cwd=plan.cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env={**os.environ, **plan.env, **(env or {})},
         )
-        code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-    except subprocess.TimeoutExpired as exc:
-        code, stdout, stderr = 124, (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or ""), "timeout"
+        err_thread = threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True)
+        err_thread.start()
+        assert proc.stdin and proc.stdout
+        proc.stdin.write(plan.task)
+        proc.stdin.close()
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        for line in proc.stdout:
+            out_lines.append(line)
+            shown = live_line(line)
+            if shown:
+                log.write(shown + "\n")
+        code = proc.wait()
+        timer.cancel()
+        err_thread.join(timeout=5)
+        if code < 0:
+            code = 124  # killed on timeout
     finally:
         plan.mcp_path.unlink(missing_ok=True)  # it holds the role token
     duration = round(time.monotonic() - started, 1)
-    text, usage = parse_output(plan.argv, stdout)
+    text, usage = parse_output(plan.argv, "".join(out_lines))
     if plan.last_message_path and plan.last_message_path.exists():
         text = plan.last_message_path.read_text() or text
         plan.last_message_path.unlink(missing_ok=True)
-    with open(plan.log_path, "w") as log:
-        log.write(f"# {plan.role} run {plan.run_id}\n# cwd: {plan.cwd}\n# exit {code}, {duration}s\n")
-        if usage:
-            log.write(f"# usage: {json.dumps(usage)}\n")
-        log.write("\n" + text + "\n")
-        if stderr.strip():
-            log.write("\n## stderr\n" + stderr)
+    log.write(f"\n# exit {code}, {duration}s\n")
+    if usage:
+        log.write(f"# usage: {json.dumps(usage)}\n")
+    log.write("\n## final message\n\n" + text + "\n")
+    if "".join(err_lines).strip():
+        log.write("\n## stderr\n" + "".join(err_lines)[-4000:])
+    log.close()
     return RunResult(plan.run_id, code, text, duration, usage)
 
 

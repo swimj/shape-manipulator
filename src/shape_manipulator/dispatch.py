@@ -180,6 +180,7 @@ def dispatch_once(
         return f"{packet['id']}: failed: {exc}"
     plan = agents.plan_implementer(cfg, instance_dir, packet, proj.repo, proj.base)
     store.append("run_started", actor=actor, subject=packet["id"], payload={"run_id": plan.run_id})
+    print(f"{packet['id']}: implementer started; watch: tail -f {plan.log_path}", flush=True)
     with agents.locked(instance_dir, "implementer"):
         result = (run_agent or (lambda c, p: agents.execute(c, p, timeout=timeout)))(cfg, plan)
     agents.record(store, plan, result)
