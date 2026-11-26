@@ -3,6 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>local.shape-manipulator.monitor</string>
 <key>CFBundleName</key><string>Shape Manipulator</string>
+<key>CFBundleIconFile</key><string>Tangram.icns</string>
 <key>CFBundleExecutable</key><string>ShapeMonitor</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
