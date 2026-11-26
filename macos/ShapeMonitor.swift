@@ -169,7 +169,7 @@ struct WorkView: View {
             let component = Double(value & 255) / 255
             return scheme == .dark ? component + (1 - component) * 0.36 : component * 0.66
         }
-        return Text(name).foregroundStyle(Color(red: channel(rgb >> 16),
+        return Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(red: channel(rgb >> 16),
             green: channel(rgb >> 8), blue: channel(rgb)))
     }
 
@@ -239,17 +239,17 @@ struct WikiView: View {
     let snapshot: Snapshot
     var body: some View {
         List {
-            Section("Pages") {
+            Section {
                 if snapshot.wiki.isEmpty { Text("The wiki is empty.").foregroundStyle(.secondary) }
                 ForEach(snapshot.wiki) { page in
                     DisclosureGroup(page.path) { WikiMarkdown(page.content).padding(.vertical, 6) }
                 }
-            }
+            } header: { Text("Pages").font(.system(size: 14, weight: .semibold)) }
             if !snapshot.diffs.isEmpty {
-                Section("Recent compactions") { ForEach(snapshot.diffs) { DiffView(diff: $0) } }
+                Section { ForEach(snapshot.diffs) { DiffView(diff: $0) } } header: { Text("Recent compactions").font(.system(size: 14, weight: .semibold)) }
             }
             if let rebuild = snapshot.rebuild {
-                Section("Weekly comparison") { DiffView(diff: rebuild) }
+                Section { DiffView(diff: rebuild) } header: { Text("Weekly comparison").font(.system(size: 14, weight: .semibold)) }
             }
         }.listStyle(.inset)
     }

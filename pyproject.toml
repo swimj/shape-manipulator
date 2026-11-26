@@ -1,6 +1,6 @@
 [project]
 name = "shape-manipulator"
-version = "0.8.1"
+version = "0.8.2"
 description = "Event-sourced control plane that shapes intake into work packets for coding agents"
 readme = "README.md"
 authors = [
