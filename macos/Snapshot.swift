@@ -1,0 +1,96 @@
+import Foundation
+
+struct Packet: Decodable, Identifiable {
+    let id, title, state, execution, body_md: String
+    let go_on_clear: Int
+    let question, pr_url, failure: String?
+    var group: String {
+        if state == "merged" { return "Recently merged" }
+        if (state == "proposed" && go_on_clear == 0) || ["discuss", "blocked", "failed"].contains(state)
+            || (state == "queued" && execution == "attached") { return "Needs you" }
+        return "In progress"
+    }
+}
+struct Tension: Decodable, Identifiable { let id, title, body: String }
+struct Event: Decodable, Identifiable {
+    let seq: Int
+    let ts, kind, subject: String
+    var id: Int { seq }
+}
+struct Run: Decodable, Identifiable {
+    let run_id, role: String
+    let exit_code: Int?
+    let cost_usd, duration_s: Double?
+    var id: String { run_id }
+}
+struct Page: Decodable, Identifiable {
+    let path, content: String
+    var id: String { path }
+}
+struct WikiDiff: Decodable, Identifiable {
+    let seq: Int
+    let ts: String
+    let changes: [String: String]
+    var id: Int { seq }
+}
+struct Snapshot: Decodable {
+    let version: Int
+    let project: String
+    let packets: [Packet]
+    let tensions: [Tension]
+    let events: [Event]
+    let runs: [Run]
+    let wiki: [Page]
+    let diffs: [WikiDiff]
+    let rebuild: WikiDiff?
+}
+
+enum ConnectionError: LocalizedError {
+    case message(String)
+    var errorDescription: String? {
+        switch self { case .message(let text): return text }
+    }
+}
+
+struct Connection: Equatable {
+    let host: String
+    let instance: String
+
+    func read(sshConfig: URL? = nil) throws -> Snapshot {
+        guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
+              !host.contains(where: { $0.isWhitespace }), !instance.isEmpty,
+              instance.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw ConnectionError.message("Enter an SSH host and a project instance.")
+        }
+        let quoted = "'" + instance.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let ssh = Process()
+        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        let options = sshConfig.map { ["-F", $0.path] } ?? []
+        ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                         "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+                         "--", host, "exec \"$HOME/.local/bin/sm\" -i " + quoted + " snapshot"]
+        ssh.standardInput = FileHandle.nullDevice
+        let output = Pipe()
+        ssh.standardOutput = output
+        // Keep stderr separate from JSON and avoid filling a second pipe while reading stdout.
+        let errorURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: errorURL, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: errorURL) }
+        let errorFile = try FileHandle(forWritingTo: errorURL)
+        defer { try? errorFile.close() }
+        ssh.standardError = errorFile
+        try ssh.run()
+        let timeout = DispatchWorkItem { if ssh.isRunning { ssh.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timeout)
+        defer { timeout.cancel() }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        ssh.waitUntilExit()
+        guard ssh.terminationStatus == 0 else {
+            let message = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
+            throw ConnectionError.message(message.isEmpty ? "SSH disconnected or timed out." : message)
+        }
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
+        return snapshot
+    }
+}

@@ -1,0 +1,127 @@
+"""Timer installation, wiki publication, audit, and read-only Mac snapshots."""
+import plistlib
+import sys
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from shape_manipulator import agents, cli, config, launchd, wiki
+from shape_manipulator.core import Caller, Core, HandleError
+from shape_manipulator.overview import snapshot
+from shape_manipulator.store import Store
+
+
+def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypatch):
+    home = tmp_path / "two words"
+    cfg, _ = config.init(home / "config.toml", project_name="same-name")
+    cfg.policy["shaper_interval_hours"] = 2
+    rendered = launchd.definitions(cfg, home)
+    assert not set(rendered) & set(launchd.definitions(cfg, tmp_path / "another" / home.name))
+    jobs = {name.split(".")[-1]: plistlib.loads(plist) for name, plist in rendered.items()}
+    assert jobs["serve"]["KeepAlive"] and jobs["serve"]["RunAtLoad"]
+    assert {name: job["StartInterval"] for name, job in jobs.items() if name != "serve"} == {
+        "shaper": 7200, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800}
+    for name, job in jobs.items():
+        assert job["EnvironmentVariables"]["SM_HOME"] == str(home.resolve())
+        assert set(job["EnvironmentVariables"]) == {"SM_HOME", "PATH"}
+        assert job["ProgramArguments"][0] == sys.executable
+        cli.build_parser().parse_args(job["ProgramArguments"][3:])
+        assert not any(token.encode() in rendered[job["Label"]] for token in cfg.tokens.values())
+
+    loaded, calls = set(), []
+    def launchctl(argv, **kwargs):
+        command, target = argv[1:3]
+        if command == "print":
+            return type("Result", (), {"returncode": int(target.split("/")[-1] not in loaded)})
+        calls.append(command)
+        if command == "bootstrap":
+            loaded.add(plistlib.loads(open(argv[3], "rb").read())["Label"])
+        else:
+            loaded.remove(target.split("/")[-1])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(launchd.subprocess, "run", launchctl)
+    launchd.install(cfg, home)
+    launchd.install(cfg, home)
+    assert calls == ["bootstrap"] * 6
+    cfg.policy["shaper_interval_hours"] = 1
+    with agents.locked(home, "shaper"), pytest.raises(agents.LockBusy):
+        launchd.install(cfg, home)
+    launchd.install(cfg, home)
+    assert calls[-2:] == ["bootout", "bootstrap"]
+
+
+def test_compactions_publish_once_replay_and_keep_the_last_five(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    core = Core(store)
+    front = Caller.for_role("front")
+    core.wiki_write(Caller.for_role("compactor"), "index.md", "seed\n", [])
+    for n in range(7):
+        gap = core.wiki_gap(front, f"fact {n}", "source", "index.md")["seq"]
+        caller = Caller.for_role("compactor", f"run_{n}")
+        start = store.append("compaction_started", actor=caller.actor, subject="").seq
+        page = {"path": "index.md", "content": f"fact {n}\n", "source_seqs": [gap]}
+        with pytest.raises(HandleError):
+            core.wiki_write(caller, "index.md", "partial!", [])
+        with pytest.raises(HandleError):
+            core.wiki_publish(caller, start, [page], [])
+        event = core.wiki_publish(caller, start, [page], [gap])
+        assert core.wiki_publish(caller, start, [page], [gap]) == event
+        assert core.run_complete(Caller.for_role("shaper"), "shaper", event["seq"])
+        assert core.wiki_read(Caller.for_role("shaper"))["content"] == page["content"]
+    before = store.max_seq(), store.get_cursor("front:status")
+    view = snapshot(cfg)
+    assert len(view["diffs"]) == 5
+    assert view["diffs"][0]["changes"]["index.md"].endswith("-fact 5\n+fact 6\n")
+    assert (store.max_seq(), store.get_cursor("front:status")) == before
+    store.rebuild_index()
+    assert snapshot(cfg) == view and store.verify() == []
+
+
+def test_conflict_and_late_arrivals_leave_pending_work():
+    store = Store(":memory:")
+    core = Core(store)
+    caller = Caller.for_role("compactor", "run_trial")
+    start = store.append("compaction_started", actor=caller.actor, subject="").seq
+    seq = core.wiki_gap(Caller.for_role("front"), "a fact", "source")["seq"]
+    assert core.wiki_pending(caller, start)["gaps"] == []
+    core.wiki_publish(caller, start, [], [])
+    assert core.wiki_pending(caller)["gaps"][0]["seq"] == seq
+    caller = Caller.for_role("compactor", "run_retry")
+    start = store.append("compaction_started", actor=caller.actor, subject="").seq
+    core.wiki_write(Caller.for_role("compactor"), "index.md", "manual update", [])
+    with pytest.raises(HandleError, match="changed"):
+        core.wiki_publish(caller, start, [], [seq])
+    assert core.wiki_pending(caller)["gaps"][0]["seq"] == seq
+    assert core.wiki_read(caller)["content"] == "manual update"
+
+
+def test_compactor_schedule_request_threshold_and_elapsed_day():
+    store = Store(":memory:")
+    cfg = config.Config()
+    assert not wiki.due(store, cfg, scheduled=True)
+    stamp = datetime.now(UTC) - timedelta(hours=23)
+    store.append("wiki_compacted", actor="compactor:r", subject="", ts=stamp.isoformat(), payload={})
+    for _ in range(4):
+        store.append("packet_merged", actor="harvester:r", subject="p")
+    assert not wiki.due(store, cfg, scheduled=True)
+    assert wiki.due(store, cfg, scheduled=False)
+    cfg.policy["compactor_interval_hours"] = 22
+    assert wiki.due(store, cfg, scheduled=True)
+    cfg.policy["compactor_interval_hours"] = 24
+    store.append("packet_merged", actor="harvester:r", subject="p")
+    assert wiki.due(store, cfg, scheduled=True)
+    cfg.policy["compactor_pending_threshold"] = 6
+    store.append("compact_requested", actor="human:front-door", subject="")
+    assert wiki.due(store, cfg, scheduled=True)
+
+
+def test_failed_compactor_leaves_sources_for_retry(tmp_path, monkeypatch):
+    cfg, _ = config.init(tmp_path / "config.toml")
+    store = Store(cfg.db_path)
+    store.append("packet_merged", actor="harvester:r", subject="p")
+    monkeypatch.setattr(agents, "execute", lambda c, p, timeout: agents.RunResult(p.run_id, 0, "done", 1))
+    assert wiki.compact(cfg, store, tmp_path, force=False, scheduled=False, dry_run=False, timeout=1) == 1
+    assert store.query_one("SELECT COUNT(*) FROM pending_deltas")[0] == 1
+    assert not store.query("SELECT * FROM wiki_diffs")
+    assert store.query_one("SELECT exit_code FROM runs")[0] == 1
