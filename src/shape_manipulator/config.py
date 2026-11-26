@@ -135,6 +135,7 @@ class Config:
     project: dict[str, Any] = field(default_factory=dict)
     policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_POLICY))
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
+    instance_dir: Path | None = None
 
     @property
     def name(self) -> str:
@@ -163,6 +164,7 @@ def load(path: Path | None = None) -> Config:
     data = tomllib.loads(path.read_text())
     server = data.get("server", {})
     return Config(
+        instance_dir=path.resolve().parent,
         host=server.get("host", "127.0.0.1"),
         port=int(server.get("port", DEFAULT_PORT)),
         db_path=Path(server.get("db_path", path.parent / "state.db")).expanduser(),

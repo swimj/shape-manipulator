@@ -49,6 +49,7 @@ class RunPlan:
     last_message_path: Path | None = None
     instructions: str = ""   # role prompt, for harnesses that take it separately (app-server)
     thread_name: str = ""
+    use_mcp: bool = True
 
 
 @dataclass
@@ -199,7 +200,9 @@ def parse_claude_json(stdout: str) -> tuple[str, dict[str, Any]]:
         "cache_write_tokens": usage.get("cache_creation_input_tokens"),
         "is_error": data.get("is_error"),
     }
-    return str(data.get("result") or ""), {k: v for k, v in out.items() if v is not None}
+    result = data.get("structured_output")
+    text = json.dumps(result, ensure_ascii=False) if result is not None else str(data.get("result") or "")
+    return text, {k: v for k, v in out.items() if v is not None}
 
 
 def parse_codex_jsonl(stdout: str) -> tuple[str, dict[str, Any]]:
@@ -261,7 +264,7 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(plan.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(mcp_client_config(cfg, plan.role, plan.run_id)))
+        f.write(json.dumps(mcp_client_config(cfg, plan.role, plan.run_id) if plan.use_mcp else {"mcpServers": {}}))
     started = time.monotonic()
     out_lines: list[str] = []
     err_lines: list[str] = []

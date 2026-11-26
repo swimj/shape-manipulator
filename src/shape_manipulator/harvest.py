@@ -11,14 +11,35 @@ If all closed without merging, it records run_failed.
 from __future__ import annotations
 
 import re
+import subprocess
+import tarfile
+from tempfile import TemporaryFile
 from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .agents import LockBusy, locked
 from .core import _rows
 from .dispatch import CommandError, Cmd, Project, find_prs, run_cmd
 from .ids import new_id
 from .store import Store
+
+
+def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> str:
+    """Harvest a pinned base revision for a read-only rebuild, excluding local working files."""
+    proj = Project.from_config(cfg, instance_dir)
+    git = ["git", "-C", str(proj.repo)]
+    base_ref = f"refs/remotes/origin/{proj.base}"
+    run_cmd([*git, "fetch", "--no-tags", "--no-write-fetch-head", "origin", f"+refs/heads/{proj.base}:{base_ref}"])
+    revision = run_cmd([*git, "rev-parse", "--verify", base_ref + "^{commit}"]).strip()
+    with TemporaryFile() as archive:
+        subprocess.run([*git, "archive", "--format=tar", revision], stdout=archive, check=True)
+        archive.seek(0)
+        with tarfile.open(fileobj=archive) as source:
+            for member in source:
+                if member.isfile():
+                    source.extract(member, destination, filter="data")
+    return revision
 
 FENCE = re.compile(r"^(?:~~~|```)(sm-meta|wiki-delta)\s*\n(.*?)^(?:~~~|```)\s*$", re.S | re.M)
 NONE_WORDS = {"none", "n/a", "na", "-", "nothing"}
@@ -73,13 +94,20 @@ def parse_completion(body: str) -> dict[str, Any]:
 
 
 def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = run_cmd) -> list[str]:
-    proj = Project.from_config(cfg, instance_dir)
     actor = f"harvester:{new_id('run')}"
     notes: list[str] = []
-    candidates = _rows(store.query(
-        "SELECT * FROM packets WHERE state IN ('running', 'blocked', 'pr_open')"
-        " OR (state = 'queued' AND execution = 'attached') ORDER BY created_seq"
-    ))
+    eligible = ("state IN ('blocked', 'pr_open') OR "
+                "(execution = 'attached' AND state IN ('queued', 'running'))")
+    # Only harvest a still-running handoff if its dispatcher has exited. Once it
+    # publishes its final state it no longer races us. Attached work stays eligible.
+    try:
+        with locked(instance_dir, "dispatcher"):
+            candidates = _rows(store.query(f"SELECT * FROM packets WHERE {eligible} OR state = 'running' ORDER BY created_seq"))
+    except LockBusy:
+        candidates = _rows(store.query(f"SELECT * FROM packets WHERE {eligible} ORDER BY created_seq"))
+    if not candidates:
+        return notes
+    proj = Project.from_config(cfg, instance_dir)
     for packet in candidates:
         pid = packet["id"]
         try:

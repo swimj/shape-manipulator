@@ -38,7 +38,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
         {"packet_queued", "run_started", "pr_opened", "run_failed", "run_blocked", "packet_abandoned"}
     ),
     "completion": frozenset({"packet_merged"}),
-    "wiki": frozenset({"page_written", "deltas_ingested", "rebuild_diffed", "gap_reported"}),
+    "wiki": frozenset({"page_written", "deltas_ingested", "compaction_started", "wiki_compacted", "rebuild_diffed", "gap_reported"}),
     "intervention": frozenset({"premature_delegation"}),
     "request": frozenset({"shape_requested", "compact_requested"}),
     "run": frozenset({"run_recorded"}),
@@ -253,14 +253,20 @@ class Store:
         if version == projector.INDEX_VERSION:
             self.conn.executescript(projector.INDEX_SCHEMA)
             return
-        # executescript commits, so drop and create happen outside the replay transaction.
-        # If the replay is interrupted, the version stays old and the next open rebuilds again.
-        drops = "".join(f"DROP TABLE IF EXISTS {t};" for t in projector.INDEX_TABLES)
-        self.conn.executescript(drops + projector.INDEX_SCHEMA)
+        # The server and timer jobs can open an older store together at login.
         with self.transaction() as conn:
+            if conn.execute("PRAGMA user_version").fetchone()[0] == projector.INDEX_VERSION:
+                return
+            projector.drop(conn)
+            statement = ""
+            for line in projector.INDEX_SCHEMA.splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    conn.execute(statement)
+                    statement = ""
             for row in conn.execute("SELECT * FROM events ORDER BY seq").fetchall():
                 projector.apply(conn, Event.from_row(row))
-        self.conn.execute(f"PRAGMA user_version = {projector.INDEX_VERSION}")
+            conn.execute(f"PRAGMA user_version = {projector.INDEX_VERSION}")
 
     def rebuild_index(self) -> int:
         """Drop the index and replay the whole log. Returns events replayed."""

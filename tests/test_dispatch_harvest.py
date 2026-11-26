@@ -318,3 +318,45 @@ def test_blocked_survives_gh_errors(world):
     run = lambda c, plan: agents.RunResult(plan.run_id, 0, "SM-BLOCKED: murmur or whisper?", 1.0, thread_id="t")
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=broken_gh, run_agent=run)
     assert core._packet(pid)["state"] == "blocked"
+
+
+def test_harvest_during_dispatch_cannot_reopen_or_duplicate_merge(world):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    gh = FakeGh()
+    def early_merge(plan):
+        gh(["gh", "pr", "create", "--head", "codex/one", "--title", "T", "--body-file", "-"],
+           stdin=COMPLETION.format(pid=pid))
+        gh.prs[0]["state"] = "MERGED"
+        assert harvest_once(cfg, core.store, instance, cmd=gh) == []
+    with agents.locked(instance, "dispatcher"):
+        dispatch_once(cfg, core.store, instance, cmd=gh,
+                      run_agent=fake_implementer(lambda plan: "done", open_pr=early_merge))
+    harvest_once(cfg, core.store, instance, cmd=gh)
+    assert harvest_once(cfg, core.store, instance, cmd=gh) == []
+    assert len(core.store.events(kinds=["packet_merged"])) == 1
+    assert core._packet(pid)["state"] == "merged"
+
+
+def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, monkeypatch):
+    from shape_manipulator import wiki
+
+    cfg, core, instance, repo = world
+    core.wiki_write(Caller.for_role("compactor"), "index.md", "old\n", [])
+    (repo / "README.md").write_text("uncommitted change")
+    (repo / "private-local").write_text("local")
+    def rebuild_agent(c, run, timeout):
+        assert not run.use_mcp and run.cwd != repo and not (run.cwd / ".git").exists()
+        assert (run.cwd / "README.md").read_text() == "hi\n"
+        assert not (run.cwd / "private-local").exists()
+        assert "--json-schema" in run.argv
+        envelope = json.dumps({"result": "Rebuilt", "structured_output": {"index.md": "new\n"}})
+        text, usage = agents.parse_claude_json(envelope)
+        return agents.RunResult(run.run_id, 0, text, 1, usage)
+    monkeypatch.setattr(agents, "execute", rebuild_agent)
+    assert wiki.rebuild(cfg, core.store, instance, timeout=1) == 0
+    event, = core.store.events(kinds=["rebuild_diffed"])
+    assert event.payload["revision"] == git("rev-parse", "origin/main", cwd=repo).strip()
+    assert event.payload["changes"]["index.md"].endswith("-old\n+new\n")
+    assert core.wiki_read(FRONT)["content"] == "old\n"
+    assert core.store.verify() == []

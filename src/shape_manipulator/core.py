@@ -109,6 +109,15 @@ def _placeholders(values: tuple | list) -> str:
     return ",".join("?" * len(values))
 
 
+def _validate_page(path: str, content: str, source_seqs: list[int]) -> None:
+    _nonempty(path, "path")
+    _require(path.endswith(".md") and not path.startswith("/") and ".." not in path.split("/"),
+             "path must be a relative .md path with no '..'")
+    _require(isinstance(content, str), "content must be a string")
+    _require(isinstance(source_seqs, list) and all(type(s) is int for s in source_seqs),
+             "source_seqs must be a list of event seqs")
+
+
 class Core:
     def __init__(
         self,
@@ -321,10 +330,18 @@ class Core:
             item["idle_hours"] = self._age_hours(item["updated_seq"])
         interventions = _rows(self.store.query("SELECT * FROM interventions ORDER BY seq DESC LIMIT 20"))
         awaiting = self._awaiting_count()
+        events = []
+        for event in self.store.events(after=cursor, through=through):
+            entry = event.as_dict()
+            if event.kind == "wiki_compacted":
+                entry["payload"] = {"changed_pages": [p["path"] for p in event.payload.get("pages", [])]}
+            elif event.kind == "rebuild_diffed":
+                entry["payload"] = {"compared_pages": sorted(event.payload.get("changes", {}))}
+            events.append(entry)
         return {
             "cursor": cursor,
             "through_seq": through,
-            "new_events": [e.as_dict() for e in self.store.events(after=cursor, through=through)],
+            "new_events": events,
             "open_items": items,
             "packets": self._packets(ACTIVE_PACKET_STATES),
             "open_tensions": self._open_tensions(),
@@ -438,6 +455,8 @@ class Core:
 
     @handle("shaper", "compactor", writes=True)
     def run_complete(self, caller: Caller, role: str, through_seq: int) -> dict[str, Any]:
+        if caller.role == "compactor":
+            self._manual_wiki_call(caller)
         _require(role == caller.role, f"a {caller.role} run can only complete its own cursor, not {role!r}")
         _require(isinstance(through_seq, int) and through_seq >= 0, "through_seq must be a non-negative int")
         _require(through_seq <= self.store.max_seq(), f"through_seq {through_seq} is past the end of the log")
@@ -525,10 +544,11 @@ class Core:
         return {**page, "exists": True}
 
     @handle("compactor")
-    def wiki_pending(self, caller: Caller) -> dict[str, Any]:
+    def wiki_pending(self, caller: Caller, through_seq: int | None = None) -> dict[str, Any]:
+        cutoff = self.store.max_seq() if through_seq is None else through_seq
         return {
-            "deltas": _rows(self.store.query("SELECT * FROM pending_deltas ORDER BY seq")),
-            "gaps": _rows(self.store.query("SELECT * FROM wiki_gaps ORDER BY seq")),
+            "deltas": _rows(self.store.query("SELECT * FROM pending_deltas WHERE seq <= ? ORDER BY seq", (cutoff,))),
+            "gaps": _rows(self.store.query("SELECT * FROM wiki_gaps WHERE seq <= ? ORDER BY seq", (cutoff,))),
         }
 
     # -- transition mode (experimental) -----------------------------------------
@@ -570,16 +590,8 @@ class Core:
 
     @handle("compactor", writes=True)
     def wiki_write(self, caller: Caller, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
-        _nonempty(path, "path")
-        _require(
-            path.endswith(".md") and not path.startswith("/") and ".." not in path.split("/"),
-            "path must be a relative .md path with no '..'",
-        )
-        _require(isinstance(content, str), "content must be a string")
-        _require(
-            isinstance(source_seqs, list) and all(isinstance(s, int) for s in source_seqs),
-            "source_seqs must be a list of event seqs",
-        )
+        self._manual_wiki_call(caller)
+        _validate_page(path, content, source_seqs)
         ev = self.store.append(
             "page_written", actor=caller.actor, subject=path,
             payload={"content": content, "source_seqs": source_seqs},
@@ -588,9 +600,46 @@ class Core:
 
     @handle("compactor", writes=True)
     def wiki_mark_ingested(self, caller: Caller, seqs: list[int]) -> dict[str, Any]:
+        self._manual_wiki_call(caller)
         _require(isinstance(seqs, list) and len(seqs) > 0, "seqs must be a non-empty list")
         pending = {r[0] for r in self.store.query("SELECT seq FROM pending_deltas UNION SELECT seq FROM wiki_gaps")}
         missing = [s for s in seqs if s not in pending]
         _require(not missing, f"not pending: {missing}")
         ev = self.store.append("deltas_ingested", actor=caller.actor, subject="", payload={"seqs": seqs})
         return {"seq": ev.seq, "ingested": seqs}
+
+    def _compaction_start(self, caller: Caller) -> sqlite3.Row | None:
+        return self.store.query_one("SELECT seq FROM events WHERE kind = 'compaction_started' AND actor = ?"
+                                    " ORDER BY seq DESC LIMIT 1", (caller.actor,))
+
+    def _manual_wiki_call(self, caller: Caller) -> None:
+        _require(not self._compaction_start(caller), "use wiki_publish to commit this run as one batch")
+
+    @handle("compactor", writes=True)
+    def wiki_publish(self, caller: Caller, through_seq: int, pages: list[dict], seqs: list[int]) -> dict[str, Any]:
+        """Commit one run's page replacements, source acknowledgements, diff and cursor together."""
+        with self.store.transaction():
+            start = self._compaction_start(caller)
+            _require(start is not None and start[0] == through_seq, "use this run's starting sequence")
+            prior = self.store.query_one("SELECT seq FROM events WHERE kind = 'wiki_compacted' AND actor = ?",
+                                         (caller.actor,))
+            if prior:
+                return {"seq": prior[0]}
+            _require(not self.store.events(after=through_seq, kinds=["page_written", "wiki_compacted", "deltas_ingested"], limit=1),
+                     "wiki changed during compaction; retry in a new run")
+            _require(self.store.get_cursor("compactor") <= through_seq, "compactor cursor already passed this batch")
+            pending = self.wiki_pending(caller, through_seq)
+            expected = {r["seq"] for rows in pending.values() for r in rows}
+            _require(isinstance(seqs, list) and all(type(s) is int for s in seqs) and set(seqs) == expected,
+                     "acknowledge exactly the pending source sequences for this batch")
+            paths = set()
+            for page in pages:
+                _require(isinstance(page, dict), "each page must contain path, content and source_seqs")
+                _validate_page(page.get("path"), page.get("content"), page.get("source_seqs"))
+                _require(all(0 < s <= through_seq for s in page["source_seqs"]), "source is outside the snapshot")
+                _require(page["path"] not in paths, "supply each changed page once")
+                paths.add(page["path"])
+            ev = self.store.append("wiki_compacted", actor=caller.actor, subject=caller.actor.removeprefix("compactor:"),
+                                   payload={"through_seq": through_seq, "pages": pages, "seqs": seqs})
+            self.store.set_cursor("compactor", through_seq)
+            return {"seq": ev.seq}

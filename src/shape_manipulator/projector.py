@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
+from difflib import unified_diff
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
@@ -75,6 +77,12 @@ CREATE TABLE IF NOT EXISTS pending_deltas (
     completion TEXT NOT NULL,            -- JSON: parsed completion packet
     wiki_delta TEXT NOT NULL             -- JSON list of {page, change}
 );
+CREATE TABLE IF NOT EXISTS wiki_diffs (
+    seq         INTEGER PRIMARY KEY,
+    actor       TEXT NOT NULL,
+    before_seq  INTEGER NOT NULL,
+    changes     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS wiki_gaps (
     seq       INTEGER PRIMARY KEY,       -- the gap_reported event
     page      TEXT NOT NULL,             -- the page that should have had it ('' if unsure)
@@ -107,13 +115,14 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
     "packets": "id",
     "tensions": "id",
     "wiki_pages": "path",
+    "wiki_diffs": "seq",
     "pending_deltas": "seq",
     "wiki_gaps": "seq",
     "runs": "run_id",
@@ -420,6 +429,38 @@ def _page_written(conn: sqlite3.Connection, e: Event) -> None:
     )
 
 
+def wiki_changes(before: dict[str, str], after: dict[str, str]) -> dict[str, str]:
+    """Unified patches by page. Preserve final-newline changes and empty page creation."""
+    patches = {}
+    for path in sorted(before.keys() | after.keys()):
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        left = "/dev/null" if old is None else f"a/{path}"
+        right = "/dev/null" if new is None else f"b/{path}"
+        lines = unified_diff((old or "").splitlines(keepends=True), (new or "").splitlines(keepends=True),
+                             fromfile=left, tofile=right)
+        patch = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
+        patches[path] = patch or f"--- {left}\n+++ {right}\n"
+    return patches
+
+
+@_on("wiki_compacted")
+def _wiki_compacted(conn: sqlite3.Connection, e: Event) -> None:
+    def snapshot_pages() -> dict[str, str]:
+        return dict(conn.execute("SELECT path, content FROM wiki_pages").fetchall())
+
+    before = snapshot_pages()
+    for page in _list(e.payload.get("pages")):
+        if isinstance(page, dict) and isinstance(page.get("path"), str):
+            _page_written(conn, replace(e, subject=page["path"], payload=page))
+    _deltas_ingested(conn, e)
+    changes = wiki_changes(before, snapshot_pages())
+    conn.execute("INSERT INTO wiki_diffs VALUES (?, ?, ?, ?)",
+                 (e.seq, e.actor, e.payload.get("through_seq", 0), _json(changes)))
+    conn.execute("DELETE FROM wiki_diffs WHERE seq NOT IN (SELECT seq FROM wiki_diffs ORDER BY seq DESC LIMIT 5)")
+
+
 @_on("deltas_ingested")
 def _deltas_ingested(conn: sqlite3.Connection, e: Event) -> None:
     seqs = [
@@ -450,7 +491,7 @@ def _premature_delegation(conn: sqlite3.Connection, e: Event) -> None:
 
 
 # Kinds that are recorded in the log but change no index table.
-for _kind in ("rebuild_diffed", "shape_requested", "compact_requested"):
+for _kind in ("compaction_started", "rebuild_diffed", "shape_requested", "compact_requested"):
     _HANDLERS[_kind] = lambda conn, e: None
 
 

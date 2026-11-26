@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import subprocess
 from typing import Any
 
 from . import config
@@ -247,21 +248,24 @@ def cmd_front(args: argparse.Namespace) -> int:
 
 
 def cmd_tick(args: argparse.Namespace) -> int:
-    from . import agents
+    from . import agents, wiki
 
     cfg = config.load()
     instance_dir = config.config_path().parent
     store = _store(cfg)
-    if not args.force and not agents.has_work(store, args.role):
-        print(f"{args.role}: nothing new since the last run")
-        return 0
-    plan = agents.plan_shaper(cfg, instance_dir)
-    if args.dry_run:
-        print(f"cd {plan.cwd}")
-        print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")
-        return 0
     try:
         with agents.locked(instance_dir, args.role):
+            if args.role == "compactor":
+                return wiki.compact(cfg, store, instance_dir, force=args.force, scheduled=args.scheduled,
+                                    dry_run=args.dry_run, timeout=args.timeout)
+            if not args.force and not agents.has_work(store, args.role):
+                print(f"{args.role}: nothing new since the last run")
+                return 0
+            plan = agents.plan_shaper(cfg, instance_dir)
+            if args.dry_run:
+                print(f"cd {plan.cwd}")
+                print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")
+                return 0
             print(f"{args.role} run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
             result = agents.execute(cfg, plan, timeout=args.timeout)
             agents.record(store, plan, result)
@@ -323,6 +327,22 @@ def cmd_runs(args: argparse.Namespace) -> int:
     total = store.query_one("SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 4) FROM runs")
     print(f"{total[0]} runs, ${total[1] or 0} total")
     return 0
+
+
+def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
+    from . import agents, wiki
+    from .dispatch import CommandError
+
+    cfg = config.load()
+    try:
+        with agents.locked(config.home(), "compactor"):
+            return wiki.rebuild(cfg, _store(cfg), config.home(), args.timeout)
+    except agents.LockBusy as exc:
+        print(exc)
+        return 0
+    except (CommandError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"Wiki rebuild failed: {exc}", file=sys.stderr)
+        return 1
 
 
 def cmd_work(args: argparse.Namespace) -> int:
@@ -449,6 +469,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
 
+    p = sub.add_parser("wiki-rebuild", help="independently rebuild the wiki and record the comparison")
+    p.add_argument("--timeout", type=int, default=1800)
+    p.set_defaults(func=cmd_wiki_rebuild)
+
     p = sub.add_parser("dispatch", help="send the next approved packet out (one hand-off, one attached at a time)")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_dispatch)
@@ -467,7 +491,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_runs)
 
     p = sub.add_parser("tick", help="run one headless role pass if there is new work")
-    p.add_argument("role", choices=["shaper"])
+    p.add_argument("role", choices=["shaper", "compactor"])
+    p.add_argument("--scheduled", action="store_true", help="apply the compactor interval and batch threshold")
     p.add_argument("--force", action="store_true", help="run even with nothing new")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")

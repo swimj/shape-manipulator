@@ -82,16 +82,14 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         run_id = headers.get("x-sm-run") if headers else None
         return Caller.for_role(role, run_id)
 
-    def trigger_shaper() -> None:
-        """Start `sm tick shaper` for this instance in the background (fast lane, requests)."""
-        if not cfg.policy.get("shape_on_request"):
-            return
-        instance_dir = cfg.db_path.parent
+    def trigger(role: str) -> None:
+        """Run a requested pass in the configured instance."""
+        instance_dir = cfg.instance_dir or cfg.db_path.parent
         log_path = instance_dir / "runs" / "triggered.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "a") as log:
             subprocess.Popen(
-                [sys.executable, "-m", "shape_manipulator.cli", "tick", "shaper"],
+                [sys.executable, "-m", "shape_manipulator.cli", "tick", role],
                 env={**os.environ, "SM_HOME": str(instance_dir)},
                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                 start_new_session=True,
@@ -102,8 +100,10 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         try:
             # SQLite calls are quick, but keep them off the event loop.
             result = await asyncio.to_thread(core.call, caller, name, **kwargs)
-            if name in ("fast_track", "request_shape"):
-                trigger_shaper()
+            if name in ("fast_track", "request_shape") and cfg.policy.get("shape_on_request"):
+                trigger("shaper")
+            elif name == "request_compact":
+                trigger("compactor")
             return result
         except RoleError as exc:
             log.warning("refused %s for %s", name, caller.actor)
@@ -245,9 +245,15 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "wiki_read", path=path)
 
     @mcp.tool()
-    async def wiki_pending(ctx: Context) -> dict[str, Any]:
+    async def wiki_pending(ctx: Context, through_seq: int | None = None) -> dict[str, Any]:
         """Completion deltas and reported wiki gaps not yet ingested. [compactor]"""
-        return await call(ctx, "wiki_pending")
+        return await call(ctx, "wiki_pending", through_seq=through_seq)
+
+    @mcp.tool()
+    async def wiki_publish(ctx: Context, through_seq: int, pages: list[dict[str, Any]], seqs: list[int]) -> dict[str, Any]:
+        """Publish this compaction. Each changed page has path, complete content and source_seqs.
+        Pass the starting sequence and all processed delta/gap sequence numbers. [compactor]"""
+        return await call(ctx, "wiki_publish", through_seq=through_seq, pages=pages, seqs=seqs)
 
     @mcp.tool()
     async def wiki_write(ctx: Context, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
