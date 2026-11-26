@@ -16,7 +16,7 @@ from typing import Any
 
 from .config import Config
 from .core import _rows
-from .dispatch import CommandError, Cmd, Project, branch_for, find_prs, run_cmd
+from .dispatch import CommandError, Cmd, Project, find_prs, run_cmd
 from .ids import new_id
 from .store import Store
 
@@ -95,7 +95,7 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
             if packet["state"] != "pr_open":
                 first = prs[states.index("OPEN")]
                 store.append("pr_opened", actor=actor, subject=pid,
-                             payload={"pr_url": first["url"], "branch": first.get("headRefName") or branch_for(pid)})
+                             payload={"pr_url": first["url"], "branch": first.get("headRefName")})
                 notes.append(f"{pid}: PR open {first['url']}")
         elif merged:
             parts = [(pr, parse_completion(pr.get("body") or "")) for pr in merged]
@@ -118,11 +118,6 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
                         store.append("item_added", actor=actor, subject=new_id("itm"),
                                      payload={"text": text, "refs": [pr["url"]]})
             notes.append(f"{pid}: merged {len(parts)} PR(s) ({len(completion['follow_ups'])} follow-ups to intake)")
-            if packet.get("worktree"):
-                try:
-                    cmd(["git", "-C", str(proj.repo), "worktree", "remove", packet["worktree"]])
-                except CommandError:
-                    pass  # leave a dirty worktree for a human to look at
         elif packet["state"] == "pr_open":
             store.append("run_failed", actor=actor, subject=pid,
                          payload={"reason": "all PRs closed without merging: " + ", ".join(pr["url"] for pr in prs)})

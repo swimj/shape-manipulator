@@ -11,9 +11,6 @@ this repo, so the backlog lives here rather than in a tracker. Move an item into
   `sm install-launchd`. Until then every tick is run by hand.
 - **Wiki compactor runner (milestone 7).** `sm tick compactor`: folds pending deltas and reported
   wiki gaps into pages, plus the periodic rebuild-and-diff (the "lint" pass).
-- **Codex as implementer.** Set up and test the `codex exec` command line under `[agents]`,
-  including how it reports tokens and cost for `run_recorded`.
-
 ## Ideas
 
 - **The shaper suggests interventions.** It may notice likely premature delegations: a new item

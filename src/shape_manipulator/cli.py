@@ -242,13 +242,13 @@ def cmd_runs(args: argparse.Namespace) -> int:
 
 
 def cmd_work(args: argparse.Namespace) -> int:
-    """Attached packets: list them, or start working on one."""
+    """Attached packets: list them, or start working on one in a harness of Justin's choice."""
     import os
-    from pathlib import Path
+    import shlex
 
     from . import agents
     from .core import _row, _rows
-    from .dispatch import Project, branch_for
+    from .dispatch import Project
 
     cfg = config.load()
     store = _store(cfg)
@@ -258,41 +258,41 @@ def cmd_work(args: argparse.Namespace) -> int:
             "SELECT * FROM packets WHERE execution = 'attached' AND state IN ('queued', 'running') ORDER BY created_seq"
         ))
         if not ready:
-            print("No attached work is ready. Approved attached packets get a worktree on `sm dispatch`.")
+            print("No attached work is ready. Approved attached packets become ready on `sm dispatch`.")
         for p in ready:
-            print(f"{p['id']}  {p['state']:<8} {p['title']}\n    {p['worktree']}")
+            print(f"{p['id']}  {p['state']:<8} {p['title']}")
         return 0
     packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (args.packet,)))
     if packet is None or packet["execution"] != "attached" or packet["state"] not in ("queued", "running"):
         print(f"error: {args.packet} is not attached work that is ready (see `sm work`)", file=sys.stderr)
         return 2
     proj = Project.from_config(cfg, instance_dir)
-    worktree = Path(packet["worktree"])
     if packet["state"] == "queued":
-        store.append("run_started", actor="human:work", subject=packet["id"],
-                     payload={"run_id": "attached", "branch": branch_for(packet["id"])})
-    prompt_text = (
+        store.append("run_started", actor="human:work", subject=packet["id"], payload={"run_id": "attached"})
+    brief_text = (
         agents.prompt("implementer-attached.md")
-        .replace("{project}", cfg.name).replace("{branch}", branch_for(packet["id"]))
-        .replace("{base}", proj.base).replace("{packet_id}", packet["id"])
+        .replace("{project}", cfg.name).replace("{base}", proj.base).replace("{packet_id}", packet["id"])
         .replace("{packet}", agents.packet_task(packet, proj.base))
     )
     brief = instance_dir / "runs" / f"work-{packet['id']}.md"
     brief.parent.mkdir(parents=True, exist_ok=True)
-    brief.write_text(prompt_text)
+    brief.write_text(brief_text)
     if not args.launch:
-        print(f"Worktree: {worktree}")
-        print(f"Brief:    {brief}")
-        print("Open a session in the worktree (terminal or desktop app) and tell it:")
-        print(f'  "Read {brief} and let\'s work on it together."')
-        print(f"Or run `sm -i {cfg.name} work {packet['id']} --launch` for a terminal session.")
+        repo = shlex.quote(str(proj.repo))
+        print(f"Brief: {brief}\n")
+        print("Start a session in a new worktree of the codeline and tell it:")
+        print(f'  "Read {brief} and let\'s work on it together."\n')
+        print(f"  Codex desktop: codex app {repo}   (then start a thread in Worktree mode)")
+        print(f"  Claude desktop: open {repo} with a new worktree session")
+        print(f"  Terminal: sm -i {cfg.name} work {packet['id']} --launch   (claude -w sm-{packet['id']})")
         return 0
     mcp_path = instance_dir / "mcp-implementer.json"
     fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(mcp_client_config(cfg, "implementer")))
-    os.chdir(worktree)
-    os.execvp("claude", ["claude", "--mcp-config", str(mcp_path), "--append-system-prompt", prompt_text])
+    os.chdir(proj.repo)
+    os.execvp("claude", ["claude", "-w", f"sm-{packet['id']}", "--mcp-config", str(mcp_path),
+                         "--append-system-prompt", brief_text])
     return 0  # not reached
 
 

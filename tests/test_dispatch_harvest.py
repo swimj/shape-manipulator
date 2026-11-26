@@ -100,17 +100,32 @@ class FakeGh:
         raise AssertionError(argv)
 
 
-def fake_implementer(text_for, commit=True, open_pr=None):
+def fake_implementer(text_for, commit=True, open_pr=None, claude_style=False, extra_worktree=False):
+    """Acts like a harness: creates its own worktree in the codeline, then works in it."""
     def run(cfg, plan):
+        repo = plan.cwd
+        if extra_worktree:  # Justin made an unrelated worktree meanwhile
+            run_cmd(["git", "-C", str(repo), "worktree", "add", "--detach", str(repo.parent / "unrelated")])
+        if claude_style:
+            wt = repo / ".claude" / "worktrees" / f"sm-{plan.subject}"
+            run_cmd(["git", "-C", str(repo), "worktree", "add", "-b", f"worktree-sm-{plan.subject}", str(wt)])
+        else:  # codex style: detached HEAD under its own folder
+            wt = repo.parent / "codex-wt" / plan.run_id
+            run_cmd(["git", "-C", str(repo), "worktree", "add", "--detach", str(wt)])
+        plan_worktrees.append(wt)
         if commit:
-            (plan.cwd / "done.txt").write_text("done\n")  # left uncommitted: the fallback commits it
+            (wt / "done.txt").write_text("done\n")  # left uncommitted: the fallback commits it
         if open_pr:
             open_pr(plan)
         return agents.RunResult(plan.run_id, 0, text_for(plan), 12.0, {"cost_usd": 0.5, "output_tokens": 9})
     return run
 
 
-def test_handoff_without_pr_gets_fallback_pr_then_harvest(world):
+plan_worktrees: list[Path] = []
+
+
+@pytest.mark.parametrize("claude_style", [False, True])
+def test_handoff_without_pr_gets_fallback_pr_then_harvest(world, claude_style):
     cfg, core, instance, repo = world
     pid = approve(core)
     gh = FakeGh()
@@ -121,14 +136,14 @@ def test_handoff_without_pr_gets_fallback_pr_then_harvest(world):
         seen["cwd"] = plan.cwd
         return COMPLETION.format(pid=pid)
 
-    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(text))
+    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(text, claude_style=claude_style))
     assert "PR opened https://gh/pr/1" in msg
     assert "use the last paragraph" in seen["task"]  # Justin's note reaches the implementer
-    assert seen["cwd"] == instance / "worktrees" / pid
-    assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=seen["cwd"]).strip() == f"sm/{pid}"
+    assert seen["cwd"] == repo  # the harness starts in the codeline and makes its own worktree
     assert f"sm/{pid}" in git("ls-remote", "--heads", "origin", cwd=repo)
     p = core._packet(pid)
     assert p["state"] == "pr_open" and p["pr_url"] == "https://gh/pr/1"
+    assert p["worktree"] == str(plan_worktrees[-1])
     assert core.status(FRONT)["runs"]["recent"][0]["cost_usd"] == 0.5
 
     assert harvest_once(cfg, core.store, instance, cmd=gh) == []  # open, already recorded
@@ -140,22 +155,30 @@ def test_handoff_without_pr_gets_fallback_pr_then_harvest(world):
     assert followup["state"] == "open" and "https://gh/pr/1" in followup["refs"]
     delta = core.wiki_pending(Caller.for_role("compactor", "c"))["deltas"][0]
     assert delta["wiki_delta"] == [{"page": "roadmap.md", "change": "Finished readings are marked done."}]
-    assert not seen["cwd"].exists()  # worktree removed after merge
     assert core.store.verify() == []
 
 
-def test_implementer_opens_its_own_stack(world):
+def test_finds_its_worktree_among_others(world):
+    cfg, core, instance, repo = world
+    pid = approve(core)
+    msg = dispatch_once(cfg, core.store, instance, cmd=FakeGh(),
+                        run_agent=fake_implementer(lambda p: COMPLETION.format(pid=pid), extra_worktree=True))
+    assert "PR opened" in msg
+    assert core._packet(pid)["worktree"] == str(plan_worktrees[-1])
+
+
+def test_implementer_opens_its_own_prs(world):
     cfg, core, instance, repo = world
     pid = approve(core)
     gh = FakeGh()
 
-    def open_stack(plan):
+    def open_two(plan):
         for i in (1, 2):
-            gh(["gh", "pr", "create", "--base", "main", "--head", f"stack-{i}", "--title", f"part {i}", "--body-file", "-"],
+            gh(["gh", "pr", "create", "--base", "main", "--head", f"codex/part-{i}", "--title", f"part {i}", "--body-file", "-"],
                stdin=COMPLETION.format(pid=pid))
 
     msg = dispatch_once(cfg, core.store, instance, cmd=gh,
-                        run_agent=fake_implementer(lambda p: COMPLETION.format(pid=pid), commit=False, open_pr=open_stack))
+                        run_agent=fake_implementer(lambda p: COMPLETION.format(pid=pid), commit=False, open_pr=open_two))
     assert "PR opened" in msg and len(gh.prs) == 2  # no fallback PR
 
     gh.prs[0]["state"] = "MERGED"
@@ -173,7 +196,8 @@ def test_failed_run_records_reason(world):
     msg = dispatch_once(cfg, core.store, instance, cmd=FakeGh(),
                         run_agent=fake_implementer(lambda p: "SM-FAILED: tests would not run", commit=False))
     assert "run failed" in msg
-    assert core._packet(pid)["failure"] == "SM-FAILED: tests would not run"
+    p = core._packet(pid)
+    assert p["failure"] == "SM-FAILED: tests would not run" and p["worktree"] == str(plan_worktrees[-1])
 
 
 def test_attached_waits_for_justin_and_lanes_are_separate(world):

@@ -2,7 +2,7 @@
 
 Nov 25, 2026 · Justin
 
-This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulator, an event-sourced control plane on the Mac mini, reached by agents through an MCP server, with Claude shaping and a headless coding agent implementing.
+This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulator, an event-sourced control plane on the Mac mini, reached by agents through an MCP server, with Claude shaping and Codex implementing.
 
 ## Scope and principles
 
@@ -15,7 +15,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and does one appr
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
-- **Claude plans; a coding agent implements.** Claude fills the front door, shaper and wiki compactor roles. The implementer is headless Claude for now; Codex is the intended default once it is set up. Either is a config change.
+- **Codex implements, Claude plans.** Claude fills the front door, shaper and wiki compactor roles. Codex fills the implementer role by default (headless `codex exec`). Either can be swapped by changing config.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
 **Out of v1:** parallel implementation, a cloud deployment, notifications beyond the status digest, risk-tiered review, and a tracking UI beyond a read-only status page.
@@ -33,7 +33,7 @@ flowchart TB
     MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
-    Dispatcher["Dispatcher<br/>script · one packet at a time"] -->|launches| Impl["Implementer<br/>headless agent in a worktree"]
+    Dispatcher["Dispatcher<br/>script · one packet at a time"] -->|launches| Impl["Implementer<br/>codex exec in its own worktree"]
     Impl -->|opens PR| GH["Codeline on GitHub<br/>one branch and PR per packet"]
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
@@ -116,7 +116,7 @@ Go, no-go and discuss are your decisions, recorded through the front door. A rev
 
 The MCP server exposes these tools, and each client's role token decides which ones it can call. Every write tool appends events; none edits the index directly.
 
-Roles: **front** (Claude sessions you talk to), **shaper**, **compactor** (both Claude, headless), **implementer** (headless Claude or Codex). The dispatcher and harvester are plain scripts that call the same core library directly, not through MCP.
+Roles: **front** (Claude sessions you talk to), **shaper**, **compactor** (both Claude, headless), **implementer** (Codex by default; headless Claude by config). The dispatcher and harvester are plain scripts that call the same core library directly, not through MCP.
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
@@ -148,9 +148,9 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | --- | --- | --- | --- | --- |
 | Front door | interactive Claude session on the mini | you | status, packets, tensions, wiki | intake, decisions, interventions, resolutions, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h), or immediately on a shape request | `shaper_context` | proposals, revisions, tensions, holds, subsumes; then `run_complete` |
-| Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; opens a PR itself only if the run left commits and no PR; pr_opened or run_failed |
-| Implementer | `claude -p` (or `codex exec`) in a git worktree with `prompts/implementer.md` | launched by the dispatcher | the packet body, Justin's decision note, the codeline's own agent guidance, `wiki_read` | commits from branch `sm/<packet id>` and one PR, or a stack of PRs, each carrying the completion packet; it opens them itself, following the codeline's rules |
-| Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`: its `sm/<packet id>` branch, or its id in a PR body | pr_opened; packet_merged once none of its PRs is open and one merged, with their completion packets combined; each follow-up as intake; run_failed if all closed unmerged |
+| Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the worktree the run created; opens a PR itself only if the run left work and no PR; pr_opened or run_failed |
+| Implementer | `codex exec --worktree` (or `claude -p -w`) started in the codeline, with `prompts/implementer.md` | launched by the dispatcher | the packet body, Justin's decision note, the codeline's own agent guidance, `wiki_read` | commits in the worktree its harness created, and one or more PRs, each carrying the completion packet; it delivers them itself, following the codeline's rules |
+| Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`: its id in a PR body, or the fallback branch `sm/<packet id>` | pr_opened; packet_merged once none of its PRs is open and one merged, with their completion packets combined; each follow-up as intake; run_failed if all closed unmerged |
 | Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | page_written, deltas_ingested; then `run_complete` |
 
 Rules that keep runs safe:
@@ -273,7 +273,7 @@ Everything runs under your user account on the mini. Each instance keeps its sta
 
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
 - Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
-- The implementer runs headless in a fresh worktree per packet: `claude -p --permission-mode auto` with the implementer token for `wiki_read`, or by config `codex exec -s workspace-write -C <worktree>` with the token in the MCP server's bearer-token environment variable. The codeline's own agent guidance governs how it verifies, commits and opens PRs; shape-manipulator fixes only the starting branch and the completion packet.
+- The implementer harness is started in the codeline with its own worktree option, so worktree setup (dependencies, untracked files) works the harness's usual way: `codex exec --worktree -s workspace-write` with network access on and the implementer token in the MCP server's bearer-token environment variable, or by config `claude -p -w sm-<packet id> --permission-mode auto`. The dispatcher finds the run's worktree by comparing `git worktree list` before and after. The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs; shape-manipulator requires only the completion packet in each PR. Worktree cleanup is left to the harness.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Interactive front-door sessions register each instance under its own name, `sm-<project>`, with that instance's front token.
 

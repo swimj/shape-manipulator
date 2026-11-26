@@ -159,15 +159,24 @@ Claude Code `2.1.326`:
 - Interactive front door, one registration per instance: `claude mcp add --transport http
   sm-<project> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <front token>" --scope user`.
 
-Codex CLI `0.167.2`:
+Codex CLI `0.167.2` (the default implementer):
 
-- Implementer: `codex exec -s workspace-write -C <worktree> "<prompt>"` (`-s/--sandbox` accepts
-  `read-only | workspace-write | danger-full-access`; `-C/--cd` sets the working root).
-- MCP over streamable HTTP: `codex mcp add sm --url <url> --bearer-token-env-var SM_TOKEN`, or per
-  run `-c 'mcp_servers.sm.url="<url>"' -c 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"'`
-  (key name inferred from the `mcp add` flag; confirm in milestone 5).
-- Useful: `--ephemeral`, `--json`, `-o/--output-last-message <file>`, `--output-schema <file>`.
-  It also has `--worktree` (Codex-managed worktree), but the spec has the dispatcher own the worktree.
+- `codex exec --worktree -s workspace-write -c sandbox_workspace_write.network_access=true
+  --json -o <last message file> -` run in the codeline, prompt on stdin. `--worktree` creates the
+  worktree under `~/.codex/worktrees/<id>/<repo>` on a **detached HEAD**; it does not copy
+  untracked files (`.worktreeinclude` is Claude's), so the agent installs dependencies itself, which
+  needs network (off by default in `workspace-write`). Commits work inside the sandbox.
+- No system-prompt flag: the implementer instructions lead the stdin task.
+- `--json` emits JSONL: `item.completed` items (`agent_message`, `command_execution`) and
+  `turn.completed` with `usage` (input, cached input, output tokens; no cost).
+- MCP over streamable HTTP: `-c 'mcp_servers.sm.url="<url>"' -c
+  'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"'`, with `SM_TOKEN` in the environment.
+- `codex app <path>` opens the Codex desktop app on a folder; its threads choose Local or Worktree
+  mode, and Worktree mode makes a new worktree rather than reusing one.
+
+Claude Code as implementer (alternative): `claude -p -w sm-<packet id>` creates
+`<repo>/.claude/worktrees/sm-<packet id>` on branch `worktree-sm-<packet id>` and copies the
+files listed in the repo's `.worktreeinclude`; it does not report the path in its JSON output.
 
 ## Working rules
 

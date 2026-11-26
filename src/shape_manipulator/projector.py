@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -357,11 +357,15 @@ def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="pr_open", pr_url=_str(p.get("pr_url")) or None)
     if p.get("branch"):
         _set_packet(conn, e, branch=_str(p.get("branch")))
+    if p.get("worktree"):
+        _set_packet(conn, e, worktree=_str(p.get("worktree")))
 
 
 @_on("run_failed")
 def _run_failed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="failed", failure=_str(e.payload.get("reason")) or None)
+    if e.payload.get("worktree"):
+        _set_packet(conn, e, worktree=_str(e.payload.get("worktree")))
 
 
 @_on("packet_abandoned")

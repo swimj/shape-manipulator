@@ -6,20 +6,17 @@ differs from the body.
 
 ## The codebase's own rules come first
 
-You are in a git worktree of the project's repository, on the branch shape-manipulator created for
-this packet. Read and follow the repository's agent guidance (AGENTS.md, CLAUDE.md and what they
-point to) for how to work, verify, commit and open the review pull request. Where it asks you to
-choose a branch name, the branch you are on is the one named by your task contract.
+You are in a fresh git worktree of the project's repository, created for this run. Read and
+follow the repository's agent guidance (AGENTS.md, CLAUDE.md and what they point to) for how to set
+up, work, verify, commit, name branches and deliver review pull requests.
 
 shape-manipulator adds only these requirements:
 
-1. **Start on this branch** (`sm/<packet id>`). A single pull request goes from it to the base
-   branch. If the repository's guidance calls for a stack of PRs, build the stack from here.
-2. **Every PR description includes the completion packet below**, in addition to anything the
-   repository's PR conventions ask for. In a stack, each PR carries the `sm-meta` block and the
-   part of the summary, changes, follow-ups and wiki delta that it delivers; that is how
+1. **Every PR description includes the completion packet below**, in addition to anything the
+   repository's PR conventions ask for. If you deliver several PRs, each carries the `sm-meta`
+   block and its own part of the summary, changes, follow-ups and wiki delta; the block is how
    shape-manipulator finds them all and knows when the packet is done.
-3. **Your final reply is the completion packet** for the whole packet, or, if you could not finish,
+2. **Your final reply is the completion packet** for the whole packet, or, if you could not finish,
    a first line `SM-FAILED: <reason>` followed by what you did and what blocked you.
 
 Use `wiki_read` for the project's current picture (its index first) when the packet's context

@@ -45,6 +45,8 @@ class RunPlan:
     log_path: Path
     mcp_path: Path
     subject: str = ""
+    env: dict[str, str] = field(default_factory=dict)
+    last_message_path: Path | None = None
 
 
 @dataclass
@@ -62,14 +64,13 @@ def has_work(store: Store, role: str) -> bool:
     return any(not e.actor.startswith(f"{role}:") for e in store.events(after=cursor))
 
 
-def _fill(cfg: Config, role: str, mcp_path: Path, prompt_text: str, worktree: Path | None) -> list[str]:
-    return [
-        a.replace("{mcp_config}", str(mcp_path))
-        .replace("{prompt_text}", prompt_text)
-        .replace("{worktree}", str(worktree or ""))
-        .replace("{mcp_url}", cfg.mcp_url)
-        for a in cfg.agents[role]
-    ]
+def _fill(cfg: Config, role: str, values: dict[str, str]) -> list[str]:
+    out = []
+    for a in cfg.agents[role]:
+        for key, value in values.items():
+            a = a.replace("{" + key + "}", value)
+        out.append(a)
+    return out
 
 
 def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
@@ -78,7 +79,7 @@ def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
     mode = prompt("shaper-transition.md" if transition else "shaper-wiki-only.md")
     prompt_text = prompt("shaper.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"
-    argv = _fill(cfg, "shaper", mcp_path, prompt_text, None)
+    argv = _fill(cfg, "shaper", {"mcp_config": str(mcp_path), "prompt_text": prompt_text, "mcp_url": cfg.mcp_url})
     cwd = instance_dir
     if transition:
         repo = cfg.project.get("repo_path")
@@ -93,14 +94,24 @@ def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
     return RunPlan("shaper", run_id, cwd, argv, SHAPER_TASK, instance_dir / "runs" / f"{run_id}.log", mcp_path)
 
 
-def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], worktree: Path, base: str) -> RunPlan:
+def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path, base: str) -> RunPlan:
+    """The harness runs in the codeline and creates its own worktree (its worktree flag)."""
     run_id = new_id("run")
     prompt_text = prompt("implementer.md").replace("{project}", cfg.name)
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"
-    argv = _fill(cfg, "implementer", mcp_path, prompt_text, worktree)
+    last_message = instance_dir / "runs" / f"{run_id}.last.txt"
+    template_has_prompt = any("{prompt_text}" in a for a in cfg.agents["implementer"])
+    argv = _fill(cfg, "implementer", {
+        "mcp_config": str(mcp_path), "prompt_text": prompt_text, "mcp_url": cfg.mcp_url,
+        "packet_id": packet["id"], "last_message": str(last_message),
+    })
+    task = packet_task(packet, base)
+    if not template_has_prompt:  # e.g. codex exec has no system-prompt flag: instructions lead the task
+        task = prompt_text + "\n\n---\n\n" + task
     return RunPlan(
-        "implementer", run_id, worktree, argv, packet_task(packet, base),
-        instance_dir / "runs" / f"{run_id}.log", mcp_path, subject=packet["id"],
+        "implementer", run_id, repo, argv, task, instance_dir / "runs" / f"{run_id}.log", mcp_path,
+        subject=packet["id"], env={"SM_TOKEN": cfg.tokens.get("implementer", "")},
+        last_message_path=last_message,
     )
 
 
@@ -108,7 +119,7 @@ def packet_task(packet: dict[str, Any], base: str) -> str:
     note = packet.get("decision_note")
     parts = [
         f"Implement packet {packet['id']}: {packet['title']}",
-        f"You are on branch sm/{packet['id']}, cut from {base}.",
+        f"Work in the fresh worktree created for this run; the base branch is {base}.",
         "",
         packet["body_md"],
     ]
@@ -138,6 +149,35 @@ def parse_claude_json(stdout: str) -> tuple[str, dict[str, Any]]:
     return str(data.get("result") or ""), {k: v for k, v in out.items() if v is not None}
 
 
+def parse_codex_jsonl(stdout: str) -> tuple[str, dict[str, Any]]:
+    """(last agent message, usage) from `codex exec --json`. Codex reports tokens, not cost."""
+    text, usage = "", {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0, "num_turns": 0}
+    for line in stdout.splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        item = e.get("item") if isinstance(e.get("item"), dict) else {}
+        if e.get("type") == "item.completed" and item.get("type") == "agent_message":
+            text = str(item.get("text") or "")
+        elif e.get("type") == "turn.completed" and isinstance(e.get("usage"), dict):
+            u = e["usage"]
+            cached = int(u.get("cached_input_tokens") or 0)
+            usage["input_tokens"] += int(u.get("input_tokens") or 0) - cached
+            usage["cache_read_tokens"] += cached
+            usage["output_tokens"] += int(u.get("output_tokens") or 0)
+            usage["num_turns"] += 1
+    return text, (usage if usage["num_turns"] else {})
+
+
+def parse_output(argv: list[str], stdout: str) -> tuple[str, dict[str, Any]]:
+    if argv and Path(argv[0]).name == "codex":
+        return parse_codex_jsonl(stdout)
+    return parse_claude_json(stdout)
+
+
 def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, str] | None = None) -> RunResult:
     from .cli import mcp_client_config
 
@@ -149,7 +189,7 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
     try:
         proc = subprocess.run(
             plan.argv, cwd=plan.cwd, input=plan.task, text=True, capture_output=True,
-            timeout=timeout, env={**os.environ, **(env or {})},
+            timeout=timeout, env={**os.environ, **plan.env, **(env or {})},
         )
         code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as exc:
@@ -157,7 +197,10 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
     finally:
         plan.mcp_path.unlink(missing_ok=True)  # it holds the role token
     duration = round(time.monotonic() - started, 1)
-    text, usage = parse_claude_json(stdout)
+    text, usage = parse_output(plan.argv, stdout)
+    if plan.last_message_path and plan.last_message_path.exists():
+        text = plan.last_message_path.read_text() or text
+        plan.last_message_path.unlink(missing_ok=True)
     with open(plan.log_path, "w") as log:
         log.write(f"# {plan.role} run {plan.run_id}\n# cwd: {plan.cwd}\n# exit {code}, {duration}s\n")
         if usage:

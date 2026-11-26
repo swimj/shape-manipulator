@@ -51,16 +51,18 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
         "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
         "--append-system-prompt", "{prompt_text}",
     ],
-    # Headless Claude in the packet's worktree. Auto mode approves safe actions without
-    # prompts. The codeline's own guidance governs verification, commits and the PR.
-    # Codex alternative (set under [agents] in config.toml):
-    #   ["codex", "exec", "-s", "workspace-write", "-C", "{worktree}",
-    #    "-c", 'mcp_servers.sm.url="{mcp_url}"', "-c", 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"']
+    # The harness runs in the codeline and creates its own worktree for the run; the codeline's
+    # own guidance governs verification, commits and PRs. Network is on so the agent can install
+    # dependencies, push and open PRs. Claude alternative (set under [agents] in config.toml):
+    #   ["claude", "-p", "-w", "sm-{packet_id}", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
+    #    "--permission-mode", "auto", "--allowedTools", "mcp__sm", "--output-format", "json",
+    #    "--append-system-prompt", "{prompt_text}"]
     "implementer": [
-        "claude", "-p", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--permission-mode", "auto",
-        "--allowedTools", "mcp__sm", "--output-format", "json",
-        "--append-system-prompt", "{prompt_text}",
+        "codex", "exec", "--worktree", "-s", "workspace-write",
+        "-c", "sandbox_workspace_write.network_access=true",
+        "-c", 'mcp_servers.sm.url="{mcp_url}"',
+        "-c", 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"',
+        "--json", "-o", "{last_message}", "-",
     ],
 }
 
@@ -126,7 +128,7 @@ class Config:
     port: int = DEFAULT_PORT
     db_path: Path = Path("state.db")  # set from the instance folder by init/load
     tokens: dict[str, str] = field(default_factory=dict)
-    # The one codeline this instance manages: name, repo_path, github, base_branch, worktree_root.
+    # The one codeline this instance manages: name, repo_path, github, base_branch, transition.
     project: dict[str, Any] = field(default_factory=dict)
     policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_POLICY))
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
@@ -214,7 +216,6 @@ def render(cfg: Config) -> str:
             '# repo_path = "~/dev/myapp"',
             '# github = "owner/myapp"',
             '# base_branch = "main"',
-            '# worktree_root = "~/.shape-manipulator/worktrees"',
             "",
         ]
     return "\n".join(lines)
