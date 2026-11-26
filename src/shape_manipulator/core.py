@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from .config import DEFAULT_POLICY, ROLES
 from .ids import new_id
+from .projector import EXECUTIONS
 from .store import Store
 
 ALL_ROLES = ROLES
@@ -177,7 +178,10 @@ class Core:
 
     @staticmethod
     def _summary(p: dict[str, Any]) -> dict[str, Any]:
-        keys = ("id", "title", "size", "state", "item_ids", "pr_url", "decision_note", "failure")
+        keys = (
+            "id", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
+            "decision_note", "review_note", "failure", "worktree",
+        )
         return {k: p.get(k) for k in keys}
 
     # -- front door -----------------------------------------------------------
@@ -214,8 +218,15 @@ class Core:
         def count(state: str) -> int:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
 
+        queued = self._packets(("queued",))
         return {
-            "awaiting_decision": [self._summary(p) for p in self._packets(("proposed",))],
+            "awaiting_decision": [
+                self._summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
+            ],
+            "fast_lane_in_review": [
+                self._summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
+            ],
+            "ready_for_you": [self._summary(p) for p in queued if p["execution"] == "attached"],
             "in_discussion": [self._summary(p) for p in self._packets(("discuss",))],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids")} for t in self._open_tensions()],
             "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
@@ -223,6 +234,7 @@ class Core:
             "completions_since_last_look": completions,
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
+            "runs": self._run_stats(),
             "transition": self._transition(),
             "through_seq": through,
         }
@@ -249,12 +261,18 @@ class Core:
         return [self._summary(p) for p in _rows(self.store.query(sql + " ORDER BY created_seq", params))]
 
     @handle("front", writes=True)
-    def packet_decide(self, caller: Caller, id: str, decision: str, note: str | None = None) -> dict[str, Any]:
+    def packet_decide(
+        self, caller: Caller, id: str, decision: str, note: str | None = None, execution: str | None = None
+    ) -> dict[str, Any]:
         decision = decision.replace("-", "_").lower() if isinstance(decision, str) else decision
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
         p = self._packet(id)
         _require(p["state"] == "proposed", f"packet {id} is {p['state']}; only proposed packets can be decided")
-        ev = self.store.append(DECISIONS[decision], actor=caller.actor, subject=id, payload={"note": note})
+        _require(execution is None or execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
+        payload: dict[str, Any] = {"note": note}
+        if execution and decision == "go":
+            payload["execution"] = execution
+        ev = self.store.append(DECISIONS[decision], actor=caller.actor, subject=id, payload=payload)
         return {"id": id, "state": self._packet(id)["state"], "seq": ev.seq}
 
     @handle("front", "shaper", writes=True)
@@ -312,6 +330,15 @@ class Core:
             "open_tensions": self._open_tensions(),
             "wiki_index": self._wiki_page("index.md"),
             "recent_interventions": interventions,
+            "recently_rejected": [
+                {k: p[k] for k in ("id", "title", "item_ids", "decision_note")}
+                for p in _rows(self.store.query(
+                    "SELECT * FROM packets WHERE state = 'rejected' ORDER BY updated_seq DESC LIMIT 10"
+                ))
+            ],
+            "urgent_to_review": [
+                self._summary(p) for p in self._packets(("proposed",)) if p["urgent"] and p["review_note"] is None
+            ],
             "transition": self._transition(),
             "policy": {
                 "build_bias_hours": self.policy["build_bias_hours"],
@@ -331,7 +358,9 @@ class Core:
         item_ids: list[str],
         rationale: str,
         wiki_refs: list[str] | None = None,
+        execution: str = "handoff",
     ) -> dict[str, Any]:
+        _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
         _nonempty(body_md, "body_md")
         _nonempty(rationale, "rationale")
@@ -356,6 +385,7 @@ class Core:
                 "item_ids": item_ids,
                 "rationale": rationale,
                 "wiki_refs": wiki_refs or [],
+                "execution": execution,
             },
         )
         return {"id": packet_id, "seq": ev.seq}
@@ -415,6 +445,70 @@ class Core:
         _require(through_seq >= current, f"cursor is already at {current}; cursors only move forward")
         self.store.set_cursor(role, through_seq)
         return {"role": role, "last_seq": through_seq}
+
+    # -- fast lane (experimental) -----------------------------------------------
+    # Justin says "do this now". The front door drafts the packet; it is proposed
+    # as urgent with his go conditional on the shaper's review. The shaper only
+    # reviews it (risk, conflicts, contradictions): clear -> approved, flag -> discuss.
+
+    @handle("front", writes=True)
+    def fast_track(
+        self,
+        caller: Caller,
+        text: str,
+        title: str,
+        size: str,
+        body_md: str,
+        execution: str = "handoff",
+    ) -> dict[str, Any]:
+        _nonempty(text, "text")
+        _nonempty(title, "title")
+        _nonempty(body_md, "body_md")
+        _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
+        _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
+        item_id, packet_id = new_id("itm"), new_id("pkt")
+        with self.store.transaction():
+            self.store.append(
+                "item_added", actor=caller.actor, subject=item_id, payload={"text": text, "refs": []}
+            )
+            self.store.append(
+                "packet_proposed",
+                actor=caller.actor,
+                subject=packet_id,
+                payload={
+                    "title": title,
+                    "size": size,
+                    "body_md": body_md,
+                    "item_ids": [item_id],
+                    "rationale": "Fast lane: Justin asked for this now. Go is conditional on the shaper's review.",
+                    "wiki_refs": [],
+                    "execution": execution,
+                    "urgent": True,
+                    "go_on_clear": True,
+                },
+            )
+            ev = self.store.append("shape_requested", actor=caller.actor, subject="")
+        return {"item_id": item_id, "packet_id": packet_id, "seq": ev.seq, "state": "awaiting shaper review"}
+
+    @handle("shaper", writes=True)
+    def packet_review(self, caller: Caller, id: str, verdict: str, note: str) -> dict[str, Any]:
+        _require(verdict in ("clear", "flag"), "verdict must be clear or flag")
+        _nonempty(note, "note")
+        p = self._packet(id)
+        _require(bool(p["urgent"]), f"packet {id} is not a fast-lane packet")
+        _require(p["state"] == "proposed", f"packet {id} is {p['state']}; only proposed packets are reviewed")
+        kind = "packet_cleared" if verdict == "clear" else "packet_flagged"
+        ev = self.store.append(kind, actor=caller.actor, subject=id, payload={"note": note})
+        return {"id": id, "state": self._packet(id)["state"], "seq": ev.seq}
+
+    def _run_stats(self) -> dict[str, Any]:
+        recent = _rows(self.store.query("SELECT * FROM runs ORDER BY recorded_seq DESC LIMIT 5"))
+        totals = _rows(self.store.query(
+            "SELECT role, COUNT(*) AS runs, ROUND(SUM(COALESCE(cost_usd, 0)), 4) AS cost_usd,"
+            " SUM(COALESCE(input_tokens, 0) + COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0))"
+            " AS input_tokens, SUM(COALESCE(output_tokens, 0)) AS output_tokens FROM runs GROUP BY role"
+        ))
+        return {"recent": recent, "totals_by_role": totals}
 
     # -- wiki -----------------------------------------------------------------
 

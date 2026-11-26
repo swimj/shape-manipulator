@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
+import sys
 from typing import Any
 
 from mcp.server.auth.provider import AccessToken
@@ -79,11 +82,29 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         run_id = headers.get("x-sm-run") if headers else None
         return Caller.for_role(role, run_id)
 
+    def trigger_shaper() -> None:
+        """Start `sm tick shaper` for this instance in the background (fast lane, requests)."""
+        if not cfg.policy.get("shape_on_request"):
+            return
+        instance_dir = cfg.db_path.parent
+        log_path = instance_dir / "runs" / "triggered.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a") as log:
+            subprocess.Popen(
+                [sys.executable, "-m", "shape_manipulator.cli", "tick", "shaper"],
+                env={**os.environ, "SM_HOME": str(instance_dir)},
+                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
     async def call(ctx: Context, name: str, **kwargs: Any) -> Any:
         caller = caller_for(ctx)
         try:
             # SQLite calls are quick, but keep them off the event loop.
-            return await asyncio.to_thread(core.call, caller, name, **kwargs)
+            result = await asyncio.to_thread(core.call, caller, name, **kwargs)
+            if name in ("fast_track", "request_shape"):
+                trigger_shaper()
+            return result
         except RoleError as exc:
             log.warning("refused %s for %s", name, caller.actor)
             raise ToolError(f"refused: {exc}") from exc
@@ -115,9 +136,24 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "packet_list", state=state)
 
     @mcp.tool()
-    async def packet_decide(ctx: Context, id: str, decision: str, note: str | None = None) -> dict[str, Any]:
-        """Record Justin's go / no_go / discuss on a proposed packet. Only on his explicit word. [front]"""
-        return await call(ctx, "packet_decide", id=id, decision=decision, note=note)
+    async def packet_decide(
+        ctx: Context, id: str, decision: str, note: str | None = None, execution: str | None = None
+    ) -> dict[str, Any]:
+        """Record Justin's go / no_go / discuss on a proposed packet. Only on his explicit word.
+        On go, execution may override how it runs: handoff (an agent does it unattended) or
+        attached (a worktree is prepared and Justin works alongside an agent). [front]"""
+        return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution)
+
+    @mcp.tool()
+    async def fast_track(
+        ctx: Context, text: str, title: str, size: str, body_md: str, execution: str = "handoff"
+    ) -> dict[str, Any]:
+        """Fast lane, only when Justin explicitly asks for something now: records his idea and your
+        drafted packet as urgent, with his go conditional on the shaper's review, and triggers a
+        shaper run. [front]"""
+        return await call(
+            ctx, "fast_track", text=text, title=title, size=size, body_md=body_md, execution=execution
+        )
 
     @mcp.tool()
     async def tension_resolve(ctx: Context, id: str, resolution: str) -> dict[str, Any]:
@@ -160,13 +196,21 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         item_ids: list[str],
         rationale: str,
         wiki_refs: list[str] | None = None,
+        execution: str = "handoff",
     ) -> dict[str, Any]:
         """Propose a work packet (size S, M or L) built from open or held items. Cite the wiki pages
-        relied on in wiki_refs. An L packet's rationale must say why it can't be split. [shaper]"""
+        relied on in wiki_refs. An L packet's rationale must say why it can't be split. Suggest
+        execution "attached" when Justin wants to work alongside it, else "handoff". [shaper]"""
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
-            rationale=rationale, wiki_refs=wiki_refs,
+            rationale=rationale, wiki_refs=wiki_refs, execution=execution,
         )
+
+    @mcp.tool()
+    async def packet_review(ctx: Context, id: str, verdict: str, note: str) -> dict[str, Any]:
+        """Review an urgent fast-lane packet: verdict "clear" (Justin's go stands and it runs) or
+        "flag" (it returns to him as discuss), with a note saying what you checked. [shaper]"""
+        return await call(ctx, "packet_review", id=id, verdict=verdict, note=note)
 
     @mcp.tool()
     async def packet_revise(ctx: Context, id: str, body_md: str, rationale: str) -> dict[str, Any]:

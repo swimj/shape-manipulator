@@ -171,20 +171,129 @@ def cmd_tick(args: argparse.Namespace) -> int:
     if not args.force and not agents.has_work(store, args.role):
         print(f"{args.role}: nothing new since the last run")
         return 0
-    plan = agents.plan_run(cfg, instance_dir, args.role)
+    plan = agents.plan_shaper(cfg, instance_dir)
     if args.dry_run:
         print(f"cd {plan.cwd}")
         print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")
         return 0
     try:
         with agents.locked(instance_dir, args.role):
-            print(f"{args.role} run {plan.run_id} started; log: {plan.log_path}")
-            code = agents.execute(cfg, plan, timeout=args.timeout)
+            print(f"{args.role} run {plan.run_id} started; log: {plan.log_path}", flush=True)
+            result = agents.execute(cfg, plan, timeout=args.timeout)
+            agents.record(store, plan, result)
     except agents.LockBusy as exc:
         print(str(exc))
         return 0
-    print(f"{args.role} run {plan.run_id} exited {code}")
-    return code
+    cost = result.usage.get("cost_usd")
+    print(f"{args.role} run {plan.run_id} exited {result.exit_code} in {result.duration_s}s"
+          + (f", ${cost:.4f}" if isinstance(cost, (int, float)) else ""))
+    # Fast lane: a packet the shaper just cleared runs now, not on the next timer.
+    urgent = store.query_one("SELECT COUNT(*) FROM packets WHERE state = 'approved' AND urgent = 1")
+    if urgent and urgent[0]:
+        print(_dispatch(cfg, store, instance_dir))
+    return result.exit_code
+
+
+def _dispatch(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
+    from . import agents
+    from .dispatch import dispatch_once
+
+    try:
+        with agents.locked(instance_dir, "dispatcher"):
+            return dispatch_once(cfg, store, instance_dir)
+    except agents.LockBusy as exc:
+        return str(exc)
+
+
+def cmd_dispatch(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    print(_dispatch(cfg, _store(cfg), config.config_path().parent))
+    return 0
+
+
+def cmd_harvest(args: argparse.Namespace) -> int:
+    from . import agents
+    from .harvest import harvest_once
+
+    cfg = config.load()
+    instance_dir = config.config_path().parent
+    try:
+        with agents.locked(instance_dir, "harvester"):
+            notes = harvest_once(cfg, _store(cfg), instance_dir)
+    except agents.LockBusy as exc:
+        print(str(exc))
+        return 0
+    print("\n".join(notes) if notes else "nothing to harvest")
+    return 0
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    store = _store(config.load())
+    rows = store.query("SELECT * FROM runs ORDER BY recorded_seq DESC LIMIT ?", (args.last,))
+    for r in rows:
+        tokens = sum(r[k] or 0 for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
+        cost = f"${r['cost_usd']:.4f}" if r["cost_usd"] is not None else "-"
+        print(f"{r['run_id']}  {r['role']:<12} {r['subject'] or '-':<32} exit {r['exit_code']}  "
+              f"{r['duration_s'] or 0:>6.0f}s  {cost:>9}  in {tokens:>8}  out {r['output_tokens'] or 0:>6}  "
+              f"turns {r['num_turns'] or '-'}")
+    total = store.query_one("SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 4) FROM runs")
+    print(f"{total[0]} runs, ${total[1] or 0} total")
+    return 0
+
+
+def cmd_work(args: argparse.Namespace) -> int:
+    """Attached packets: list them, or start working on one."""
+    import os
+    from pathlib import Path
+
+    from . import agents
+    from .core import _row, _rows
+    from .dispatch import Project, branch_for
+
+    cfg = config.load()
+    store = _store(cfg)
+    instance_dir = config.config_path().parent
+    if not args.packet:
+        ready = _rows(store.query(
+            "SELECT * FROM packets WHERE execution = 'attached' AND state IN ('queued', 'running') ORDER BY created_seq"
+        ))
+        if not ready:
+            print("No attached work is ready. Approved attached packets get a worktree on `sm dispatch`.")
+        for p in ready:
+            print(f"{p['id']}  {p['state']:<8} {p['title']}\n    {p['worktree']}")
+        return 0
+    packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (args.packet,)))
+    if packet is None or packet["execution"] != "attached" or packet["state"] not in ("queued", "running"):
+        print(f"error: {args.packet} is not attached work that is ready (see `sm work`)", file=sys.stderr)
+        return 2
+    proj = Project.from_config(cfg, instance_dir)
+    worktree = Path(packet["worktree"])
+    if packet["state"] == "queued":
+        store.append("run_started", actor="human:work", subject=packet["id"],
+                     payload={"run_id": "attached", "branch": branch_for(packet["id"])})
+    prompt_text = (
+        agents.prompt("implementer-attached.md")
+        .replace("{project}", cfg.name).replace("{branch}", branch_for(packet["id"]))
+        .replace("{base}", proj.base).replace("{packet_id}", packet["id"])
+        .replace("{packet}", agents.packet_task(packet, proj.base))
+    )
+    brief = instance_dir / "runs" / f"work-{packet['id']}.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text(prompt_text)
+    if not args.launch:
+        print(f"Worktree: {worktree}")
+        print(f"Brief:    {brief}")
+        print("Open a session in the worktree (terminal or desktop app) and tell it:")
+        print(f'  "Read {brief} and let\'s work on it together."')
+        print(f"Or run `sm -i {cfg.name} work {packet['id']} --launch` for a terminal session.")
+        return 0
+    mcp_path = instance_dir / "mcp-implementer.json"
+    fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(mcp_client_config(cfg, "implementer")))
+    os.chdir(worktree)
+    os.execvp("claude", ["claude", "--mcp-config", str(mcp_path), "--append-system-prompt", prompt_text])
+    return 0  # not reached
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -259,6 +368,23 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", help="run the MCP server (streamable HTTP, localhost only)")
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("dispatch", help="send the next approved packet out (one hand-off, one attached at a time)")
+    p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
+    p.set_defaults(func=cmd_dispatch)
+
+    p = sub.add_parser("harvest", help="record PR state, merges, completion packets and follow-ups")
+    p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
+    p.set_defaults(func=cmd_harvest)
+
+    p = sub.add_parser("work", help="list attached work ready for you, or start on a packet")
+    p.add_argument("packet", nargs="?")
+    p.add_argument("--launch", action="store_true", help="start an interactive Claude session in the worktree")
+    p.set_defaults(func=cmd_work)
+
+    p = sub.add_parser("runs", help="recent headless runs with tokens and cost")
+    p.add_argument("--last", type=int, default=20)
+    p.set_defaults(func=cmd_runs)
 
     p = sub.add_parser("tick", help="run one headless role pass if there is new work")
     p.add_argument("role", choices=["shaper"])

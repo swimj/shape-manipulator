@@ -14,7 +14,7 @@ def cfg(**project) -> Config:
 
 
 def test_plan_wiki_only_has_no_file_tools(tmp_path):
-    plan = agents.plan_run(cfg(), tmp_path, "shaper")
+    plan = agents.plan_shaper(cfg(), tmp_path)
     assert plan.cwd == tmp_path
     assert plan.argv[plan.argv.index("--tools") + 1] == ""
     assert "--restricted" in plan.argv and "--strict-mcp-config" in plan.argv
@@ -24,7 +24,7 @@ def test_plan_wiki_only_has_no_file_tools(tmp_path):
 
 
 def test_plan_transition_reads_repo(tmp_path):
-    plan = agents.plan_run(cfg(transition=True, repo_path=str(tmp_path / "repo")), tmp_path, "shaper")
+    plan = agents.plan_shaper(cfg(transition=True, repo_path=str(tmp_path / "repo")), tmp_path)
     assert plan.cwd == tmp_path / "repo"
     assert plan.argv[plan.argv.index("--tools") + 1] == "Read,Grep,Glob"
     i = plan.argv.index("--allowedTools")

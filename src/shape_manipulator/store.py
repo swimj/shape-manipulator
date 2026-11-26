@@ -29,6 +29,8 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
             "tension_resolved",
             "item_held",
             "item_subsumed",
+            "packet_cleared",
+            "packet_flagged",
         }
     ),
     "decision": frozenset({"packet_go", "packet_no_go", "packet_discuss"}),
@@ -39,6 +41,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
     "wiki": frozenset({"page_written", "deltas_ingested", "rebuild_diffed", "gap_reported"}),
     "intervention": frozenset({"premature_delegation"}),
     "request": frozenset({"shape_requested", "compact_requested"}),
+    "run": frozenset({"run_recorded"}),
 }
 
 KIND_TO_LEDGER: dict[str, str] = {k: led for led, kinds in LEDGER_KINDS.items() for k in kinds}
@@ -126,7 +129,7 @@ class Store:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.executescript(EVENTS_SCHEMA)
-        self.conn.executescript(projector.INDEX_SCHEMA)
+        self._ensure_index()
 
     def close(self) -> None:
         self.conn.close()
@@ -240,6 +243,24 @@ class Store:
             )
 
     # -- maintenance ----------------------------------------------------------
+
+    def _ensure_index(self) -> None:
+        """Create the index; if its schema version changed, rebuild it from the log.
+
+        The index is derived, so a schema change needs no migration: drop and replay.
+        """
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == projector.INDEX_VERSION:
+            self.conn.executescript(projector.INDEX_SCHEMA)
+            return
+        # executescript commits, so drop and create happen outside the replay transaction.
+        # If the replay is interrupted, the version stays old and the next open rebuilds again.
+        drops = "".join(f"DROP TABLE IF EXISTS {t};" for t in projector.INDEX_TABLES)
+        self.conn.executescript(drops + projector.INDEX_SCHEMA)
+        with self.transaction() as conn:
+            for row in conn.execute("SELECT * FROM events ORDER BY seq").fetchall():
+                projector.apply(conn, Event.from_row(row))
+        self.conn.execute(f"PRAGMA user_version = {projector.INDEX_VERSION}")
 
     def rebuild_index(self) -> int:
         """Drop the index and replay the whole log. Returns events replayed."""

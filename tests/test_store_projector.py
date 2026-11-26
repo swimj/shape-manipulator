@@ -38,6 +38,9 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
                 "body_md": text,
                 "item_ids": st.lists(st.sampled_from(ITEMS), max_size=3, unique=True),
                 "rationale": text,
+                "execution": st.sampled_from(["handoff", "attached", "bogus"]),
+                "urgent": st.booleans(),
+                "go_on_clear": st.booleans(),
             }
         ),
         "packet_revised": st.fixed_dictionaries({"body_md": text, "rationale": text}),
@@ -67,6 +70,13 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "deltas_ingested": st.fixed_dictionaries({"seqs": st.one_of(seqs, junk)}),
         "premature_delegation": st.fixed_dictionaries({"what_happened": text, "why_premature": text}),
         "gap_reported": st.fixed_dictionaries({"missing": text, "found_at": text}),
+        "packet_cleared": st.fixed_dictionaries({"note": text}),
+        "packet_flagged": st.fixed_dictionaries({"note": text}),
+        "run_recorded": st.fixed_dictionaries({
+            "run_id": st.sampled_from(["run_a", "run_b"]), "role": text,
+            "cost_usd": st.one_of(st.floats(allow_nan=False, allow_infinity=False), junk),
+            "input_tokens": st.one_of(st.integers(), junk), "exit_code": st.one_of(st.integers(), junk),
+        }),
     }.get(kind, st.just({}))
     # Occasionally add or replace keys with junk.
     return st.one_of(p, p.flatmap(lambda d: st.dictionaries(st.sampled_from(sorted(d) or ["x"]), junk).map(lambda j: {**d, **j})))
@@ -205,3 +215,16 @@ def test_out_of_range_seq_does_not_break_projection():
     store = Store(":memory:")
     store.append("deltas_ingested", actor="t", subject="", payload={"seqs": [2**63, -1, True]})
     assert store.verify() == []
+
+
+
+def test_old_index_version_rebuilds_on_open(tmp_path):
+    path = tmp_path / "state.db"
+    store = Store(path)
+    store.append("item_added", actor="t", subject="itm_1", payload={"text": "x"})
+    store.conn.execute("PRAGMA user_version = 0")
+    store.conn.execute("DROP TABLE items")
+    store.close()
+    reopened = Store(path)
+    assert reopened.query_one("SELECT text FROM items WHERE id = 'itm_1'")[0] == "x"
+    assert reopened.verify() == []

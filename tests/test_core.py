@@ -38,6 +38,8 @@ SPEC_ROLES = {
     "wiki_write": {"compactor"},
     "wiki_mark_ingested": {"compactor"},
     "wiki_gap": {"front", "shaper"},
+    "fast_track": {"front"},
+    "packet_review": {"shaper"},
 }
 
 # Plausible arguments for each handle; the role check must fire before validation.
@@ -63,6 +65,8 @@ EXAMPLE_ARGS = {
     "wiki_write": {"path": "index.md", "content": "c", "source_seqs": []},
     "wiki_mark_ingested": {"seqs": [1]},
     "wiki_gap": {"missing": "m", "found_at": "f"},
+    "fast_track": {"text": "t", "title": "t", "size": "S", "body_md": "b"},
+    "packet_review": {"id": "pkt_x", "verdict": "clear", "note": "n"},
 }
 
 
@@ -324,3 +328,58 @@ def test_transition_context():
     t = on.shaper_context(SHAPER)["transition"]
     assert t["on"] and t["repo_path"] == "~/dev/csa" and "wiki_gap" in t["instructions"]
     assert on.status(FRONT)["transition"]["on"] is True
+
+
+# -- execution, fast lane, runs ---------------------------------------------------
+
+
+def test_execution_suggested_then_overridden(core):
+    a = core.intake_add(FRONT, "a")["id"]
+    pkt = propose(core, [a], execution="attached")
+    assert core._packet(pkt)["execution"] == "attached"
+    core.packet_decide(FRONT, pkt, "go", execution="handoff")
+    assert core._packet(pkt)["execution"] == "handoff"
+    with pytest.raises(HandleError):
+        propose(core, [core.intake_add(FRONT, "b")["id"]], execution="sometimes")
+
+
+def test_rejected_notes_reach_the_shaper(core):
+    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    core.packet_decide(FRONT, pkt, "no-go", note="not while the wall is changing")
+    rejected = core.shaper_context(SHAPER)["recently_rejected"]
+    assert rejected[0]["id"] == pkt and rejected[0]["decision_note"] == "not while the wall is changing"
+
+
+@pytest.mark.parametrize("verdict,state", [("clear", "approved"), ("flag", "discuss")])
+def test_fast_lane(core, verdict, state):
+    out = core.fast_track(FRONT, "fix the typo on the ticket now", "Fix ticket typo", "S", "## Goal\nx", "attached")
+    pkt = out["packet_id"]
+    status = core.status(FRONT)
+    assert [p["id"] for p in status["fast_lane_in_review"]] == [pkt]
+    assert status["awaiting_decision"] == []
+    assert core.store.events()[-1].kind == "shape_requested"
+    assert [p["id"] for p in core.shaper_context(SHAPER)["urgent_to_review"]] == [pkt]
+
+    core.packet_review(SHAPER, pkt, verdict, "checked against in-flight work")
+    p = core._packet(pkt)
+    assert (p["state"], p["review_note"], p["execution"]) == (state, "checked against in-flight work", "attached")
+    assert core.shaper_context(SHAPER)["urgent_to_review"] == []
+    with pytest.raises(HandleError):
+        core.packet_review(SHAPER, pkt, "clear", "again")
+    assert core.store.verify() == []
+
+
+def test_review_only_for_urgent(core):
+    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    with pytest.raises(HandleError):
+        core.packet_review(SHAPER, pkt, "clear", "n")
+
+
+def test_run_stats(core):
+    core.store.append("run_recorded", actor="shaper:run_1", subject="", payload={
+        "run_id": "run_1", "role": "shaper", "cost_usd": 0.12, "input_tokens": 100,
+        "cache_read_tokens": 50, "output_tokens": 20, "num_turns": 7, "exit_code": 0,
+    })
+    runs = core.status(FRONT)["runs"]
+    assert runs["recent"][0]["run_id"] == "run_1"
+    assert runs["totals_by_role"] == [{"role": "shaper", "runs": 1, "cost_usd": 0.12, "input_tokens": 150, "output_tokens": 20}]

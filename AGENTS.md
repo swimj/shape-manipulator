@@ -47,6 +47,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 AGENTS.md / CLAUDE.md    # this file; CLAUDE.md points here
 docs/vision.md           # the why
 docs/spec.md             # the implementation contract
+BACKLOG.md               # framework backlog
 src/shape_manipulator/
   ids.py                 # prefixed ULIDs (itm_, pkt_, ten_, run_)
   store.py               # SQLite event log (WAL): append, read by cursor, cursors
@@ -55,11 +56,14 @@ src/shape_manipulator/
   config.py              # instance selection, config.toml, role tokens, ports
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
-  prompts/               # role prompts, shipped in the package (front door, bootstrap)
+  agents.py              # headless role runs: plan, execute, record tokens and cost
+  dispatch.py            # dispatcher: worktree, implementer, fallback PR
+  harvest.py             # harvester: PR state, completion parsing, follow-ups
+  prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
 ```
 
-Not built yet: `dispatch.py`, `harvest.py`, `ops/launchd/`, and the compactor runner.
+Not built yet: `ops/launchd/` timers and the compactor runner. See BACKLOG.md.
 
 ## Instances
 
@@ -87,6 +91,15 @@ Tried first, written into `docs/spec.md` once they hold up:
   `prompts/front.md` appended to the system prompt. In transition mode it starts in the codeline;
   otherwise in the instance folder, so it sees only the wiki.
 
+- **Execution modes.** Each packet is `handoff` (the implementer works unattended) or `attached`
+  (Justin works alongside an agent). The shaper suggests one; Justin's `go` can override it.
+  Dispatch runs one hand-off and one attached packet at a time. For attached work it only
+  prepares the worktree; `sm -i <project> work [<packet>]` lists ready work or prints the worktree
+  and a brief to open in a terminal or desktop session (`--launch` starts a terminal one).
+- **Fast lane.** When Justin asks for something now, the front door drafts the packet and calls
+  `fast_track`: an urgent packet with his go conditional on review. The server immediately starts
+  a shaper run (`shape_on_request` policy); the shaper reviews it with `packet_review` (`clear` ->
+  approved, `flag` -> discuss), and `sm tick shaper` dispatches a cleared packet right away.
 - **`sm -i <project> tick shaper`** (`agents.py`, `prompts/shaper*.md`): one headless shaper pass
   if anything new arrived (`--force` to run anyway, `--dry-run` to print the command). Takes the
   role lock, logs to `runs/<run id>.log`, and deletes its token-bearing MCP config afterwards. In
@@ -109,6 +122,10 @@ This repo is for working on the framework itself. **Live instances never run fro
 ```bash
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
+sm -i <project> dispatch --once  # send the next approved packet out
+sm -i <project> harvest --once   # record PR state, merges and follow-ups
+sm -i <project> work [<packet>]  # attached work ready for you
+sm -i <project> runs             # headless runs with tokens and cost
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
 sm -i <project> serve            # that instance's MCP server at http://127.0.0.1:<port>/mcp

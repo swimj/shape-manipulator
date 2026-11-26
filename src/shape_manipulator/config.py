@@ -34,6 +34,8 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shape_request_check_minutes": 10,
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
+    # Start a shaper run as soon as the front door asks (request_shape, fast_track).
+    "shape_on_request": True,
 }
 
 # Verified against claude 2.1.326 and codex-cli 0.167.2; see AGENTS.md.
@@ -41,16 +43,24 @@ DEFAULT_POLICY: dict[str, Any] = {
 DEFAULT_AGENTS: dict[str, list[str]] = {
     "shaper": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--tools", "", "--allowedTools", "mcp__sm", "--append-system-prompt", "{prompt_text}",
+        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
+        "--append-system-prompt", "{prompt_text}",
     ],
     "compactor": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--tools", "", "--allowedTools", "mcp__sm", "--append-system-prompt", "{prompt_text}",
+        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
+        "--append-system-prompt", "{prompt_text}",
     ],
+    # Headless Claude in the packet's worktree. Auto mode approves safe actions without
+    # prompts. The codeline's own guidance governs verification, commits and the PR.
+    # Codex alternative (set under [agents] in config.toml):
+    #   ["codex", "exec", "-s", "workspace-write", "-C", "{worktree}",
+    #    "-c", 'mcp_servers.sm.url="{mcp_url}"', "-c", 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"']
     "implementer": [
-        "codex", "exec", "-s", "workspace-write", "-C", "{worktree}",
-        "-c", 'mcp_servers.sm.url="{mcp_url}"',
-        "-c", 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"',
+        "claude", "-p", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
+        "--permission-mode", "auto",
+        "--allowedTools", "mcp__sm", "--output-format", "json",
+        "--append-system-prompt", "{prompt_text}",
     ],
 }
 

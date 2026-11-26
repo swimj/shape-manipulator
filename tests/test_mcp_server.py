@@ -32,6 +32,7 @@ def free_port() -> int:
 @pytest.fixture(scope="module")
 def server():
     cfg = Config(port=free_port(), tokens=dict(TOKENS))
+    cfg.policy["shape_on_request"] = False  # never launch real shaper runs from tests
     core = Core(Store(":memory:"))
     srv = uvicorn.Server(uvicorn.Config(http_app(core, cfg), host=cfg.host, port=cfg.port, log_level="warning"))
     thread = threading.Thread(target=srv.run, daemon=True)

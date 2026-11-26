@@ -1,0 +1,33 @@
+# Backlog
+
+Work on the shape-manipulator framework itself, roughly in priority order. One person develops
+this repo, so the backlog lives here rather than in a tracker. Move an item into `docs/spec.md`
+(or AGENTS.md, for experiments) when it is built.
+
+## Next
+
+- **Timers (milestone 6).** launchd plists for `sm serve` and the ticks (`sm tick shaper`,
+  `sm dispatch --once`, `sm harvest --once`, later `sm tick compactor`), rendered per instance by
+  `sm install-launchd`. Until then every tick is run by hand.
+- **Wiki compactor runner (milestone 7).** `sm tick compactor`: folds pending deltas and reported
+  wiki gaps into pages, plus the periodic rebuild-and-diff (the "lint" pass).
+- **Codex as implementer.** Set up and test the `codex exec` command line under `[agents]`,
+  including how it reports tokens and cost for `run_recorded`.
+
+## Ideas
+
+- **The shaper suggests interventions.** It may notice likely premature delegations: a new item
+  that redoes a recently merged packet, a packet cycling through discuss, follow-ups that undo what
+  shipped. It should open a tension ("pkt_X may have been premature: itm_Y looks like it redoes
+  it") for Justin to confirm (then the front door logs the intervention) or dismiss. Logging stays
+  Justin's call.
+- **Attached work in the desktop app.** Today `sm work` prints a worktree and a brief to open in a
+  terminal or desktop session. Check whether a desktop-app session can be started directly, for
+  example by a front door running in the desktop app.
+- **Shaper token budget.** Token usage per run is now recorded (`sm runs`, `status`). Next: watch
+  how the shaper's cost grows with intake and wiki size, and decide whether it needs a budget or
+  cheaper context (for example only new events plus summaries).
+- **Status page (milestone 8).** Read-only view of proposals, tensions, in-flight work, recent
+  events and run costs.
+- **Failed packets.** Decide what happens after a failure: retry, back to the shaper as a tension,
+  or straight to Justin; and a front-door way to abandon one.

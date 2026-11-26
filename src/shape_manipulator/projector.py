@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS packets (
     wiki_refs     TEXT NOT NULL,         -- JSON list
     rationale     TEXT NOT NULL,
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
+    execution     TEXT NOT NULL,         -- handoff | attached
+    urgent        INTEGER NOT NULL,      -- fast lane: 1 if Justin asked for it now
+    go_on_clear   INTEGER NOT NULL,      -- fast lane: Justin's go, pending the shaper's review
+    review_note   TEXT,                  -- the shaper's review of an urgent packet
+    worktree      TEXT,
     decision_note TEXT,
     run_id        TEXT,
     branch        TEXT,
@@ -75,6 +80,20 @@ CREATE TABLE IF NOT EXISTS wiki_gaps (
     found_at  TEXT NOT NULL,             -- where the agent found it (file path, doc section)
     actor     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS runs (
+    run_id        TEXT PRIMARY KEY,
+    role          TEXT NOT NULL,
+    subject       TEXT NOT NULL,         -- the packet for an implementer run, else ''
+    exit_code     INTEGER,
+    duration_s    REAL,
+    cost_usd      REAL,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens  INTEGER,
+    cache_write_tokens INTEGER,
+    num_turns     INTEGER,
+    recorded_seq  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,
@@ -84,6 +103,10 @@ CREATE TABLE IF NOT EXISTS interventions (
 """
 
 # Table -> primary key column, in the order used for snapshots and clearing.
+# Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
+# with an older version rebuild their index from the log on open.
+INDEX_VERSION = 2
+
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
     "packets": "id",
@@ -91,6 +114,7 @@ INDEX_TABLES: dict[str, str] = {
     "wiki_pages": "path",
     "pending_deltas": "seq",
     "wiki_gaps": "seq",
+    "runs": "run_id",
     "interventions": "seq",
 }
 
@@ -105,6 +129,13 @@ def _list(value: Any) -> list:
 
 def _str(value: Any, default: str = "") -> str:
     return value if isinstance(value, str) else default
+
+
+EXECUTIONS = ("handoff", "attached")
+
+
+def _execution(value: Any) -> str:
+    return value if value in EXECUTIONS else "handoff"
 
 
 # -- handlers, one per event kind -------------------------------------------
@@ -154,8 +185,8 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
     item_ids = [i for i in _list(p.get("item_ids")) if isinstance(i, str)]
     conn.execute(
         "INSERT OR IGNORE INTO packets (id, title, size, body_md, item_ids, wiki_refs,"
-        " rationale, state, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?)",
+        " rationale, state, execution, urgent, go_on_clear, created_seq, updated_seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)",
         (
             e.subject,
             _str(p.get("title")),
@@ -164,6 +195,9 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
             _json(item_ids),
             _json(_list(p.get("wiki_refs"))),
             _str(p.get("rationale")),
+            _execution(p.get("execution")),
+            1 if p.get("urgent") is True else 0,
+            1 if p.get("go_on_clear") is True else 0,
             e.seq,
             e.seq,
         ),
@@ -226,6 +260,28 @@ def _item_subsumed(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_go")
 def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="approved", decision_note=_str(e.payload.get("note")) or None)
+    if e.payload.get("execution") in EXECUTIONS:
+        _set_packet(conn, e, execution=e.payload["execution"])
+
+
+@_on("packet_cleared")
+def _packet_cleared(conn: sqlite3.Connection, e: Event) -> None:
+    """The shaper cleared an urgent packet. Justin's conditional go now stands."""
+    conn.execute(
+        "UPDATE packets SET state = CASE WHEN go_on_clear = 1 AND state = 'proposed'"
+        " THEN 'approved' ELSE state END, review_note = ?, updated_seq = ? WHERE id = ?",
+        (_str(e.payload.get("note")) or None, e.seq, e.subject),
+    )
+
+
+@_on("packet_flagged")
+def _packet_flagged(conn: sqlite3.Connection, e: Event) -> None:
+    """The shaper flagged an urgent packet: it goes back to Justin as discuss."""
+    conn.execute(
+        "UPDATE packets SET state = CASE WHEN state = 'proposed' THEN 'discuss' ELSE state END,"
+        " go_on_clear = 0, review_note = ?, updated_seq = ? WHERE id = ?",
+        (_str(e.payload.get("note")) or None, e.seq, e.subject),
+    )
 
 
 @_on("packet_discuss")
@@ -246,7 +302,45 @@ def _packet_no_go(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("packet_queued")
 def _packet_queued(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
     _set_packet(conn, e, state="queued")
+    if p.get("worktree"):
+        _set_packet(conn, e, worktree=_str(p.get("worktree")))
+    if p.get("branch"):
+        _set_packet(conn, e, branch=_str(p.get("branch")))
+
+
+@_on("run_recorded")
+def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+
+    def num(key: str, kind: type) -> Any:
+        v = p.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        if kind is int:
+            return int(v) if isinstance(v, int) and -(2**63) < v < 2**63 else None
+        return float(v)
+
+    conn.execute(
+        "INSERT OR REPLACE INTO runs (run_id, role, subject, exit_code, duration_s, cost_usd,"
+        " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, recorded_seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            _str(p.get("run_id")) or f"seq{e.seq}",
+            _str(p.get("role")),
+            e.subject,
+            num("exit_code", int),
+            num("duration_s", float),
+            num("cost_usd", float),
+            num("input_tokens", int),
+            num("output_tokens", int),
+            num("cache_read_tokens", int),
+            num("cache_write_tokens", int),
+            num("num_turns", int),
+            e.seq,
+        ),
+    )
 
 
 @_on("run_started")
@@ -348,6 +442,11 @@ def apply(conn: sqlite3.Connection, event: Event) -> None:
     if handler is None:
         raise ValueError(f"projector has no handler for event kind {event.kind!r}")
     handler(conn, event)
+
+
+def drop(conn: sqlite3.Connection) -> None:
+    for table in INDEX_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
 
 
 def clear(conn: sqlite3.Connection) -> None:
