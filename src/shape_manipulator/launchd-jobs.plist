@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>serve</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>serve</string>
+		</array>
+		<key>RunAtLoad</key>
+		<true/>
+		<key>KeepAlive</key>
+		<true/>
+	</dict>
+	<key>shaper</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>tick</string>
+			<string>shaper</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>10800</integer>
+	</dict>
+	<key>dispatcher</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>dispatch</string>
+			<string>--once</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>300</integer>
+	</dict>
+	<key>harvester</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>harvest</string>
+			<string>--once</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>600</integer>
+	</dict>
+	<key>compactor</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>tick</string>
+			<string>compactor</string>
+			<string>--scheduled</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>600</integer>
+	</dict>
+	<key>wiki-rebuild</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>wiki-rebuild</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>604800</integer>
+	</dict>
+</dict>
+</plist>

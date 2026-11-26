@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 import subprocess
+from pathlib import Path
 from typing import Any
 
 from . import config
@@ -329,6 +330,17 @@ def cmd_runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_install_launchd(args: argparse.Namespace) -> int:
+    from . import agents, launchd
+
+    try:
+        launchd.install(config.load(), config.home(), args.render_only)
+    except (agents.LockBusy, ValueError, subprocess.CalledProcessError, OSError) as exc:
+        print(f"LaunchAgent installation failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
     from . import agents, wiki
     from .dispatch import CommandError
@@ -469,6 +481,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
 
+    p = sub.add_parser("install-launchd", help="install this instance's server and timer jobs at login")
+    p.add_argument("--render-only", type=Path, metavar="DIR", help="write plists to DIR for inspection")
+    p.set_defaults(func=cmd_install_launchd)
     p = sub.add_parser("wiki-rebuild", help="independently rebuild the wiki and record the comparison")
     p.add_argument("--timeout", type=int, default=1800)
     p.set_defaults(func=cmd_wiki_rebuild)
