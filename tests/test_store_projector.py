@@ -1,0 +1,201 @@
+"""Milestone 1: the event log and projector.
+
+The key property: any event sequence, applied incrementally as it is appended,
+produces exactly the index that a full replay of the log produces.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+from shape_manipulator import projector
+from shape_manipulator.ids import new_id, ulid
+from shape_manipulator.store import KIND_TO_LEDGER, LEDGER_KINDS, Store
+
+# Small id pools so random events collide with each other's subjects.
+ITEMS = [f"itm_{i}" for i in range(6)]
+PACKETS = [f"pkt_{i}" for i in range(4)]
+TENSIONS = [f"ten_{i}" for i in range(3)]
+PAGES = ["index.md", "decisions.md", "architecture/core.md"]
+PROJECTS = ["alpha", "beta"]
+
+text = st.text(max_size=20)
+# Payload values sometimes have the wrong type: the projector must tolerate them.
+junk = st.one_of(st.none(), st.integers(), st.booleans(), text, st.lists(st.integers(), max_size=3))
+seqs = st.lists(st.integers(min_value=1, max_value=60), max_size=4)
+
+
+def payload_for(kind: str) -> st.SearchStrategy[dict]:
+    p = {
+        "item_added": st.fixed_dictionaries({"text": text, "refs": st.lists(text, max_size=2)}),
+        "packet_proposed": st.fixed_dictionaries(
+            {
+                "title": text,
+                "size": st.sampled_from(["S", "M", "L"]),
+                "body_md": text,
+                "item_ids": st.lists(st.sampled_from(ITEMS), max_size=3, unique=True),
+                "rationale": text,
+            }
+        ),
+        "packet_revised": st.fixed_dictionaries({"body_md": text, "rationale": text}),
+        "tension_opened": st.fixed_dictionaries(
+            {"title": text, "body": text, "item_ids": st.lists(st.sampled_from(ITEMS), max_size=2)}
+        ),
+        "tension_resolved": st.fixed_dictionaries({"resolution": text}),
+        "item_held": st.fixed_dictionaries({"reason": text}),
+        "item_subsumed": st.fixed_dictionaries({"by": st.sampled_from(ITEMS), "rationale": text}),
+        "packet_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
+        "packet_no_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
+        "packet_discuss": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
+        "run_started": st.fixed_dictionaries({"run_id": text, "branch": text}),
+        "pr_opened": st.fixed_dictionaries({"pr_url": text, "branch": st.one_of(st.none(), text)}),
+        "run_failed": st.fixed_dictionaries({"reason": text}),
+        "packet_abandoned": st.fixed_dictionaries({"reason": text}),
+        "packet_merged": st.fixed_dictionaries(
+            {
+                "pr_url": text,
+                "completion": st.one_of(st.dictionaries(text, text, max_size=2), junk),
+                "wiki_delta": st.lists(
+                    st.fixed_dictionaries({"page": st.sampled_from(PAGES), "change": text}), max_size=2
+                ),
+            }
+        ),
+        "page_written": st.fixed_dictionaries({"content": text, "source_seqs": seqs}),
+        "deltas_ingested": st.fixed_dictionaries({"seqs": st.one_of(seqs, junk)}),
+        "premature_delegation": st.fixed_dictionaries({"what_happened": text, "why_premature": text}),
+    }.get(kind, st.just({}))
+    # Occasionally add or replace keys with junk.
+    return st.one_of(p, p.flatmap(lambda d: st.dictionaries(st.sampled_from(sorted(d) or ["x"]), junk).map(lambda j: {**d, **j})))
+
+
+def subject_for(kind: str) -> st.SearchStrategy[str]:
+    if kind in ("item_added", "item_held", "item_subsumed"):
+        return st.sampled_from(ITEMS)
+    if kind.startswith("tension"):
+        return st.sampled_from(TENSIONS)
+    if kind == "page_written":
+        return st.sampled_from(PAGES)
+    if kind in ("shape_requested", "compact_requested", "deltas_ingested", "rebuild_diffed"):
+        return st.sampled_from(["", "alpha"])
+    return st.sampled_from(PACKETS)
+
+
+event_strategy = st.sampled_from(sorted(KIND_TO_LEDGER)).flatmap(
+    lambda kind: st.tuples(st.just(kind), subject_for(kind), st.sampled_from(PROJECTS), payload_for(kind))
+)
+
+
+def fill(store: Store, events: list[tuple]) -> None:
+    for kind, subject, project, payload in events:
+        store.append(kind, actor="test", subject=subject, project=project, payload=payload)
+
+
+@settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.lists(event_strategy, max_size=60))
+def test_incremental_projection_equals_full_replay(events):
+    store = Store(":memory:")
+    fill(store, events)
+    assert store.verify() == []
+
+    before = projector.snapshot(store.conn)
+    assert store.rebuild_index() == len(events)
+    assert projector.snapshot(store.conn) == before
+
+
+@settings(max_examples=100, deadline=None)
+@given(st.lists(event_strategy, max_size=40), st.lists(event_strategy, max_size=40))
+def test_rebuild_midway_then_continue(first, second):
+    """Rebuilding partway through must not change what later events produce."""
+    a, b = Store(":memory:"), Store(":memory:")
+    fill(a, first)
+    fill(b, first)
+    b.rebuild_index()
+    fill(a, second)
+    fill(b, second)
+    assert projector.snapshot(a.conn) == projector.snapshot(b.conn)
+    assert b.verify() == []
+
+
+def test_every_kind_has_a_projector_handler():
+    for kinds in LEDGER_KINDS.values():
+        for kind in kinds:
+            assert kind in projector._HANDLERS, kind
+
+
+def test_events_are_append_only(tmp_path):
+    store = Store(tmp_path / "state.db")
+    store.append("item_added", actor="t", subject="itm_1", project="p", payload={"text": "x"})
+    with pytest.raises(sqlite3.IntegrityError):
+        store.conn.execute("UPDATE events SET kind = 'x'")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.conn.execute("DELETE FROM events")
+
+
+def test_wal_mode_on_file_db(tmp_path):
+    store = Store(tmp_path / "state.db")
+    assert store.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_unknown_kind_rejected():
+    store = Store(":memory:")
+    with pytest.raises(ValueError):
+        store.append("item_deleted", actor="t", subject="itm_1", project="p")
+    assert store.max_seq() == 0
+
+
+def test_failed_transaction_rolls_back_event_and_index():
+    store = Store(":memory:")
+    with pytest.raises(RuntimeError):
+        with store.transaction():
+            store.append("item_added", actor="t", subject="itm_1", project="p", payload={"text": "x"})
+            raise RuntimeError("boom")
+    assert store.max_seq() == 0
+    assert store.query("SELECT * FROM items") == []
+
+
+def test_projection_basics():
+    store = Store(":memory:")
+    store.append("item_added", actor="t", subject="itm_a", project="p", payload={"text": "a"})
+    store.append("item_added", actor="t", subject="itm_b", project="p", payload={"text": "b"})
+    store.append(
+        "packet_proposed",
+        actor="t",
+        subject="pkt_1",
+        project="p",
+        payload={"title": "T", "size": "S", "body_md": "B", "item_ids": ["itm_a", "itm_b"], "rationale": "r"},
+    )
+    rows = {r["id"]: r for r in store.query("SELECT * FROM items")}
+    assert rows["itm_a"]["state"] == "in_packet" and rows["itm_a"]["packet_id"] == "pkt_1"
+
+    store.append("packet_no_go", actor="t", subject="pkt_1", project="p", payload={"note": "later"})
+    rows = {r["id"]: r for r in store.query("SELECT * FROM items")}
+    assert rows["itm_a"]["state"] == "open" and rows["itm_a"]["packet_id"] is None
+    assert store.query_one("SELECT state FROM packets WHERE id='pkt_1'")[0] == "rejected"
+
+    merged = store.append(
+        "packet_merged", actor="t", subject="pkt_1", project="p", payload={"wiki_delta": [{"page": "x"}]}
+    )
+    assert store.query_one("SELECT seq FROM pending_deltas")[0] == merged.seq
+    store.append("deltas_ingested", actor="t", subject="", project="p", payload={"seqs": [merged.seq]})
+    assert store.query("SELECT * FROM pending_deltas") == []
+
+
+def test_cursors():
+    store = Store(":memory:")
+    assert store.get_cursor("shaper", "p") == 0
+    store.set_cursor("shaper", "p", 7)
+    store.set_cursor("shaper", "p", 9)
+    assert store.get_cursor("shaper", "p") == 9
+    assert store.get_cursor("shaper", "") == 0
+
+
+def test_ids():
+    a = new_id("itm")
+    assert a.startswith("itm_") and len(a) == 30
+    assert ulid(1) < ulid(2)  # time-ordered
+    with pytest.raises(ValueError):
+        new_id("xyz")
