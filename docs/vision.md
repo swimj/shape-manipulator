@@ -29,7 +29,7 @@ The core unit is shaped work: shaped well enough for the human to judge go/no-go
 
 ### Behaviors
 
-- **Cheap intake.** Ideas go in at the speed of thought, in any order, with no upfront structure.
+- **Cheap intake, with friction where it's real.** Ideas go in at the speed of thought, in any order, with no upfront structure: cheap for the human, not shallow for the system. An idea that genuinely conflicts with other intake, a settled decision or work in flight is raised with the human, not waved through.
 - **Work shaping.** Intake is grouped into coherent units, checked for contradictions, and held until it's ready to delegate.
 - **Go/no-go on shaped work.** The human approves or rejects a shaped unit, rather than supervising its execution.
 - **Async execution.** Approved work is picked up and run without the human watching. How it runs stays open: serially by default, in parallel where units are clearly orthogonal.
@@ -113,13 +113,22 @@ How it stays cheap and correct:
 - **Layered reads.** An index first, with links down to detail. Agents load deeper only when they need to, which cuts the redundant reads from the cost section.
 - **Treated as a cache.** Deltas drift, so a periodic full rebuild from the repo plus the decision log is compared with the incremental view. A disagreement means a stale entry or an undocumented decision, both worth surfacing to the human.
 
+## Where the judgment sits
+
+Two roles carry the coherence of the whole project's delivery, and they are where the system spends its thinking.
+
+- **The chief**, the human's chief of staff, is the only part of the system they talk to. It captures ideas, works through open questions and records decisions, each judged against everything it knows about the project.
+- **The shaper** compacts intake into packets and tensions, deciding what is ready, what conflicts and what to ask.
+
+Both are immersed in the project's state: the wiki for the stable picture, and the control state (intake, open questions, packets in flight) for everything moving. Both get the strongest models and room to reason. The other roles are scoped: the implementer is strong but sees one packet, and the wiki compactor folds deltas into pages. Neither owns the project's coherence.
+
 ## The full loop
 
 The two compactions are one structure seen from two sides, and they meet at the shaper.
 
 ```mermaid
 flowchart LR
-  Intake["Intake<br/>cheap appends"] -->|compaction 1| Shaper["Shaper<br/>compacts + gates"]
+  Intake["Intake<br/>through the chief"] -->|compaction 1| Shaper["Shaper<br/>compacts + gates"]
   Shaper -->|packet| Go{"Go / no-go<br/>your judgment"}
   Go -->|go| Coding["Coding system<br/>reads approved work"]
   Go -->|no-go: back to intake| Intake

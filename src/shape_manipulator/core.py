@@ -23,6 +23,7 @@ ALL_ROLES = ROLES
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 AWAITING_DECISION_STATES = ("proposed", "discuss")
+ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {"go": "packet_go", "no_go": "packet_no_go", "discuss": "packet_discuss"}
 JSON_COLUMNS = {"refs", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
@@ -45,8 +46,8 @@ class Caller:
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
         if role not in ALL_ROLES:
             raise RoleError(f"unknown role {role!r}")
-        if role == "front":
-            return cls(role, "human:front-door")
+        if role == "chief":
+            return cls(role, "human:chief")
         return cls(role, f"{role}:{run_id or 'manual'}")
 
 
@@ -193,9 +194,9 @@ class Core:
         )
         return {k: p.get(k) for k in keys}
 
-    # -- front door -----------------------------------------------------------
+    # -- chief -----------------------------------------------------------
 
-    @handle("front", writes=True)
+    @handle("chief", writes=True)
     def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None) -> dict[str, Any]:
         _nonempty(text, "text")
         refs = refs or []
@@ -206,7 +207,7 @@ class Core:
         )
         return {"id": item_id, "seq": ev.seq}
 
-    @handle("front", "shaper")
+    @handle("chief", "shaper")
     def status(self, caller: Caller) -> dict[str, Any]:
         cursor_role = f"{caller.role}:status"
         last_look = self.store.get_cursor(cursor_role)
@@ -238,6 +239,10 @@ class Core:
             "ready_for_you": [self._summary(p) for p in queued if p["execution"] == "attached"],
             "in_discussion": [self._summary(p) for p in self._packets(("discuss",))],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids")} for t in self._open_tensions()],
+            "held_items": [
+                {"id": i["id"], "text": i["text"], "reason": i["note"]}
+                for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
+            ],
             "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
             "failed": [self._summary(p) for p in self._packets(("failed",))],
             "completions_since_last_look": completions,
@@ -248,7 +253,7 @@ class Core:
             "through_seq": through,
         }
 
-    @handle("front", "shaper", "compactor")
+    @handle("chief", "shaper", "compactor")
     def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:
         p = self._packet(id)
         p["items"] = [
@@ -261,7 +266,7 @@ class Core:
         ]
         return p
 
-    @handle("front", "shaper", "compactor")
+    @handle("chief", "shaper", "compactor")
     def packet_list(self, caller: Caller, state: str | None = None) -> list[dict[str, Any]]:
         sql, params = "SELECT * FROM packets", []
         if state is not None:
@@ -269,7 +274,7 @@ class Core:
             params.append(state)
         return [self._summary(p) for p in _rows(self.store.query(sql + " ORDER BY created_seq", params))]
 
-    @handle("front", writes=True)
+    @handle("chief", writes=True)
     def packet_decide(
         self, caller: Caller, id: str, decision: str, note: str | None = None, execution: str | None = None
     ) -> dict[str, Any]:
@@ -284,17 +289,108 @@ class Core:
         ev = self.store.append(DECISIONS[decision], actor=caller.actor, subject=id, payload=payload)
         return {"id": id, "state": self._packet(id)["state"], "seq": ev.seq}
 
-    @handle("front", "shaper", writes=True)
-    def tension_resolve(self, caller: Caller, id: str, resolution: str) -> dict[str, Any]:
+    # -- reading intake and tensions ---------------------------------------------
+    # Roles are limited on writes, not reads: the chief sees the whole
+    # control plane so it can judge new ideas and work through open questions.
+
+    def _item_view(self, item: dict[str, Any]) -> dict[str, Any]:
+        out = {k: item[k] for k in ("id", "text", "refs", "state", "packet_id", "subsumed_by", "note")}
+        out["age_hours"] = self._age_hours(item["created_seq"])
+        return out
+
+    def _tensions_for_item(self, item_id: str) -> list[dict[str, Any]]:
+        return [
+            {k: t[k] for k in ("id", "title", "state")}
+            for t in _rows(self.store.query("SELECT * FROM tensions ORDER BY created_seq"))
+            if item_id in (t["item_ids"] or [])
+        ]
+
+    def _follow_ups(self, ref: str) -> list[dict[str, Any]]:
+        return [
+            self._item_view(i)
+            for i in _rows(self.store.query("SELECT * FROM items ORDER BY created_seq"))
+            if ref in (i["refs"] or [])
+        ]
+
+    @handle("chief", "shaper")
+    def item_list(self, caller: Caller, state: str | None = None) -> list[dict[str, Any]]:
+        if state is None:
+            states: tuple[str, ...] = ("open", "held")
+        else:
+            _require(state in ITEM_STATES, f"state must be one of {ITEM_STATES}")
+            states = (state,)
+        rows = _rows(self.store.query(
+            f"SELECT * FROM items WHERE state IN ({_placeholders(states)}) ORDER BY created_seq", list(states)
+        ))
+        out = []
+        for item in rows:
+            view = self._item_view(item)
+            view["tensions"] = [t["id"] for t in self._tensions_for_item(item["id"]) if t["state"] == "open"]
+            out.append(view)
+        return out
+
+    @handle("chief", "shaper")
+    def item_get(self, caller: Caller, id: str) -> dict[str, Any]:
+        item = self._item_view(self._item(id))
+        if item["packet_id"]:
+            item["packet"] = self._summary(self._packet(item["packet_id"]))
+        if item["subsumed_by"]:
+            item["subsumed_by_item"] = self._item_view(self._item(item["subsumed_by"]))
+        item["tensions"] = self._tensions_for_item(id)
+        item["follow_ups"] = self._follow_ups(id)
+        return item
+
+    @handle("chief", "shaper")
+    def tension_list(self, caller: Caller, state: str | None = "open") -> list[dict[str, Any]]:
+        _require(state in (None, "open", "resolved"), "state must be open, resolved or omitted for all")
+        sql, params = "SELECT * FROM tensions", []
+        if state is not None:
+            sql += " WHERE state = ?"
+            params.append(state)
+        return [
+            {k: t[k] for k in ("id", "title", "body", "item_ids", "state", "resolution")}
+            for t in _rows(self.store.query(sql + " ORDER BY created_seq", params))
+        ]
+
+    @handle("chief", "shaper")
+    def tension_get(self, caller: Caller, id: str) -> dict[str, Any]:
+        t = self._tension(id)
+        out = {k: t[k] for k in ("id", "title", "body", "item_ids", "state", "resolution")}
+        out["items"] = [self._item_view(self._item(i)) for i in t["item_ids"] or []]
+        out["follow_ups"] = self._follow_ups(id)
+        return out
+
+    @handle("chief", "shaper", writes=True)
+    def tension_resolve(
+        self, caller: Caller, id: str, resolution: str, follow_ups: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Record Justin's answer. From the chief, new ideas that came out of the
+        discussion are added as intake linked to the tension, and a shaper run is requested,
+        all in one transaction so the shaper sees the answer and its follow-ups together."""
         _nonempty(resolution, "resolution")
+        follow_ups = follow_ups or []
+        _require(
+            isinstance(follow_ups, list) and all(isinstance(f, str) and f.strip() for f in follow_ups),
+            "follow_ups must be a list of non-empty strings",
+        )
+        _require(caller.role == "chief" or not follow_ups, "only the chief adds follow-up intake")
         t = self._tension(id)
         _require(t["state"] == "open", f"tension {id} is already resolved")
-        ev = self.store.append(
-            "tension_resolved", actor=caller.actor, subject=id, payload={"resolution": resolution}
-        )
-        return {"id": id, "state": "resolved", "seq": ev.seq}
+        item_ids = []
+        with self.store.transaction():
+            for text in follow_ups:
+                item_id = new_id("itm")
+                self.store.append("item_added", actor=caller.actor, subject=item_id,
+                                  payload={"text": text, "refs": [id]})
+                item_ids.append(item_id)
+            ev = self.store.append(
+                "tension_resolved", actor=caller.actor, subject=id, payload={"resolution": resolution}
+            )
+            if caller.role == "chief":
+                ev = self.store.append("shape_requested", actor=caller.actor, subject=id)
+        return {"id": id, "state": "resolved", "follow_up_ids": item_ids, "seq": ev.seq}
 
-    @handle("front", writes=True)
+    @handle("chief", writes=True)
     def intervention_log(
         self, caller: Caller, packet_id: str, what_happened: str, why_premature: str
     ) -> dict[str, Any]:
@@ -307,11 +403,11 @@ class Core:
         )
         return {"seq": ev.seq}
 
-    @handle("front", writes=True)
+    @handle("chief", writes=True)
     def request_shape(self, caller: Caller) -> dict[str, Any]:
         return {"seq": self.store.append("shape_requested", actor=caller.actor, subject="").seq}
 
-    @handle("front", writes=True)
+    @handle("chief", writes=True)
     def request_compact(self, caller: Caller) -> dict[str, Any]:
         return {"seq": self.store.append("compact_requested", actor=caller.actor, subject="").seq}
 
@@ -345,6 +441,14 @@ class Core:
             "open_items": items,
             "packets": self._packets(ACTIVE_PACKET_STATES),
             "open_tensions": self._open_tensions(),
+            "newly_resolved": [
+                {**{k: t[k] for k in ("id", "title", "body", "item_ids", "resolution")},
+                 "follow_up_ids": [i["id"] for i in self._follow_ups(t["id"])]}
+                for t in _rows(self.store.query(
+                    "SELECT * FROM tensions WHERE state = 'resolved' AND updated_seq > ? AND updated_seq <= ?"
+                    " ORDER BY updated_seq", (cursor, through),
+                ))
+            ],
             "wiki_index": self._wiki_page("index.md"),
             "recent_interventions": interventions,
             "recently_rejected": [
@@ -466,11 +570,11 @@ class Core:
         return {"role": role, "last_seq": through_seq}
 
     # -- fast lane (experimental) -----------------------------------------------
-    # Justin says "do this now". The front door drafts the packet; it is proposed
+    # Justin says "do this now". The chief drafts the packet; it is proposed
     # as urgent with his go conditional on the shaper's review. The shaper only
     # reviews it (risk, conflicts, contradictions): clear -> approved, flag -> discuss.
 
-    @handle("front", writes=True)
+    @handle("chief", writes=True)
     def fast_track(
         self,
         caller: Caller,
@@ -534,7 +638,7 @@ class Core:
     def _wiki_page(self, path: str) -> dict[str, Any] | None:
         return _row(self.store.query_one("SELECT * FROM wiki_pages WHERE path = ?", (path,)))
 
-    @handle("front", "shaper", "compactor", "implementer")
+    @handle("chief", "shaper", "compactor", "implementer")
     def wiki_read(self, caller: Caller, path: str | None = None) -> dict[str, Any]:
         path = path or "index.md"
         page = self._wiki_page(path)
@@ -552,7 +656,7 @@ class Core:
         }
 
     # -- transition mode (experimental) -----------------------------------------
-    # While the wiki is young, the front door and shaper may read the codeline.
+    # While the wiki is young, the chief and shaper may read the codeline.
     # Every fact they needed that the wiki lacked is reported as a gap, the
     # compactor folds gaps into pages, and a falling gap count says when to stop.
 
@@ -578,7 +682,7 @@ class Core:
         ]
         return {"open": open_count, "reported_by_day": by_day}
 
-    @handle("front", "shaper", writes=True)
+    @handle("chief", "shaper", writes=True)
     def wiki_gap(self, caller: Caller, missing: str, found_at: str, page: str | None = None) -> dict[str, Any]:
         _nonempty(missing, "missing")
         _nonempty(found_at, "found_at")

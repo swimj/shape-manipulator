@@ -11,7 +11,9 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Intake**: ideas captured cheaply, in any order.
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
   (questions, contradictions, research).
-- **Go/no-go**: Justin approves or rejects shaped packets through a front-door Claude session.
+- **Chief**: the one Claude session Justin talks to, his chief of staff. It reads all
+  control state, captures ideas against it, works through the shaper's questions with him, and
+  records his go/no-go on shaped packets. It writes only his ideas, answers and decisions.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **Wiki** (compaction 2): completion deltas are compacted into a living project wiki that the
@@ -23,7 +25,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
   always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
-- **Codex is the default implementer.** Claude fills the front door, shaper and wiki-compactor roles.
+- **Codex is the default implementer.** Claude fills the chief, shaper and wiki-compactor roles.
 
 ## Principles (from `docs/spec.md`, "Scope and principles")
 
@@ -83,12 +85,12 @@ Tried first, written into `docs/spec.md` once they hold up:
 - **Wiki bootstrap** (`prompts/bootstrap.md`): a one-time, by-hand ingest of an existing
   codeline's docs into an empty wiki. First run: `csa` (chinese-study-app), Nov 25, 2026.
 - **Transition mode** (`[project] transition = true`, `repo_path`): while the wiki is young, the
-  front door and shaper may read the codeline. Every fact they needed that the wiki lacked is
-  reported with `wiki_gap` (roles front, shaper); `wiki_pending` returns deltas and gaps for the
+  chief and shaper may read the codeline. Every fact they needed that the wiki lacked is
+  reported with `wiki_gap` (roles chief, shaper); `wiki_pending` returns deltas and gaps for the
   compactor; `status` shows gap counts per day. Turn it off when gaps dry up.
-- **`sm -i <project> front`**: launches the interactive front door. Strict MCP config with the front
+- **`sm -i <project> chief`**: launches the interactive chief. Strict MCP config with the chief
   token, Edit/Write/NotebookEdit/Bash denied (`--allow-bash` re-enables Bash with prompts), and
-  `prompts/front.md` appended to the system prompt. In transition mode it starts in the codeline;
+  `prompts/chief.md` appended to the system prompt, on Opus at medium effort. In transition mode it starts in the codeline;
   otherwise in the instance folder, so it sees only the wiki.
 
 - **Execution modes.** Each packet is `handoff` (the implementer works unattended) or `attached`
@@ -96,7 +98,7 @@ Tried first, written into `docs/spec.md` once they hold up:
   Dispatch runs one hand-off and one attached packet at a time. For attached work it only
   prepares the worktree; `sm -i <project> work [<packet>]` lists ready work or prints the worktree
   and a brief to open in a terminal or desktop session (`--launch` starts a terminal one).
-- **Fast lane.** When Justin asks for something now, the front door drafts the packet and calls
+- **Fast lane.** When Justin asks for something now, the chief drafts the packet and calls
   `fast_track`: an urgent packet with his go conditional on review. The server immediately starts
   a shaper run (`shape_on_request` policy); the shaper reviews it with `packet_review` (`clear` ->
   approved, `flag` -> discuss), and `sm tick shaper` dispatches a cleared packet right away.
@@ -138,7 +140,7 @@ sm -i <project> serve            # that instance's MCP server at http://127.0.0.
 sm -i <project> rebuild-index    # drop the index and replay the log
 sm -i <project> verify           # replay into a scratch DB and compare with the live index
 sm -i <project> mcp-config <role> [--name sm-<project>]   # client config (contains the token)
-sm -i <project> add "idea"       # intake as the front role
+sm -i <project> add "idea"       # intake as the chief role
 sm -i <project> status           # overview of open work and what needs you (--json for raw)
 sm -i <project> call <handle> k=v   # any handle; --role to pick the role
 sm -i <project> events --payload # tail the event log
@@ -162,8 +164,8 @@ Claude Code `2.1.326`:
 - **Auth for headless runs:** from inside a Claude desktop session, a child `claude -p` reports
   "Not logged in" (even with a clean env). The headless roles need the standalone CLI logged in
   for the launchd user (e.g. `claude setup-token` or `/login` in a terminal). Settle this in milestone 4.
-- Interactive front door, one registration per instance: `claude mcp add --transport http
-  sm-<project> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <front token>" --scope user`.
+- Interactive chief, one registration per instance (`sm chief` does this for you with its own config): `claude mcp add --transport http
+  sm-<project> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <chief token>" --scope user`.
 
 Codex app-server (the default implementer):
 

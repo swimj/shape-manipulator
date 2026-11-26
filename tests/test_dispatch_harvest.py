@@ -15,7 +15,7 @@ from shape_manipulator.dispatch import CommandError, dispatch_once, run_cmd
 from shape_manipulator.harvest import harvest_once, parse_completion
 from shape_manipulator.store import Store
 
-FRONT = Caller.for_role("front")
+CHIEF = Caller.for_role("chief")
 SHAPER = Caller.for_role("shaper", "run_t")
 
 COMPLETION = """## Summary
@@ -68,12 +68,12 @@ def world(tmp_path):
 
 def approve(core: Core, execution: str = "handoff", urgent: bool = False) -> str:
     if urgent:
-        pid = core.fast_track(FRONT, "now", "T", "S", "## Goal\nx", execution)["packet_id"]
+        pid = core.fast_track(CHIEF, "now", "T", "S", "## Goal\nx", execution)["packet_id"]
         core.packet_review(SHAPER, pid, "clear", "fine")
         return pid
-    item = core.intake_add(FRONT, "idea")["id"]
+    item = core.intake_add(CHIEF, "idea")["id"]
     pid = core.packet_propose(SHAPER, "T", "S", "## Goal\nx", [item], "r", execution=execution)["id"]
-    core.packet_decide(FRONT, pid, "go", note="use the last paragraph")
+    core.packet_decide(CHIEF, pid, "go", note="use the last paragraph")
     return pid
 
 
@@ -145,7 +145,7 @@ def test_handoff_without_pr_gets_fallback_pr_then_harvest(world, claude_style):
     p = core._packet(pid)
     assert p["state"] == "pr_open" and p["pr_url"] == "https://gh/pr/1"
     assert p["worktree"] == str(plan_worktrees[-1])
-    assert core.status(FRONT)["runs"]["recent"][0]["cost_usd"] == 0.5
+    assert core.status(CHIEF)["runs"]["recent"][0]["cost_usd"] == 0.5
 
     assert harvest_once(cfg, core.store, instance, cmd=gh) == []  # open, already recorded
     gh.prs[0]["state"] = "MERGED"
@@ -212,7 +212,7 @@ def test_attached_waits_for_justin_and_lanes_are_separate(world):
     msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
     assert "ready for you" in msg and calls == []
     assert core._packet(attached)["state"] == "queued"
-    assert [p["id"] for p in core.status(FRONT)["ready_for_you"]] == [attached]
+    assert [p["id"] for p in core.status(CHIEF)["ready_for_you"]] == [attached]
 
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)  # the hand-off lane is free
     assert calls == [handoff]
@@ -358,5 +358,5 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
     event, = core.store.events(kinds=["rebuild_diffed"])
     assert event.payload["revision"] == git("rev-parse", "origin/main", cwd=repo).strip()
     assert event.payload["changes"]["index.md"].endswith("-old\n+new\n")
-    assert core.wiki_read(FRONT)["content"] == "old\n"
+    assert core.wiki_read(CHIEF)["content"] == "old\n"
     assert core.store.verify() == []

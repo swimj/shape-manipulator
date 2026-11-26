@@ -26,7 +26,7 @@ def test_init_writes_private_config(sm_home):
     cfg = sm_home / "config.toml"
     assert cfg.stat().st_mode & 0o777 == 0o600
     text = cfg.read_text()
-    for role in ("front", "shaper", "compactor", "implementer"):
+    for role in ("chief", "shaper", "compactor", "implementer"):
         assert f"{role} = " in text
 
 
@@ -96,34 +96,34 @@ def test_single_instance_is_picked_automatically(isolated_root, monkeypatch, cap
 
 
 def test_mcp_config_name(capsys):
-    _, out, _ = run(capsys, "mcp-config", "front", "--name", "sm-demo")
+    _, out, _ = run(capsys, "mcp-config", "chief", "--name", "sm-demo")
     assert list(json.loads(out)["mcpServers"]) == ["sm-demo"]
 
 
-def test_front_dry_run_wiki_only(sm_home, capsys):
-    code, out, _ = run(capsys, "front", "--dry-run")
+def test_chief_dry_run_wiki_only(sm_home, capsys):
+    code, out, _ = run(capsys, "chief", "--dry-run")
     assert code == 0
     assert out.splitlines()[0] == f"cd {sm_home}"  # outside any codebase
     assert "--strict-mcp-config" in out and "Edit Write NotebookEdit Bash" in out
 
 
-def test_front_transition_starts_in_repo(sm_home, tmp_path, capsys):
+def test_chief_transition_starts_in_repo(sm_home, tmp_path, capsys):
     from shape_manipulator import config
 
     cfg = config.load(sm_home / "config.toml")
     cfg.project = {"name": "demo", "transition": True, "repo_path": str(tmp_path)}
     (sm_home / "config.toml").write_text(config.render(cfg))
-    code, out, _ = run(capsys, "front", "--dry-run", "--allow-bash")
+    code, out, _ = run(capsys, "chief", "--dry-run", "--allow-bash")
     assert out.splitlines()[0] == f"cd {tmp_path}"
     assert "Bash" not in out.split("--disallowedTools")[1].split("--append")[0]
 
 
-def test_front_prompt_renders(sm_home):
+def test_chief_prompt_renders(sm_home):
     from shape_manipulator import cli, config
 
     cfg = config.load(sm_home / "config.toml")
     cfg.project = {"name": "demo", "transition": True, "repo_path": "/tmp"}
-    _, argv, _ = cli.front_command(cfg, sm_home)
+    _, argv, _ = cli.chief_command(cfg, sm_home)
     prompt = argv[-1]
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
 
@@ -135,12 +135,12 @@ def test_work_and_status_show_the_board(capsys):
 
     cfg = config.load()
     core = Core(Store(cfg.db_path))
-    front, shaper = Caller.for_role("front"), Caller.for_role("shaper", "t")
-    a = core.intake_add(front, "a")["id"]
-    b = core.intake_add(front, "b")["id"]
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper", "t")
+    a = core.intake_add(chief, "a")["id"]
+    b = core.intake_add(chief, "b")["id"]
     waiting = core.packet_propose(shaper, "Waiting one", "S", "body", [a], "r")["id"]
     approved = core.packet_propose(shaper, "Approved one", "M", "body", [b], "r", execution="attached")["id"]
-    core.packet_decide(front, approved, "go")
+    core.packet_decide(chief, approved, "go")
     core.tension_open(shaper, "Which shelf?", "body", [])
 
     for argv in (("work",), ("status",)):
@@ -152,3 +152,12 @@ def test_work_and_status_show_the_board(capsys):
         assert "Which shelf?" in out
     code, out, _ = run(capsys, "status", "--json")
     assert json.loads(out)["awaiting_decision"][0]["id"] == waiting
+
+
+def test_config_with_legacy_front_role_explains_the_rename(tmp_path):
+    from shape_manipulator import config
+
+    path = tmp_path / "config.toml"
+    path.write_text('[roles]\nfront = "tok"\n')
+    with pytest.raises(SystemExit, match="rename `front =` to `chief =`"):
+        config.load(path)

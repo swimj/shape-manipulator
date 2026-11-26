@@ -10,22 +10,26 @@ from shape_manipulator.config import ROLES
 from shape_manipulator.core import HANDLES, Caller, Core, HandleError, RoleError
 from shape_manipulator.store import Store
 
-FRONT = Caller.for_role("front")
+CHIEF = Caller.for_role("chief")
 SHAPER = Caller.for_role("shaper", "run_test")
 COMPACTOR = Caller.for_role("compactor", "run_test")
 IMPLEMENTER = Caller.for_role("implementer", "run_test")
 
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
-    "intake_add": {"front"},
-    "status": {"front", "shaper"},
-    "packet_get": {"front", "shaper", "compactor"},
-    "packet_list": {"front", "shaper", "compactor"},
-    "packet_decide": {"front"},
-    "tension_resolve": {"front", "shaper"},
-    "intervention_log": {"front"},
-    "request_shape": {"front"},
-    "request_compact": {"front"},
+    "intake_add": {"chief"},
+    "status": {"chief", "shaper"},
+    "packet_get": {"chief", "shaper", "compactor"},
+    "packet_list": {"chief", "shaper", "compactor"},
+    "packet_decide": {"chief"},
+    "tension_resolve": {"chief", "shaper"},
+    "item_list": {"chief", "shaper"},
+    "item_get": {"chief", "shaper"},
+    "tension_list": {"chief", "shaper"},
+    "tension_get": {"chief", "shaper"},
+    "intervention_log": {"chief"},
+    "request_shape": {"chief"},
+    "request_compact": {"chief"},
     "shaper_context": {"shaper"},
     "packet_propose": {"shaper"},
     "packet_revise": {"shaper"},
@@ -33,13 +37,13 @@ SPEC_ROLES = {
     "item_hold": {"shaper"},
     "item_subsume": {"shaper"},
     "run_complete": {"shaper", "compactor"},
-    "wiki_read": {"front", "shaper", "compactor", "implementer"},
+    "wiki_read": {"chief", "shaper", "compactor", "implementer"},
     "wiki_pending": {"compactor"},
     "wiki_write": {"compactor"},
     "wiki_mark_ingested": {"compactor"},
     "wiki_publish": {"compactor"},
-    "wiki_gap": {"front", "shaper"},
-    "fast_track": {"front"},
+    "wiki_gap": {"chief", "shaper"},
+    "fast_track": {"chief"},
     "packet_review": {"shaper"},
 }
 
@@ -51,6 +55,10 @@ EXAMPLE_ARGS = {
     "packet_list": {},
     "packet_decide": {"id": "pkt_x", "decision": "go"},
     "tension_resolve": {"id": "ten_x", "resolution": "r"},
+    "item_list": {},
+    "item_get": {"id": "itm_x"},
+    "tension_list": {},
+    "tension_get": {"id": "ten_x"},
     "intervention_log": {"packet_id": "pkt_x", "what_happened": "w", "why_premature": "y"},
     "request_shape": {},
     "request_compact": {},
@@ -104,89 +112,133 @@ def test_unknown_role_and_handle():
     with pytest.raises(RoleError):
         Caller.for_role("admin")
     with pytest.raises(HandleError):
-        Core(Store(":memory:")).call(FRONT, "drop_tables")
+        Core(Store(":memory:")).call(CHIEF, "drop_tables")
 
 
-# -- front door -------------------------------------------------------------------
+# -- chief -------------------------------------------------------------------
 
 
 def test_intake_add(core):
-    out = core.intake_add(FRONT, "dark mode toggle", refs=["https://x"])
+    out = core.intake_add(CHIEF, "dark mode toggle", refs=["https://x"])
     assert out["id"].startswith("itm_")
     ev = core.store.events()[-1]
-    assert (ev.kind, ev.actor, ev.subject) == ("item_added", "human:front-door", out["id"])
+    assert (ev.kind, ev.actor, ev.subject) == ("item_added", "human:chief", out["id"])
     with pytest.raises(HandleError):
-        core.intake_add(FRONT, "   ")
+        core.intake_add(CHIEF, "   ")
 
 
 def test_status_digest_and_completions_since_last_look(core):
-    a = core.intake_add(FRONT, "a")["id"]
+    a = core.intake_add(CHIEF, "a")["id"]
     pkt = propose(core, [a])
     core.tension_open(SHAPER, "Q?", "which way", [a])
-    s = core.status(FRONT)
+    s = core.status(CHIEF)
     assert [p["id"] for p in s["awaiting_decision"]] == [pkt]
     assert len(s["open_tensions"]) == 1
     assert s["items"]["in_packet"] == 1
 
-    core.packet_decide(FRONT, pkt, "go")
+    core.packet_decide(CHIEF, pkt, "go")
     core.store.append("packet_merged", actor="harvester", subject=pkt,
                       payload={"pr_url": "u", "completion": {"summary": "did it"}})
-    s = core.status(FRONT)
+    s = core.status(CHIEF)
     assert [c["packet_id"] for c in s["completions_since_last_look"]] == [pkt]
     assert s["completions_since_last_look"][0]["summary"] == "did it"
-    assert core.status(FRONT)["completions_since_last_look"] == []  # already seen
+    assert core.status(CHIEF)["completions_since_last_look"] == []  # already seen
     # Each role has its own "last look".
     assert len(core.status(SHAPER)["completions_since_last_look"]) == 1
 
 
 def test_packet_get_and_list(core):
-    a = core.intake_add(FRONT, "a")["id"]
+    a = core.intake_add(CHIEF, "a")["id"]
     pkt = propose(core, [a])
     got = core.packet_get(COMPACTOR, pkt)
     assert got["items"][0]["text"] == "a" and got["state"] == "proposed"
-    assert [p["id"] for p in core.packet_list(FRONT, state="proposed")] == [pkt]
-    assert core.packet_list(FRONT, state="merged") == []
+    assert [p["id"] for p in core.packet_list(CHIEF, state="proposed")] == [pkt]
+    assert core.packet_list(CHIEF, state="merged") == []
     with pytest.raises(HandleError):
-        core.packet_get(FRONT, "pkt_nope")
+        core.packet_get(CHIEF, "pkt_nope")
 
 
 @pytest.mark.parametrize("decision,state", [("go", "approved"), ("no-go", "rejected"), ("discuss", "discuss")])
 def test_packet_decide(core, decision, state):
-    a = core.intake_add(FRONT, "a")["id"]
+    a = core.intake_add(CHIEF, "a")["id"]
     pkt = propose(core, [a])
-    assert core.packet_decide(FRONT, pkt, decision, note="n")["state"] == state
+    assert core.packet_decide(CHIEF, pkt, decision, note="n")["state"] == state
     with pytest.raises(HandleError):
-        core.packet_decide(FRONT, pkt, "go")  # no longer proposed
+        core.packet_decide(CHIEF, pkt, "go")  # no longer proposed
     if decision == "no-go":
         assert core._item(a)["state"] == "open"  # back to intake
 
 
 def test_packet_decide_rejects_bad_decision(core):
-    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
     with pytest.raises(HandleError):
-        core.packet_decide(FRONT, pkt, "maybe")
+        core.packet_decide(CHIEF, pkt, "maybe")
 
 
 def test_tension_resolve(core):
     t = core.tension_open(SHAPER, "Q", "body", [])["id"]
-    core.tension_resolve(FRONT, t, "use B")
+    core.tension_resolve(CHIEF, t, "use B")
     assert core._tension(t)["resolution"] == "use B"
     with pytest.raises(HandleError):
         core.tension_resolve(SHAPER, t, "again")
 
 
+def test_chief_reads_items_and_tensions(core):
+    a = core.intake_add(CHIEF, "sync offline edits")["id"]
+    b = core.intake_add(CHIEF, "later idea")["id"]
+    core.item_hold(SHAPER, b, "waiting on the sync rewrite")
+    t = core.tension_open(SHAPER, "Merge or overwrite?", "On conflict, merge or last-write-wins?", [a])["id"]
+
+    listed = {i["id"]: i for i in core.item_list(CHIEF)}
+    assert listed[a]["tensions"] == [t] and listed[b]["note"] == "waiting on the sync rewrite"
+    assert [i["id"] for i in core.item_list(CHIEF, state="held")] == [b]
+    with pytest.raises(HandleError):
+        core.item_list(CHIEF, state="bogus")
+    assert core.status(CHIEF)["held_items"] == [{"id": b, "text": "later idea", "reason": "waiting on the sync rewrite"}]
+
+    got = core.tension_get(CHIEF, t)
+    assert got["body"].startswith("On conflict") and got["items"][0]["text"] == "sync offline edits"
+    assert [x["id"] for x in core.tension_list(CHIEF)] == [t]
+    assert core.item_get(CHIEF, a)["tensions"] == [{"id": t, "title": "Merge or overwrite?", "state": "open"}]
+
+
+def test_chief_resolve_adds_linked_follow_ups_and_requests_shape(core):
+    a = core.intake_add(CHIEF, "sync offline edits")["id"]
+    t = core.tension_open(SHAPER, "Merge?", "merge or overwrite", [a])["id"]
+    out = core.tension_resolve(CHIEF, t, "merge per field", follow_ups=["show a conflict badge"])
+    (f,) = out["follow_up_ids"]
+    assert core._item(f)["refs"] == [t] and core._item(f)["state"] == "open"
+    assert [e.kind for e in core.store.events()][-3:] == ["item_added", "tension_resolved", "shape_requested"]
+    assert [i["id"] for i in core.tension_get(CHIEF, t)["follow_ups"]] == [f]
+
+    ctx = core.shaper_context(SHAPER)
+    (resolved,) = ctx["newly_resolved"]
+    assert resolved["resolution"] == "merge per field" and resolved["follow_up_ids"] == [f]
+    core.run_complete(SHAPER, "shaper", ctx["through_seq"])
+    assert core.shaper_context(SHAPER)["newly_resolved"] == []
+
+
+def test_only_chief_adds_follow_ups(core):
+    t = core.tension_open(SHAPER, "Q", "body", [])["id"]
+    with pytest.raises(HandleError):
+        core.tension_resolve(SHAPER, t, "r", follow_ups=["x"])
+    assert core._tension(t)["state"] == "open"
+    core.tension_resolve(SHAPER, t, "r")
+    assert core.store.events()[-1].kind == "tension_resolved"  # no shape request from the shaper itself
+
+
 def test_intervention_log_feeds_shaper_context(core):
-    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
-    core.intervention_log(FRONT, pkt, "redid the API", "the schema wasn't settled")
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    core.intervention_log(CHIEF, pkt, "redid the API", "the schema wasn't settled")
     ctx = core.shaper_context(SHAPER)
     assert ctx["recent_interventions"][0]["why_premature"] == "the schema wasn't settled"
     with pytest.raises(HandleError):
-        core.intervention_log(FRONT, "pkt_nope", "w", "y")
+        core.intervention_log(CHIEF, "pkt_nope", "w", "y")
 
 
 def test_requests(core):
-    core.request_shape(FRONT)
-    core.request_compact(FRONT)
+    core.request_shape(CHIEF)
+    core.request_compact(CHIEF)
     assert [e.kind for e in core.store.events()] == ["shape_requested", "compact_requested"]
 
 
@@ -194,7 +246,7 @@ def test_requests(core):
 
 
 def test_shaper_context_and_run_complete(core):
-    a = core.intake_add(FRONT, "a")["id"]
+    a = core.intake_add(CHIEF, "a")["id"]
     ctx = core.shaper_context(SHAPER)
     assert ctx["cursor"] == 0 and ctx["through_seq"] == 1
     assert [e["subject"] for e in ctx["new_events"]] == [a]
@@ -212,13 +264,13 @@ def test_shaper_context_and_run_complete(core):
 
 
 def test_item_age_uses_clock(core):
-    core.intake_add(FRONT, "a")
+    core.intake_add(CHIEF, "a")
     core.clock = lambda: datetime.now(UTC) + timedelta(hours=5)
     assert core.shaper_context(SHAPER)["open_items"][0]["age_hours"] >= 4.9
 
 
 def test_packet_propose_validation(core):
-    a = core.intake_add(FRONT, "a")["id"]
+    a = core.intake_add(CHIEF, "a")["id"]
     with pytest.raises(HandleError):
         propose(core, [a], size="XL")
     with pytest.raises(HandleError):
@@ -233,7 +285,7 @@ def test_packet_propose_validation(core):
 
 def test_max_pending_proposals(core):
     core.policy["max_pending_proposals"] = 2
-    items = [core.intake_add(FRONT, str(i))["id"] for i in range(3)]
+    items = [core.intake_add(CHIEF, str(i))["id"] for i in range(3)]
     propose(core, [items[0]])
     propose(core, [items[1]])
     assert core.shaper_context(SHAPER)["policy"]["may_propose"] is False
@@ -242,16 +294,16 @@ def test_max_pending_proposals(core):
 
 
 def test_packet_revise_only_after_discuss(core):
-    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
     with pytest.raises(HandleError):
         core.packet_revise(SHAPER, pkt, "new", "why")
-    core.packet_decide(FRONT, pkt, "discuss", note="split it")
+    core.packet_decide(CHIEF, pkt, "discuss", note="split it")
     out = core.packet_revise(SHAPER, pkt, "new body", "split as asked")
     assert out["state"] == "proposed" and core._packet(pkt)["body_md"] == "new body"
 
 
 def test_tension_open_checks_items(core):
-    b = core.intake_add(FRONT, "b")["id"]
+    b = core.intake_add(CHIEF, "b")["id"]
     assert core.tension_open(SHAPER, "t", "body", [b])["id"].startswith("ten_")
     assert core.tension_open(SHAPER, "t", "body", [])["id"].startswith("ten_")
     with pytest.raises(HandleError):
@@ -259,8 +311,8 @@ def test_tension_open_checks_items(core):
 
 
 def test_item_hold_and_subsume(core):
-    old = core.intake_add(FRONT, "old idea")["id"]
-    new = core.intake_add(FRONT, "newer idea")["id"]
+    old = core.intake_add(CHIEF, "old idea")["id"]
+    new = core.intake_add(CHIEF, "newer idea")["id"]
     core.item_hold(SHAPER, old, "wait for design")
     assert core._item(old)["state"] == "held"
     core.item_subsume(SHAPER, old, new, "newer covers it")
@@ -277,7 +329,7 @@ def test_item_hold_and_subsume(core):
 
 def test_wiki_cycle(core):
     assert core.wiki_read(IMPLEMENTER)["exists"] is False
-    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
     merged = core.store.append(
         "packet_merged", actor="harvester", subject=pkt,
         payload={"wiki_delta": [{"page": "decisions.md", "change": "x"}]},
@@ -307,19 +359,19 @@ def test_index_still_matches_replay_after_handles(core):
 
 
 def test_wiki_gap_flow(core):
-    gap = core.wiki_gap(FRONT, "where lookups are stored", "spikes/x/reader-ledger.ts", page="architecture/reader.md")
+    gap = core.wiki_gap(CHIEF, "where lookups are stored", "spikes/x/reader-ledger.ts", page="architecture/reader.md")
     core.wiki_gap(SHAPER, "which slices are built", "design/delivery.md")
     pending = core.wiki_pending(COMPACTOR)["gaps"]
     assert [g["page"] for g in pending] == ["architecture/reader.md", ""]
-    assert pending[0]["actor"] == "human:front-door"
-    stats = core.status(FRONT)["wiki_gaps"]
+    assert pending[0]["actor"] == "human:chief"
+    stats = core.status(CHIEF)["wiki_gaps"]
     assert stats["open"] == 2 and stats["reported_by_day"][0]["reported"] == 2
 
     core.wiki_mark_ingested(COMPACTOR, [gap["seq"]])
     assert len(core.wiki_pending(COMPACTOR)["gaps"]) == 1
-    assert core.status(FRONT)["wiki_gaps"]["open"] == 1
+    assert core.status(CHIEF)["wiki_gaps"]["open"] == 1
     with pytest.raises(HandleError):
-        core.wiki_gap(FRONT, "", "x")
+        core.wiki_gap(CHIEF, "", "x")
     assert core.store.verify() == []
 
 
@@ -329,34 +381,34 @@ def test_transition_context():
     on = Core(Store(":memory:"), project={"name": "csa", "transition": True, "repo_path": "~/dev/csa"})
     t = on.shaper_context(SHAPER)["transition"]
     assert t["on"] and t["repo_path"] == "~/dev/csa" and "wiki_gap" in t["instructions"]
-    assert on.status(FRONT)["transition"]["on"] is True
+    assert on.status(CHIEF)["transition"]["on"] is True
 
 
 # -- execution, fast lane, runs ---------------------------------------------------
 
 
 def test_execution_suggested_then_overridden(core):
-    a = core.intake_add(FRONT, "a")["id"]
+    a = core.intake_add(CHIEF, "a")["id"]
     pkt = propose(core, [a], execution="attached")
     assert core._packet(pkt)["execution"] == "attached"
-    core.packet_decide(FRONT, pkt, "go", execution="handoff")
+    core.packet_decide(CHIEF, pkt, "go", execution="handoff")
     assert core._packet(pkt)["execution"] == "handoff"
     with pytest.raises(HandleError):
-        propose(core, [core.intake_add(FRONT, "b")["id"]], execution="sometimes")
+        propose(core, [core.intake_add(CHIEF, "b")["id"]], execution="sometimes")
 
 
 def test_rejected_notes_reach_the_shaper(core):
-    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
-    core.packet_decide(FRONT, pkt, "no-go", note="not while the wall is changing")
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    core.packet_decide(CHIEF, pkt, "no-go", note="not while the wall is changing")
     rejected = core.shaper_context(SHAPER)["recently_rejected"]
     assert rejected[0]["id"] == pkt and rejected[0]["decision_note"] == "not while the wall is changing"
 
 
 @pytest.mark.parametrize("verdict,state", [("clear", "approved"), ("flag", "discuss")])
 def test_fast_lane(core, verdict, state):
-    out = core.fast_track(FRONT, "fix the typo on the ticket now", "Fix ticket typo", "S", "## Goal\nx", "attached")
+    out = core.fast_track(CHIEF, "fix the typo on the ticket now", "Fix ticket typo", "S", "## Goal\nx", "attached")
     pkt = out["packet_id"]
-    status = core.status(FRONT)
+    status = core.status(CHIEF)
     assert [p["id"] for p in status["fast_lane_in_review"]] == [pkt]
     assert status["awaiting_decision"] == []
     assert core.store.events()[-1].kind == "shape_requested"
@@ -372,7 +424,7 @@ def test_fast_lane(core, verdict, state):
 
 
 def test_review_only_for_urgent(core):
-    pkt = propose(core, [core.intake_add(FRONT, "a")["id"]])
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
     with pytest.raises(HandleError):
         core.packet_review(SHAPER, pkt, "clear", "n")
 
@@ -382,6 +434,6 @@ def test_run_stats(core):
         "run_id": "run_1", "role": "shaper", "cost_usd": 0.12, "input_tokens": 100,
         "cache_read_tokens": 50, "output_tokens": 20, "num_turns": 7, "exit_code": 0,
     })
-    runs = core.status(FRONT)["runs"]
+    runs = core.status(CHIEF)["runs"]
     assert runs["recent"][0]["run_id"] == "run_1"
     assert runs["totals_by_role"] == [{"role": "shaper", "runs": 1, "cost_usd": 0.12, "input_tokens": 150, "output_tokens": 20}]

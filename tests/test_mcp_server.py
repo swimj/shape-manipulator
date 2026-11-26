@@ -20,7 +20,7 @@ from shape_manipulator.core import HANDLES, Core
 from shape_manipulator.mcp_server import http_app
 from shape_manipulator.store import Store
 
-TOKENS = {"front": "tok-front", "shaper": "tok-shaper", "compactor": "tok-compactor", "implementer": "tok-impl"}
+TOKENS = {"chief": "tok-chief", "shaper": "tok-shaper", "compactor": "tok-compactor", "implementer": "tok-impl"}
 
 
 def free_port() -> int:
@@ -88,14 +88,14 @@ def test_lists_every_handle(server):
     assert {t.name for t in tools.tools} == set(HANDLES)
 
 
-def test_front_can_add_intake_and_read_status(server):
+def test_chief_can_add_intake_and_read_status(server):
     cfg, core = server
-    out = payload(call(cfg, "front", "intake_add", {"text": "try a dark mode toggle"}))
+    out = payload(call(cfg, "chief", "intake_add", {"text": "try a dark mode toggle"}))
     assert out["id"].startswith("itm_")
     ev = core.store.events()[-1]
-    assert (ev.kind, ev.actor) == ("item_added", "human:front-door")
+    assert (ev.kind, ev.actor) == ("item_added", "human:chief")
 
-    status = payload(call(cfg, "front", "status", {}))
+    status = payload(call(cfg, "chief", "status", {}))
     assert status["items"]["open"] >= 1
 
 
@@ -110,7 +110,7 @@ def test_shaper_is_refused_packet_decide(server):
 
 def test_shaper_flow_records_run_id_as_actor(server):
     cfg, core = server
-    item = payload(call(cfg, "front", "intake_add", {"text": "rename the settings page"}))["id"]
+    item = payload(call(cfg, "chief", "intake_add", {"text": "rename the settings page"}))["id"]
     ctx = payload(call(cfg, "shaper", "shaper_context", {}, run_id="run_abc"))
     assert any(i["id"] == item for i in ctx["open_items"])
     pkt = payload(
@@ -123,13 +123,13 @@ def test_shaper_flow_records_run_id_as_actor(server):
     assert core.store.events()[-1].actor == "shaper:run_abc"
     payload(call(cfg, "shaper", "run_complete", {"role": "shaper", "through_seq": ctx["through_seq"]}))
 
-    decided = payload(call(cfg, "front", "packet_decide", {"id": pkt, "decision": "go"}))
+    decided = payload(call(cfg, "chief", "packet_decide", {"id": pkt, "decision": "go"}))
     assert decided["state"] == "approved"
 
 
 def test_handle_errors_surface_as_tool_errors(server):
     cfg, _ = server
-    result = call(cfg, "front", "packet_get", {"id": "pkt_missing"})
+    result = call(cfg, "chief", "packet_get", {"id": "pkt_missing"})
     assert result.is_error and "no packet" in result.content[0].text
 
 

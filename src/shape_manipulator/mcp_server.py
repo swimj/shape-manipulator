@@ -100,7 +100,10 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         try:
             # SQLite calls are quick, but keep them off the event loop.
             result = await asyncio.to_thread(core.call, caller, name, **kwargs)
-            if name in ("fast_track", "request_shape") and cfg.policy.get("shape_on_request"):
+            requests_shape = name in ("fast_track", "request_shape") or (
+                name == "tension_resolve" and caller.role == "chief"
+            )
+            if requests_shape and cfg.policy.get("shape_on_request"):
                 trigger("shaper")
             elif name == "request_compact":
                 trigger("compactor")
@@ -111,28 +114,28 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         except HandleError as exc:
             raise ToolError(str(exc)) from exc
 
-    # -- front door ---------------------------------------------------------------
+    # -- chief ---------------------------------------------------------------
 
     @mcp.tool()
     async def intake_add(ctx: Context, text: str, refs: list[str] | None = None) -> dict[str, Any]:
-        """Capture an idea as an intake item. Cheap and unstructured; no shaping needed. [front]"""
+        """Capture an idea as an intake item. Cheap and unstructured; no shaping needed. [chief]"""
         return await call(ctx, "intake_add", text=text, refs=refs)
 
     @mcp.tool()
     async def status(ctx: Context) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, open tensions, in-flight and failed packets,
-        and completions since this role last looked. [front, shaper]"""
+        and completions since this role last looked. [chief, shaper]"""
         return await call(ctx, "status")
 
     @mcp.tool()
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
-        """One packet with its body and items. [front, shaper, compactor]"""
+        """One packet with its body and items. [chief, shaper, compactor]"""
         return await call(ctx, "packet_get", id=id)
 
     @mcp.tool()
     async def packet_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
         """Packet summaries, optionally filtered by state (proposed, discuss, approved, queued,
-        running, pr_open, merged, failed, rejected, abandoned). [front, shaper, compactor]"""
+        running, pr_open, merged, failed, rejected, abandoned). [chief, shaper, compactor]"""
         return await call(ctx, "packet_list", state=state)
 
     @mcp.tool()
@@ -141,7 +144,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     ) -> dict[str, Any]:
         """Record Justin's go / no_go / discuss on a proposed packet. Only on his explicit word.
         On go, execution may override how it runs: handoff (an agent does it unattended) or
-        attached (a worktree is prepared and Justin works alongside an agent). [front]"""
+        attached (a worktree is prepared and Justin works alongside an agent). [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution)
 
     @mcp.tool()
@@ -150,33 +153,62 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     ) -> dict[str, Any]:
         """Fast lane, only when Justin explicitly asks for something now: records his idea and your
         drafted packet as urgent, with his go conditional on the shaper's review, and triggers a
-        shaper run. [front]"""
+        shaper run. [chief]"""
         return await call(
             ctx, "fast_track", text=text, title=title, size=size, body_md=body_md, execution=execution
         )
 
     @mcp.tool()
-    async def tension_resolve(ctx: Context, id: str, resolution: str) -> dict[str, Any]:
-        """Resolve an open tension (question, contradiction or research) with its answer. [front, shaper]"""
-        return await call(ctx, "tension_resolve", id=id, resolution=resolution)
+    async def tension_resolve(
+        ctx: Context, id: str, resolution: str, follow_ups: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Resolve an open tension (question, contradiction or research) with Justin's answer.
+        follow_ups: new ideas that came out of the discussion, added as intake linked to the
+        tension (chief only). From the chief this also requests a shaper run. [chief, shaper]"""
+        return await call(ctx, "tension_resolve", id=id, resolution=resolution, follow_ups=follow_ups)
+
+    @mcp.tool()
+    async def item_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
+        """Intake items with text, refs, state and note (hold reason or subsume rationale), and the
+        open tensions each belongs to. Omit state for open and held items; else open, held,
+        in_packet or subsumed. [chief, shaper]"""
+        return await call(ctx, "item_list", state=state)
+
+    @mcp.tool()
+    async def item_get(ctx: Context, id: str) -> dict[str, Any]:
+        """One intake item with its packet, the item that subsumed it, its tensions, and later
+        items that refer to it. [chief, shaper]"""
+        return await call(ctx, "item_get", id=id)
+
+    @mcp.tool()
+    async def tension_list(ctx: Context, state: str | None = "open") -> list[dict[str, Any]]:
+        """Tensions with their full question (body) and resolution. state: open (default),
+        resolved, or null for all. [chief, shaper]"""
+        return await call(ctx, "tension_list", state=state)
+
+    @mcp.tool()
+    async def tension_get(ctx: Context, id: str) -> dict[str, Any]:
+        """One tension: the shaper's question, the full text of its items, its resolution, and
+        follow-up items linked to it. [chief, shaper]"""
+        return await call(ctx, "tension_get", id=id)
 
     @mcp.tool()
     async def intervention_log(
         ctx: Context, packet_id: str, what_happened: str, why_premature: str
     ) -> dict[str, Any]:
-        """Log a premature delegation: work Justin had to redo or redirect, and why it was too early. [front]"""
+        """Log a premature delegation: work Justin had to redo or redirect, and why it was too early. [chief]"""
         return await call(
             ctx, "intervention_log", packet_id=packet_id, what_happened=what_happened, why_premature=why_premature
         )
 
     @mcp.tool()
     async def request_shape(ctx: Context) -> dict[str, Any]:
-        """Ask for a shaper run before the next timer. [front]"""
+        """Ask for a shaper run before the next timer. [chief]"""
         return await call(ctx, "request_shape")
 
     @mcp.tool()
     async def request_compact(ctx: Context) -> dict[str, Any]:
-        """Ask for a wiki compactor run before the next timer. [front]"""
+        """Ask for a wiki compactor run before the next timer. [chief]"""
         return await call(ctx, "request_compact")
 
     # -- shaper -------------------------------------------------------------------
@@ -263,7 +295,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def wiki_gap(ctx: Context, missing: str, found_at: str, page: str | None = None) -> dict[str, Any]:
         """Report a fact you needed that the wiki lacked: what was missing, where you found it
-        (file path or doc section), and the page that should hold it. [front, shaper]"""
+        (file path or doc section), and the page that should hold it. [chief, shaper]"""
         return await call(ctx, "wiki_gap", missing=missing, found_at=found_at, page=page)
 
     @mcp.tool()

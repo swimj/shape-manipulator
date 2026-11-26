@@ -54,10 +54,10 @@ def test_compactions_publish_once_replay_and_keep_the_last_five(tmp_path):
     cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
     store = Store(cfg.db_path)
     core = Core(store)
-    front = Caller.for_role("front")
+    chief = Caller.for_role("chief")
     core.wiki_write(Caller.for_role("compactor"), "index.md", "seed\n", [])
     for n in range(7):
-        gap = core.wiki_gap(front, f"fact {n}", "source", "index.md")["seq"]
+        gap = core.wiki_gap(chief, f"fact {n}", "source", "index.md")["seq"]
         caller = Caller.for_role("compactor", f"run_{n}")
         start = store.append("compaction_started", actor=caller.actor, subject="").seq
         page = {"path": "index.md", "content": f"fact {n}\n", "source_seqs": [gap]}
@@ -69,11 +69,11 @@ def test_compactions_publish_once_replay_and_keep_the_last_five(tmp_path):
         assert core.wiki_publish(caller, start, [page], [gap]) == event
         assert core.run_complete(Caller.for_role("shaper"), "shaper", event["seq"])
         assert core.wiki_read(Caller.for_role("shaper"))["content"] == page["content"]
-    before = store.max_seq(), store.get_cursor("front:status")
+    before = store.max_seq(), store.get_cursor("chief:status")
     view = snapshot(cfg)
     assert len(view["diffs"]) == 5
     assert view["diffs"][0]["changes"]["index.md"].endswith("-fact 5\n+fact 6\n")
-    assert (store.max_seq(), store.get_cursor("front:status")) == before
+    assert (store.max_seq(), store.get_cursor("chief:status")) == before
     store.rebuild_index()
     assert snapshot(cfg) == view and store.verify() == []
 
@@ -83,7 +83,7 @@ def test_conflict_and_late_arrivals_leave_pending_work():
     core = Core(store)
     caller = Caller.for_role("compactor", "run_trial")
     start = store.append("compaction_started", actor=caller.actor, subject="").seq
-    seq = core.wiki_gap(Caller.for_role("front"), "a fact", "source")["seq"]
+    seq = core.wiki_gap(Caller.for_role("chief"), "a fact", "source")["seq"]
     assert core.wiki_pending(caller, start)["gaps"] == []
     core.wiki_publish(caller, start, [], [])
     assert core.wiki_pending(caller)["gaps"][0]["seq"] == seq
@@ -112,7 +112,7 @@ def test_compactor_schedule_request_threshold_and_elapsed_day():
     store.append("packet_merged", actor="harvester:r", subject="p")
     assert wiki.due(store, cfg, scheduled=True)
     cfg.policy["compactor_pending_threshold"] = 6
-    store.append("compact_requested", actor="human:front-door", subject="")
+    store.append("compact_requested", actor="human:chief", subject="")
     assert wiki.due(store, cfg, scheduled=True)
 
 

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-ROLES = ("front", "shaper", "compactor", "implementer")
+ROLES = ("chief", "shaper", "compactor", "implementer")
 
 DEFAULT_PORT = 8737
 
@@ -34,7 +34,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shape_request_check_minutes": 10,
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
-    # Start a shaper run as soon as the front door asks (request_shape, fast_track).
+    # Start a shaper run as soon as the chief asks (request_shape, fast_track).
     "shape_on_request": True,
     # A command run when something needs Justin (a blocked run), e.g. a phone push:
     #   notify_command = ["curl", "-s", "-H", "Title: {title}", "-d", "{message}", "https://ntfy.sh/<topic>"]
@@ -44,10 +44,13 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 # Verified against claude 2.1.326 and codex-cli 0.167.2; see AGENTS.md.
 # {placeholders} are filled in by the agent launcher (milestone 4+).
+# The chief and the shaper carry the project's coherence, so they get the strongest model.
+JUDGMENT_MODEL = ["--model", "opus", "--effort", "medium"]
+
 DEFAULT_AGENTS: dict[str, list[str]] = {
     "shaper": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
+        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json", *JUDGMENT_MODEL,
         "--append-system-prompt", "{prompt_text}",
     ],
     "compactor": [
@@ -162,6 +165,11 @@ def load(path: Path | None = None) -> Config:
     if not path.exists():
         raise FileNotFoundError(f"{path} not found; run `sm init` first")
     data = tomllib.loads(path.read_text())
+    if "front" in data.get("roles", {}):
+        raise SystemExit(
+            f"{path}: the front role is now called chief. Under [roles], rename `front =` to "
+            "`chief =` and keep the same token, then run `sm -i <project> chief` again."
+        )
     server = data.get("server", {})
     return Config(
         instance_dir=path.resolve().parent,

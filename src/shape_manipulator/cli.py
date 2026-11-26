@@ -55,7 +55,7 @@ def cmd_call(args: argparse.Namespace) -> int:
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    return _invoke(config.load(), "front", "intake_add", {"text": " ".join(args.text)})
+    return _invoke(config.load(), "chief", "intake_add", {"text": " ".join(args.text)})
 
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
@@ -71,7 +71,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     gaps = store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0]
     items = store.query_one("SELECT COUNT(*) FROM items WHERE state IN ('open', 'held')")[0]
     cost = store.query_one(
-        "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2) FROM runs WHERE role IN ('shaper', 'compactor', 'front')"
+        "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2) FROM runs WHERE role IN ('shaper', 'compactor', 'chief')"
     )
 
     def line(p: dict) -> str:
@@ -81,7 +81,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
 
     groups = [
         ("proposed", lambda p: not p["go_on_clear"], "Waiting for your decision",
-         f"decide in `sm -i {name} front`: go (optionally attached), discuss, or no-go"),
+         f"decide in `sm -i {name} chief`: go (optionally attached), discuss, or no-go"),
         ("proposed", lambda p: p["go_on_clear"], "Fast lane, in shaper review", "runs as soon as the shaper clears it"),
         ("discuss", None, "In discussion", "the shaper revises these on its next run"),
         ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
@@ -126,7 +126,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     if not shown:
         out += ["No packets in progress.", ""]
     if tensions:
-        out.append(f"Open questions for you  (answer in `sm -i {name} front`)")
+        out.append(f"Open questions for you  (answer in `sm -i {name} chief`)")
         out += [f"  {t['id']}  {t['title']}" for t in tensions]
         out.append("")
     if merged:
@@ -140,7 +140,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
 
 def cmd_status(args: argparse.Namespace) -> int:
     if args.json:
-        return _invoke(config.load(), "front", "status", {})
+        return _invoke(config.load(), "chief", "status", {})
     cfg = config.load()
     print(board(cfg, _store(cfg), config.config_path().parent), end="")
     return 0
@@ -194,7 +194,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-FRONT_DENIED_TOOLS = ["Edit", "Write", "NotebookEdit", "Bash"]
+CHIEF_DENIED_TOOLS = ["Edit", "Write", "NotebookEdit", "Bash"]
 
 
 def _prompt(name: str) -> str:
@@ -203,8 +203,8 @@ def _prompt(name: str) -> str:
     return (files("shape_manipulator") / "prompts" / name).read_text()
 
 
-def front_command(cfg: config.Config, instance_dir: "Path", allow_bash: bool = False) -> tuple["Path", list[str], "Path"]:
-    """(working directory, argv, mcp config path) for an interactive front-door session."""
+def chief_command(cfg: config.Config, instance_dir: "Path", allow_bash: bool = False) -> tuple["Path", list[str], "Path"]:
+    """(working directory, argv, mcp config path) for an interactive chief session."""
     from pathlib import Path
 
     transition = bool(cfg.project.get("transition"))
@@ -213,36 +213,37 @@ def front_command(cfg: config.Config, instance_dir: "Path", allow_bash: bool = F
         if not repo:
             raise SystemExit("transition = true needs [project] repo_path in config.toml")
         cwd = Path(repo).expanduser()
-        mode = _prompt("front-transition.md")
+        mode = _prompt("chief-transition.md")
     else:
         cwd = instance_dir
-        mode = _prompt("front-wiki-only.md")
-    prompt = _prompt("front.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
-    mcp_path = instance_dir / "mcp-front.json"
-    denied = [t for t in FRONT_DENIED_TOOLS if not (allow_bash and t == "Bash")]
+        mode = _prompt("chief-wiki-only.md")
+    prompt = _prompt("chief.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
+    mcp_path = instance_dir / "mcp-chief.json"
+    denied = [t for t in CHIEF_DENIED_TOOLS if not (allow_bash and t == "Bash")]
     argv = [
         "claude",
         "--strict-mcp-config", "--mcp-config", str(mcp_path),
         "--allowedTools", "mcp__sm",
         "--disallowedTools", *denied,
+        *config.JUDGMENT_MODEL,
         "--append-system-prompt", prompt,
     ]
     return cwd, argv, mcp_path
 
 
-def cmd_front(args: argparse.Namespace) -> int:
+def cmd_chief(args: argparse.Namespace) -> int:
     import os
 
     cfg = config.load()
     instance_dir = config.config_path().parent
-    cwd, argv, mcp_path = front_command(cfg, instance_dir, allow_bash=args.allow_bash)
+    cwd, argv, mcp_path = chief_command(cfg, instance_dir, allow_bash=args.allow_bash)
     if args.dry_run:
         print(f"cd {cwd}")
-        print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in argv[:-1]) + " <front prompt>")
+        print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in argv[:-1]) + " <chief prompt>")
         return 0
     fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(mcp_client_config(cfg, "front"), indent=2))
+        f.write(json.dumps(mcp_client_config(cfg, "chief"), indent=2))
     os.chdir(cwd)
     os.execvp(argv[0], argv)
     return 0  # not reached
@@ -466,16 +467,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("call", help="call any handle as a role, e.g. sm call packet_list state=proposed")
     p.add_argument("handle", choices=sorted(HANDLES))
     p.add_argument("args", nargs="*", help="key=value arguments (values parsed as JSON if possible)")
-    p.add_argument("--role", default="front", choices=config.ROLES)
+    p.add_argument("--role", default="chief", choices=config.ROLES)
     p.add_argument("--json", help="arguments as one JSON object instead of key=value pairs")
     p.set_defaults(func=cmd_call)
 
-    p = sub.add_parser("add", help="add an intake item (front role)")
+    p = sub.add_parser("add", help="add an intake item (chief role)")
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("status", help="overview of open work and what needs you")
-    p.add_argument("--json", action="store_true", help="the front door's raw status digest")
+    p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("events", help="print the event log")
@@ -521,10 +522,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")
     p.set_defaults(func=cmd_tick)
 
-    p = sub.add_parser("front", help="start an interactive front-door Claude session for this instance")
+    p = sub.add_parser("chief", help="start an interactive chief Claude session for this instance")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--allow-bash", action="store_true", help="allow Bash (asks per command); denied by default")
-    p.set_defaults(func=cmd_front)
+    p.set_defaults(func=cmd_chief)
 
     p = sub.add_parser("mcp-config", help="print an MCP client config for a role (contains its token)")
     p.add_argument("role", choices=config.ROLES)

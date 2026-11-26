@@ -35,7 +35,7 @@ def test_plan_transition_reads_repo(tmp_path):
 def test_has_work_ignores_own_events():
     store = Store(":memory:")
     assert not agents.has_work(store, "shaper")
-    store.append("item_added", actor="human:front-door", subject="itm_1", payload={"text": "x"})
+    store.append("item_added", actor="human:chief", subject="itm_1", payload={"text": "x"})
     assert agents.has_work(store, "shaper")
     store.set_cursor("shaper", 1)
     store.append("tension_opened", actor="shaper:run_1", subject="ten_1", payload={})

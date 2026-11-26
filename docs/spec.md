@@ -15,7 +15,8 @@ v1 runs entirely on one always-on Mac mini, serves one person, and does one appr
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
-- **Codex implements, Claude plans.** Claude fills the front door, shaper and wiki compactor roles. Codex fills the implementer role by default (headless `codex exec`). Either can be swapped by changing config.
+- **Codex implements, Claude plans.** Claude fills the chief, shaper and wiki compactor roles. Codex fills the implementer role by default (headless `codex exec`). Either can be swapped by changing config.
+- **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
 **Out of v1:** parallel implementation, a cloud deployment, notifications beyond the status digest, risk-tiered review, and a tracking UI beyond a read-only status view.
@@ -27,7 +28,7 @@ One long-lived MCP server fronts one SQLite store; every other piece is a short 
 ```mermaid
 flowchart TB
   subgraph CP["Control plane · Mac mini"]
-    Front["Front door<br/>interactive Claude"] --> MCP
+    Chief["Chief<br/>interactive Claude · chief of staff"] --> MCP
     Shaper["Shaper<br/>claude -p, every 3 h"] --> MCP
     Compactor["Compactor<br/>claude -p, daily"] --> MCP
     MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
@@ -57,7 +58,7 @@ Every state change is one row. Rows are never updated or deleted.
 | ts | text (ISO 8601 UTC) | when it was written |
 | ledger | text | intake, shaping, decision, dispatch, completion, wiki, intervention, request |
 | kind | text | event type within the ledger (below) |
-| actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:front-door` |
+| actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
 | subject | text | id of the item, packet, tension or page it's about |
 | payload | text (JSON) | event-specific fields |
 
@@ -67,14 +68,14 @@ Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
-| intake | item_added | front door; harvester (PR follow-ups) |
-| shaping | packet_proposed, packet_revised, tension_opened, tension_resolved, item_held, item_subsumed | shaper (tension_resolved also front door) |
-| decision | packet_go, packet_no_go, packet_discuss | front door, on the human's word only |
+| intake | item_added | chief (including follow-ups from a resolved tension); harvester (PR follow-ups) |
+| shaping | packet_proposed, packet_revised, tension_opened, tension_resolved, item_held, item_subsumed | shaper (tension_resolved also chief) |
+| decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
 | dispatch | packet_queued, run_started, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
-| intervention | premature_delegation | front door |
-| request | shape_requested, compact_requested | front door |
+| intervention | premature_delegation | chief |
+| request | shape_requested, compact_requested | chief (shape_requested also on resolving a tension) |
 | run | run_recorded | runners: each headless run's exit, duration, tokens and cost |
 
 ### The derived index
@@ -113,24 +114,46 @@ stateDiagram-v2
   failed --> abandoned: abandon
 ```
 
-Go, no-go and discuss are your decisions, recorded through the front door. A revised packet returns to proposed. A rejected packet's items return to open intake ("no-go: back to intake"); a packet's items leave intake only by being proposed. A blocked packet is one whose implementer stopped to ask something only you can decide: you answer in the agent's own thread, and the harvester notices the PR when it opens. What happens to a failed packet is an open question (below).
+Go, no-go and discuss are your decisions, recorded through the chief. A revised packet returns to proposed. A rejected packet's items return to open intake ("no-go: back to intake"); a packet's items leave intake only by being proposed. A blocked packet is one whose implementer stopped to ask something only you can decide: you answer in the agent's own thread, and the harvester notices the PR when it opens. What happens to a failed packet is an open question (below).
+
+## Open questions from the shaper
+
+The shaper asks you things only through tensions, and you answer them in conversation with the chief.
+
+```mermaid
+stateDiagram-v2
+  [*] --> open: shaper opens a tension on items
+  open --> resolved: you answer through the chief
+  resolved --> [*]: shaper acts on the answer at once
+```
+
+1. The shaper opens a tension with a question you can answer in a sentence or two, linked to the items behind it. The items stay open.
+2. The chief reads the tension in full, with its items and the wiki, and works through it with you for as long as it takes.
+3. When you have answered, the chief records it with `tension_resolve`: your answer in your words, plus any new ideas that came out of the discussion as follow-ups. Follow-ups become intake items whose refs name the tension. An item the answer drops or corrects is replaced by a follow-up that says so. The answer, the follow-ups and a shape request are written in one transaction.
+4. The shaper runs right away. It sees the answer and its follow-ups as `newly_resolved` and re-decides those items: propose, subsume the replaced ones, hold, or open a narrower follow-up tension.
+
+A hold never waits on you. The shaper holds an item only for time or other work (an in-flight packet, a related item settling), and anything that needs your input is a tension. Hold reasons are visible in `status`.
 
 ## Handles
 
 The MCP server exposes these tools, and each client's role token decides which ones it can call. Every write tool appends events; none edits the index directly.
 
-Roles: **front** (Claude sessions you talk to), **shaper**, **compactor** (both Claude, headless), **implementer** (Codex by default; headless Claude by config). The dispatcher and harvester are plain scripts that call the same core library directly, not through MCP.
+Roles: **chief** (your chief of staff: the Claude sessions you talk to), **shaper**, **compactor** (both Claude, headless), **implementer** (Codex by default; headless Claude by config). The dispatcher and harvester are plain scripts that call the same core library directly, not through MCP.
+
+Roles are limited on writes, not reads. The chief, your chief of staff, is the only part of the system you talk to. It can read all control state, so it can judge each idea, answer and decision against the whole project. It writes only your ideas, answers and decisions. The implementer, which belongs to the data plane, gets only the wiki.
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
-| `intake_add(text, refs?)` | front | item_added; returns the item id |
-| `status()` | front, shaper | digest: proposals awaiting a decision, open tensions, in-flight packet, completions since last look |
-| `packet_get(id)` / `packet_list(state?)` | front, shaper, compactor | read packets |
-| `packet_decide(id, decision, note?)` | front | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word |
-| `tension_resolve(id, resolution)` | front, shaper | tension_resolved |
-| `intervention_log(packet_id, what_happened, why_premature)` | front | premature_delegation |
-| `request_shape()` / `request_compact()` | front | asks for a run before the next timer |
-| `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, the wiki index, recent interventions, policy settings |
+| `intake_add(text, refs?)` | chief | item_added; returns the item id |
+| `status()` | chief, shaper | digest: proposals awaiting a decision, open tensions, held items with their reasons, in-flight packet, completions since last look |
+| `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
+| `tension_list(state?)` / `tension_get(id)` | chief, shaper | read tensions: the question in full, its items, the resolution and follow-ups. Open tensions by default |
+| `packet_get(id)` / `packet_list(state?)` | chief, shaper, compactor | read packets |
+| `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word |
+| `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. From the chief, each follow-up is also an item_added whose refs name the tension, and a shape_requested follows, in one transaction |
+| `intervention_log(packet_id, what_happened, why_premature)` | chief | premature_delegation |
+| `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
+| `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, tensions resolved since its cursor with their follow-ups, the wiki index, recent interventions, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?)` | shaper | packet_proposed; the items move to in_packet. Refused past `max_pending_proposals` |
 | `packet_revise(id, body_md, rationale)` | shaper | packet_revised (after a discuss) |
 | `tension_open(title, body, item_ids)` | shaper | tension_opened |
@@ -150,8 +173,8 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Front door | interactive Claude session on the mini | you | status, packets, tensions, wiki | intake, decisions, interventions, resolutions, requests |
-| Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h), or immediately on a shape request | `shaper_context` | proposals, revisions, tensions, holds, subsumes; then `run_complete` |
+| Chief | interactive Claude session on the mini, your chief of staff | you | all control state: status, intake, tensions, packets, wiki | intake, decisions, interventions, resolutions with follow-ups, requests |
+| Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h), or immediately on a shape request (a fast-lane packet, a resolved tension, or `request_shape`) | `shaper_context` | proposals, revisions, tensions, holds, subsumes; then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the worktree the run created; opens a PR itself only if the run left work and no PR; pr_opened or run_failed |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in a worktree, with `prompts/implementer.md` as developer instructions (or by config `codex exec --worktree`, `claude -p -w`) | launched by the dispatcher | the packet body, Justin's decision note, the codeline's own agent guidance, `wiki_read` | commits in the worktree, and one or more PRs, each carrying the completion packet; it delivers them itself, following the codeline's rules. When only Justin can decide something, it stops with `SM-BLOCKED: <question>` |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`: its id in a PR body, or the fallback branch `sm/<packet id>` | pr_opened; packet_merged once none of its PRs is open and one merged, with their completion packets combined; each follow-up as intake; run_failed if all closed unmerged |
@@ -173,7 +196,7 @@ Per item or group of items, one outcome:
 - **Propose a packet** when the group forms a coherent unit of work.
 - **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a valid result on its own, not a failure to shape.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
-- **Hold** when it needs more time or context; record why.
+- **Hold** when it is waiting on time or other work; record what would unblock it. Anything waiting on your input is a tension, not a hold.
 - **Leave it** when there is nothing new to say.
 
 Readiness signals weigh on proposals; none is a hard gate:
@@ -276,7 +299,7 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 
 - `[server]`: host `127.0.0.1`, port, database path
-- `[roles]`: one bearer token per role (front, shaper, compactor, implementer), generated by `sm init <project>`, which also picks a free port
+- `[roles]`: one bearer token per role (chief, shaper, compactor, implementer), generated by `sm init <project>`, which also picks a free port
 - `[project]`: the one codeline: name, repo path on disk, GitHub `owner/repo`, base branch, worktree root
 - `[policy]`: `build_bias_hours`, `max_pending_proposals`, shaper and compactor intervals
 - `[agents]`: the command lines for the shaper, compactor and implementer, so switching Claude and Codex is a config change
@@ -290,11 +313,12 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 ### Agent configuration
 
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
+- The chief and the shaper run with `--model opus --effort medium`; the compactor uses the CLI's default model.
 - Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - The implementer runs as a Codex thread started through `codex app-server`, so it appears in the Codex desktop app (threads from `codex exec` are recorded with source `exec`, which the app's thread list hides). The dispatcher creates a detached worktree at the base branch (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off, `workspace-write` with network access, and the sm MCP server using the implementer token from `SM_TOKEN`. By config the implementer can instead be a harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); the dispatcher then finds the run's worktree by comparing `git worktree list` before and after. The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs; shape-manipulator requires only the completion packet in each PR.
 - **Blocked runs.** If the agent stops with `SM-BLOCKED: <question>`, or asks through the app-server's user-input request (sm defers it to Justin), the dispatcher records `run_blocked` with the question, thread and worktree, runs the instance's `notify_command`, and the overview lists it under "Needs you". Justin continues in that thread; nothing is handed back to sm except the PR, which the harvester finds by packet id.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
-- Interactive front-door sessions register each instance under its own name, `sm-<project>`, with that instance's front token.
+- Interactive chief sessions register each instance under its own name, `sm-<project>`, with that instance's chief token.
 
 ### Safety and durability
 
@@ -335,7 +359,7 @@ Build in this order; each milestone ends with its check passing.
 1. **Store and projector.** Event log, index tables, `sm rebuild-index`, `sm verify`. Check: property-style tests that random event sequences replay to an identical index.
 2. **Core handles and CLI.** Every tool in the handles table as a function with role checks. Check: unit tests per handle, including refused calls for the wrong role.
 3. **MCP server.** `sm serve` with role tokens. Check: an interactive Claude session on the mini can call `intake_add` and `status`; a shaper-token client is refused `packet_decide`.
-4. **Manual shaping.** Run the shaper prompt by hand on real intake. Check: you approve at least one proposed packet through the front door. Tune `prompts/shaper.md` here.
+4. **Manual shaping.** Run the shaper prompt by hand on real intake. Check: you approve at least one proposed packet through the chief. Tune `prompts/shaper.md` here.
 5. **Dispatch and harvest.** `sm dispatch --once` runs the implementer in a worktree, which opens the PR; `sm harvest --once` records the merge and parses the completion packet. Check: one real packet goes from go to merged, and its follow-ups appear as intake.
 6. **Timers.** launchd plists for the server and all ticks. Check: a day of unattended operation with no duplicate proposals and no overlapping runs.
 7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper's runs read it instead of the repo.
