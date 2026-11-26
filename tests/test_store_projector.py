@@ -199,3 +199,10 @@ def test_ids():
     assert ulid(1) < ulid(2)  # time-ordered
     with pytest.raises(ValueError):
         new_id("xyz")
+
+
+def test_out_of_range_seq_does_not_break_projection():
+    """Found by hypothesis: a seq past SQLite's INTEGER range used to crash the projector."""
+    store = Store(":memory:")
+    store.append("deltas_ingested", actor="t", subject="", project="p", payload={"seqs": [2**63, -1, True]})
+    assert store.verify() == []

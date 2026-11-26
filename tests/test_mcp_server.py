@@ -1,0 +1,138 @@
+"""Milestone 3: the MCP server over real streamable HTTP with role tokens."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
+
+from shape_manipulator.config import Config
+from shape_manipulator.core import HANDLES, Core
+from shape_manipulator.mcp_server import http_app
+from shape_manipulator.store import Store
+
+TOKENS = {"front": "tok-front", "shaper": "tok-shaper", "compactor": "tok-compactor", "implementer": "tok-impl"}
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def server():
+    cfg = Config(port=free_port(), tokens=dict(TOKENS))
+    core = Core(Store(":memory:"), default_project="alpha")
+    srv = uvicorn.Server(uvicorn.Config(http_app(core, cfg), host=cfg.host, port=cfg.port, log_level="warning"))
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        try:
+            if httpx.get(f"http://127.0.0.1:{cfg.port}/healthz").status_code == 200:
+                break
+        except httpx.ConnectError:
+            time.sleep(0.05)
+    yield cfg, core
+    srv.should_exit = True
+    thread.join(timeout=5)
+
+
+async def _call(cfg: Config, role: str | None, tool: str, args: dict | None = None, run_id: str | None = None):
+    headers = {}
+    if role:
+        headers["Authorization"] = f"Bearer {TOKENS.get(role, role)}"
+    if run_id:
+        headers["X-SM-Run"] = run_id
+    transport = streamable_http_client(cfg.mcp_url, http_client=create_mcp_http_client(headers=headers))
+    async with Client(transport) as client:
+        if tool == "__list__":
+            return await client.list_tools()
+        return await client.call_tool(tool, args or {})
+
+
+def call(cfg, role, tool, args=None, run_id=None):
+    return asyncio.run(_call(cfg, role, tool, args, run_id))
+
+
+def payload(result) -> object:
+    assert not result.is_error, result.content[0].text
+    if result.structured_content is not None:
+        sc = result.structured_content
+        return sc.get("result", sc) if isinstance(sc, dict) and set(sc) == {"result"} else sc
+    return json.loads(result.content[0].text)
+
+
+def test_unauthenticated_requests_get_401(server):
+    cfg, _ = server
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    hdrs = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    assert httpx.post(cfg.mcp_url, json=body, headers=hdrs).status_code == 401
+    bad = {**hdrs, "Authorization": "Bearer not-a-token"}
+    assert httpx.post(cfg.mcp_url, json=body, headers=bad).status_code == 401
+
+
+def test_lists_every_handle(server):
+    cfg, _ = server
+    tools = call(cfg, "shaper", "__list__")
+    assert {t.name for t in tools.tools} == set(HANDLES)
+
+
+def test_front_can_add_intake_and_read_status(server):
+    cfg, core = server
+    out = payload(call(cfg, "front", "intake_add", {"text": "try a dark mode toggle"}))
+    assert out["id"].startswith("itm_")
+    ev = core.store.events()[-1]
+    assert (ev.kind, ev.actor) == ("item_added", "human:front-door")
+
+    status = payload(call(cfg, "front", "status", {}))
+    assert status["items"]["open"] >= 1
+
+
+def test_shaper_is_refused_packet_decide(server):
+    cfg, core = server
+    before = core.store.max_seq()
+    result = call(cfg, "shaper", "packet_decide", {"id": "pkt_x", "decision": "go"})
+    assert result.is_error
+    assert "refused" in result.content[0].text and "packet_decide" in result.content[0].text
+    assert core.store.max_seq() == before
+
+
+def test_shaper_flow_records_run_id_as_actor(server):
+    cfg, core = server
+    item = payload(call(cfg, "front", "intake_add", {"text": "rename the settings page"}))["id"]
+    ctx = payload(call(cfg, "shaper", "shaper_context", {}, run_id="run_abc"))
+    assert any(i["id"] == item for i in ctx["open_items"])
+    pkt = payload(
+        call(
+            cfg, "shaper", "packet_propose",
+            {"title": "Rename settings", "size": "S", "body_md": "## Goal\nx", "item_ids": [item], "rationale": "small"},
+            run_id="run_abc",
+        )
+    )["id"]
+    assert core.store.events()[-1].actor == "shaper:run_abc"
+    payload(call(cfg, "shaper", "run_complete", {"role": "shaper", "through_seq": ctx["through_seq"]}))
+
+    decided = payload(call(cfg, "front", "packet_decide", {"id": pkt, "decision": "go"}))
+    assert decided["state"] == "approved"
+
+
+def test_handle_errors_surface_as_tool_errors(server):
+    cfg, _ = server
+    result = call(cfg, "front", "packet_get", {"id": "pkt_missing"})
+    assert result.is_error and "no packet" in result.content[0].text
+
+
+def test_implementer_gets_wiki_read_only(server):
+    cfg, _ = server
+    assert payload(call(cfg, "implementer", "wiki_read", {}))["exists"] is False
+    assert call(cfg, "implementer", "intake_add", {"text": "x"}).is_error

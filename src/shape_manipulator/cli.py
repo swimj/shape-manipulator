@@ -73,6 +73,38 @@ def cmd_events(args: argparse.Namespace) -> int:
     return 0
 
 
+def mcp_client_config(cfg: config.Config, role: str, run_id: str | None = None) -> dict[str, Any]:
+    """MCP config for `claude --mcp-config` (also the shape `.mcp.json` uses)."""
+    headers = {"Authorization": f"Bearer {cfg.tokens[role]}"}
+    if run_id:
+        headers["X-SM-Run"] = run_id
+    return {"mcpServers": {"sm": {"type": "http", "url": cfg.mcp_url, "headers": headers}}}
+
+
+def cmd_mcp_config(args: argparse.Namespace) -> int:
+    text = json.dumps(mcp_client_config(config.load(), args.role, args.run_id), indent=2)
+    if args.out:
+        import os
+
+        fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text + "\n")
+        print(f"Wrote {args.out} (contains the {args.role} token; mode 0600)")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .mcp_server import serve
+
+    cfg = config.load()
+    if args.port:
+        cfg.port = args.port
+    serve(_core(cfg), cfg)
+    return 0
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     cfg, created = config.init(force=args.force)
     _store(cfg).close()
@@ -138,6 +170,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--payload", action="store_true", help="also print payloads")
     p.set_defaults(func=cmd_events)
+
+    p = sub.add_parser("serve", help="run the MCP server (streamable HTTP, localhost only)")
+    p.add_argument("--port", type=int, help="override the configured port")
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("mcp-config", help="print an MCP client config for a role (contains its token)")
+    p.add_argument("role", choices=config.ROLES)
+    p.add_argument("--run-id", help="sent as X-SM-Run so events record <role>:<run id>")
+    p.add_argument("--out", help="write to this file with mode 0600 instead of stdout")
+    p.set_defaults(func=cmd_mcp_config)
     return parser
 
 

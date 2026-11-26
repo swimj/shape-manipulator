@@ -308,7 +308,10 @@ def _page_written(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("deltas_ingested")
 def _deltas_ingested(conn: sqlite3.Connection, e: Event) -> None:
-    seqs = [s for s in _list(e.payload.get("seqs")) if isinstance(s, int) and not isinstance(s, bool)]
+    seqs = [
+        s for s in _list(e.payload.get("seqs"))
+        if isinstance(s, int) and not isinstance(s, bool) and 0 < s < 2**63  # SQLite INTEGER range
+    ]
     conn.executemany("DELETE FROM pending_deltas WHERE seq = ?", [(s,) for s in seqs])
 
 

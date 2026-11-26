@@ -89,7 +89,11 @@ uv run sm init                  # create ~/.shape-manipulator/config.toml + DB, 
 uv run sm serve                 # MCP server at http://127.0.0.1:<port>/mcp
 uv run sm rebuild-index         # drop the index and replay the log
 uv run sm verify                # replay into a scratch DB and compare with the live index
-uv run sm mcp-config <role>     # print an MCP client config JSON for a role
+uv run sm mcp-config <role>     # MCP client config JSON for a role (contains its token)
+uv run sm add "idea"            # intake as the front role
+uv run sm status                # status digest as the front role
+uv run sm call <handle> k=v     # any handle; --role to pick the role
+uv run sm events --payload      # tail the event log
 ```
 
 ## Agent CLI flags (verified on the mini, Nov 25 2026)
@@ -102,8 +106,16 @@ Claude Code `2.1.326`:
   `--strict-mcp-config` ignores every MCP server except the ones in `--mcp-config`.
 - MCP config file: `{"mcpServers": {"sm": {"type": "http", "url": "http://127.0.0.1:<port>/mcp",
   "headers": {"Authorization": "Bearer <role token>"}}}}`. `sm mcp-config <role>` prints this.
-- Also available: `--append-system-prompt`, `--output-format json|stream-json`, `--model`,
-  `--permission-mode`.
+- **Pass the prompt on stdin.** `--allowedTools` (and `--tools`) are variadic, so a prompt placed
+  after them is swallowed as a tool name and `-p` fails with "Input must be provided".
+- Role prompts go in with `--append-system-prompt "<text>"`. The help text mentions an
+  `--append-system-prompt-file` variant, but it isn't a listed flag, so we don't rely on it.
+- Also available: `--output-format json|stream-json`, `--model`, `--permission-mode`.
+- **Auth for headless runs:** from inside a Claude desktop session, a child `claude -p` reports
+  "Not logged in" (even with a clean env). The headless roles need the standalone CLI logged in
+  for the launchd user (e.g. `claude setup-token` or `/login` in a terminal). Settle this in milestone 4.
+- Interactive front door: `claude mcp add --transport http sm http://127.0.0.1:<port>/mcp
+  --header "Authorization: Bearer <front token>" --scope user` (or use `sm mcp-config front`).
 
 Codex CLI `0.167.2`:
 

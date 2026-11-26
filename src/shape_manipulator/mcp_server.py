@@ -1,0 +1,240 @@
+"""Thin MCP layer over core.py, served over streamable HTTP on localhost.
+
+Authentication: every request must carry `Authorization: Bearer <role token>`
+(tokens live in config.toml). The SDK's bearer middleware rejects unknown tokens
+with 401 before any MCP handling. Each tool call then maps its own request's
+token to a role, and core.py decides whether that role may call the handle.
+
+Clients may send `X-SM-Run: <run id>` so events carry `<role>:<run id>` as actor.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from .config import Config
+from .core import Caller, Core, HandleError, RoleError
+
+log = logging.getLogger(__name__)
+
+INSTRUCTIONS = """\
+shape-manipulator control plane: intake, shaping, go/no-go decisions and the project wiki.
+All state changes go through these tools; your role token limits which ones you may call.
+packet_decide records Justin's decision: call it only on his explicit word, never on your own judgment.
+Read docs/spec.md in the shape-manipulator repo for the full model."""
+
+
+class RoleTokenVerifier:
+    """Maps a bearer token to its role. The role is reported as the client id."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        role = self.cfg.role_for_token(token)
+        if role is None:
+            return None
+        return AccessToken(token=token, client_id=role, scopes=[role])
+
+
+def _bearer(headers: Any) -> str | None:
+    if not headers:
+        return None
+    value = headers.get("authorization") or headers.get("Authorization")
+    if not value or not value.lower().startswith("bearer "):
+        return None
+    return value[7:].strip()
+
+
+def build_server(core: Core, cfg: Config) -> MCPServer:
+    base = f"http://{cfg.host}:{cfg.port}"
+    mcp = MCPServer(
+        name="sm",
+        instructions=INSTRUCTIONS,
+        token_verifier=RoleTokenVerifier(cfg),
+        # Role tokens are static and ours; the verifier is the authority, not an audience claim.
+        auth=AuthSettings(issuer_url=base, resource_server_url=f"{base}/mcp", validate_token_resource=False),
+    )
+
+    @mcp.custom_route("/healthz", methods=["GET"])
+    async def healthz(request: Any) -> Any:
+        from starlette.responses import JSONResponse
+
+        return JSONResponse({"ok": True, "through_seq": core.store.max_seq()})
+
+    def caller_for(ctx: Context) -> Caller:
+        headers = ctx.headers
+        token = _bearer(headers)
+        role = cfg.role_for_token(token) if token else None
+        if role is None:
+            raise ToolError("unauthenticated: send Authorization: Bearer <role token>")
+        run_id = headers.get("x-sm-run") if headers else None
+        return Caller.for_role(role, run_id)
+
+    async def call(ctx: Context, name: str, **kwargs: Any) -> Any:
+        caller = caller_for(ctx)
+        try:
+            # SQLite calls are quick, but keep them off the event loop.
+            return await asyncio.to_thread(core.call, caller, name, **kwargs)
+        except RoleError as exc:
+            log.warning("refused %s for %s", name, caller.actor)
+            raise ToolError(f"refused: {exc}") from exc
+        except HandleError as exc:
+            raise ToolError(str(exc)) from exc
+
+    # -- front door ---------------------------------------------------------------
+
+    @mcp.tool()
+    async def intake_add(
+        ctx: Context, text: str, project: str | None = None, refs: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Capture an idea as an intake item. Cheap and unstructured; no shaping needed. [front]"""
+        return await call(ctx, "intake_add", text=text, project=project, refs=refs)
+
+    @mcp.tool()
+    async def status(ctx: Context, project: str | None = None) -> dict[str, Any]:
+        """Digest: proposals awaiting a decision, open tensions, in-flight and failed packets,
+        and completions since this role last looked. [front, shaper]"""
+        return await call(ctx, "status", project=project)
+
+    @mcp.tool()
+    async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
+        """One packet with its body and items. [front, shaper, compactor]"""
+        return await call(ctx, "packet_get", id=id)
+
+    @mcp.tool()
+    async def packet_list(
+        ctx: Context, state: str | None = None, project: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Packet summaries, optionally filtered by state (proposed, discuss, approved, queued,
+        running, pr_open, merged, failed, rejected, abandoned) and project. [front, shaper, compactor]"""
+        return await call(ctx, "packet_list", state=state, project=project)
+
+    @mcp.tool()
+    async def packet_decide(ctx: Context, id: str, decision: str, note: str | None = None) -> dict[str, Any]:
+        """Record Justin's go / no_go / discuss on a proposed packet. Only on his explicit word. [front]"""
+        return await call(ctx, "packet_decide", id=id, decision=decision, note=note)
+
+    @mcp.tool()
+    async def tension_resolve(ctx: Context, id: str, resolution: str) -> dict[str, Any]:
+        """Resolve an open tension (question, contradiction or research) with its answer. [front, shaper]"""
+        return await call(ctx, "tension_resolve", id=id, resolution=resolution)
+
+    @mcp.tool()
+    async def intervention_log(
+        ctx: Context, packet_id: str, what_happened: str, why_premature: str
+    ) -> dict[str, Any]:
+        """Log a premature delegation: work Justin had to redo or redirect, and why it was too early. [front]"""
+        return await call(
+            ctx, "intervention_log", packet_id=packet_id, what_happened=what_happened, why_premature=why_premature
+        )
+
+    @mcp.tool()
+    async def request_shape(ctx: Context, project: str | None = None) -> dict[str, Any]:
+        """Ask for a shaper run before the next timer. [front]"""
+        return await call(ctx, "request_shape", project=project)
+
+    @mcp.tool()
+    async def request_compact(ctx: Context) -> dict[str, Any]:
+        """Ask for a wiki compactor run before the next timer. [front]"""
+        return await call(ctx, "request_compact")
+
+    # -- shaper -------------------------------------------------------------------
+
+    @mcp.tool()
+    async def shaper_context(ctx: Context, project: str | None = None) -> dict[str, Any]:
+        """Everything a shaper run needs: new events since its cursor, open and held items with ages,
+        active packets, open tensions, the wiki index, recent interventions, policy. [shaper]"""
+        return await call(ctx, "shaper_context", project=project)
+
+    @mcp.tool()
+    async def packet_propose(
+        ctx: Context,
+        title: str,
+        size: str,
+        body_md: str,
+        item_ids: list[str],
+        rationale: str,
+        wiki_refs: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Propose a work packet (size S, M or L) built from open or held items. Cite the wiki pages
+        relied on in wiki_refs. An L packet's rationale must say why it can't be split. [shaper]"""
+        return await call(
+            ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
+            rationale=rationale, wiki_refs=wiki_refs,
+        )
+
+    @mcp.tool()
+    async def packet_revise(ctx: Context, id: str, body_md: str, rationale: str) -> dict[str, Any]:
+        """Revise a packet Justin marked discuss; it returns to proposed. [shaper]"""
+        return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale)
+
+    @mcp.tool()
+    async def tension_open(
+        ctx: Context, title: str, body: str, item_ids: list[str], project: str | None = None
+    ) -> dict[str, Any]:
+        """Open a tension: an open question, a contradiction, or research worth doing. [shaper]"""
+        return await call(ctx, "tension_open", title=title, body=body, item_ids=item_ids, project=project)
+
+    @mcp.tool()
+    async def item_hold(ctx: Context, id: str, reason: str) -> dict[str, Any]:
+        """Hold an item that needs more time or context, with the reason. [shaper]"""
+        return await call(ctx, "item_hold", id=id, reason=reason)
+
+    @mcp.tool()
+    async def item_subsume(ctx: Context, id: str, by: str, rationale: str) -> dict[str, Any]:
+        """Retire an older item that a newer item covers. [shaper]"""
+        return await call(ctx, "item_subsume", id=id, by=by, rationale=rationale)
+
+    @mcp.tool()
+    async def run_complete(
+        ctx: Context, role: str, through_seq: int, project: str | None = None
+    ) -> dict[str, Any]:
+        """Finish a run: advance this role's cursor to through_seq (from shaper_context). [shaper, compactor]"""
+        return await call(ctx, "run_complete", role=role, through_seq=through_seq, project=project)
+
+    # -- wiki ---------------------------------------------------------------------
+
+    @mcp.tool()
+    async def wiki_read(ctx: Context, path: str | None = None) -> dict[str, Any]:
+        """Read a wiki page; with no path, the index page. [all roles]"""
+        return await call(ctx, "wiki_read", path=path)
+
+    @mcp.tool()
+    async def wiki_pending(ctx: Context) -> list[dict[str, Any]]:
+        """Completion packets and wiki deltas not yet ingested. [compactor]"""
+        return await call(ctx, "wiki_pending")
+
+    @mcp.tool()
+    async def wiki_write(ctx: Context, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
+        """Write a whole wiki page, citing the event seqs it reflects. [compactor]"""
+        return await call(ctx, "wiki_write", path=path, content=content, source_seqs=source_seqs)
+
+    @mcp.tool()
+    async def wiki_mark_ingested(ctx: Context, seqs: list[int]) -> dict[str, Any]:
+        """Mark pending deltas (by packet_merged seq) as ingested into the wiki. [compactor]"""
+        return await call(ctx, "wiki_mark_ingested", seqs=seqs)
+
+    return mcp
+
+
+def http_app(core: Core, cfg: Config):
+    """The Starlette app: /mcp, stateless JSON responses (each role run is short-lived)."""
+    return build_server(core, cfg).streamable_http_app(
+        stateless_http=True, json_response=True, host=cfg.host
+    )
+
+
+def serve(core: Core, cfg: Config) -> None:
+    import uvicorn
+
+    if cfg.host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(f"refusing to bind {cfg.host}: the MCP server is localhost-only")
+    uvicorn.run(http_app(core, cfg), host=cfg.host, port=cfg.port, log_level="info")
