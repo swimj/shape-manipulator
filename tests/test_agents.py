@@ -51,8 +51,12 @@ def test_lock_is_exclusive(tmp_path):
         pass
 
 
-def test_implementer_codex_default_gets_prompt_in_task(tmp_path):
+def test_implementer_codex_exec_gets_prompt_in_task(tmp_path):
     c = Config(tokens={"implementer": "tok"}, project={"name": "demo"})
+    c.agents["implementer"] = [
+        "codex", "exec", "--worktree", "-s", "workspace-write",
+        "-c", "sandbox_workspace_write.network_access=true", "--json", "-o", "{last_message}", "-",
+    ]
     packet = {"id": "pkt_1", "title": "T", "body_md": "## Goal\nx", "decision_note": "one commit"}
     plan = agents.plan_implementer(c, tmp_path, packet, tmp_path / "repo", "main")
     assert plan.argv[:3] == ["codex", "exec", "--worktree"]
@@ -104,3 +108,25 @@ def test_live_log_streams_harness_output(tmp_path):
     log = plan.log_path.read_text()
     assert "$ npm test  (exit 0)" in log and "agent: ## Summary" in log and "oops" in log
     assert result.exit_code == 0 and not plan.mcp_path.exists()
+
+
+
+def test_default_implementer_is_app_server_thread(tmp_path):
+    c = Config(tokens={"implementer": "tok"}, project={"name": "demo"})
+    assert agents.is_app_server(c)
+    plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "Do X", "body_md": "b"}, tmp_path, "main")
+    assert plan.thread_name == "sm: Do X" and plan.instructions.startswith("# Implementer")
+    assert plan.task.startswith("Implement packet pkt_1") and plan.env == {"SM_TOKEN": "tok"}
+
+
+def test_blocked_question_and_notify(monkeypatch):
+    r = agents.RunResult("r", 0, "done\nSM-BLOCKED: which one?", 1.0)
+    assert agents.blocked_question(r) == "which one?"
+    assert agents.blocked_question(agents.RunResult("r", 0, "x", 1.0, asked=["a?", "b?"])) == "a? | b?"
+    assert agents.blocked_question(agents.RunResult("r", 0, "## Summary", 1.0)) is None
+    c = Config()
+    assert agents.notify(c, "t", "m") is False  # nothing configured
+    calls = []
+    monkeypatch.setattr(agents.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    c.policy["notify_command"] = ["notify", "{title}", "{message}"]
+    assert agents.notify(c, "sm", "needs you") and calls == [["notify", "sm", "needs you"]]

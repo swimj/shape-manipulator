@@ -26,7 +26,7 @@ from .core import _row, _rows
 from .ids import new_id
 from .store import Store
 
-IN_FLIGHT = ("queued", "running", "pr_open")
+IN_FLIGHT = ("queued", "running", "blocked", "pr_open")
 
 
 class CommandError(RuntimeError):
@@ -48,6 +48,7 @@ class Project:
     repo: Path
     base: str
     github: str | None
+    worktree_root: Path
 
     @classmethod
     def from_config(cls, cfg: Config, instance_dir: Path) -> Project:
@@ -58,7 +59,18 @@ class Project:
             repo=Path(p["repo_path"]).expanduser(),
             base=str(p.get("base_branch") or "main"),
             github=p.get("github"),
+            worktree_root=Path(p.get("worktree_root") or instance_dir / "worktrees").expanduser(),
         )
+
+
+def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:
+    """For harnesses without their own worktree option (the app-server): a detached worktree
+    at the base branch; the agent names branches per the codeline's rules."""
+    path = proj.worktree_root / packet_id / proj.repo.name
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cmd(["git", "-C", str(proj.repo), "worktree", "add", "--detach", str(path), f"origin/{proj.base}"])
+    return path
 
 
 def fallback_branch(packet_id: str) -> str:
@@ -172,38 +184,55 @@ def dispatch_once(
 
     packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (packet["id"],)))
     assert packet is not None
+    app_thread = agents.is_app_server(cfg)
     try:
-        before = worktrees(proj.repo, cmd)
         cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
+        before = worktrees(proj.repo, cmd)
+        cwd = prepare_worktree(proj, packet["id"], cmd) if app_thread else proj.repo
     except CommandError as exc:
         store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
         return f"{packet['id']}: failed: {exc}"
-    plan = agents.plan_implementer(cfg, instance_dir, packet, proj.repo, proj.base)
+    plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, proj.base)
     store.append("run_started", actor=actor, subject=packet["id"], payload={"run_id": plan.run_id})
     print(f"{packet['id']}: implementer started; watch: tail -f {plan.log_path}", flush=True)
+    default_runner = agents.execute_app_thread if app_thread else agents.execute
     with agents.locked(instance_dir, "implementer"):
-        result = (run_agent or (lambda c, p: agents.execute(c, p, timeout=timeout)))(cfg, plan)
+        result = (run_agent or (lambda c, p: default_runner(c, p, timeout=timeout)))(cfg, plan)
     agents.record(store, plan, result)
 
+    question = agents.blocked_question(result)
     failed = result.exit_code != 0 or result.text.lstrip().startswith("SM-FAILED")
-    worktree: str | None = None
+    worktree: str | None = str(cwd) if app_thread else None
     try:
-        worktree = find_run_worktree(proj, before, packet["id"], cmd)
-        prs = find_prs(proj, packet["id"], cmd)
+        worktree = worktree or find_run_worktree(proj, before, packet["id"], cmd)
+        try:
+            prs = find_prs(proj, packet["id"], cmd)
+        except CommandError:
+            if not question:
+                raise
+            prs = []  # a stopped run needs Justin either way; don't let a gh error hide that
         pr = prs[-1] if prs else None
-        if pr is None and not failed and worktree:
+        if pr is None and not failed and not question and worktree:
             pr = {"url": open_fallback_pr(proj, packet, Path(worktree), result.text, cmd), "state": "OPEN"}
     except CommandError as exc:
         store.append("run_failed", actor=actor, subject=packet["id"],
-                     payload={"reason": str(exc), "run_id": plan.run_id, "worktree": worktree})
+                     payload={"reason": str(exc), "run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id})
         return f"{packet['id']}: failed: {exc}"
+    if pr is None and question:
+        store.append("run_blocked", actor=actor, subject=packet["id"], payload={
+            "question": question, "run_id": plan.run_id, "thread_id": result.thread_id, "worktree": worktree,
+        })
+        where = f'the Codex thread "{plan.thread_name}"' if result.thread_id else f"the worktree {worktree}"
+        agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {question} (continue in {where})")
+        return f"{packet['id']}: needs you: {question} (continue in {where})"
     if pr is None:
         reason = result.text.strip().splitlines()[0][:300] if result.text.strip() else f"exit {result.exit_code}"
         if not failed and not worktree:
             reason = "no PR, and the run's worktree could not be identified: " + reason
         store.append("run_failed", actor=actor, subject=packet["id"],
-                     payload={"reason": reason, "run_id": plan.run_id, "worktree": worktree})
+                     payload={"reason": reason, "run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id})
         return f"{packet['id']}: run failed: {reason}"
     store.append("pr_opened", actor=actor, subject=packet["id"],
-                 payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), "worktree": worktree})
+                 payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), "worktree": worktree,
+                          "thread_id": result.thread_id})
     return f"{packet['id']}: PR opened {pr['url']}"

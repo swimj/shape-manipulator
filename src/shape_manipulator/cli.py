@@ -85,6 +85,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
         ("queued", lambda p: p["execution"] == "attached", "Ready for you (attached)",
          f"`sm -i {name} work <packet id>` gives you the brief"),
+        ("blocked", None, "Needs you: the agent stopped with a question",
+         "answer it in the agent's thread; sm notices the PR when it opens"),
         ("running", None, "Being worked on", None),
         ("pr_open", None, "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
         ("failed", None, "Failed", None),
@@ -106,6 +108,12 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 who = "you, attached" if p["execution"] == "attached" else "the implementer"
                 log = instance_dir / "runs" / f"{p['run_id']}.log" if p.get("run_id") not in (None, "attached") else None
                 out.append(f"      {who}" + (f"; watch: tail -f {log}" if log else ""))
+            if state == "blocked":
+                out.append(f"      asks: {p.get('question') or '(see the thread)'}")
+                if p.get("thread_id"):
+                    out.append(f"      continue in the Codex app: thread \"sm: {p['title'][:60]}\" ({p['thread_id']})")
+                elif p.get("worktree"):
+                    out.append(f"      worktree: {p['worktree']}")
             if p.get("pr_url"):
                 out.append(f"      {p['pr_url']}")
             if p.get("worktree") and state in ("pr_open", "failed"):

@@ -33,7 +33,7 @@ flowchart TB
     MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
-    Dispatcher["Dispatcher<br/>script · one packet at a time"] -->|launches| Impl["Implementer<br/>codex exec in its own worktree"]
+    Dispatcher["Dispatcher<br/>script · one packet at a time"] -->|launches| Impl["Implementer<br/>Codex thread in a worktree"]
     Impl -->|opens PR| GH["Codeline on GitHub<br/>one branch and PR per packet"]
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
@@ -70,7 +70,7 @@ Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 | intake | item_added | front door; harvester (PR follow-ups) |
 | shaping | packet_proposed, packet_revised, tension_opened, tension_resolved, item_held, item_subsumed | shaper (tension_resolved also front door) |
 | decision | packet_go, packet_no_go, packet_discuss | front door, on the human's word only |
-| dispatch | packet_queued, run_started, pr_opened, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
+| dispatch | packet_queued, run_started, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation | front door |
@@ -105,12 +105,14 @@ stateDiagram-v2
   queued --> running: started
   running --> pr_open: PR opened
   running --> failed: run fails
+  running --> blocked: agent asks Justin
+  blocked --> pr_open: PR opened after he answers
   pr_open --> merged: PR merged
   pr_open --> failed: PR closed
   failed --> abandoned: abandon
 ```
 
-Go, no-go and discuss are your decisions, recorded through the front door. A revised packet returns to proposed. A rejected packet's items return to open intake ("no-go: back to intake"); a packet's items leave intake only by being proposed. What happens to a failed packet is an open question (below).
+Go, no-go and discuss are your decisions, recorded through the front door. A revised packet returns to proposed. A rejected packet's items return to open intake ("no-go: back to intake"); a packet's items leave intake only by being proposed. A blocked packet is one whose implementer stopped to ask something only you can decide: you answer in the agent's own thread, and the harvester notices the PR when it opens. What happens to a failed packet is an open question (below).
 
 ## Handles
 
@@ -149,14 +151,14 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Front door | interactive Claude session on the mini | you | status, packets, tensions, wiki | intake, decisions, interventions, resolutions, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h), or immediately on a shape request | `shaper_context` | proposals, revisions, tensions, holds, subsumes; then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the worktree the run created; opens a PR itself only if the run left work and no PR; pr_opened or run_failed |
-| Implementer | `codex exec --worktree` (or `claude -p -w`) started in the codeline, with `prompts/implementer.md` | launched by the dispatcher | the packet body, Justin's decision note, the codeline's own agent guidance, `wiki_read` | commits in the worktree its harness created, and one or more PRs, each carrying the completion packet; it delivers them itself, following the codeline's rules |
+| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in a worktree, with `prompts/implementer.md` as developer instructions (or by config `codex exec --worktree`, `claude -p -w`) | launched by the dispatcher | the packet body, Justin's decision note, the codeline's own agent guidance, `wiki_read` | commits in the worktree, and one or more PRs, each carrying the completion packet; it delivers them itself, following the codeline's rules. When only Justin can decide something, it stops with `SM-BLOCKED: <question>` |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`: its id in a PR body, or the fallback branch `sm/<packet id>` | pr_opened; packet_merged once none of its PRs is open and one merged, with their completion packets combined; each follow-up as intake; run_failed if all closed unmerged |
 | Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | page_written, deltas_ingested; then `run_complete` |
 
 Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
-- **One in flight.** The dispatcher starts no hand-off packet while another is queued, running or has an open PR. Attached work, an experiment described in AGENTS.md, has its own lane of one.
+- **One in flight.** The dispatcher starts no hand-off packet while another is queued, running, blocked or has an open PR. Attached work, an experiment described in AGENTS.md, has its own lane of one.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **Run records.** Every agent run's stdout and stderr go to `~/.shape-manipulator/<project>/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
 
@@ -273,7 +275,8 @@ Everything runs under your user account on the mini. Each instance keeps its sta
 
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
 - Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
-- The implementer harness is started in the codeline with its own worktree option, so worktree setup (dependencies, untracked files) works the harness's usual way: `codex exec --worktree -s workspace-write` with network access on and the implementer token in the MCP server's bearer-token environment variable, or by config `claude -p -w sm-<packet id> --permission-mode auto`. The dispatcher finds the run's worktree by comparing `git worktree list` before and after. The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs; shape-manipulator requires only the completion packet in each PR. Worktree cleanup is left to the harness.
+- The implementer runs as a Codex thread started through `codex app-server`, so it appears in the Codex desktop app (threads from `codex exec` are recorded with source `exec`, which the app's thread list hides). The dispatcher creates a detached worktree at the base branch (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off, `workspace-write` with network access, and the sm MCP server using the implementer token from `SM_TOKEN`. By config the implementer can instead be a harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); the dispatcher then finds the run's worktree by comparing `git worktree list` before and after. The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs; shape-manipulator requires only the completion packet in each PR.
+- **Blocked runs.** If the agent stops with `SM-BLOCKED: <question>`, or asks through the app-server's user-input request (sm defers it to Justin), the dispatcher records `run_blocked` with the question, thread and worktree, runs the instance's `notify_command`, and the overview lists it under "Needs you". Justin continues in that thread; nothing is handed back to sm except the PR, which the harvester finds by packet id.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Interactive front-door sessions register each instance under its own name, `sm-<project>`, with that instance's front token.
 
@@ -325,6 +328,6 @@ Build in this order; each milestone ends with its check passing.
 
 Settle these as real use shows the answer.
 
-- How should you hear about proposals waiting for a decision: only via `status` in the front door, or a push notification?
+- Should proposals waiting for a decision also use `notify_command`, or only blocked runs?
 - When the implementer fails a packet twice, does it go back to the shaper as a tension, or straight to you?
 - How do headless `claude -p` runs authenticate under launchd (a long-lived token from `claude setup-token`, or a logged-in CLI)?

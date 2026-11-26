@@ -35,7 +35,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
     ),
     "decision": frozenset({"packet_go", "packet_no_go", "packet_discuss"}),
     "dispatch": frozenset(
-        {"packet_queued", "run_started", "pr_opened", "run_failed", "packet_abandoned"}
+        {"packet_queued", "run_started", "pr_opened", "run_failed", "run_blocked", "packet_abandoned"}
     ),
     "completion": frozenset({"packet_merged"}),
     "wiki": frozenset({"page_written", "deltas_ingested", "rebuild_diffed", "gap_reported"}),

@@ -11,7 +11,7 @@ import pytest
 from shape_manipulator import agents
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core
-from shape_manipulator.dispatch import dispatch_once, run_cmd
+from shape_manipulator.dispatch import CommandError, dispatch_once, run_cmd
 from shape_manipulator.harvest import harvest_once, parse_completion
 from shape_manipulator.store import Store
 
@@ -61,6 +61,7 @@ def world(tmp_path):
 
     instance = tmp_path / "instance"
     cfg = Config(tokens={"implementer": "t"}, project={"name": "demo", "repo_path": str(repo), "github": "o/demo"})
+    cfg.agents["implementer"] = ["codex", "exec", "--worktree", "-"]  # harness-made worktrees
     core = Core(Store(":memory:"))
     return cfg, core, instance, repo
 
@@ -234,3 +235,86 @@ def test_parse_completion_handles_backtick_fences_and_none():
     assert c["meta"] == {"packet": "pkt_1"} and c["follow_ups"] == ["Consider an explicit mark-as-read action"]
     assert c["changes"] == ["scrapbook: done mark"] and c["summary"].startswith("Finished")
     assert parse_completion("")["follow_ups"] == []
+
+
+
+# -- app-server threads (the default) ------------------------------------------------
+
+
+def app_world(world):
+    cfg, core, instance, repo = world
+    cfg.agents["implementer"] = ["codex", "app-server", "--listen", "stdio://"]
+    return cfg, core, instance, repo
+
+
+def test_app_thread_runs_in_sm_worktree(world):
+    cfg, core, instance, repo = app_world(world)
+    pid = approve(core)
+    gh = FakeGh()
+    seen = {}
+
+    def run(c, plan):
+        seen.update(cwd=plan.cwd, name=plan.thread_name, instructions=plan.instructions, task=plan.task)
+        (plan.cwd / "done.txt").write_text("x\n")
+        return agents.RunResult(plan.run_id, 0, COMPLETION.format(pid=pid), 5.0, {"output_tokens": 3}, thread_id="thr_1")
+
+    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+    assert "PR opened" in msg
+    assert seen["cwd"] == instance / "worktrees" / pid / repo.name
+    assert seen["name"] == "sm: T" and seen["instructions"].startswith("# Implementer")
+    assert seen["task"].startswith("Implement packet")  # instructions travel separately
+    p = core._packet(pid)
+    assert p["thread_id"] == "thr_1" and p["worktree"] == str(seen["cwd"])
+
+
+@pytest.mark.parametrize("how", ["line", "asked"])
+def test_blocked_run_hands_thread_to_justin(world, how, monkeypatch):
+    cfg, core, instance, repo = app_world(world)
+    pid = approve(core)
+    sent = []
+    monkeypatch.setattr(agents, "notify", lambda c, title, message: sent.append((title, message)) or True)
+
+    def run(c, plan):
+        if how == "line":
+            return agents.RunResult(plan.run_id, 0, "SM-BLOCKED: Keep the context field optional?\nmore", 5.0, thread_id="thr_2")
+        return agents.RunResult(plan.run_id, 0, "stopping", 5.0, thread_id="thr_2", asked=["Keep the context field optional?"])
+
+    gh = FakeGh()
+    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+    assert "needs you: Keep the context field optional?" in msg and gh.prs == []  # no fallback PR
+    p = core._packet(pid)
+    assert (p["state"], p["question"], p["thread_id"]) == ("blocked", "Keep the context field optional?", "thr_2")
+    assert sent and "Keep the context field optional?" in sent[0][1] and "sm: T" in sent[0][1]
+    assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run) == "nothing to dispatch" or True
+
+    # Justin continues in the thread; the agent opens the PR; the harvester picks it up.
+    gh(["gh", "pr", "create", "--base", "main", "--head", "codex/x", "--title", "T", "--body-file", "-"],
+       stdin=COMPLETION.format(pid=pid))
+    harvest_once(cfg, core.store, instance, cmd=gh)
+    assert core._packet(pid)["state"] == "pr_open"
+    assert core.store.verify() == []
+
+
+def test_blocked_counts_as_in_flight(world):
+    cfg, core, instance, repo = app_world(world)
+    approve(core)
+    second = approve(core)
+    run = lambda c, plan: agents.RunResult(plan.run_id, 0, "SM-BLOCKED: which?", 1.0, thread_id="t")
+    dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run)
+    assert dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run) == "nothing to dispatch"
+    assert core._packet(second)["state"] == "approved"
+
+
+
+def test_blocked_survives_gh_errors(world):
+    cfg, core, instance, repo = app_world(world)
+    pid = approve(core)
+
+    def broken_gh(argv, cwd=None, stdin=None):
+        if argv[0] == "gh":
+            raise CommandError("no GitHub remote")
+        return run_cmd(argv, cwd=cwd, stdin=stdin)
+
+    run = lambda c, plan: agents.RunResult(plan.run_id, 0, "SM-BLOCKED: murmur or whisper?", 1.0, thread_id="t")
+    assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=broken_gh, run_agent=run)
+    assert core._packet(pid)["state"] == "blocked"

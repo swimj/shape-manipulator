@@ -18,9 +18,11 @@ this repo, so the backlog lives here rather than in a tracker. Move an item into
   shipped. It should open a tension ("pkt_X may have been premature: itm_Y looks like it redoes
   it") for Justin to confirm (then the front door logs the intervention) or dismiss. Logging stays
   Justin's call.
-- **Attached work in the desktop app.** Today `sm work` prints a worktree and a brief to open in a
-  terminal or desktop session. Check whether a desktop-app session can be started directly, for
-  example by a front door running in the desktop app.
+- **Notifications beyond blocked runs.** `notify_command` fires for blocked runs only. Decide
+  whether proposals awaiting a decision, failures and merges should notify too, and pick a default
+  (for example ntfy).
+- **Attached work as app-server threads.** `sm work` still hands Justin a brief to start a session
+  himself. It could start a named Codex thread in a prepared worktree instead, like hand-off runs.
 - **Shaper token budget.** Token usage per run is now recorded (`sm runs`, `status`). Next: watch
   how the shaper's cost grows with intake and wiki size, and decide whether it needs a budget or
   cheaper context (for example only new events plus summaries).

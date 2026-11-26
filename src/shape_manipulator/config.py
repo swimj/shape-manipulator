@@ -36,6 +36,10 @@ DEFAULT_POLICY: dict[str, Any] = {
     "compactor_pending_threshold": 5,
     # Start a shaper run as soon as the front door asks (request_shape, fast_track).
     "shape_on_request": True,
+    # A command run when something needs Justin (a blocked run), e.g. a phone push:
+    #   notify_command = ["curl", "-s", "-H", "Title: {title}", "-d", "{message}", "https://ntfy.sh/<topic>"]
+    # Empty: no notification beyond the overview.
+    "notify_command": [],
 }
 
 # Verified against claude 2.1.326 and codex-cli 0.167.2; see AGENTS.md.
@@ -51,19 +55,18 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
         "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
         "--append-system-prompt", "{prompt_text}",
     ],
-    # The harness runs in the codeline and creates its own worktree for the run; the codeline's
-    # own guidance governs verification, commits and PRs. Network is on so the agent can install
-    # dependencies, push and open PRs. Claude alternative (set under [agents] in config.toml):
+    # Default: a Codex app-server thread, so the run is a normal thread in the Codex desktop app
+    # (`codex exec` threads are hidden there). sm prepares the worktree; the codeline's own
+    # guidance governs setup, verification, commits and PRs.
+    # Alternatives (set under [agents] in config.toml); these harnesses make their own worktree:
+    #   ["codex", "exec", "--worktree", "-s", "workspace-write",
+    #    "-c", "sandbox_workspace_write.network_access=true",
+    #    "-c", 'mcp_servers.sm.url="{mcp_url}"', "-c", 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"',
+    #    "--json", "-o", "{last_message}", "-"]
     #   ["claude", "-p", "-w", "sm-{packet_id}", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
     #    "--permission-mode", "auto", "--allowedTools", "mcp__sm", "--output-format", "json",
     #    "--append-system-prompt", "{prompt_text}"]
-    "implementer": [
-        "codex", "exec", "--worktree", "-s", "workspace-write",
-        "-c", "sandbox_workspace_write.network_access=true",
-        "-c", 'mcp_servers.sm.url="{mcp_url}"',
-        "-c", 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"',
-        "--json", "-o", "{last_message}", "-",
-    ],
+    "implementer": ["codex", "app-server", "--listen", "stdio://"],
 }
 
 

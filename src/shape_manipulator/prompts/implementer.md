@@ -16,8 +16,12 @@ shape-manipulator adds only these requirements:
    repository's PR conventions ask for. If you deliver several PRs, each carries the `sm-meta`
    block and its own part of the summary, changes, follow-ups and wiki delta; the block is how
    shape-manipulator finds them all and knows when the packet is done.
-2. **Your final reply is the completion packet** for the whole packet, or, if you could not finish,
-   a first line `SM-FAILED: <reason>` followed by what you did and what blocked you.
+2. **Your final reply is the completion packet** for the whole packet, or:
+   - if you need a decision only Justin can make, don't guess: commit what you have, then end
+     with a first line `SM-BLOCKED: <your question>` and the context he needs to answer. He
+     continues this same thread with you; when he has answered, carry on and deliver as usual.
+   - if you could not finish for another reason, a first line `SM-FAILED: <reason>` followed by
+     what you did and what stopped you.
 
 Use `wiki_read` for the project's current picture (its index first) when the packet's context
 points there. Stay inside the packet's scope; note anything else you find under Follow-ups.

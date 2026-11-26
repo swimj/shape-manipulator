@@ -159,7 +159,21 @@ Claude Code `2.1.326`:
 - Interactive front door, one registration per instance: `claude mcp add --transport http
   sm-<project> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <front token>" --scope user`.
 
-Codex CLI `0.167.2` (the default implementer):
+Codex app-server (the default implementer):
+
+- `codex app-server --listen stdio://` speaks JSON-RPC (schema: `codex app-server
+  generate-json-schema <dir>`; marked experimental). sm uses `initialize`, `thread/start` (cwd,
+  `developerInstructions`, `approvalPolicy: never`, `sandbox`, `config`), `thread/name/set`,
+  `turn/start`, and the `item/completed`, `thread/tokenUsage/updated`, `turn/completed`
+  notifications. `item/tool/requestUserInput` is a request to the client; sm answers it by
+  deferring to Justin. Other client requests are declined.
+- Threads started this way are "interactive" and show in the Codex desktop app (verified Nov 26,
+  2026, after updating the app on the remote machine). `thread/list` defaults to interactive
+  sources; `codex exec` threads (source `exec`) are hidden there.
+- The protocol has no worktree option (desktop worktree mode is client-side), so sm makes the
+  worktree.
+
+Codex CLI `0.167.2` (`codex exec`, an alternative implementer):
 
 - `codex exec --worktree -s workspace-write -c sandbox_workspace_write.network_access=true
   --json -o <last message file> -` run in the codeline, prompt on stdin. `--worktree` creates the

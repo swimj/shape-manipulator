@@ -47,6 +47,8 @@ class RunPlan:
     subject: str = ""
     env: dict[str, str] = field(default_factory=dict)
     last_message_path: Path | None = None
+    instructions: str = ""   # role prompt, for harnesses that take it separately (app-server)
+    thread_name: str = ""
 
 
 @dataclass
@@ -56,6 +58,8 @@ class RunResult:
     text: str
     duration_s: float
     usage: dict[str, Any] = field(default_factory=dict)
+    thread_id: str | None = None
+    asked: list[str] = field(default_factory=list)
 
 
 def has_work(store: Store, role: str) -> bool:
@@ -100,7 +104,7 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     prompt_text = prompt("implementer.md").replace("{project}", cfg.name)
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"
     last_message = instance_dir / "runs" / f"{run_id}.last.txt"
-    template_has_prompt = any("{prompt_text}" in a for a in cfg.agents["implementer"])
+    template_has_prompt = any("{prompt_text}" in a for a in cfg.agents["implementer"]) or is_app_server(cfg)
     argv = _fill(cfg, "implementer", {
         "mcp_config": str(mcp_path), "prompt_text": prompt_text, "mcp_url": cfg.mcp_url,
         "packet_id": packet["id"], "last_message": str(last_message),
@@ -111,8 +115,57 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     return RunPlan(
         "implementer", run_id, repo, argv, task, instance_dir / "runs" / f"{run_id}.log", mcp_path,
         subject=packet["id"], env={"SM_TOKEN": cfg.tokens.get("implementer", "")},
-        last_message_path=last_message,
+        last_message_path=last_message, instructions=prompt_text, thread_name=f"sm: {packet['title']}",
     )
+
+
+def is_app_server(cfg: Config) -> bool:
+    """The implementer runs as a Codex app-server thread (visible in the Codex desktop app)."""
+    argv = cfg.agents["implementer"]
+    return bool(argv) and Path(argv[0]).name == "codex" and "app-server" in argv
+
+
+def execute_app_thread(cfg: Config, plan: RunPlan, *, timeout: int = 3600) -> RunResult:
+    """Run the implementer as a named Codex app-server thread, logging live."""
+    from .codex_app import run_thread
+
+    plan.log_path.parent.mkdir(parents=True, exist_ok=True)
+    config = {
+        "sandbox_workspace_write": {"network_access": True},
+        "mcp_servers": {"sm": {"url": cfg.mcp_url, "bearer_token_env_var": "SM_TOKEN"}},
+    }
+    with open(plan.log_path, "w", buffering=1) as log:
+        log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
+        r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
+                       instructions=plan.instructions, task=plan.task, config=config, log=log, timeout=timeout)
+        log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
+        if r.usage:
+            log.write(f"# usage: {json.dumps(r.usage)}\n")
+        log.write("\n## final message\n\n" + r.text + "\n")
+    return RunResult(plan.run_id, r.exit_code, r.text, r.duration_s, r.usage, thread_id=r.thread_id, asked=r.asked)
+
+
+def blocked_question(result: RunResult) -> str | None:
+    """The question a run stopped on: an SM-BLOCKED line, or what it asked via the app-server."""
+    for line in result.text.splitlines():
+        if line.strip().startswith("SM-BLOCKED:"):
+            return line.strip()[len("SM-BLOCKED:"):].strip() or "(no question given)"
+    if result.asked:
+        return " | ".join(result.asked)
+    return None
+
+
+def notify(cfg: Config, title: str, message: str) -> bool:
+    """Run the configured notify_command, if any. Never raises."""
+    argv = cfg.policy.get("notify_command") or []
+    if not argv:
+        return False
+    try:
+        subprocess.run([a.replace("{title}", title).replace("{message}", message) for a in argv],
+                       capture_output=True, timeout=30)
+        return True
+    except Exception:
+        return False
 
 
 def packet_task(packet: dict[str, Any], base: str) -> str:
@@ -261,6 +314,7 @@ def record(store: Store, plan: RunPlan, result: RunResult) -> None:
         payload={
             "run_id": plan.run_id,
             "role": plan.role,
+            **({"thread_id": result.thread_id} if result.thread_id else {}),
             "exit_code": result.exit_code,
             "duration_s": result.duration_s,
             **{k: v for k, v in result.usage.items() if k != "is_error"},

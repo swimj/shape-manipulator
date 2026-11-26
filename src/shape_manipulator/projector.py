@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS packets (
     go_on_clear   INTEGER NOT NULL,      -- fast lane: Justin's go, pending the shaper's review
     review_note   TEXT,                  -- the shaper's review of an urgent packet
     worktree      TEXT,
+    thread_id     TEXT,                  -- the implementer's agent thread or session
+    question      TEXT,                  -- what a blocked run asks Justin
     decision_note TEXT,
     run_id        TEXT,
     branch        TEXT,
@@ -105,7 +107,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 3
+INDEX_VERSION = 4
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -359,6 +361,8 @@ def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
         _set_packet(conn, e, branch=_str(p.get("branch")))
     if p.get("worktree"):
         _set_packet(conn, e, worktree=_str(p.get("worktree")))
+    if p.get("thread_id"):
+        _set_packet(conn, e, thread_id=_str(p.get("thread_id")))
 
 
 @_on("run_failed")
@@ -366,6 +370,18 @@ def _run_failed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="failed", failure=_str(e.payload.get("reason")) or None)
     if e.payload.get("worktree"):
         _set_packet(conn, e, worktree=_str(e.payload.get("worktree")))
+    if e.payload.get("thread_id"):
+        _set_packet(conn, e, thread_id=_str(e.payload.get("thread_id")))
+
+
+@_on("run_blocked")
+def _run_blocked(conn: sqlite3.Connection, e: Event) -> None:
+    """The implementer stopped to ask Justin something; he continues its thread himself."""
+    p = e.payload
+    _set_packet(conn, e, state="blocked", question=_str(p.get("question")) or None)
+    for col in ("thread_id", "worktree"):
+        if p.get(col):
+            _set_packet(conn, e, **{col: _str(p.get(col))})
 
 
 @_on("packet_abandoned")

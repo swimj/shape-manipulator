@@ -77,7 +77,7 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
     actor = f"harvester:{new_id('run')}"
     notes: list[str] = []
     candidates = _rows(store.query(
-        "SELECT * FROM packets WHERE state IN ('running', 'pr_open')"
+        "SELECT * FROM packets WHERE state IN ('running', 'blocked', 'pr_open')"
         " OR (state = 'queued' AND execution = 'attached') ORDER BY created_seq"
     ))
     for packet in candidates:
