@@ -124,7 +124,7 @@ uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send the next approved packet out
 sm -i <project> harvest --once   # record PR state, merges and follow-ups
-sm -i <project> work [<packet>]  # attached work ready for you
+sm -i <project> work [<packet>]  # same overview; with an id, start on attached work
 sm -i <project> runs             # headless runs with tokens and cost
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
@@ -133,7 +133,7 @@ sm -i <project> rebuild-index    # drop the index and replay the log
 sm -i <project> verify           # replay into a scratch DB and compare with the live index
 sm -i <project> mcp-config <role> [--name sm-<project>]   # client config (contains the token)
 sm -i <project> add "idea"       # intake as the front role
-sm -i <project> status           # status digest as the front role
+sm -i <project> status           # overview of open work and what needs you (--json for raw)
 sm -i <project> call <handle> k=v   # any handle; --role to pick the role
 sm -i <project> events --payload # tail the event log
 ```

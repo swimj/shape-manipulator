@@ -126,3 +126,29 @@ def test_front_prompt_renders(sm_home):
     _, argv, _ = cli.front_command(cfg, sm_home)
     prompt = argv[-1]
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
+
+
+def test_work_and_status_show_the_board(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.core import Caller, Core
+    from shape_manipulator.store import Store
+
+    cfg = config.load()
+    core = Core(Store(cfg.db_path))
+    front, shaper = Caller.for_role("front"), Caller.for_role("shaper", "t")
+    a = core.intake_add(front, "a")["id"]
+    b = core.intake_add(front, "b")["id"]
+    waiting = core.packet_propose(shaper, "Waiting one", "S", "body", [a], "r")["id"]
+    approved = core.packet_propose(shaper, "Approved one", "M", "body", [b], "r", execution="attached")["id"]
+    core.packet_decide(front, approved, "go")
+    core.tension_open(shaper, "Which shelf?", "body", [])
+
+    for argv in (("work",), ("status",)):
+        code, out, _ = run(capsys, *argv)
+        assert code == 0
+        assert "0 ideas in intake, 1 open question, 0 wiki gaps" in out
+        assert "Waiting for your decision" in out and waiting in out
+        assert "Approved, not dispatched yet" in out and "dispatch --once" in out and "attached" in out
+        assert "Which shelf?" in out
+    code, out, _ = run(capsys, "status", "--json")
+    assert json.loads(out)["awaiting_decision"][0]["id"] == waiting

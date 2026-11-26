@@ -56,8 +56,84 @@ def cmd_add(args: argparse.Namespace) -> int:
     return _invoke(config.load(), "front", "intake_add", {"text": " ".join(args.text)})
 
 
+def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
+    """A readable overview of open work, with the next step for each packet."""
+    from .core import _rows
+
+    name = cfg.name
+    packets = _rows(store.query(
+        "SELECT * FROM packets WHERE state NOT IN ('merged', 'rejected', 'abandoned') ORDER BY urgent DESC, created_seq"
+    ))
+    tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
+    merged = _rows(store.query("SELECT * FROM packets WHERE state = 'merged' ORDER BY updated_seq DESC LIMIT 5"))
+    gaps = store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0]
+    items = store.query_one("SELECT COUNT(*) FROM items WHERE state IN ('open', 'held')")[0]
+    cost = store.query_one(
+        "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2) FROM runs WHERE role IN ('shaper', 'compactor', 'front')"
+    )
+
+    def line(p: dict) -> str:
+        mode = "attached" if p["execution"] == "attached" else "hand-off"
+        title = p["title"] if len(p["title"]) <= 72 else p["title"][:71] + "…"
+        return f"  {p['id']}  {p['size']}  {mode:<8}  {title}"
+
+    groups = [
+        ("proposed", lambda p: not p["go_on_clear"], "Waiting for your decision",
+         f"decide in `sm -i {name} front`: go (optionally attached), discuss, or no-go"),
+        ("proposed", lambda p: p["go_on_clear"], "Fast lane, in shaper review", "runs as soon as the shaper clears it"),
+        ("discuss", None, "In discussion", "the shaper revises these on its next run"),
+        ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
+        ("queued", lambda p: p["execution"] == "attached", "Ready for you (attached)",
+         f"`sm -i {name} work <packet id>` gives you the brief"),
+        ("running", None, "Being worked on", None),
+        ("pr_open", None, "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
+        ("failed", None, "Failed", None),
+    ]
+    def n(count: int, word: str) -> str:
+        return f"{count} {word}" + ("" if count == 1 else "s")
+
+    out = [f"{name}: {n(items, 'idea')} in intake, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
+    shown = False
+    for state, pred, heading, hint in groups:
+        rows = [p for p in packets if p["state"] == state and (pred is None or pred(p))]
+        if not rows:
+            continue
+        shown = True
+        out.append(f"{heading}" + (f"  ({hint})" if hint else ""))
+        for p in rows:
+            out.append(line(p))
+            if state == "running":
+                who = "you, attached" if p["execution"] == "attached" else "the implementer"
+                log = instance_dir / "runs" / f"{p['run_id']}.log" if p.get("run_id") not in (None, "attached") else None
+                out.append(f"      {who}" + (f"; log when done: {log}" if log else ""))
+            if p.get("pr_url"):
+                out.append(f"      {p['pr_url']}")
+            if p.get("worktree") and state in ("pr_open", "failed"):
+                out.append(f"      worktree: {p['worktree']}")
+            if state == "failed" and p.get("failure"):
+                out.append(f"      {p['failure'][:200]}")
+        out.append("")
+    if not shown:
+        out += ["No packets in progress.", ""]
+    if tensions:
+        out.append(f"Open questions for you  (answer in `sm -i {name} front`)")
+        out += [f"  {t['id']}  {t['title']}" for t in tensions]
+        out.append("")
+    if merged:
+        out.append("Recently merged")
+        out += [f"  {p['id']}  {p['title'][:72]}  {p['pr_url'] or ''}" for p in merged]
+        out.append("")
+    if cost and cost[0]:
+        out.append(f"sm overhead so far: {cost[0]} Claude runs, ${cost[1]}  (details: `sm -i {name} runs`)")
+    return "\n".join(out).rstrip() + "\n"
+
+
 def cmd_status(args: argparse.Namespace) -> int:
-    return _invoke(config.load(), "front", "status", {})
+    if args.json:
+        return _invoke(config.load(), "front", "status", {})
+    cfg = config.load()
+    print(board(cfg, _store(cfg), config.config_path().parent), end="")
+    return 0
 
 
 def cmd_events(args: argparse.Namespace) -> int:
@@ -254,13 +330,7 @@ def cmd_work(args: argparse.Namespace) -> int:
     store = _store(cfg)
     instance_dir = config.config_path().parent
     if not args.packet:
-        ready = _rows(store.query(
-            "SELECT * FROM packets WHERE execution = 'attached' AND state IN ('queued', 'running') ORDER BY created_seq"
-        ))
-        if not ready:
-            print("No attached work is ready. Approved attached packets become ready on `sm dispatch`.")
-        for p in ready:
-            print(f"{p['id']}  {p['state']:<8} {p['title']}")
+        print(board(cfg, store, instance_dir), end="")
         return 0
     packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (args.packet,)))
     if packet is None or packet["execution"] != "attached" or packet["state"] not in ("queued", "running"):
@@ -357,7 +427,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
-    sub.add_parser("status", help="status digest (front role)").set_defaults(func=cmd_status)
+    p = sub.add_parser("status", help="overview of open work and what needs you")
+    p.add_argument("--json", action="store_true", help="the front door's raw status digest")
+    p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("events", help="print the event log")
     p.add_argument("--after", type=int, help="print events after this seq")
@@ -377,7 +449,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
 
-    p = sub.add_parser("work", help="list attached work ready for you, or start on a packet")
+    p = sub.add_parser("work", help="overview of open work; with a packet id, start on attached work")
     p.add_argument("packet", nargs="?")
     p.add_argument("--launch", action="store_true", help="start an interactive Claude session in the worktree")
     p.set_defaults(func=cmd_work)
