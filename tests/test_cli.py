@@ -47,7 +47,7 @@ def test_add_status_call_events_verify(capsys):
     assert code == 0
     pkt = json.loads(out)["id"]
 
-    code, out, _ = run(capsys, "status")
+    code, out, _ = run(capsys, "status", "--json")
     assert [p["id"] for p in json.loads(out)["awaiting_decision"]] == [pkt]
 
     code, out, _ = run(capsys, "call", "packet_decide", f"id={pkt}", "decision=go")
@@ -82,9 +82,9 @@ def test_named_instances(isolated_root, monkeypatch, capsys):
 
     code, out, _ = run(capsys, "-i", "app-one", "add", "only in app-one")
     assert code == 0
-    _, out, _ = run(capsys, "-i", "app-two", "status")
+    _, out, _ = run(capsys, "-i", "app-two", "status", "--json")
     assert json.loads(out)["items"]["open"] == 0
-    _, out, _ = run(capsys, "-i", "app-one", "status")
+    _, out, _ = run(capsys, "-i", "app-one", "status", "--json")
     assert json.loads(out)["items"]["open"] == 1
 
 
