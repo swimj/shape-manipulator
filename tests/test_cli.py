@@ -63,6 +63,67 @@ def test_add_status_call_events_verify(capsys):
     assert run(capsys, "verify")[0] == 0
 
 
+def test_heartbeat_reports_committed_seq_and_open_tensions(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    def heartbeat():
+        code, out, _ = run(capsys, "-i", "demo", "heartbeat")
+        assert code == 0 and len(out) < 100
+        return json.loads(out)
+
+    store = Store(config.load().db_path)
+    empty = heartbeat()
+    assert empty == {"seq": 0, "open_tensions": 0, "needs_you": empty["needs_you"]}
+    assert len(bytes.fromhex(empty["needs_you"])) == 12
+    with store.transaction():
+        store.append("item_added", subject="itm_a", actor="chief", payload={"text": "Idea"})
+        assert heartbeat() == empty  # independent read even while a writer holds the lock
+    assert heartbeat() == {**empty, "seq": 1}
+    store.append("tension_opened", subject="ten_a", actor="shaper")
+    assert heartbeat() == {**empty, "seq": 2, "open_tensions": 1}
+    store.append("tension_resolved", subject="ten_a", actor="chief")
+    assert heartbeat() == {**empty, "seq": 3}
+    store.close()
+
+
+def test_heartbeat_fingerprints_packet_ids_and_states(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    store = Store(config.load().db_path)
+
+    def fingerprint():
+        return json.loads(run(capsys, "heartbeat")[1])["needs_you"]
+
+    empty = fingerprint()
+    store.append("packet_proposed", subject="pkt_aa", actor="chief", payload={"go_on_clear": True})
+    assert fingerprint() == empty
+    store.append("packet_flagged", subject="pkt_aa", actor="shaper")
+    discuss = fingerprint()
+    assert discuss != empty
+    store.append("packet_revised", subject="pkt_aa", actor="shaper")
+    proposed = fingerprint()
+    assert proposed not in (empty, discuss)
+    store.append("packet_go", subject="pkt_aa", actor="chief")
+    store.append("packet_queued", subject="pkt_aa", actor="dispatcher")
+    assert fingerprint() == empty  # queued hand-off
+    store.append("packet_proposed", subject="pkt_bb", actor="shaper", payload={"execution": "attached"})
+    assert fingerprint() not in (empty, proposed)  # same state, different packet
+    store.append("packet_go", subject="pkt_bb", actor="chief")
+    store.append("packet_queued", subject="pkt_bb", actor="dispatcher")
+    ready = fingerprint()
+    assert ready != empty
+    store.append("run_started", subject="pkt_bb", actor="dispatcher")
+    assert fingerprint() == empty
+    store.append("run_blocked", subject="pkt_aa", actor="dispatcher")
+    blocked = fingerprint()
+    assert blocked not in (empty, ready)
+    store.append("run_failed", subject="pkt_aa", actor="dispatcher")
+    assert fingerprint() not in (empty, blocked)
+    store.close()
+
+
 def test_refused_role_exits_nonzero(capsys):
     code, _, err = run(capsys, "call", "--role", "shaper", "packet_decide", "id=pkt_x", "decision=go")
     assert code == 2 and "may not call packet_decide" in err

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 #if SM_UPDATES
 import Sparkle
 
@@ -28,6 +29,21 @@ private final class SnapshotRefresh: ObservableObject {
     var loading: Bool { idleSince == nil }
     private var current: Task<Void, Never>?
 
+    func pollHeartbeats(_ connection: Connection, onSequence: @escaping @MainActor (Int) -> Void) async {
+        guard !connection.host.isEmpty, !connection.instance.isEmpty else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard current == nil else { continue }
+            current = Task {
+                guard !Task.isCancelled else { return }
+                let seq = try? await Task.detached { try connection.heartbeat() }.value
+                guard !Task.isCancelled else { return }
+                current = nil
+                if let seq { onSequence(seq) }
+            }
+        }
+    }
+
     func run(_ read: @escaping @MainActor () async -> Void) {
         let previous = current
         previous?.cancel()
@@ -44,8 +60,32 @@ private final class SnapshotRefresh: ObservableObject {
     }
 }
 
+private final class NotificationDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await MainActor.run {
+            NSApp.activate()
+            if let window = NSApp.windows.first(where: \.canBecomeMain) {
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+}
+
 @main
 struct ShapeMonitor: App {
+    @NSApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
     @StateObject private var refreshes = SnapshotRefresh()
     #if SM_UPDATES
     @StateObject private var updates = AppUpdates()
@@ -78,6 +118,8 @@ private struct Overview: View {
     @ViewState private var settings = false
     @ViewState private var tab = "Work"
     @ViewState private var lastRefresh: Date?
+    @ViewState private var selectionID = UUID()
+    private var connection: Connection { Connection(host: host, instance: instance) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -132,6 +174,11 @@ private struct Overview: View {
         }
         .onAppear { if !host.isEmpty { refresh() } }
         .task(id: nextRefresh) { [nextRefresh] in await autoRefresh(at: nextRefresh) }
+        .task(id: connection) { [connection] in
+            await refreshes.pollHeartbeats(connection) { seq in
+                if connection == self.connection, seq != snapshot?.through_seq { refresh() }
+            }
+        }
     }
 
     private var nextRefresh: ContinuousClock.Instant? {
@@ -216,6 +263,7 @@ private struct Overview: View {
     }
 
     private func select(_ project: String) {
+        selectionID = UUID()
         instance = project
         snapshot = nil
         lastRefresh = nil
@@ -223,13 +271,13 @@ private struct Overview: View {
 
     @MainActor
     private func refresh(discoverProjects: Bool = true) {
-        let connection = Connection(host: host, instance: instance)
+        let discoveryHost = connection
         error = nil
         if discoverProjects { discoveryError = nil }
         refreshes.run {
             if discoverProjects {
                 do {
-                    let names = try await Task.detached { try connection.instances() }.value
+                    let names = try await Task.detached { try discoveryHost.instances() }.value
                     guard !Task.isCancelled else { return }
                     projects = names
                     if !names.contains(instance) { select(names.first ?? "") }
@@ -239,14 +287,33 @@ private struct Overview: View {
                 }
             }
             guard !instance.isEmpty else { return }
-            let selected = Connection(host: host, instance: instance)
+            let selected = connection
             do {
                 let next = try await Task.detached { try selected.read() }.value
                 guard !Task.isCancelled else { return }
+                let arrivals = next.newlyNeedingYou(since: snapshot)
                 snapshot = next
                 lastRefresh = Date()
+                notify(arrivals, instance: selected.instance)
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func notify(_ arrivals: [Packet], instance: String) {
+        guard !arrivals.isEmpty else { return }
+        // Waiting for the first permission prompt must leave SSH polling free to continue.
+        Task { @MainActor [selectionID] in
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert])) == true else { return }
+            for packet in arrivals {
+                guard selectionID == self.selectionID else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "\(instance) · \(packet.attentionReason)"
+                content.body = "\(packet.handle ?? packet.id)  \(packet.title)"
+                let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+                try? await center.add(request)
             }
         }
     }
