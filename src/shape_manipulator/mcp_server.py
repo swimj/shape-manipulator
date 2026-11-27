@@ -262,9 +262,13 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "packet_review", id=id, verdict=verdict, note=note)
 
     @mcp.tool()
-    async def packet_revise(ctx: Context, id: str, body_md: str, rationale: str) -> dict[str, Any]:
-        """Revise a packet Justin marked discuss; it returns to proposed. [shaper]"""
-        return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale)
+    async def packet_revise(
+        ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Revise a proposed or discuss packet for Justin's decision. Supply the full revised body
+        and rationale. Optionally add open or held item_ids. Existing items stay attached.
+        Use packet_review for a fast-lane packet awaiting review. [shaper]"""
+        return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale, item_ids=item_ids)
 
     @mcp.tool()
     async def tension_open(ctx: Context, title: str, body: str | None = None, item_ids: list[str] | None = None,

@@ -4,6 +4,7 @@ struct Packet: Decodable, Identifiable {
     let id, title, state, execution, body_md: String
     let handle: String?
     let go_on_clear: Int
+    let revised_seq: Int?
     let question, pr_url, failure: String?
     let run_id, run_started_at: String?
     let activity: [ActivityEntry]?

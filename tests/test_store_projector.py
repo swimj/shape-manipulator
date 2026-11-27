@@ -44,7 +44,8 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
             },
             optional={"supersedes": st.sampled_from(PACKETS)},
         ),
-        "packet_revised": st.fixed_dictionaries({"body_md": text, "rationale": text}),
+        "packet_revised": st.fixed_dictionaries({"body_md": text, "rationale": text},
+                                                optional={"added_item_ids": st.lists(st.sampled_from(ITEMS), max_size=3)}),
         "tension_opened": st.fixed_dictionaries(
             {"title": text, "body": text, "item_ids": st.lists(st.sampled_from(ITEMS), max_size=2),
              "packet_id": st.sampled_from(PACKETS), "blocked_seq": st.integers(1, 60), "suggested_reply": text}
@@ -291,9 +292,15 @@ def test_old_index_version_rebuilds_on_open(tmp_path):
     path = tmp_path / "state.db"
     store = Store(path)
     store.append("item_added", actor="t", subject="itm_1", payload={"text": "x"})
+    store.append("packet_proposed", actor="t", subject="pkt_old", payload={"item_ids": ["itm_1"]})
+    store.append("packet_discuss", actor="t", subject="pkt_old")
+    revision = store.append("packet_revised", actor="t", subject="pkt_old", payload={"body_md": "legacy edit"})
     store.conn.execute("PRAGMA user_version = 0")
     store.conn.execute("DROP TABLE items")
     store.close()
     reopened = Store(path)
     assert reopened.query_one("SELECT text FROM items WHERE id = 'itm_1'")[0] == "x"
+    assert tuple(reopened.query_one("SELECT body_md, item_ids, revised_seq FROM packets")) == (
+        "legacy edit", '["itm_1"]', revision.seq,
+    )
     assert reopened.verify() == []

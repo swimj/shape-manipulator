@@ -225,7 +225,7 @@ class Core:
     def _summary(p: dict[str, Any]) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
-            "decision_note", "review_note", "failure", "worktree", "supersedes",
+            "decision_note", "review_note", "revised_seq", "failure", "worktree", "supersedes",
         )
         return {k: p.get(k) for k in keys}
 
@@ -519,7 +519,7 @@ class Core:
                 ))
             ],
             "urgent_to_review": [
-                self._summary(p) for p in self._packets(("proposed",)) if p["urgent"] and p["review_note"] is None
+                self._summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
             "transition": self._transition(),
             "policy": {
@@ -556,7 +556,7 @@ class Core:
             _require(
                 awaiting < limit,
                 f"{awaiting} packets already await a decision (max_pending_proposals={limit}); "
-                "open tensions, hold or subsume instead",
+                "revise a fitting pending packet, open a tension, hold or subsume",
             )
             if supersedes is not None:
                 previous = self._packet(supersedes)
@@ -592,16 +592,26 @@ class Core:
         return {"id": p["id"], "handle": p["handle"], "state": "abandoned", "seq": ev.seq}
 
     @handle("shaper", writes=True)
-    def packet_revise(self, caller: Caller, id: str, body_md: str, rationale: str) -> dict[str, Any]:
+    def packet_revise(
+        self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None
+    ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
-        p = self._packet(id)
-        id = p["id"]
-        _require(p["state"] == "discuss", f"packet {p['handle']} is {p['state']}; only packets in discuss can be revised")
-        ev = self.store.append(
-            "packet_revised", actor=caller.actor, subject=id, payload={"body_md": body_md, "rationale": rationale}
-        )
-        return {"id": id, "handle": p["handle"], "state": "proposed", "seq": ev.seq}
+        _require(item_ids is None or isinstance(item_ids, list), "item_ids must be a list")
+        with self.store.transaction():
+            p = self._packet(id)
+            _require(p["state"] in AWAITING_DECISION_STATES,
+                     f"packet {p['handle']} is {p['state']}. Only proposed or discuss packets can be revised")
+            _require(not (p["state"] == "proposed" and p["go_on_clear"]),
+                     f"fast-lane packet {p['handle']} awaits review. Use packet_review")
+            added = [i for i in (item_ids or []) if i not in p["item_ids"]]
+            if added:
+                self._check_items(added, states=("open", "held"))
+            ev = self.store.append(
+                "packet_revised", actor=caller.actor, subject=p["id"],
+                payload={"body_md": body_md, "rationale": rationale, "added_item_ids": added},
+            )
+        return {"id": p["id"], "handle": p["handle"], "state": "proposed", "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def tension_open(self, caller: Caller, title: str, body: str | None = None, item_ids: list[str] | None = None,

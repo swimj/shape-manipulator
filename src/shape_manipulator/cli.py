@@ -77,6 +77,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     def line(p: dict) -> str:
         mode = "attached" if p["execution"] == "attached" else "hand-off"
         title = p["title"] if len(p["title"]) <= 72 else p["title"][:71] + "…"
+        if p["state"] == "proposed" and p["revised_seq"] is not None:
+            title += " (revised)"
         return f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {title}"
 
     groups = [

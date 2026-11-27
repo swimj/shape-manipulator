@@ -66,7 +66,7 @@ def snapshot(cfg: Config) -> dict:
         for item in backlog:
             item["tensions"] = tensions_by_item.get(item["id"], [])
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,"
-                       "thread_id,run_id,run_started_at,worktree FROM packets"
+                       "thread_id,run_id,run_started_at,worktree,revised_seq FROM packets"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
