@@ -157,11 +157,13 @@ class Core:
         policy: dict[str, Any] | None = None,
         project: dict[str, Any] | None = None,
         clock: Callable[[], datetime] | None = None,
+        on_lane_freed: Callable[[str], None] | None = None,
     ):
         self.store = store
         self.policy = {**DEFAULT_POLICY, **(policy or {})}
         self.project = dict(project or {})
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.on_lane_freed = on_lane_freed
 
     def call(self, caller: Caller, name: str, **kwargs: Any) -> Any:
         """Dispatch a handle by name (used by the MCP layer and the CLI)."""
@@ -589,6 +591,8 @@ class Core:
             _require(p["state"] in ("blocked", "failed"),
                      f"packet {p['handle']} is {p['state']}; only blocked or failed packets can be abandoned")
             ev = self.store.append("packet_abandoned", actor=caller.actor, subject=p["id"], payload={"reason": reason})
+        if p["state"] == "blocked" and self.on_lane_freed:
+            self.on_lane_freed(p["execution"])
         return {"id": p["id"], "handle": p["handle"], "state": "abandoned", "seq": ev.seq}
 
     @handle("shaper", writes=True)

@@ -56,11 +56,25 @@ def _legacy_plist(content: bytes) -> bytes:
     return plistlib.dumps(job)
 
 
-def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
+def _job_label(home: Path, role: str) -> str:
     home = home.resolve()
     tag = re.sub(r"[^A-Za-z0-9_-]", "-", home.name)[:48]
     digest = hashlib.sha256(os.fsencode(home)).hexdigest()[:12]
-    prefix = f"local.shape-manipulator.{tag}.{digest}"
+    return f"local.shape-manipulator.{tag}.{digest}.{role}"
+
+
+def kick_dispatcher(home: Path) -> None:
+    """Wake the installed dispatcher if available. A running job keeps its lock."""
+    target = f"gui/{os.getuid()}/{_job_label(home, 'dispatcher')}"
+    try:
+        subprocess.run(["launchctl", "kickstart", target], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # The five-minute timer also checks for work.
+
+
+def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
+    home = home.resolve()
     jobs = plistlib.loads((files("shape_manipulator") / "launchd-jobs.plist").read_bytes())
     hours = cfg.policy["shaper_interval_hours"]
     if type(hours) not in (int, float) or not math.isfinite(hours) or hours * 3600 < 1:
@@ -68,7 +82,7 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
     jobs["shaper"]["StartInterval"] = int(hours * 3600)
     result = {}
     for role, template in jobs.items():
-        label = f"{prefix}.{role}"
+        label = _job_label(home, role)
         log = str(home / "runs" / f"launchd-{role}.log")
         job = {
             **template, "Label": label,

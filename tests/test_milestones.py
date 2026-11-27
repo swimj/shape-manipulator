@@ -1,6 +1,7 @@
 """Timer installation, wiki publication, audit, and read-only Mac snapshots."""
 import io
 import json
+import os
 import plistlib
 from datetime import UTC, datetime, timedelta
 
@@ -11,6 +12,21 @@ from shape_manipulator.activity import RunActivity, TEXT_LIMIT
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.overview import snapshot
 from shape_manipulator.store import Store
+
+
+def test_kick_dispatcher_uses_only_the_installed_job_label(tmp_path, monkeypatch):
+    home = tmp_path / "scratch instance"
+    label, = (name for name in launchd.definitions(config.Config(), home) if name.endswith(".dispatcher"))
+    calls = []
+
+    def launchctl(argv, **kwargs):
+        calls.append(argv)
+        raise FileNotFoundError  # dev machines without launchctl still commit the lane release
+
+    monkeypatch.setattr(launchd.subprocess, "run", launchctl)
+    launchd.kick_dispatcher(home)
+    assert calls == [["launchctl", "kickstart", f"gui/{os.getuid()}/{label}"]]
+    assert not home.exists()
 
 
 def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypatch):
