@@ -73,6 +73,10 @@ tests/                   # pytest + hypothesis
 
 The launchd installer, wiki compactor and weekly comparison are implemented. The read-only SwiftUI client lives in `macos/` and uses `sm snapshot` over SSH. See README.md and ops/launchd/README.md.
 
+## Mac app
+
+For every Mac app change, run `macos/build.sh`, verify the bundle with `codesign --verify --deep --strict 'dist/Shape Manipulator.app'`, and check that `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
+
 ## Instances
 
 Each instance manages exactly **one project** (codeline) and is fully independent: its own folder
