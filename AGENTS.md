@@ -78,7 +78,17 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
-For every Mac app change, run `macos/build.sh`, verify the bundle with `codesign --verify --deep --strict 'dist/Shape Manipulator.app'`, and check that `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
+Use the first rule that matches the diff.
+
+1. If any path under `macos/` changes, run `macos/build.sh`. Verify the bundle with
+   `codesign --verify --deep --strict 'dist/Shape Manipulator.app'` and check that
+   `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
+2. If the diff changes what `sm snapshot` or `sm heartbeat` returns, run only `macos/check.sh`.
+   It type-checks the app's Swift sources once for the host architecture.
+3. For all other diffs, skip Mac app checks.
+
+Stick to these commands. Skip ad hoc builds for extra architectures, throwaway test windows and
+manual `iconutil` workarounds.
 
 ## Instances
 
