@@ -13,8 +13,10 @@ import fcntl
 import json
 import os
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Callable
@@ -22,7 +24,7 @@ from typing import Any, Callable
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config
-from .core import blocked_without_tension
+from .core import BLOCKED_WITHOUT_TENSION
 from .ids import new_id
 from .store import Store
 
@@ -71,9 +73,65 @@ class RunResult:
 def has_work(store: Store, role: str) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    if any(not e.actor.startswith(f"{role}:") for e in store.events(after=cursor)):
+    if store.query_one("SELECT 1 FROM events WHERE seq > ? AND actor NOT GLOB ? LIMIT 1",
+                       (cursor, f"{role}:*")):
         return True
-    return role == "shaper" and bool(blocked_without_tension(store))
+    return role == "shaper" and bool(store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} LIMIT 1"))
+
+
+def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None = None,
+                 attempted_through: int = 0) -> bool:
+    """Check pending signals. Immediately after a pass, retry only for fresh arrivals.
+
+    The next independent wake checks outstanding reviews and blocks even behind the cursor.
+    """
+    cursor = max(store.get_cursor("shaper"), attempted_through)
+    # Old chief resolutions appended an implicit request whose subject was the tension id.
+    if store.query_one("SELECT 1 FROM events WHERE kind = 'shape_requested' AND seq > ?"
+                       " AND subject NOT GLOB 'ten_*' LIMIT 1", (cursor,)):
+        return True
+    if store.query_one("SELECT 1 FROM packets WHERE state = 'proposed' AND go_on_clear = 1 AND created_seq > ? LIMIT 1",
+                       (attempted_through,)):
+        return True
+
+    now = now or datetime.now(UTC)
+    last = store.query_one("SELECT ts FROM events WHERE seq = (SELECT MAX(recorded_seq) FROM runs WHERE role = 'shaper')")
+    if last and now - datetime.fromisoformat(last[0]) < timedelta(minutes=policy["shaper_min_spacing_minutes"]):
+        return False
+    if store.query_one("SELECT 1 FROM events WHERE kind IN ('packet_discuss', 'tension_resolved', 'run_blocked')"
+                       " AND seq > ? LIMIT 1", (cursor,)):
+        return True
+    if store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} AND p.blocked_seq > ? LIMIT 1", (attempted_through,)):
+        return True
+
+    intake = store.query_one("SELECT ts FROM events WHERE kind = 'item_added' AND seq > ?"
+                             " AND json_extract(payload, '$.fast_track') IS NOT 1 ORDER BY seq DESC LIMIT 1", (cursor,))
+    return bool(intake and now - datetime.fromisoformat(intake[0]) >= timedelta(minutes=policy["shaper_quiet_minutes"]))
+
+
+def trigger_tick(instance_dir: Path, role: str) -> None:
+    log_path = instance_dir / "runs" / "triggered.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a") as log:
+        subprocess.Popen(
+            [sys.executable, "-m", "shape_manipulator.cli", "tick", role],
+            env={**os.environ, "SM_HOME": str(instance_dir)},
+            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+
+def wake_shaper(store: Store, cfg: Config, instance_dir: Path, *, attempted_through: int = 0) -> None:
+    if not should_shape(store, cfg.policy, attempted_through=attempted_through):
+        return
+    # An active shaper rechecks after releasing its lock. Release this probe
+    # before spawning the worker, which takes the lock and rechecks for itself.
+    try:
+        with locked(instance_dir, "shaper"):
+            pass
+    except LockBusy:
+        return
+    trigger_tick(instance_dir, "shaper")
 
 
 def _fill(cfg: Config, role: str, values: dict[str, str]) -> list[str]:

@@ -76,9 +76,9 @@ def kick_dispatcher(home: Path) -> None:
 def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
     home = home.resolve()
     jobs = plistlib.loads((files("shape_manipulator") / "launchd-jobs.plist").read_bytes())
-    hours = cfg.policy["shaper_interval_hours"]
+    hours = cfg.policy["shaper_custodial_interval_hours"]
     if type(hours) not in (int, float) or not math.isfinite(hours) or hours * 3600 < 1:
-        raise ValueError("shaper_interval_hours must give an interval of at least one second")
+        raise ValueError("shaper_custodial_interval_hours must give an interval of at least one second")
     jobs["shaper"]["StartInterval"] = int(hours * 3600)
     result = {}
     for role, template in jobs.items():
@@ -115,9 +115,11 @@ def install(cfg: Config, home: Path, render_only: Path | None = None) -> None:
                         changed = False
                     if changed and loaded:
                         role = label.rsplit(".", 1)[1]
-                        roles = ["shaper", "compactor", "dispatcher", "harvester"] if role == "serve" else [role]
+                        # A shaper tick may still be delivering work under the dispatcher lock.
+                        roles = {"serve": ["shaper", "compactor", "dispatcher", "harvester"],
+                                 "shaper": ["shaper", "dispatcher"], "wiki-rebuild": ["compactor"]}.get(role, [role])
                         for lock in roles:
-                            locks.enter_context(agents.locked(home, "compactor" if lock == "wiki-rebuild" else lock))
+                            locks.enter_context(agents.locked(home, lock))
                         subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], check=True)
                         loaded = False
                 if changed:

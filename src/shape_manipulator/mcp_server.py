@@ -12,9 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import subprocess
-import sys
 from typing import Any
 
 from mcp.server.auth.provider import AccessToken
@@ -22,8 +19,9 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import agents, launchd
 from .config import Config
-from .core import Caller, Core, HandleError, RoleError
+from .core import HANDLES, Caller, Core, HandleError, RoleError
 
 log = logging.getLogger(__name__)
 
@@ -82,32 +80,28 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         run_id = headers.get("x-sm-run") if headers else None
         return Caller.for_role(role, run_id)
 
-    def trigger(role: str) -> None:
-        """Run a requested pass in the configured instance."""
-        instance_dir = cfg.instance_dir or cfg.db_path.parent
-        log_path = instance_dir / "runs" / "triggered.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "a") as log:
-            subprocess.Popen(
-                [sys.executable, "-m", "shape_manipulator.cli", "tick", role],
-                env={**os.environ, "SM_HOME": str(instance_dir)},
-                stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+    instance_dir = cfg.instance_dir or cfg.db_path.parent
+
+    def call_and_wake(caller: Caller, name: str, kwargs: dict[str, Any]) -> Any:
+        result = core.call(caller, name, **kwargs)
+        if not HANDLES[name].writes:
+            return result
+        try:
+            if name in ("packet_decide", "packet_review") and result["state"] == "approved":
+                launchd.kick_dispatcher(instance_dir)
+            if name == "request_compact":
+                agents.trigger_tick(instance_dir, "compactor")
+            if cfg.policy["shape_on_request"]:
+                agents.wake_shaper(core.store, cfg, instance_dir)
+        except Exception:
+            # The handle has already committed. Let the timers retry the wake.
+            log.exception("wake after %s failed", name)
+        return result
 
     async def call(ctx: Context, name: str, **kwargs: Any) -> Any:
         caller = caller_for(ctx)
         try:
-            # SQLite calls are quick, but keep them off the event loop.
-            result = await asyncio.to_thread(core.call, caller, name, **kwargs)
-            requests_shape = name in ("fast_track", "request_shape") or (
-                name == "tension_resolve" and caller.role == "chief"
-            )
-            if requests_shape and cfg.policy.get("shape_on_request"):
-                trigger("shaper")
-            elif name == "request_compact":
-                trigger("compactor")
-            return result
+            return await asyncio.to_thread(call_and_wake, caller, name, kwargs)
         except RoleError as exc:
             log.warning("refused %s for %s", name, caller.actor)
             raise ToolError(f"refused: {exc}") from exc
@@ -166,8 +160,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     ) -> dict[str, Any]:
         """Resolve an open tension (question, contradiction or research) with Justin's answer.
         follow_ups: new ideas that came out of the discussion, added as intake linked to the
-        tension (chief only). Only the chief resolves a blocked run's tension. From the chief
-        this also requests a shaper run. [chief, shaper]"""
+        tension (chief only). Only the chief resolves a blocked run's tension. A resolution
+        wakes the shaper when run spacing permits. [chief, shaper]"""
         return await call(ctx, "tension_resolve", id=id, resolution=resolution, follow_ups=follow_ups)
 
     @mcp.tool()

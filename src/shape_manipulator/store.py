@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS events (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_subject ON events (subject);
+CREATE INDEX IF NOT EXISTS events_kind_seq ON events (kind, seq);
 
 -- The one mutable table outside the projection. Losing it only means re-reading events.
 CREATE TABLE IF NOT EXISTS cursors (

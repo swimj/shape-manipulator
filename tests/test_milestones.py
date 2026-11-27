@@ -32,13 +32,14 @@ def test_kick_dispatcher_uses_only_the_installed_job_label(tmp_path, monkeypatch
 def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypatch):
     home = tmp_path / "two words"
     cfg, _ = config.init(home / "config.toml", project_name="same-name")
-    cfg.policy["shaper_interval_hours"] = 2
     rendered = launchd.definitions(cfg, home)
     assert not set(rendered) & set(launchd.definitions(cfg, tmp_path / "another" / home.name))
     jobs = {name.split(".")[-1]: plistlib.loads(plist) for name, plist in rendered.items()}
     assert jobs["serve"]["KeepAlive"] and jobs["serve"]["RunAtLoad"]
     assert {name: job["StartInterval"] for name, job in jobs.items() if name != "serve"} == {
-        "shaper": 7200, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800}
+        "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800}
+    assert jobs["shaper"]["ProgramArguments"][2:] == ["tick", "shaper", "--custodial"]
+    assert jobs["shaper-check"]["ProgramArguments"][2:] == ["check-shaper"]
     for name, job in jobs.items():
         assert job["EnvironmentVariables"] == {"SM_HOME": str(home.resolve())}
         assert job["ProgramArguments"][:2] == ["/bin/sh", str(home.resolve() / "launchd-sm")]
@@ -59,8 +60,8 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     monkeypatch.setattr(launchd.subprocess, "run", launchctl)
     launchd.install(cfg, home)
     launchd.install(cfg, home)
-    assert calls == ["bootstrap"] * 6
-    cfg.policy["shaper_interval_hours"] = 1
+    assert calls == ["bootstrap"] * 7
+    cfg.policy["shaper_custodial_interval_hours"] = 1
     with agents.locked(home, "shaper"), pytest.raises(agents.LockBusy):
         launchd.install(cfg, home)
     launchd.install(cfg, home)

@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS packets (
     updated_seq   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS packets_needing_you ON packets(id, state) WHERE {NEEDS_YOU};
+CREATE INDEX IF NOT EXISTS packets_state_review ON packets(state, go_on_clear);
 CREATE TABLE IF NOT EXISTS tensions (
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
@@ -135,6 +136,7 @@ CREATE TABLE IF NOT EXISTS runs (
     num_turns     INTEGER,
     recorded_seq  INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS runs_role_seq ON runs(role, recorded_seq);
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,

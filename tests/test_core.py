@@ -210,13 +210,13 @@ def test_chief_reads_items_and_tensions(core):
     assert core.item_get(CHIEF, a)["tensions"] == [{"id": t, "title": "Merge or overwrite?", "state": "open"}]
 
 
-def test_chief_resolve_adds_linked_follow_ups_and_requests_shape(core):
+def test_chief_resolve_adds_linked_follow_ups(core):
     a = core.intake_add(CHIEF, "sync offline edits")["id"]
     t = core.tension_open(SHAPER, "Merge?", "merge or overwrite", [a])["id"]
     out = core.tension_resolve(CHIEF, t, "merge per field", follow_ups=["show a conflict badge"])
     (f,) = out["follow_up_ids"]
     assert core._item(f)["refs"] == [t] and core._item(f)["state"] == "open"
-    assert [e.kind for e in core.store.events()][-3:] == ["item_added", "tension_resolved", "shape_requested"]
+    assert [e.kind for e in core.store.events()][-2:] == ["item_added", "tension_resolved"]
     assert [i["id"] for i in core.tension_get(CHIEF, t)["follow_ups"]] == [f]
 
     ctx = core.shaper_context(SHAPER)
@@ -586,7 +586,7 @@ def test_fast_lane(core, verdict, state):
     status = core.status(CHIEF)
     assert [p["id"] for p in status["fast_lane_in_review"]] == [pkt]
     assert status["awaiting_decision"] == []
-    assert core.store.events()[-1].kind == "shape_requested"
+    assert core.store.events()[-1].seq == out["seq"]
     assert [p["id"] for p in core.shaper_context(SHAPER)["urgent_to_review"]] == [pkt]
 
     core.packet_review(SHAPER, pkt, verdict, "checked against in-flight work")

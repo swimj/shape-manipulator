@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import sys
 import threading
 import time
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -15,6 +17,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
+from shape_manipulator import agents, config, launchd
 from shape_manipulator.config import Config
 from shape_manipulator.core import HANDLES, Core
 from shape_manipulator.mcp_server import http_app
@@ -29,11 +32,8 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def server():
-    cfg = Config(port=free_port(), tokens=dict(TOKENS))
-    cfg.policy["shape_on_request"] = False  # never launch real shaper runs from tests
-    core = Core(Store(":memory:"))
+@contextmanager
+def serving(cfg, core):
     srv = uvicorn.Server(uvicorn.Config(http_app(core, cfg), host=cfg.host, port=cfg.port, log_level="warning"))
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
@@ -43,15 +43,25 @@ def server():
                 break
         except httpx.ConnectError:
             time.sleep(0.05)
-    yield cfg, core
-    srv.should_exit = True
-    thread.join(timeout=5)
+    try:
+        yield cfg, core
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=5)
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=tmp_path_factory.mktemp("server"))
+    cfg.policy["shape_on_request"] = False
+    with serving(cfg, Core(Store(":memory:"))) as running:
+        yield running
 
 
 async def _call(cfg: Config, role: str | None, tool: str, args: dict | None = None, run_id: str | None = None):
     headers = {}
     if role:
-        headers["Authorization"] = f"Bearer {TOKENS.get(role, role)}"
+        headers["Authorization"] = f"Bearer {cfg.tokens.get(role, role)}"
     if run_id:
         headers["X-SM-Run"] = run_id
     transport = streamable_http_client(cfg.mcp_url, http_client=create_mcp_http_client(headers=headers))
@@ -120,7 +130,19 @@ def test_shaper_is_refused_packet_decide(server):
     assert core.store.max_seq() == before
 
 
-def test_shaper_flow_records_run_id_as_actor(server):
+def test_shaper_wake_on_writes_obeys_server_policy(server, monkeypatch):
+    cfg, _ = server
+    checks = []
+    monkeypatch.setattr(agents, "wake_shaper", lambda store, cfg, home: checks.append(store.max_seq()))
+    payload(call(cfg, "chief", "intake_add", {"text": "First idea"}))
+    assert checks == []
+    monkeypatch.setitem(cfg.policy, "shape_on_request", True)
+    written = payload(call(cfg, "chief", "wiki_gap", {"missing": "CLI flag", "found_at": "CLI help"}))
+    payload(call(cfg, "chief", "wiki_read"))
+    assert checks == [written["seq"]]
+
+
+def test_shaper_flow_records_run_id_as_actor(server, monkeypatch):
     cfg, core = server
     item = payload(call(cfg, "chief", "intake_add", {"text": "rename the settings page"}))["id"]
     ctx = payload(call(cfg, "shaper", "shaper_context", {}, run_id="run_abc"))
@@ -141,8 +163,67 @@ def test_shaper_flow_records_run_id_as_actor(server):
     }))
     assert revised["state"] == "proposed"
     assert payload(call(cfg, "chief", "packet_get", {"id": pkt}))["item_ids"] == [item, late]
+    kicks = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
     decided = payload(call(cfg, "chief", "packet_decide", {"id": pkt, "decision": "go"}))
     assert decided["state"] == "approved"
+    assert kicks == [cfg.instance_dir]
+
+
+def test_discuss_starts_shaper_and_request_during_pass_starts_another(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="scratch", port=free_port())
+    # Stand in for the model. Pause the first pass after it reads its boundary so
+    # the chief can send another signal through the running server.
+    harness = tmp_path / "shaper.py"
+    harness.write_text("""
+import time
+from pathlib import Path
+from shape_manipulator import config
+from shape_manipulator.core import Caller, Core
+from shape_manipulator.store import Store
+
+core = Core(Store(config.load().db_path))
+shaper = Caller.for_role("shaper")
+context = core.shaper_context(shaper)
+if any(e["kind"] == "packet_discuss" for e in context["new_events"]):
+    Path("first-boundary").write_text(str(context["through_seq"]))
+    for _ in range(500):
+        if Path("continue").exists():
+            break
+        time.sleep(0.02)
+    else:
+        raise RuntimeError("timed out waiting for the chief")
+core.run_complete(shaper, "shaper", context["through_seq"])
+""")
+    cfg.agents["shaper"] = [sys.executable, str(harness)]
+    (tmp_path / "config.toml").write_text(config.render(cfg))
+    core = Core(Store(cfg.db_path))
+
+    def wait_for(condition):
+        for _ in range(250):
+            if condition():
+                return
+            time.sleep(0.02)
+        pytest.fail(f"shaper did not reach expected state: {core.store.events()}")
+
+    with serving(cfg, core):
+        item = payload(call(cfg, "chief", "intake_add", {"text": "Export my notes"}))["id"]
+        proposal = payload(call(cfg, "shaper", "packet_propose", {
+            "title": "Export", "size": "S", "body_md": "Export notes.", "item_ids": [item], "rationale": "r"}))
+        discuss = payload(call(cfg, "chief", "packet_decide", {
+            "id": proposal["id"], "decision": "discuss", "note": "Use CSV"}))
+        try:
+            boundary = tmp_path / "first-boundary"
+            wait_for(lambda: boundary.exists() and boundary.read_text())
+            assert int(boundary.read_text()) == discuss["seq"]
+            request = payload(call(cfg, "chief", "request_shape"))
+        finally:
+            (tmp_path / "continue").touch()
+        wait_for(lambda: len(core.store.events(kinds=["run_recorded"])) == 2)
+        assert request["seq"] > discuss["seq"]
+        assert core.store.get_cursor("shaper") >= request["seq"]
+        assert [r[0] for r in core.store.query("SELECT exit_code FROM runs")] == [0, 0]
+        assert core.store.verify() == []
 
 
 def test_handle_errors_surface_as_tool_errors(server):

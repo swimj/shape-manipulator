@@ -112,7 +112,8 @@ Tried first, written into `docs/spec.md` once they hold up:
   a shaper run (`shape_on_request` policy); the shaper reviews it with `packet_review` (`clear` ->
   approved, `flag` -> discuss), and `sm tick shaper` dispatches a cleared packet right away.
 - **`sm -i <project> tick shaper`** (`agents.py`, `prompts/shaper*.md`): one headless shaper pass
-  if anything new arrived (`--force` to run anyway, `--dry-run` to print the command). Takes the
+  when the signal check is due. The server checks on writes and launchd checks every minute. A daily
+  `--custodial` pass picks up other activity (`--force` to run anyway, `--dry-run` to print the command). Takes the
   role lock, logs to `runs/<run id>.log`, and deletes its token-bearing MCP config afterwards. In
   transition mode it runs in the codeline with Read/Grep/Glob; otherwise with no file tools.
 
