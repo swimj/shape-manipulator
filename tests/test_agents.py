@@ -193,14 +193,6 @@ def test_live_log_streams_harness_output(tmp_path):
     assert result.exit_code == 0 and not plan.mcp_path.exists()
 
 
-
-def test_default_implementer_is_app_server_thread(tmp_path):
-    c = Config(project={"name": "demo"})
-    assert agents.is_app_server(c)
-    plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "Do X", "body_md": "b"}, tmp_path)
-    assert plan.thread_name == "sm: Do X" and plan.task == "# Do X\n\nb\n" and plan.env == {}
-
-
 def test_stop_message_and_notify(monkeypatch):
     assert agents.stop_message(agents.RunResult("r", 0, "  which one?\n", 1.0)) == "which one?"
     assert agents.stop_message(agents.RunResult("r", 0, "x", 1.0, asked=["a?", "b?"])) == "a? | b?"

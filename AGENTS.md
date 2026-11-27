@@ -209,11 +209,19 @@ Claude Code `2.1.326`:
 Codex app-server (the default implementer):
 
 - `codex app-server --listen stdio://` speaks JSON-RPC (schema: `codex app-server
-  generate-json-schema <dir>`; marked experimental). sm uses `initialize`, `thread/start` (cwd,
+  generate-json-schema --out <dir>`; marked experimental). sm uses `initialize`, `thread/start` (cwd,
   `approvalPolicy: never`, `sandbox`, `config`; no developer instructions), `thread/name/set`,
   `turn/start`, and the `item/completed`, `thread/tokenUsage/updated`, `turn/completed`
   notifications. `item/tool/requestUserInput` is a request to the client; sm answers it as an
   away user would (reply later in this thread). Other client requests are declined.
+- **Asking for input (0.167.2).** Codex lists `request_user_input` even when a call would fail.
+  With the default settings, Plan mode can call it and Default mode returns
+  `request_user_input is unavailable in Default mode`. sm sets
+  `config["features.default_mode_request_user_input"] = true` on `thread/start` and
+  `thread/resume` for hand-offs, so they can ask in Default mode. The first
+  message tells the agent how to ask while nobody is watching. A scratch hand-off emitted
+  `item/tool/requestUserInput` with sm's usual initialization and `approvalPolicy: never`,
+  and its exact question appeared in `sm status`. [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server#toolrequestuserinput)
 - With `approvalPolicy: never`, current Codex refuses MCP tool calls that would need approval
   ("MCP tool call requires approval, but approval policy is never"). This broke an implementer run
   that had the sm MCP server attached (Nov 27, 2026); the implementer now gets no MCP servers.
