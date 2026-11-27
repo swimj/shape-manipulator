@@ -3,6 +3,10 @@
 Context for any coding agent (Claude, Codex, or other) working on this repo. Read this first,
 then **read `docs/spec.md` before changing behavior.** `docs/vision.md` explains why the system exists.
 
+When the design changes, edit `docs/spec.md`, `AGENTS.md` and related design docs in place to
+describe the current system. Omit “changes since…” notes, deltas, “previously…” asides and
+mapping tables a reader must replay. Always remove superseded wording; git history is the record.
+
 ## What this is
 
 shape-manipulator is a personal **control plane** for agentic development. It sits beside real
