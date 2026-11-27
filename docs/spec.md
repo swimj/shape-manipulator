@@ -65,7 +65,7 @@ Every state change is one row. Rows are never updated or deleted.
 
 Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 
-Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools and `sm work` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
+Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools, `sm work` and `sm link` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
 
 ### Ledgers and event kinds
 
@@ -74,7 +74,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_amended, run_reply_deferred, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
 | decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
-| dispatch | packet_queued, run_started, run_resumed, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
+| dispatch | packet_queued, run_started, run_resumed, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher, harvester (pr_opened and run_failed), `sm link` (pr_opened) |
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation | chief |
@@ -113,13 +113,16 @@ stateDiagram-v2
   running --> failed: run fails
   running --> blocked: run ends without a PR
   blocked --> running: dispatcher resumes the thread with an approved answer
-  blocked --> pr_open: PR opened after he answers
+  blocked --> pr_open: PR found or linked
+  failed --> pr_open: PR found or linked
   pr_open --> merged: PR merged
   pr_open --> failed: PR closed
   failed --> abandoned: abandon
 ```
 
 Go, no-go and discuss are your decisions, recorded through the chief. A revised packet returns to proposed. A rejected packet's items return to open intake ("no-go: back to intake"); a packet's items leave intake only by being proposed. A blocked packet is one whose run ended without a PR, usually because the agent stopped to ask something; its last message is recorded as the question. You pick it up in the agent's own thread or worktree, and the harvester notices the PR when it opens. The harvester also follows a failed packet that has a worktree, so a run you rescue by hand is still harvested. What happens to a failed packet is an open question (below).
+
+If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. This works on blocked or failed packets in either execution mode. The command looks up the PR in the instance's GitHub repository and records its URL and head branch in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, the next harvest writes the completion record.
 
 ## Open questions from the shaper
 
@@ -327,6 +330,7 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 - The chief and the shaper run with `--model opus --effort medium`; the compactor uses the CLI's default model.
 - Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - The implementer runs as a Codex thread started through `codex app-server`, so it appears in the Codex desktop app (threads from `codex exec` are recorded with source `exec`, which the app's thread list hides). The dispatcher creates a detached worktree at the base branch (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. It sends no developer instructions and no MCP servers, only the brief as the first message. By config the implementer can instead be a harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); the dispatcher then finds the run's worktree by comparing `git worktree list` before and after. Either way sm needs the worktree: the packet's PRs are the ones on branches made there (its current branch and any local branch in its history but not in the base branch, which covers stacks). The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs.
+- At thread start and resume, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - **Runs that end without a PR.** sm adds no stop marker. If the turn ends and no PR is on the worktree's branches, the dispatcher records `run_blocked` with the agent's last message as the question (or what it asked through the app-server's user-input request, which sm answers as an away user would: reply later in this thread, commit and end the turn with the question). It runs the instance's `notify_command` with the last paragraph, and the overview lists the packet under "Needs you". Justin can answer the linked question through the chief or continue in the thread or worktree himself. The harvester finds the PR by branch. sm never opens a PR itself. Only a crashed or timed-out harness records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Interactive chief sessions register each instance under its own name, `sm-<project>`, with that instance's chief token.
@@ -334,7 +338,7 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 ### Safety and durability
 
 - The MCP server binds to localhost only.
-- The implementer can touch only its worktree and its own PRs; it has no token and no tools on the instance.
+- The implementer works in its packet worktree with write access to the codeline’s shared Git metadata, including refs and repository configuration. It receives no instance token or MCP tools.
 - `sm backup` runs SQLite's online backup nightly to a second location off the machine.
 - `sm rebuild-index` and `sm verify` (replay the log and compare with the live index) catch projector bugs.
 - The mini must not sleep, and the launchd services must start at login after a reboot.

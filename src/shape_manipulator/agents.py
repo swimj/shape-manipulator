@@ -131,13 +131,15 @@ def is_app_server(cfg: Config) -> bool:
     return bool(argv) and Path(argv[0]).name == "codex" and "app-server" in argv
 
 
-def execute_app_thread(cfg: Config, plan: RunPlan, *, timeout: int = 3600, pass_fds: tuple[int, ...] = ()) -> RunResult:
+def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 3600,
+                       pass_fds: tuple[int, ...] = ()) -> RunResult:
     """Run the implementer as a named Codex app-server thread, logging live."""
     from functools import partial
     from .codex_app import AppServer, run_thread
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
-    config = {"sandbox_workspace_write": {"network_access": True}}
+    # Codex protects the linked worktree's Git directory even when its parent is writable.
+    config = {"sandbox_workspace_write": {"network_access": True, "writable_roots": git_dirs}}
     with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,

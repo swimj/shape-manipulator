@@ -11,6 +11,8 @@ records packet_merged with it. Follow-ups stay banked in that record (the chief'
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import tarfile
 from tempfile import TemporaryFile
@@ -18,11 +20,37 @@ from pathlib import Path
 
 from .config import Config
 from .agents import LockBusy, locked
-from .core import _rows, packet_amendments
+from .core import Core, _rows, packet_amendments
 from . import completion as completion_mod
 from .dispatch import CommandError, Cmd, Project, find_prs, run_cmd
 from .ids import new_id
 from .store import Store
+
+
+def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_ref: str,
+            *, cmd: Cmd = run_cmd) -> str:
+    """Recover a stopped packet using a PR in the instance's codeline."""
+    # The dispatcher also takes this lock before resuming a blocked packet.
+    with locked(instance_dir, "harvester"):
+        packet = Core(store)._packet(packet_ref)
+        if packet["state"] not in ("blocked", "failed"):
+            raise ValueError(f"packet {packet['handle']} is {packet['state']} (link requires blocked or failed)")
+        proj = Project.from_config(cfg, instance_dir)
+        ref = pr_ref.partition("#")[0].partition("?")[0].rstrip("/")
+        number = ref.rsplit("/", 1)[-1]
+        if not re.fullmatch(r"[1-9][0-9]*", number):
+            raise ValueError("expected a PR number or pull request URL")
+        # A URL passed directly to gh can select a different repository. Resolve the
+        # number in the same repository harvest uses and check the URL against it.
+        repo_args = ["--repo", proj.github] if proj.github else []
+        pr = json.loads(cmd(["gh", "pr", "view", number, *repo_args, "--json", "url,headRefName"], cwd=proj.repo))
+        url, branch = pr.get("url"), pr.get("headRefName")
+        if not url or not branch:
+            raise ValueError(f"GitHub returned no URL or head branch for PR {number}")
+        if ref != number and ref.casefold() != url.casefold():
+            raise ValueError(f"{pr_ref} does not match the project's PR {url}")
+        store.append("pr_opened", actor="human:link", subject=packet["id"], payload={"pr_url": url, "branch": branch})
+        return f"{packet['handle']} linked to {url} ({branch})"
 
 
 def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> str:

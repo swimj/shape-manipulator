@@ -214,12 +214,17 @@ def dispatch_once(
                 result = run_agent(cfg, plan)
             elif before is None:
                 # If dispatch dies, keep a retry out until this app-server has exited.
-                result = agents.execute_app_thread(cfg, plan, timeout=timeout, pass_fds=(lock.f.fileno(),))
+                common_dir = cmd(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=proj.repo).strip()
+                worktree_dir = cmd(["git", "rev-parse", "--absolute-git-dir"], cwd=plan.cwd).strip()
+                if not Path(worktree_dir).is_relative_to(common_dir):
+                    raise CommandError(f"worktree Git directory {worktree_dir} is outside {common_dir}")
+                result = agents.execute_app_thread(plan, git_dirs=[common_dir, worktree_dir],
+                                                   timeout=timeout, pass_fds=(lock.f.fileno(),))
             else:
                 result = agents.execute(cfg, plan, timeout=timeout)
     except AppServerDisconnected as exc:
         return f"{packet['id']}: will check the thread for the reply on the next dispatch: {exc}"
-    except OSError as exc:
+    except (CommandError, OSError) as exc:
         result = agents.RunResult(plan.run_id, 1, str(exc), 0)
     worktree: str | None = str(plan.cwd) if before is None else None
     try:

@@ -67,6 +67,11 @@ def test_refused_role_exits_nonzero(capsys):
     assert code == 2 and "may not call packet_decide" in err
 
 
+def test_link_reports_an_unknown_packet(capsys):
+    code, _, err = run(capsys, "link", "unknown", "13")
+    assert code == 2 and "no packet with id or handle" in err
+
+
 def test_named_instances(isolated_root, monkeypatch, capsys):
     monkeypatch.delenv("SM_HOME")
     assert run(capsys, "init", "app-one")[0] == 0
