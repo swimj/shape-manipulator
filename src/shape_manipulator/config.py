@@ -63,9 +63,8 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
         "--tools", "", "--output-format", "json", "--append-system-prompt", "{prompt_text}",
     ],
-    # Default: a Codex app-server thread, so the run is a normal thread in the Codex desktop app
-    # (`codex exec` threads are hidden there). sm prepares the worktree and sends only the brief;
-    # the codeline's own guidance governs setup, verification, commits and PRs.
+    # sm starts a resumable app-server thread in the packet worktree and sends only the brief.
+    # The codeline's own guidance governs setup, verification, commits and PRs.
     # Alternatives (set under [agents] in config.toml); these harnesses make their own worktree:
     #   ["codex", "exec", "--worktree", "-s", "workspace-write",
     #    "-c", "sandbox_workspace_write.network_access=true", "--json", "-o", "{last_message}", "-"]

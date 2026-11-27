@@ -127,7 +127,7 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
 
 
 def is_app_server(cfg: Config) -> bool:
-    """The implementer runs as a Codex app-server thread (visible in the Codex desktop app)."""
+    """Return whether the configured implementer uses the Codex app-server protocol."""
     argv = cfg.agents["implementer"]
     return bool(argv) and Path(argv[0]).name == "codex" and "app-server" in argv
 
