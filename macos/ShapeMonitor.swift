@@ -16,14 +16,43 @@ private final class AppUpdates: ObservableObject {
 // Use the property wrapper on Command Line Tools installations without SwiftUI macros.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
+private enum RefreshInterval: Int, CaseIterable {
+    case fifteenSeconds = 15, oneMinute = 60, fiveMinutes = 300, twentyMinutes = 1200
+
+    var label: String { self == .fifteenSeconds ? "15 s" : "\(rawValue / 60) min" }
+}
+
+@MainActor
+private final class SnapshotRefresh: ObservableObject {
+    @Published private(set) var idleSince: ContinuousClock.Instant? = .now
+    var loading: Bool { idleSince == nil }
+    private var current: Task<Void, Never>?
+
+    func run(_ read: @escaping @MainActor () async -> Void) {
+        let previous = current
+        previous?.cancel()
+        idleSince = nil
+        current = Task {
+            // Cancellation discards stale results. The SSH process still has to finish.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await read()
+            guard !Task.isCancelled else { return }
+            current = nil
+            idleSince = .now
+        }
+    }
+}
+
 @main
 struct ShapeMonitor: App {
+    @StateObject private var refreshes = SnapshotRefresh()
     #if SM_UPDATES
     @StateObject private var updates = AppUpdates()
     #endif
 
     var body: some Scene {
-        Window("Shape Manipulator", id: "overview") { Overview() }
+        Window("Shape Manipulator", id: "overview") { Overview(refreshes: refreshes) }
             .defaultSize(width: 740, height: 580)
             .windowToolbarStyle(.unified(showsTitle: false))
             #if SM_UPDATES
@@ -37,18 +66,18 @@ struct ShapeMonitor: App {
     }
 }
 
-struct Overview: View {
+private struct Overview: View {
+    @ObservedObject var refreshes: SnapshotRefresh
     @AppStorage("sshHost") private var host = ""
     @AppStorage("smInstance") private var instance = ""
+    @AppStorage("snapshotRefreshInterval") private var refreshInterval = RefreshInterval.fiveMinutes
     @ViewState private var projects: [String] = []
     @ViewState private var discoveryError: String?
     @ViewState private var snapshot: Snapshot?
     @ViewState private var error: String?
-    @ViewState private var loading = false
     @ViewState private var settings = false
     @ViewState private var tab = "Work"
     @ViewState private var lastRefresh: Date?
-    @ViewState private var generation = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,7 +88,7 @@ struct Overview: View {
                 if tab == "Work" { WorkView(snapshot: snapshot) }
                 else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
                 else { WikiView(snapshot: snapshot) }
-            } else if loading {
+            } else if refreshes.loading {
                 ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if host.isEmpty {
                 VStack(spacing: 12) {
@@ -72,6 +101,8 @@ struct Overview: View {
             } else {
                 Spacer()
             }
+            Divider()
+            refreshControls
         }
         .frame(minWidth: 520, minHeight: 360)
         .navigationTitle(projectTitle)
@@ -82,10 +113,6 @@ struct Overview: View {
             } else {
                 projectMenu
                 viewPicker
-            }
-            ToolbarItem {
-                Button { refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                    .keyboardShortcut("r").disabled(loading || host.isEmpty).help("Refresh")
             }
             ToolbarItem {
                 Button { settings = true } label: { Label("Connection", systemImage: "slider.horizontal.3") }
@@ -104,6 +131,43 @@ struct Overview: View {
             }
         }
         .onAppear { if !host.isEmpty { refresh() } }
+        .task(id: nextRefresh) { [nextRefresh] in await autoRefresh(at: nextRefresh) }
+    }
+
+    private var nextRefresh: ContinuousClock.Instant? {
+        guard !host.isEmpty else { return nil }
+        return refreshes.idleSince?.advanced(by: .seconds(refreshInterval.rawValue))
+    }
+
+    private func autoRefresh(at deadline: ContinuousClock.Instant?) async {
+        guard let deadline else { return }
+        do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+        guard deadline == nextRefresh else { return }
+        refresh()
+    }
+
+    private var refreshControls: some View {
+        HStack {
+            Spacer()
+            Text("Auto-refresh")
+            Slider(value: refreshStep, in: 0...Double(RefreshInterval.allCases.count - 1), step: 1) {
+                Text("Auto-refresh")
+            }
+            .labelsHidden().frame(width: 100)
+            .accessibilityValue(refreshInterval.label)
+            Text(refreshInterval.label).monospacedDigit().frame(minWidth: 44, alignment: .leading)
+            Button { refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .keyboardShortcut("r").disabled(refreshes.loading || host.isEmpty)
+        }
+        .padding(.horizontal).padding(.vertical, 8)
+    }
+
+    private var refreshStep: Binding<Double> {
+        let choices = RefreshInterval.allCases
+        return Binding(
+            get: { Double(choices.firstIndex(of: refreshInterval)!) },
+            set: { refreshInterval = choices[Int($0.rounded())] }
+        )
     }
 
     private var projectTitle: String { snapshot?.project ?? (instance.isEmpty ? "Shape Manipulator" : instance) }
@@ -159,22 +223,18 @@ struct Overview: View {
 
     @MainActor
     private func refresh(discoverProjects: Bool = true) {
-        generation += 1
-        let request = generation
         let connection = Connection(host: host, instance: instance)
-        loading = true
         error = nil
         if discoverProjects { discoveryError = nil }
-        Task {
-            defer { if request == generation { loading = false } }
+        refreshes.run {
             if discoverProjects {
                 do {
                     let names = try await Task.detached { try connection.instances() }.value
-                    guard request == generation else { return }
+                    guard !Task.isCancelled else { return }
                     projects = names
                     if !names.contains(instance) { select(names.first ?? "") }
                 } catch {
-                    guard request == generation else { return }
+                    guard !Task.isCancelled else { return }
                     discoveryError = "Couldn't load projects. " + error.localizedDescription
                 }
             }
@@ -182,11 +242,11 @@ struct Overview: View {
             let selected = Connection(host: host, instance: instance)
             do {
                 let next = try await Task.detached { try selected.read() }.value
-                guard request == generation else { return }
+                guard !Task.isCancelled else { return }
                 snapshot = next
                 lastRefresh = Date()
             } catch {
-                if request == generation { self.error = error.localizedDescription }
+                if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
     }
