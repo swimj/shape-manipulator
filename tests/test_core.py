@@ -414,6 +414,9 @@ def test_revise_pending_packet_absorbs_intake_and_replays(core, discuss):
     core.item_hold(SHAPER, held, "Waiting for export")
     if discuss:
         core.packet_decide(CHIEF, pkt, "discuss", note="include the date")
+        status = core.status(CHIEF)
+        assert [p["id"] for p in status["with_shaper"]] == [pkt]
+        assert status["awaiting_decision"] == status["in_discussion"] == []
     proposal = core.packet_get(CHIEF, pkt)
     assert proposal["revised_seq"] is None
     revision = core.packet_revise(SHAPER, proposal["handle"], "Export dated notes as CSV.", "Same export",
@@ -471,6 +474,7 @@ def test_fast_lane_revision_needs_justins_go(core, discussion):
     assert not core.store.events(kinds=["packet_revised"])
     if discussion == "flag":
         core.packet_review(SHAPER, pkt, "flag", "Which format?")
+        assert [p["id"] for p in core.status(CHIEF)["in_discussion"]] == [pkt]
     else:
         core.packet_decide(CHIEF, pkt, "discuss", "Use CSV")
     core.packet_revise(SHAPER, pkt, "Export CSV.", "Use CSV")

@@ -5,15 +5,20 @@ struct Packet: Decodable, Identifiable {
     let handle: String?
     let go_on_clear: Int
     let revised_seq: Int?
+    let decision_note: String?
+    var discussion_owner: String?
     let question, pr_url, failure: String?
     let stop_reason, attach_command: String?
     let run_id, run_started_at: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
+    var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
+
     var group: String {
         switch state {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
-        case "discuss", "blocked", "failed": return "Needs you"
+        case "discuss": return waitingOnShaper ? "Queued" : "Needs you"
+        case "blocked", "failed": return "Needs you"
         case "approved", "queued": return "Queued"
         case "running", "pr_open": return "In progress"
         case "merged": return "Recently merged"
@@ -89,7 +94,7 @@ struct WikiDiff: Decodable, Identifiable {
 struct Snapshot: Decodable {
     let version, through_seq: Int
     let project: String
-    let packets: [Packet]
+    private(set) var packets: [Packet]
     let backlog: [BacklogItem]?
     let tensions: [Tension]
     let events: [Event]
@@ -98,6 +103,21 @@ struct Snapshot: Decodable {
     let wiki: [Page]
     let diffs: [WikiDiff]
     let rebuild: WikiDiff?
+
+    static func decode(_ data: Data) throws -> Snapshot {
+        var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
+        // Older minis omit the owner. Their recent events are newest first.
+        for i in snapshot.packets.indices {
+            let packet = snapshot.packets[i]
+            guard packet.state == "discuss", packet.discussion_owner == nil else { continue }
+            let event = snapshot.events.first {
+                $0.subject == packet.id && ($0.kind == "packet_discuss" || $0.kind == "packet_flagged")
+            }
+            if event?.kind == "packet_discuss" { snapshot.packets[i].discussion_owner = "shaper" }
+        }
+        return snapshot
+    }
 
     func newlyNeedingYou(since previous: Snapshot?) -> [Packet] {
         guard let previous else { return [] }
@@ -132,10 +152,7 @@ struct Connection: Equatable {
     }
 
     func read(sshConfig: URL? = nil) throws -> Snapshot {
-        let data = try readInstance("snapshot", sshConfig: sshConfig)
-        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-        guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
-        return snapshot
+        try Snapshot.decode(readInstance("snapshot", sshConfig: sshConfig))
     }
 
     func instances(sshConfig: URL? = nil) throws -> [String] {

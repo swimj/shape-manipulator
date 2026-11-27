@@ -347,7 +347,9 @@ The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` o
 
 While the app runs, it also polls `sm -i <instance> heartbeat` over SSH about every 15 seconds. The command returns one JSON object with `seq` (latest event sequence, zero on an empty instance), `needs_you` (a fixed-size digest of the IDs and states of packets needing Justin), and `open_tensions` (count). Two indexed queries read these values in one read-only transaction. A sequence different from the displayed snapshot's `through_seq` triggers a full refresh. An idle heartbeat leaves the full-refresh countdown running. Both timers share the same SSH read slot.
 
-The first snapshot after launch or a host or project switch sets the notification baseline. Each later refresh compares packet IDs in Work's “Needs you” group with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, discussion, failed runs and blocked runs, including attached plans ready to join. The app asks for alert permission on the first arrival. Clicking an alert brings the window forward. Polling and refresh continue if permission is denied.
+When Justin sends a packet back with `discuss`, Work shows it under Queued with “Waiting on shaper” and his decision note, if any. The shaper's revision returns it to “Needs you” as a proposal. A fast-lane packet flagged by the shaper needs Justin's input on the review concern.
+
+The first snapshot after launch or a host or project switch sets the notification baseline. Each later refresh compares packet IDs in Work's “Needs you” group with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs and blocked runs, including attached plans ready to join. The app asks for alert permission on the first arrival. Clicking an alert brings the window forward. Polling and refresh continue if permission is denied.
 
 ## Operations
 

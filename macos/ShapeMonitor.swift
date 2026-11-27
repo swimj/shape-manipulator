@@ -426,6 +426,9 @@ private struct PacketTitle: View {
             if packet.state == "proposed", packet.revised_seq != nil {
                 Text("Revised").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
+            if packet.waitingOnShaper {
+                Text("Waiting on shaper").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
             if packet.state == "pr_open" {
                 Text("PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
@@ -641,7 +644,13 @@ struct WorkView: View {
                                 let started = packet.state == "running" && packet.activity != nil
                                     ? packet.run_started_at.flatMap(snapshotDate) : nil
                                 Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
-                                    PacketTitle(packet: packet)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        PacketTitle(packet: packet)
+                                        if packet.waitingOnShaper, let note = packet.decision_note {
+                                            Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
+                                                .lineLimit(expanded.contains(packet.id) ? nil : 2)
+                                        }
+                                    }
                                 } detail: {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)

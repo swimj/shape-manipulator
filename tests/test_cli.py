@@ -139,7 +139,7 @@ def test_heartbeat_reports_committed_seq_and_open_tensions(capsys):
 
 
 def test_heartbeat_fingerprints_packet_ids_and_states(capsys):
-    from shape_manipulator import config
+    from shape_manipulator import config, projector
     from shape_manipulator.store import Store
 
     store = Store(config.load().db_path)
@@ -151,11 +151,19 @@ def test_heartbeat_fingerprints_packet_ids_and_states(capsys):
     store.append("packet_proposed", subject="pkt_aa", actor="chief", payload={"go_on_clear": True})
     assert fingerprint() == empty
     store.append("packet_flagged", subject="pkt_aa", actor="shaper")
-    discuss = fingerprint()
-    assert discuss != empty
+    flagged = fingerprint()
+    assert flagged != empty
     store.append("packet_revised", subject="pkt_aa", actor="shaper")
     proposed = fingerprint()
-    assert proposed not in (empty, discuss)
+    assert proposed not in (empty, flagged)
+    store.append("packet_discuss", subject="pkt_aa", actor="chief", payload={"note": "Include dates"})
+    assert fingerprint() == empty
+    assert not store.query(f"SELECT id FROM packets INDEXED BY packets_needing_you WHERE {projector.NEEDS_YOU}")
+    packet, = json.loads(run(capsys, "snapshot")[1])["packets"]
+    assert (packet["state"], packet["decision_note"]) == ("discuss", "Include dates")
+    assert "Waiting on shaper" in run(capsys, "work")[1]
+    store.append("packet_revised", subject="pkt_aa", actor="shaper")
+    assert fingerprint() == proposed
     store.append("packet_go", subject="pkt_aa", actor="chief")
     store.append("packet_queued", subject="pkt_aa", actor="dispatcher")
     assert fingerprint() == empty  # queued hand-off
