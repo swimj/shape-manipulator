@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 
 import pytest
 
@@ -172,7 +173,7 @@ def test_config_with_legacy_front_role_explains_the_rename(tmp_path):
         config.load(path)
 
 
-def test_work_makes_the_worktree_and_a_plain_brief(capsys, sm_home, tmp_path):
+def test_work_makes_the_worktree_and_a_plain_brief(capsys, sm_home, tmp_path, codex_config):
     import subprocess
 
     from shape_manipulator import config
@@ -200,6 +201,7 @@ def test_work_makes_the_worktree_and_a_plain_brief(capsys, sm_home, tmp_path):
     assert code == 0
     worktree = sm_home / "worktrees" / pid / "repo"
     assert f"Worktree: {worktree}" in out and (worktree / ".git").exists()
+    assert tomllib.loads(codex_config.read_text())["projects"] == {str(worktree): {"trust_level": "trusted"}}
     brief = (sm_home / "runs" / f"work-{pid}.md").read_text()
     assert "Try two slips." in brief and "keep it keyboard-first" in brief
     assert "pkt_" not in brief and "sm-meta" not in brief
