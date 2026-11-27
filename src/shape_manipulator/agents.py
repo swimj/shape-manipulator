@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .activity import RunActivity
-from .codex_app import ReplyTurn
+from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config
 from .core import blocked_without_tension
 from .ids import new_id
@@ -53,6 +53,7 @@ class RunPlan:
     thread_name: str = ""
     use_mcp: bool = True
     reply: ReplyTurn | None = None
+    defer_answer: str = DEFER_ANSWER
 
 
 @dataclass
@@ -117,11 +118,16 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     })
     if amendment and not is_app_server(cfg):
         argv = DEFAULT_AGENTS["implementer"]  # this thread predates the configured harness change
+    task = amendment["reply"] if amendment else packet_task(packet)
+    defer_answer = DEFER_ANSWER
+    if packet.get("execution") == "attached":
+        task = prompt("implementer-attached.md").replace("{packet}", task.rstrip())
+        defer_answer = "Justin will join this thread. End this turn with your plan and questions. Leave the worktree untouched."
     return RunPlan(
-        "implementer", run_id, repo, argv, amendment["reply"] if amendment else packet_task(packet),
+        "implementer", run_id, repo, argv, task,
         instance_dir / "runs" / f"{run_id}.log",
         mcp_path, subject=packet["id"], last_message_path=last_message,
-        thread_name=f"sm: {packet['title']}", use_mcp=False,
+        thread_name=f"sm: {packet['title']}", use_mcp=False, defer_answer=defer_answer,
         reply=ReplyTurn(packet["thread_id"], packet["blocked_turn_id"], run_id) if amendment else None,
     )
 
@@ -145,6 +151,7 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
                        task=plan.task, config=config, log=log, timeout=timeout, reply=plan.reply,
+                       defer_answer=plan.defer_answer,
                        activity_path=plan.log_path.with_suffix(".activity.jsonl"), on_thread_started=on_thread_started,
                        server_factory=partial(AppServer, pass_fds=pass_fds))
         log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
@@ -155,11 +162,14 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
                      thread_id=r.thread_id, asked=r.asked, turn_id=r.turn_id)
 
 
-def stop_message(result: RunResult) -> str:
-    """What a run that ended without a PR left for Justin: its questions, else its last message."""
+def stop_message(result: RunResult, *, planning: bool = False) -> str:
+    """Keep the full attached plan, including questions asked separately during the turn."""
+    final = result.text.strip()
+    if planning and final:
+        return "\n\n".join([final, *(q for q in result.asked if q not in final)])
     if result.asked:
         return " | ".join(result.asked)
-    return result.text.strip() or f"the run ended (exit {result.exit_code}) without a message"
+    return final or f"the run ended (exit {result.exit_code}) without a message"
 
 
 def notify(cfg: Config, title: str, message: str) -> bool:

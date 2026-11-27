@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
-import tomllib
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -112,9 +114,12 @@ def test_heartbeat_fingerprints_packet_ids_and_states(capsys):
     assert fingerprint() not in (empty, proposed)  # same state, different packet
     store.append("packet_go", subject="pkt_bb", actor="chief")
     store.append("packet_queued", subject="pkt_bb", actor="dispatcher")
+    assert fingerprint() == empty  # the implementer starts attached work automatically
+    store.append("run_started", subject="pkt_bb", actor="dispatcher")
+    store.append("run_blocked", subject="pkt_bb", actor="dispatcher", payload={"stop_reason": "plan_ready"})
     ready = fingerprint()
     assert ready != empty
-    store.append("run_started", subject="pkt_bb", actor="dispatcher")
+    store.append("run_joined", subject="pkt_bb", actor="human:attach")
     assert fingerprint() == empty
     store.append("run_blocked", subject="pkt_aa", actor="dispatcher")
     blocked = fingerprint()
@@ -228,8 +233,8 @@ def test_work_and_status_show_the_board(capsys):
     assert code == 0
     packets = {p["id"]: p for p in json.loads(out)["packets"]}
     assert packets[waiting]["revised_seq"] == revision["seq"] and packets[approved]["revised_seq"] is None
-    code, _, err = run(capsys, "work", waiting_handle.upper())
-    assert code == 2 and "is not attached work that is ready" in err
+    code, _, err = run(capsys, "attach", waiting_handle.upper())
+    assert code == 2 and "not started yet" in err
 
 
 def test_config_with_legacy_front_role_explains_the_rename(tmp_path):
@@ -241,38 +246,60 @@ def test_config_with_legacy_front_role_explains_the_rename(tmp_path):
         config.load(path)
 
 
-def test_work_makes_the_worktree_and_a_plain_brief(capsys, sm_home, tmp_path, codex_config):
-    import subprocess
-
+@pytest.mark.parametrize(("execution", "state", "by_id"), [
+    ("attached", "blocked", False), ("handoff", "blocked", True),
+    ("handoff", "running", False), ("handoff", "pr_open", True),
+])
+def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, execution, state, by_id):
     from shape_manipulator import config
-    from shape_manipulator.core import Caller, Core
     from shape_manipulator.store import Store
 
-    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
-    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
-    subprocess.run(["git", "-c", "user.email=t@x", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"],
-                   cwd=repo, check=True)
-    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
-    cfg = config.load()
-    cfg.project = {"name": "demo", "repo_path": str(repo)}
-    (sm_home / "config.toml").write_text(config.render(cfg))
+    store = Store(config.load().db_path)
+    pid = "pkt_x1"
+    worktree = tmp_path / "working tree"
+    worktree.mkdir()
+    store.append("packet_proposed", actor="shaper", subject=pid, payload={"execution": execution})
+    # Missing harness is how pre-upgrade app-server runs appear in the event log.
+    store.append("run_started", actor="dispatcher", subject=pid,
+                 payload={"run_id": "old-run", "thread_id": "thread", "worktree": str(worktree)})
+    if state == "blocked":
+        store.append("run_blocked", actor="dispatcher", subject=pid, payload={"question": "Which order?"})
+    if state == "pr_open":
+        store.append("pr_opened", actor="harvester", subject=pid, payload={"pr_url": "https://gh/pr/1"})
+    handle, harness = store.query_one("SELECT handle,harness FROM packets")
+    assert harness == "codex"
+    codex = tmp_path / "codex"
+    codex.write_text('#!/bin/sh\npwd\nprintf "%s\\n" "$@"\n')
+    codex.chmod(0o755)
+    command = [sys.executable, "-m", "shape_manipulator.cli", "attach", pid if by_id else handle.upper()]
+    result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "PATH": str(tmp_path)})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [str(worktree), "resume", "--no-daemon", "-c",
+                                          "sandbox_workspace_write.network_access=true", "thread"]
+    joined, = store.events(kinds=["run_joined"])
+    assert (joined.subject, joined.actor) == (pid, "human:attach")
+    assert store.query_one("SELECT state FROM packets")[0] == ("pr_open" if state == "pr_open" else "running")
+    assert store.verify() == []
 
-    core = Core(Store(cfg.db_path))
-    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper", "t")
-    item = core.intake_add(chief, "a")["id"]
-    pid = core.packet_propose(shaper, "Slip trials", "M", "## Goal\nTry two slips.", [item], "r", execution="attached")["id"]
-    core.packet_decide(chief, pid, "go", note="keep it keyboard-first")
-    core.store.append("packet_queued", actor="dispatcher:t", subject=pid, payload={"execution": "attached"})
 
-    code, out, _ = run(capsys, "work", pid)
-    assert code == 0
-    worktree = sm_home / "worktrees" / pid / "repo"
-    assert f"Worktree: {worktree}" in out and (worktree / ".git").exists()
-    assert tomllib.loads(codex_config.read_text())["projects"] == {str(worktree): {"trust_level": "trusted"}}
-    brief = (sm_home / "runs" / f"work-{pid}.md").read_text()
-    assert "Try two slips." in brief and "keep it keyboard-first" in brief
-    assert "pkt_" not in brief and "sm-meta" not in brief
-    packet = Core(Store(cfg.db_path))._packet(pid)
-    assert packet["state"] == "running" and packet["worktree"] == str(worktree)
-    assert run(capsys, "work", pid)[0] == 0  # again: same worktree, no new event
+def test_attach_requires_thread_worktree_and_supported_harness(capsys, tmp_path):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    store = Store(config.load().db_path)
+    pid = "pkt_x1"
+    store.append("packet_proposed", actor="shaper", subject=pid)
+    store.append("run_started", actor="human:work", subject=pid, payload={"run_id": "attached"})
+    assert "legacy run" in run(capsys, "attach", pid)[2]
+    store.append("run_started", actor="dispatcher", subject=pid, payload={"thread_id": "t"})
+    assert "no recorded worktree" in run(capsys, "attach", pid)[2]
+    store.append("run_started", actor="dispatcher", subject=pid, payload={"worktree": str(tmp_path), "harness": "other"})
+    code, _, error = run(capsys, "attach", pid)
+    assert code and "recorded harness 'other'" in error
+    assert not store.events(kinds=["run_joined"])
+
+
+def test_work_has_no_launch_option():
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["work", "--launch"])
+    assert exc.value.code != 0

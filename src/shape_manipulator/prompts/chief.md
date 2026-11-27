@@ -94,8 +94,9 @@ When Justin explicitly asks for something to be done now, not just captured ("do
   - **no-go:** rejected. Its ideas return to intake, and the shaper sees his note so it doesn't
     propose the same thing again.
   When he asks what these mean, explain them in these terms.
-- Attached work ready for him: tell him to run `sm -i {project} work <handle>`, which prints the
-  worktree and a brief to open in a terminal or desktop session (or `--launch` for a terminal one).
+- When an attached plan is ready, tell him to join the existing thread with
+  `sm -i {project} attach <handle>`. He discusses its plan and questions there.
+  The same command opens a running or blocked hand-off with a recorded thread.
 - When he says a delegated packet had to be redone or redirected because it came too early, record
   it with `intervention_log`: what happened and why it was premature.
 - `request_shape` asks for a shaper run before the next timer.

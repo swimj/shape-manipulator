@@ -84,6 +84,14 @@ backstop.
 Which instance a command acts on: `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
 
+## Execution modes
+
+Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
+override it on go. Each lane holds one queued, running or blocked packet. Both modes start
+in dispatch. The attached Codex thread reads the code and stops with its plan and questions.
+Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
+PRs from the same worktree after he joins.
+
 ## Experiments (not in the spec yet)
 
 Tried first, written into `docs/spec.md` once they hold up:
@@ -99,12 +107,6 @@ Tried first, written into `docs/spec.md` once they hold up:
   `prompts/chief.md` appended to the system prompt, on Opus at medium effort. In transition mode it starts in the codeline;
   otherwise in the instance folder, so it sees only the wiki.
 
-- **Execution modes.** Each packet is `handoff` (the implementer works unattended) or `attached`
-  (Justin works alongside an agent). The shaper suggests one; Justin's `go` can override it.
-  Dispatch runs one hand-off and one attached packet at a time. For attached work it only marks
-  the packet ready; `sm -i <project> work [<packet>]` lists ready work, or makes sm's worktree for
-  the packet and prints it with a plain brief to open in a terminal or desktop session (`--launch`
-  starts a terminal one).
 - **Fast lane.** When Justin asks for something now, the chief drafts the packet and calls
   `fast_track`: an urgent packet with his go conditional on review. The server immediately starts
   a shaper run (`shape_on_request` policy); the shaper reviews it with `packet_review` (`clear` ->
@@ -167,7 +169,8 @@ uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send the next approved packet out
 sm -i <project> harvest --once   # record PR state, merges and follow-ups
-sm -i <project> work [<packet>]  # same overview; with a handle or id, start on attached work
+sm -i <project> work             # board of open work
+sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs with tokens and cost
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
@@ -231,13 +234,17 @@ Claude Code as implementer (alternative): `claude -p -w sm-<packet id>` creates
 `<repo>/.claude/worktrees/sm-<packet id>` on branch `worktree-sm-<packet id>` and copies the
 files listed in the repo's `.worktreeinclude`; it does not report the path in its JSON output.
 
-### Finding and reopening a Codex hand-off
+### Finding and reopening a Codex thread
 
 **Monitoring.** Follow the run in the sm Mac app's Work view or tail the per-run log shown by
 `sm status`. sm leaves desktop placement to Codex. Justin has seen threads appear around PR
 time, initially ungrouped, then move under the project when he opens them.
 
-**CLI resume (0.167.2).** Yes. Run `codex resume <thread-id>` in the trusted packet worktree
+**Terminal attach.** Use `sm -i <project> attach <handle-or-id>`. It records the join and resumes
+the recorded harness in the packet worktree. An attached plan goes to Justin in that thread.
+Older runs with a thread ID default to Codex.
+
+**CLI resume (0.167.2).** Run `codex resume <thread-id>` in the trusted packet worktree
 with the same `CODEX_HOME`. A scratch Linux run reopened its history and committed a file containing
 the previous turn's marker and its actual cwd. Resume retained `workspace-write`, write access
 to the common and worktree Git directories, and approval policy `never`. Network access defaulted

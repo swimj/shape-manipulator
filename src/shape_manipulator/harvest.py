@@ -97,9 +97,9 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
     released_lanes: set[str] = set()
     # A failed run Justin continues in its thread or worktree still delivers its PRs.
     eligible = ("state IN ('blocked', 'pr_open', 'failed') OR "
-                "(execution = 'attached' AND state IN ('queued', 'running'))")
-    # Only harvest a still-running handoff if its dispatcher has exited. Once it
-    # publishes its final state it no longer races us. Attached work stays eligible.
+                "(state='running' AND (joined=1 OR run_id='attached'))")
+    # Human sessions (including legacy attached work) can publish during another
+    # dispatch. A dispatcher-owned turn normally records its own outcome.
     try:
         with locked(instance_dir, "dispatcher"):
             candidates = _rows(store.query(f"SELECT * FROM packets WHERE {eligible} OR state = 'running' ORDER BY created_seq"))
@@ -114,8 +114,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             cfg, store, instance_dir, lambda pr: cmd(["gh", "pr", "diff", str(pr["number"]), *repo_args], cwd=proj.repo))
     for packet in candidates:
         pid = packet["id"]
-        if packet["state"] == "queued" or (packet["state"] == "failed" and not packet.get("worktree")):
-            continue  # attached work not started yet, or a failure with nothing to continue
+        if packet["state"] == "failed" and not packet.get("worktree"):
+            continue
         try:
             prs = find_prs(proj, pid, packet.get("worktree"), [packet["branch"]] if packet.get("branch") else [], cmd)
         except CommandError as exc:

@@ -6,9 +6,8 @@ nothing from the control plane; the codeline's own guidance governs how it works
 and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
 other harnesses make their own, found by comparing `git worktree list`), and finds
 the packet's PRs from the branches made in it. A run that ends without a PR needs
-Justin. He can answer through the chief or continue the work himself.
-For an attached packet the dispatcher only marks it ready: `sm work` makes the
-worktree and hands Justin the brief.
+Justin. An attached thread stops after planning so Justin can join it with
+`sm attach`. For a blocked hand-off he can also answer through the chief.
 """
 
 from __future__ import annotations
@@ -105,14 +104,20 @@ def nudge_if_waiting(store: Store, instance_dir: Path, released_lanes: Iterable[
 def dispatch_can_continue(store: Store, after: int) -> bool:
     # Harvest can append PR outcomes during a long run. Only this lock holder's
     # completed work (or newly ready attached packet) warrants another pass.
-    outcomes = store.events(after=after, kinds=["pr_opened", "run_failed", "packet_queued"])
+    outcomes = store.events(after=after, kinds=["pr_opened", "run_failed", "run_blocked"])
     return any(
-        event.kind != "packet_queued" or event.payload.get("execution") == "attached"
+        event.kind != "run_blocked" or event.payload.get("stop_reason") == "plan_ready"
         for event in outcomes if event.actor.startswith("dispatcher:")
     )
 
 
 def next_packet(store: Store) -> dict[str, Any] | None:
+    # Older dispatchers left an attached packet queued for manual startup.
+    queued = _row(store.query_one(
+        "SELECT * FROM packets WHERE state='queued' AND execution='attached' ORDER BY created_seq LIMIT 1"
+    ))
+    if queued:
+        return queued
     approved = store.query(
         "SELECT * FROM packets WHERE state = 'approved'"
         " ORDER BY urgent DESC, COALESCE(approved_seq, created_seq), created_seq"
@@ -225,10 +230,11 @@ def dispatch_once(
         if packet is None:
             return "nothing to dispatch"
         proj = Project.from_config(cfg, instance_dir)
-        store.append("packet_queued", actor=actor, subject=packet["id"], payload={"execution": packet["execution"]})
-        if packet["execution"] == "attached":
-            return f"{packet['id']}: ready for you (sm work {packet['id']})"
+        if packet["state"] == "approved":
+            store.append("packet_queued", actor=actor, subject=packet["id"], payload={"execution": packet["execution"]})
         try:
+            if packet["execution"] == "attached" and not agents.is_app_server(cfg):
+                raise CommandError("attached planning requires a resumable implementer (codex app-server)")
             cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
             if agents.is_app_server(cfg):
                 cwd = prepare_worktree(proj, packet["id"], cmd)
@@ -242,7 +248,7 @@ def dispatch_once(
     plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
 
     def record_start(thread_id: str | None = None) -> None:
-        payload = {"run_id": plan.run_id}
+        payload = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name}
         if before is None:  # sm prepared this worktree; other harnesses create theirs during the run
             payload["worktree"] = str(cwd)
         if thread_id:
@@ -284,20 +290,32 @@ def dispatch_once(
     where = {"run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id}
     with store.transaction():
         agents.record(store, plan, result)
+        current = store.query_one("SELECT state, joined FROM packets WHERE id=?", (packet["id"],))
+        # A joined thread can be harvested before its original turn finishes.
+        if current["state"] not in ("queued", "running"):
+            return f"{packet['id']}: {current['state']}"
         if prs:
             pr = next((p for p in prs if (p.get("state") or "").upper() == "OPEN"), prs[-1])
             store.append("pr_opened", actor=actor, subject=packet["id"],
                          payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), **where})
             return f"{packet['id']}: PR opened {pr['url']}"
-        if result.exit_code != 0 and not result.asked:
+        planning = packet["execution"] == "attached"
+        if result.exit_code != 0 and (planning or not result.asked):
             reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
             store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": reason, **where})
             return f"{packet['id']}: run failed: {reason}"
-        question = agents.stop_message(result)
+        if current["joined"]:
+            return f"{packet['id']}: continuing with you in the thread"
+        question = agents.stop_message(result, planning=planning)
+        if planning:
+            where["stop_reason"] = "plan_ready"
         store.append("run_blocked", actor=actor, subject=packet["id"],
                      payload={"question": question, "turn_id": result.turn_id, **where})
-    next_step = (f'answer through the chief or continue in the Codex thread "{plan.thread_name}"'
-                 if result.thread_id else f"continue in the worktree {worktree}")
+    if result.thread_id:
+        join = cfg.attach_command(packet["handle"])
+        next_step = f"attached plan ready, {join}" if planning else f"answer through the chief or run {join}"
+    else:
+        next_step = f"continue in the worktree {worktree}"
     message = f"{_brief(question)} ({next_step})"
     agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {message}")
     return f"{packet['id']}: needs you: {message}"

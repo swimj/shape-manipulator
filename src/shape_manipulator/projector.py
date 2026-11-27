@@ -22,8 +22,7 @@ if TYPE_CHECKING:
 
 # The partial index contains only packets in the Mac Work view's "Needs you" group.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
-    OR state IN ('discuss', 'blocked', 'failed')
-    OR (state = 'queued' AND execution = 'attached')"""
+    OR state IN ('discuss', 'blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS items (
@@ -54,6 +53,9 @@ CREATE TABLE IF NOT EXISTS packets (
     review_note   TEXT,                  -- the shaper's review of an urgent packet
     worktree      TEXT,
     thread_id     TEXT,                  -- the implementer's agent thread or session
+    harness       TEXT NOT NULL DEFAULT 'codex',
+    joined        INTEGER NOT NULL DEFAULT 0,
+    stop_reason   TEXT,                  -- plan_ready identifies a planned attached stop
     question      TEXT,                  -- what a blocked run asks Justin
     blocked_seq   INTEGER,               -- identifies this particular stop, even after a restart
     blocked_turn_id TEXT,
@@ -144,7 +146,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 11
+INDEX_VERSION = 12
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -318,7 +320,17 @@ def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("run_resumed")
 def _run_resumed(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), run_started_at=e.ts, question=None)
+    _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), run_started_at=e.ts,
+                joined=0, stop_reason=None, question=None)
+
+
+@_on("run_joined")
+def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, joined=1)
+    # A terminal or PR thread can be reopened without changing the packet's outcome.
+    conn.execute("""UPDATE packets SET state='running', question=NULL, failure=NULL, blocked_seq=NULL,
+                        blocked_turn_id=NULL, reply_deferred=NULL, stop_reason=NULL
+                    WHERE id=? AND state IN ('running','blocked','failed')""", (e.subject,))
 
 
 @_on("run_reply_deferred")
@@ -439,7 +451,7 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     _set_packet(
         conn, e, state="running", run_id=_str(p.get("run_id")) or None, run_started_at=e.ts,
-        branch=_str(p.get("branch")) or None,
+        branch=_str(p.get("branch")) or None, harness=_str(p.get("harness")) or "codex", joined=0,
     )
     for col in ("thread_id", "worktree"):
         if p.get(col):
@@ -471,7 +483,8 @@ def _run_failed(conn: sqlite3.Connection, e: Event) -> None:
 def _run_blocked(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     _set_packet(conn, e, state="blocked", question=_str(p.get("question")) or None,
-                blocked_seq=e.seq, blocked_turn_id=_str(p.get("turn_id")) or None, reply_deferred=None)
+                blocked_seq=e.seq, blocked_turn_id=_str(p.get("turn_id")) or None, reply_deferred=None,
+                stop_reason=_str(p.get("stop_reason")) or None)
     for col in ("thread_id", "worktree"):
         if p.get(col):
             _set_packet(conn, e, **{col: _str(p.get(col))})

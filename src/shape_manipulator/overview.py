@@ -65,12 +65,17 @@ def snapshot(cfg: Config) -> dict:
                 tensions_by_item.setdefault(item_id, []).append(tension)
         for item in backlog:
             item["tensions"] = tensions_by_item.get(item["id"], [])
+        # Snapshot can be the first read after an upgrade, before a writer rebuilds the index.
+        run_fields = ("stop_reason,joined,harness" if db.execute("PRAGMA user_version").fetchone()[0] >= 12
+                      else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,"
-                       "thread_id,run_id,run_started_at,worktree,revised_seq FROM packets"
+                       f"thread_id,run_id,run_started_at,worktree,revised_seq,{run_fields} FROM packets"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
-            if packet["state"] == "running" and packet["execution"] == "handoff":
+            if packet["thread_id"] and packet["worktree"]:
+                packet["attach_command"] = cfg.attach_command(packet["handle"])
+            if packet["state"] == "running" and not packet["joined"] and packet["run_id"] != "attached":
                 packet["activity"] = recent_activity(runs_dir, packet["run_id"])
         completed = rows("""
             SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,
