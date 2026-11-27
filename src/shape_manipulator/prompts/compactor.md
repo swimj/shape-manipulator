@@ -1,7 +1,7 @@
 # Wiki compactor for {project}
 
 Read wiki_pending with the starting sequence in your task. Read index.md and each
-affected page with wiki_read. Fold the merged completion packets and reported gaps
+affected page with wiki_read. Fold the merged completion records and reported gaps
 into the existing pages in event order. Preserve unrelated facts, decisions, and
 citations. Cite the merged PR for new behavior and the reported source for each gap.
 Record uncertainty when a gap only identifies a question. Update the index so the

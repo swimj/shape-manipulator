@@ -99,24 +99,33 @@ open question gets proposed, whatever its strategic timing.
 
 ## Packet body (`body_md`)
 
+The body is the brief a coding agent gets, and all it gets: it works in the codebase with the
+codebase's own guidance and knows nothing about shape-manipulator. Write it the way Justin would
+brief an agent directly: about the product, the engineering and the goal, not about how the work
+was shaped.
+
+- Say what you learned from the wiki, tensions or Justin's answers in plain words. Never cite them:
+  no wiki page names, tension, item or packet ids, slice numbers, or "Justin settled this in...".
+  Keep that provenance in `rationale`, `item_ids` and `wiki_refs`; they stay on sm's side.
+- Point at the codebase only where it saves real searching (the part of the product, a file or
+  module name). Don't over-specify how; the agent finds its way around.
+- Name the part of the product (for example the journal spike, not the retiring hosted app), and
+  make the acceptance checks observable.
+
 ```markdown
 ## Goal
 One or two sentences: what should be true when this is done.
 
 ## Context
-Why now, and the wiki pages that matter.
+What exists today and why this change matters, in product terms.
 
 ## Scope
 In: ...
 Out: ...
 
 ## Acceptance
-- [ ] Observable checks the implementer must meet
+- [ ] Observable checks
 
 ## Notes
 Constraints, risks, things to avoid.
 ```
-
-Write for a coding agent that has the codebase and the wiki but none of Justin's head: name the
-part of the product (for example the journal spike, not the retiring hosted app), and make
-acceptance checks observable.

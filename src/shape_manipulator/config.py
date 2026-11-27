@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-ROLES = ("chief", "shaper", "compactor", "implementer")
+ROLES = ("chief", "shaper", "compactor")
 
 DEFAULT_PORT = 8737
 
@@ -58,17 +58,19 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
         "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
         "--append-system-prompt", "{prompt_text}",
     ],
+    # Writes a merged packet's completion record from the brief and the merged PRs (no tools).
+    "completion": [
+        "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
+        "--tools", "", "--output-format", "json", "--append-system-prompt", "{prompt_text}",
+    ],
     # Default: a Codex app-server thread, so the run is a normal thread in the Codex desktop app
-    # (`codex exec` threads are hidden there). sm prepares the worktree; the codeline's own
-    # guidance governs setup, verification, commits and PRs.
+    # (`codex exec` threads are hidden there). sm prepares the worktree and sends only the brief;
+    # the codeline's own guidance governs setup, verification, commits and PRs.
     # Alternatives (set under [agents] in config.toml); these harnesses make their own worktree:
     #   ["codex", "exec", "--worktree", "-s", "workspace-write",
-    #    "-c", "sandbox_workspace_write.network_access=true",
-    #    "-c", 'mcp_servers.sm.url="{mcp_url}"', "-c", 'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"',
-    #    "--json", "-o", "{last_message}", "-"]
+    #    "-c", "sandbox_workspace_write.network_access=true", "--json", "-o", "{last_message}", "-"]
     #   ["claude", "-p", "-w", "sm-{packet_id}", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-    #    "--permission-mode", "auto", "--allowedTools", "mcp__sm", "--output-format", "json",
-    #    "--append-system-prompt", "{prompt_text}"]
+    #    "--permission-mode", "auto", "--output-format", "json"]
     "implementer": ["codex", "app-server", "--listen", "stdio://"],
 }
 
@@ -176,7 +178,7 @@ def load(path: Path | None = None) -> Config:
         host=server.get("host", "127.0.0.1"),
         port=int(server.get("port", DEFAULT_PORT)),
         db_path=Path(server.get("db_path", path.parent / "state.db")).expanduser(),
-        tokens=dict(data.get("roles", {})),
+        tokens={k: v for k, v in dict(data.get("roles", {})).items() if k in ROLES},  # old configs list "implementer"
         project=dict(data.get("project", {})),
         policy={**DEFAULT_POLICY, **data.get("policy", {})},
         agents={**DEFAULT_AGENTS, **data.get("agents", {})},
@@ -209,7 +211,7 @@ def render(cfg: Config) -> str:
         "[policy]",
         *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()),
         "",
-        "# [agents]: override the shaper / compactor / implementer command lines here.",
+        "# [agents]: override the shaper / compactor / completion / implementer command lines here.",
         *(
             ["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in cfg.agents.items() if v != DEFAULT_AGENTS.get(k))]
             if any(v != DEFAULT_AGENTS.get(k) for k, v in cfg.agents.items())

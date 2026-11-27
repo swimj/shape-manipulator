@@ -7,9 +7,10 @@ Justin can watch it and pick it up when it stops.
 
 The app-server protocol is marked experimental by OpenAI; this module keeps to a
 small part of it: initialize, thread/start, thread/name/set, turn/start, and the
-item / turn notifications. Approvals are off (policy "never"). If the agent asks
-the user something (item/tool/requestUserInput), sm answers that Justin will reply
-in the desktop app, and the agent ends its turn with an SM-BLOCKED line.
+item / turn notifications. Approvals are off (policy "never"). The thread gets no
+instructions from sm, only the brief. If the agent asks the user something
+(item/tool/requestUserInput), sm answers as an away user would: Justin will reply in
+this thread, so commit and end the turn with the question.
 """
 
 from __future__ import annotations
@@ -25,9 +26,8 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 DEFER_ANSWER = (
-    "Justin isn't available in this unattended run. He will answer in this thread from the Codex "
-    "app. Save your work (commit it), then end your turn with a final message whose first line is "
-    "`SM-BLOCKED: <your question>`."
+    "I'm away right now and will reply in this thread later. Commit what you have, then end your "
+    "turn with your question."
 )
 
 
@@ -127,7 +127,6 @@ def run_thread(
     cwd: Path,
     env: dict[str, str],
     name: str,
-    instructions: str,
     task: str,
     config: dict[str, Any],
     log: TextIO,
@@ -143,7 +142,6 @@ def run_thread(
         server.send({"method": "initialized"})
         thread = server.request("thread/start", {
             "cwd": str(cwd),
-            "developerInstructions": instructions,
             "approvalPolicy": "never",
             "sandbox": "workspace-write",
             "config": config,

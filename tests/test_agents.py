@@ -51,27 +51,27 @@ def test_lock_is_exclusive(tmp_path):
         pass
 
 
-def test_implementer_codex_exec_gets_prompt_in_task(tmp_path):
-    c = Config(tokens={"implementer": "tok"}, project={"name": "demo"})
+def test_implementer_codex_exec_gets_only_the_brief(tmp_path):
+    c = Config(project={"name": "demo"})
     c.agents["implementer"] = [
         "codex", "exec", "--worktree", "-s", "workspace-write",
         "-c", "sandbox_workspace_write.network_access=true", "--json", "-o", "{last_message}", "-",
     ]
     packet = {"id": "pkt_1", "title": "T", "body_md": "## Goal\nx", "decision_note": "one commit"}
-    plan = agents.plan_implementer(c, tmp_path, packet, tmp_path / "repo", "main")
+    plan = agents.plan_implementer(c, tmp_path, packet, tmp_path / "repo")
     assert plan.argv[:3] == ["codex", "exec", "--worktree"]
     assert "sandbox_workspace_write.network_access=true" in plan.argv
-    assert plan.cwd == tmp_path / "repo" and plan.env == {"SM_TOKEN": "tok"}
-    assert plan.task.startswith("# Implementer: demo") and "one commit" in plan.task
+    assert plan.cwd == tmp_path / "repo" and plan.env == {} and plan.use_mcp is False
+    assert plan.task == "# T\n\n## Goal\nx\n\none commit\n"
     assert str(plan.last_message_path) in plan.argv
 
 
 def test_implementer_claude_alternative(tmp_path):
-    c = Config(tokens={"implementer": "tok"}, project={"name": "demo"})
-    c.agents["implementer"] = ["claude", "-p", "-w", "sm-{packet_id}", "--append-system-prompt", "{prompt_text}"]
-    plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "T", "body_md": "b"}, tmp_path, "main")
-    assert plan.argv[3] == "sm-pkt_1" and plan.argv[-1].startswith("# Implementer")
-    assert plan.task.startswith("Implement packet pkt_1")
+    c = Config(project={"name": "demo"})
+    c.agents["implementer"] = ["claude", "-p", "-w", "sm-{packet_id}", "--mcp-config", "{mcp_config}"]
+    plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "T", "body_md": "b"}, tmp_path)
+    assert plan.argv[3] == "sm-pkt_1" and plan.argv[-1] == str(plan.mcp_path)
+    assert plan.task == "# T\n\nb\n" and not plan.use_mcp
 
 
 def test_parse_codex_jsonl():
@@ -112,18 +112,16 @@ def test_live_log_streams_harness_output(tmp_path):
 
 
 def test_default_implementer_is_app_server_thread(tmp_path):
-    c = Config(tokens={"implementer": "tok"}, project={"name": "demo"})
+    c = Config(project={"name": "demo"})
     assert agents.is_app_server(c)
-    plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "Do X", "body_md": "b"}, tmp_path, "main")
-    assert plan.thread_name == "sm: Do X" and plan.instructions.startswith("# Implementer")
-    assert plan.task.startswith("Implement packet pkt_1") and plan.env == {"SM_TOKEN": "tok"}
+    plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "Do X", "body_md": "b"}, tmp_path)
+    assert plan.thread_name == "sm: Do X" and plan.task == "# Do X\n\nb\n" and plan.env == {}
 
 
-def test_blocked_question_and_notify(monkeypatch):
-    r = agents.RunResult("r", 0, "done\nSM-BLOCKED: which one?", 1.0)
-    assert agents.blocked_question(r) == "which one?"
-    assert agents.blocked_question(agents.RunResult("r", 0, "x", 1.0, asked=["a?", "b?"])) == "a? | b?"
-    assert agents.blocked_question(agents.RunResult("r", 0, "## Summary", 1.0)) is None
+def test_stop_message_and_notify(monkeypatch):
+    assert agents.stop_message(agents.RunResult("r", 0, "  which one?\n", 1.0)) == "which one?"
+    assert agents.stop_message(agents.RunResult("r", 0, "x", 1.0, asked=["a?", "b?"])) == "a? | b?"
+    assert "without a message" in agents.stop_message(agents.RunResult("r", 0, "", 1.0))
     c = Config()
     assert agents.notify(c, "t", "m") is False  # nothing configured
     calls = []

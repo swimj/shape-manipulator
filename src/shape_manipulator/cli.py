@@ -87,8 +87,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
         ("queued", lambda p: p["execution"] == "attached", "Ready for you (attached)",
          f"`sm -i {name} work <handle>` gives you the brief"),
-        ("blocked", None, "Needs you: the agent stopped with a question",
-         "answer it in the agent's thread; sm notices the PR when it opens"),
+        ("blocked", None, "Needs you: the agent stopped without a PR",
+         "pick it up in the agent's thread; sm notices the PR when it opens"),
         ("running", None, "Being worked on", None),
         ("pr_open", None, "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
         ("failed", None, "Failed", None),
@@ -111,7 +111,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 log = instance_dir / "runs" / f"{p['run_id']}.log" if p.get("run_id") not in (None, "attached") else None
                 out.append(f"      {who}" + (f"; watch: tail -f {log}" if log else ""))
             if state == "blocked":
-                out.append(f"      asks: {p.get('question') or '(see the thread)'}")
+                q = " ".join((p.get("question") or "").split())
+                out.append(f"      said: {q[:200] + ('…' if len(q) > 200 else '') if q else '(see the thread)'}")
                 if p.get("thread_id"):
                     out.append(f"      continue in the Codex app: thread \"sm: {p['title'][:60]}\" ({p['thread_id']})")
                 elif p.get("worktree"):
@@ -374,7 +375,7 @@ def cmd_work(args: argparse.Namespace) -> int:
 
     from . import agents
     from .core import _row, _rows
-    from .dispatch import Project
+    from .dispatch import Project, prepare_worktree, run_cmd
 
     cfg = config.load()
     store = _store(cfg)
@@ -389,32 +390,27 @@ def cmd_work(args: argparse.Namespace) -> int:
         print(f"error: {args.packet} is not attached work that is ready (see `sm work`)", file=sys.stderr)
         return 2
     proj = Project.from_config(cfg, instance_dir)
-    if packet["state"] == "queued":
-        store.append("run_started", actor="human:work", subject=packet["id"], payload={"run_id": "attached"})
-    brief_text = (
-        agents.prompt("implementer-attached.md")
-        .replace("{project}", cfg.name).replace("{base}", proj.base).replace("{packet_id}", packet["id"])
-        .replace("{packet}", agents.packet_task(packet, proj.base))
-    )
+    worktree = Path(packet["worktree"]) if packet.get("worktree") else None
+    if worktree is None:
+        run_cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
+        worktree = prepare_worktree(proj, packet["id"], run_cmd)
+        store.append("run_started", actor="human:work", subject=packet["id"],
+                     payload={"run_id": "attached", "worktree": str(worktree)})
+    brief_text = agents.prompt("implementer-attached.md").replace("{packet}", agents.packet_task(packet))
     brief = instance_dir / "runs" / f"work-{packet['id']}.md"
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text(brief_text)
     if not args.launch:
-        repo = shlex.quote(str(proj.repo))
-        print(f"Brief: {brief}\n")
-        print("Start a session in a new worktree of the codeline and tell it:")
+        wt = shlex.quote(str(worktree))
+        print(f"Worktree: {worktree}\nBrief: {brief}\n")
+        print("Open a session in that worktree and tell it:")
         print(f'  "Read {brief} and let\'s work on it together."\n')
-        print(f"  Codex desktop: codex app {repo}   (then start a thread in Worktree mode)")
-        print(f"  Claude desktop: open {repo} with a new worktree session")
-        print(f"  Terminal: sm -i {cfg.name} work {packet['id']} --launch   (claude -w sm-{packet['id']})")
+        print(f"  Codex desktop: codex app {wt}")
+        print(f"  Claude desktop: open {wt} as the project folder")
+        print(f"  Terminal: sm -i {cfg.name} work {packet['id']} --launch")
         return 0
-    mcp_path = instance_dir / "mcp-implementer.json"
-    fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(mcp_client_config(cfg, "implementer")))
-    os.chdir(proj.repo)
-    os.execvp("claude", ["claude", "-w", f"sm-{packet['id']}", "--mcp-config", str(mcp_path),
-                         "--append-system-prompt", brief_text])
+    os.chdir(worktree)
+    os.execvp("claude", ["claude", "--append-system-prompt", brief_text])
     return 0  # not reached
 
 
@@ -505,7 +501,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_dispatch)
 
-    p = sub.add_parser("harvest", help="record PR state, merges, completion packets and follow-ups")
+    p = sub.add_parser("harvest", help="record PR state, merges, completion records and follow-ups")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
 

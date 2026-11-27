@@ -26,8 +26,9 @@ def test_init_writes_private_config(sm_home):
     cfg = sm_home / "config.toml"
     assert cfg.stat().st_mode & 0o777 == 0o600
     text = cfg.read_text()
-    for role in ("chief", "shaper", "compactor", "implementer"):
+    for role in ("chief", "shaper", "compactor"):
         assert f"{role} = " in text
+    assert "implementer = " not in text  # the implementer gets no control-plane access
 
 
 def test_init_is_idempotent(sm_home, capsys):
@@ -164,3 +165,39 @@ def test_config_with_legacy_front_role_explains_the_rename(tmp_path):
     path.write_text('[roles]\nfront = "tok"\n')
     with pytest.raises(SystemExit, match="rename `front =` to `chief =`"):
         config.load(path)
+
+
+def test_work_makes_the_worktree_and_a_plain_brief(capsys, sm_home, tmp_path):
+    import subprocess
+
+    from shape_manipulator import config
+    from shape_manipulator.core import Caller, Core
+    from shape_manipulator.store import Store
+
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-c", "user.email=t@x", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"],
+                   cwd=repo, check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    cfg = config.load()
+    cfg.project = {"name": "demo", "repo_path": str(repo)}
+    (sm_home / "config.toml").write_text(config.render(cfg))
+
+    core = Core(Store(cfg.db_path))
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper", "t")
+    item = core.intake_add(chief, "a")["id"]
+    pid = core.packet_propose(shaper, "Slip trials", "M", "## Goal\nTry two slips.", [item], "r", execution="attached")["id"]
+    core.packet_decide(chief, pid, "go", note="keep it keyboard-first")
+    core.store.append("packet_queued", actor="dispatcher:t", subject=pid, payload={"execution": "attached"})
+
+    code, out, _ = run(capsys, "work", pid)
+    assert code == 0
+    worktree = sm_home / "worktrees" / pid / "repo"
+    assert f"Worktree: {worktree}" in out and (worktree / ".git").exists()
+    brief = (sm_home / "runs" / f"work-{pid}.md").read_text()
+    assert "Try two slips." in brief and "keep it keyboard-first" in brief
+    assert "pkt_" not in brief and "sm-meta" not in brief
+    packet = Core(Store(cfg.db_path))._packet(pid)
+    assert packet["state"] == "running" and packet["worktree"] == str(worktree)
+    assert run(capsys, "work", pid)[0] == 0  # again: same worktree, no new event

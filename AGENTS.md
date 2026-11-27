@@ -39,7 +39,12 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   process has a role, and the server limits which tools a role may call.
 - **Agents are roles, not processes.** Only the MCP server stays running. Each role run rebuilds
   its context from the store, does one job and exits.
-- **Learn formats by building.** Packet, completion-packet and wiki formats are minimal on purpose.
+- **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
+- **The implementer gets a brief, not a process.** The coding agent receives the packet's title,
+  body and Justin's note, as if he had prompted it directly. It gets no sm instructions, ids,
+  wiki pages, markers or MCP access. sm does the bookkeeping on its own side: PRs are found from
+  the run's worktree, a run that ends without a PR needs Justin, and the completion record is
+  written by sm at merge (`completion.py`).
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
 
@@ -59,8 +64,9 @@ src/shape_manipulator/
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
   agents.py              # headless role runs: plan, execute, record tokens and cost
-  dispatch.py            # dispatcher: worktree, implementer, fallback PR
-  harvest.py             # harvester: PR state, completion parsing, follow-ups
+  dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
+  harvest.py             # harvester: PR state, merges, follow-ups
+  completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
 ```
@@ -95,9 +101,10 @@ Tried first, written into `docs/spec.md` once they hold up:
 
 - **Execution modes.** Each packet is `handoff` (the implementer works unattended) or `attached`
   (Justin works alongside an agent). The shaper suggests one; Justin's `go` can override it.
-  Dispatch runs one hand-off and one attached packet at a time. For attached work it only
-  prepares the worktree; `sm -i <project> work [<packet>]` lists ready work or prints the worktree
-  and a brief to open in a terminal or desktop session (`--launch` starts a terminal one).
+  Dispatch runs one hand-off and one attached packet at a time. For attached work it only marks
+  the packet ready; `sm -i <project> work [<packet>]` lists ready work, or makes sm's worktree for
+  the packet and prints it with a plain brief to open in a terminal or desktop session (`--launch`
+  starts a terminal one).
 - **Fast lane.** When Justin asks for something now, the chief drafts the packet and calls
   `fast_track`: an urgent packet with his go conditional on review. The server immediately starts
   a shaper run (`shape_on_request` policy); the shaper reviews it with `packet_review` (`clear` ->
@@ -197,10 +204,13 @@ Codex app-server (the default implementer):
 
 - `codex app-server --listen stdio://` speaks JSON-RPC (schema: `codex app-server
   generate-json-schema <dir>`; marked experimental). sm uses `initialize`, `thread/start` (cwd,
-  `developerInstructions`, `approvalPolicy: never`, `sandbox`, `config`), `thread/name/set`,
+  `approvalPolicy: never`, `sandbox`, `config`; no developer instructions), `thread/name/set`,
   `turn/start`, and the `item/completed`, `thread/tokenUsage/updated`, `turn/completed`
-  notifications. `item/tool/requestUserInput` is a request to the client; sm answers it by
-  deferring to Justin. Other client requests are declined.
+  notifications. `item/tool/requestUserInput` is a request to the client; sm answers it as an
+  away user would (reply later in this thread). Other client requests are declined.
+- With `approvalPolicy: never`, current Codex refuses MCP tool calls that would need approval
+  ("MCP tool call requires approval, but approval policy is never"). This broke an implementer run
+  that had the sm MCP server attached (Nov 27, 2026); the implementer now gets no MCP servers.
 - Threads started this way are "interactive" and show in the Codex desktop app (verified Nov 26,
   2026, after updating the app on the remote machine). `thread/list` defaults to interactive
   sources; `codex exec` threads (source `exec`) are hidden there.
@@ -214,11 +224,9 @@ Codex CLI `0.167.2` (`codex exec`, an alternative implementer):
   worktree under `~/.codex/worktrees/<id>/<repo>` on a **detached HEAD**; it does not copy
   untracked files (`.worktreeinclude` is Claude's), so the agent installs dependencies itself, which
   needs network (off by default in `workspace-write`). Commits work inside the sandbox.
-- No system-prompt flag: the implementer instructions lead the stdin task.
+- No system-prompt flag; sm needs none, since the implementer gets only the brief on stdin.
 - `--json` emits JSONL: `item.completed` items (`agent_message`, `command_execution`) and
   `turn.completed` with `usage` (input, cached input, output tokens; no cost).
-- MCP over streamable HTTP: `-c 'mcp_servers.sm.url="<url>"' -c
-  'mcp_servers.sm.bearer_token_env_var="SM_TOKEN"'`, with `SM_TOKEN` in the environment.
 - `codex app <path>` opens the Codex desktop app on a folder; its threads choose Local or Worktree
   mode, and Worktree mode makes a new worktree rather than reusing one.
 

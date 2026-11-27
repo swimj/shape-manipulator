@@ -13,7 +13,6 @@ from shape_manipulator.store import Store
 CHIEF = Caller.for_role("chief")
 SHAPER = Caller.for_role("shaper", "run_test")
 COMPACTOR = Caller.for_role("compactor", "run_test")
-IMPLEMENTER = Caller.for_role("implementer", "run_test")
 
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
@@ -37,7 +36,7 @@ SPEC_ROLES = {
     "item_hold": {"shaper"},
     "item_subsume": {"shaper"},
     "run_complete": {"shaper", "compactor"},
-    "wiki_read": {"chief", "shaper", "compactor", "implementer"},
+    "wiki_read": {"chief", "shaper", "compactor"},
     "wiki_pending": {"compactor"},
     "wiki_write": {"compactor"},
     "wiki_mark_ingested": {"compactor"},
@@ -328,7 +327,7 @@ def test_item_hold_and_subsume(core):
 
 
 def test_wiki_cycle(core):
-    assert core.wiki_read(IMPLEMENTER)["exists"] is False
+    assert core.wiki_read(CHIEF)["exists"] is False
     pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
     merged = core.store.append(
         "packet_merged", actor="harvester", subject=pkt,
@@ -341,7 +340,7 @@ def test_wiki_cycle(core):
     core.wiki_write(COMPACTOR, "index.md", "# Alpha\n", [merged.seq])
     core.wiki_mark_ingested(COMPACTOR, [merged.seq])
     assert core.wiki_pending(COMPACTOR) == {"deltas": [], "gaps": []}
-    assert core.wiki_read(IMPLEMENTER)["content"] == "# Alpha\n"
+    assert core.wiki_read(CHIEF)["content"] == "# Alpha\n"
     assert core.shaper_context(SHAPER)["wiki_index"]["content"] == "# Alpha\n"
     with pytest.raises(HandleError):
         core.wiki_mark_ingested(COMPACTOR, [merged.seq])  # no longer pending

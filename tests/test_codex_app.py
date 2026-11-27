@@ -72,8 +72,8 @@ def factory(script):
 def run(script, **kw):
     make, servers = factory(script)
     log = io.StringIO()
-    result = run_thread(["codex", "app-server"], cwd=Path("/tmp/wt"), env={"SM_TOKEN": "t"}, name="sm: T",
-                        instructions="# Implementer", task="Implement packet pkt_1", config={"x": 1},
+    result = run_thread(["codex", "app-server"], cwd=Path("/tmp/wt"), env={}, name="sm: T",
+                        task="# T", config={"x": 1},
                         log=log, timeout=30, server_factory=make, **kw)
     return result, servers[0], log.getvalue()
 
@@ -88,7 +88,7 @@ def test_completed_turn():
     assert (result.exit_code, result.thread_id, result.text) == (0, "thr_9", "## Summary\ndone")
     assert result.usage == {"input_tokens": 20, "cache_read_tokens": 80, "output_tokens": 7}
     start = next(m for m in server.sent if m.get("method") == "thread/start")["params"]
-    assert start["cwd"] == "/tmp/wt" and start["developerInstructions"] == "# Implementer"
+    assert start["cwd"] == "/tmp/wt" and "developerInstructions" not in start  # sm sends only the brief
     assert start["approvalPolicy"] == "never" and start["config"] == {"x": 1}
     assert any(m.get("method") == "thread/name/set" and m["params"]["name"] == "sm: T" for m in server.sent)
     assert "$ npm test  (exit 0)" in log and 'thread thr_9: "sm: T"' in log and server.closed
@@ -97,12 +97,12 @@ def test_completed_turn():
 def test_user_input_is_deferred_to_justin():
     result, server, log = run([
         {"id": 77, "method": "item/tool/requestUserInput", "params": {"questions": [{"id": "q1", "header": "h", "question": "Keep it optional?"}]}},
-        {"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "SM-BLOCKED: Keep it optional?"}}},
+        {"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "Should the field stay optional?"}}},
         {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
     ])
     reply = next(m for m in server.sent if m.get("id") == 77)
     assert reply["result"]["answers"]["q1"]["answers"] == [DEFER_ANSWER]
-    assert result.asked == ["Keep it optional?"] and result.text.startswith("SM-BLOCKED")
+    assert result.asked == ["Keep it optional?"] and "SM-" not in DEFER_ANSWER
 
 
 def test_failed_turn_and_other_requests_declined():
