@@ -32,6 +32,7 @@ SPEC_ROLES = {
     "request_compact": {"chief"},
     "shaper_context": {"shaper"},
     "packet_propose": {"shaper"},
+    "packet_abandon": {"shaper"},
     "packet_revise": {"shaper"},
     "tension_open": {"shaper"},
     "run_reply": {"shaper"},
@@ -68,6 +69,7 @@ EXAMPLE_ARGS = {
     "request_compact": {},
     "shaper_context": {},
     "packet_propose": {"title": "t", "size": "S", "body_md": "b", "item_ids": ["itm_x"], "rationale": "r"},
+    "packet_abandon": {"id": "pkt_x", "reason": "Acceptance changed"},
     "packet_revise": {"id": "pkt_x", "body_md": "b", "rationale": "r"},
     "tension_open": {"title": "t", "body": "b", "item_ids": []},
     "run_reply": {"tension_id": "ten_x"},
@@ -345,6 +347,51 @@ def test_packet_propose_validation(core):
     assert core._packet(pkt)["wiki_refs"] == ["index.md"]
     with pytest.raises(HandleError):
         propose(core, [a])  # already in a packet: no duplicate proposals
+
+
+@pytest.mark.parametrize("event", [None, "packet_go", "packet_discuss", "packet_no_go", "packet_queued",
+                                   "run_started", "pr_opened", "packet_merged", "packet_abandoned"])
+def test_abandon_refuses_every_other_state(core, event):
+    pid = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    if event:
+        core.store.append(event, actor="test", subject=pid)
+    before = core.store.max_seq()
+    with pytest.raises(HandleError, match="only blocked or failed"):
+        core.packet_abandon(SHAPER, pid, "Change the goal")
+    assert core.store.max_seq() == before
+
+
+@pytest.mark.parametrize("stop", ["run_blocked", "run_failed"])
+def test_abandon_reopens_items_and_replacement_needs_a_decision(core, stop):
+    items = [core.intake_add(CHIEF, text)["id"] for text in ("a", "b")]
+    pid = propose(core, items)
+    core.packet_decide(CHIEF, pid, "go")
+    core.store.append(stop, actor="dispatcher", subject=pid)
+    handle = core.packet_get(SHAPER, pid)["handle"]
+    for reason in ("", " \t\n", None):
+        with pytest.raises(HandleError, match="reason"):
+            core.packet_abandon(SHAPER, handle, reason)
+    assert not core.store.events(kinds=["packet_abandoned"])
+    reason = "Justin's answer changes the acceptance check."
+    result = core.packet_abandon(SHAPER, handle, reason)
+    event, = core.store.events(kinds=["packet_abandoned"])
+    assert (event.subject, event.actor, event.payload) == (pid, SHAPER.actor, {"reason": reason})
+    assert result["seq"] == event.seq and result["state"] == "abandoned"
+    assert [(i["id"], i["packet_id"]) for i in core.item_list(SHAPER, "open")] == [(i, None) for i in items]
+
+    revised = propose(core, items, body_md="Check the new behavior.", supersedes=handle)
+    assert core.packet_get(CHIEF, revised)["supersedes"] == pid
+    assert [p["id"] for p in core.status(CHIEF)["awaiting_decision"]] == [revised]
+    assert core.packet_get(CHIEF, pid)["failure"] == reason
+
+
+def test_proposal_can_only_supersede_an_abandoned_packet(core):
+    pid = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    item = core.intake_add(CHIEF, "b")["id"]
+    for ref, error in [(pid, "abandoned packet"), ("bad-ref", "no packet")]:
+        with pytest.raises(HandleError, match=error):
+            propose(core, [item], supersedes=ref)
+    assert core.item_get(CHIEF, item)["state"] == "open"
 
 
 def test_max_pending_proposals(core):

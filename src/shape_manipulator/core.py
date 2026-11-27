@@ -225,7 +225,7 @@ class Core:
     def _summary(p: dict[str, Any]) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
-            "decision_note", "review_note", "failure", "worktree",
+            "decision_note", "review_note", "failure", "worktree", "supersedes",
         )
         return {k: p.get(k) for k in keys}
 
@@ -541,22 +541,27 @@ class Core:
         rationale: str,
         wiki_refs: list[str] | None = None,
         execution: str = "handoff",
+        supersedes: str | None = None,
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
-        self._check_items(item_ids, states=("open", "held"))
-        awaiting = self._awaiting_count()
-        limit = self.policy["max_pending_proposals"]
-        _require(
-            awaiting < limit,
-            f"{awaiting} packets already await a decision (max_pending_proposals={limit}); "
-            "open tensions, hold or subsume instead",
-        )
         packet_id = new_id("pkt")
-        with self.store.transaction():  # the handle is checked and recorded atomically
+        with self.store.transaction():
+            self._check_items(item_ids, states=("open", "held"))
+            awaiting = self._awaiting_count()
+            limit = self.policy["max_pending_proposals"]
+            _require(
+                awaiting < limit,
+                f"{awaiting} packets already await a decision (max_pending_proposals={limit}); "
+                "open tensions, hold or subsume instead",
+            )
+            if supersedes is not None:
+                previous = self._packet(supersedes)
+                _require(previous["state"] == "abandoned", "supersedes must name an abandoned packet")
+                supersedes = previous["id"]
             handle = self._new_handle(packet_id)
             ev = self.store.append(
                 "packet_proposed",
@@ -571,9 +576,20 @@ class Core:
                     "rationale": rationale,
                     "wiki_refs": wiki_refs or [],
                     "execution": execution,
+                    "supersedes": supersedes,
                 },
             )
         return {"id": packet_id, "handle": handle, "seq": ev.seq}
+
+    @handle("shaper", writes=True)
+    def packet_abandon(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
+        _nonempty(reason, "reason")
+        with self.store.transaction():
+            p = self._packet(id)
+            _require(p["state"] in ("blocked", "failed"),
+                     f"packet {p['handle']} is {p['state']}; only blocked or failed packets can be abandoned")
+            ev = self.store.append("packet_abandoned", actor=caller.actor, subject=p["id"], payload={"reason": reason})
+        return {"id": p["id"], "handle": p["handle"], "state": "abandoned", "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def packet_revise(self, caller: Caller, id: str, body_md: str, rationale: str) -> dict[str, Any]:

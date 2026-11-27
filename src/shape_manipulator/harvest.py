@@ -27,6 +27,16 @@ from .ids import new_id
 from .store import Store
 
 
+def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict) -> bool:
+    """The shaper can abandon a stopped packet while GitHub or the completion writer runs."""
+    with store.transaction():
+        current = store.query_one("SELECT 1 FROM packets WHERE id = ? AND state = ?", (packet["id"], packet["state"]))
+        if current is None:
+            return False
+        store.append(kind, actor=actor, subject=packet["id"], payload=payload)
+        return True
+
+
 def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_ref: str,
             *, cmd: Cmd = run_cmd) -> str:
     """Recover a stopped packet using a PR in the instance's codeline."""
@@ -49,7 +59,8 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
             raise ValueError(f"GitHub returned no URL or head branch for PR {number}")
         if ref != number and ref.casefold() != url.casefold():
             raise ValueError(f"{pr_ref} does not match the project's PR {url}")
-        store.append("pr_opened", actor="human:link", subject=packet["id"], payload={"pr_url": url, "branch": branch})
+        if not _record_pr_outcome(store, packet, "pr_opened", "human:link", {"pr_url": url, "branch": branch}):
+            raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
         return f"{packet['handle']} linked to {url} ({branch})"
 
 
@@ -105,11 +116,12 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
         states = [(pr.get("state") or "").upper() for pr in prs]
         merged = [pr for pr, st in zip(prs, states) if st == "MERGED"]
         if "OPEN" in states:
-            if packet["state"] != "pr_open":
-                first = prs[states.index("OPEN")]
-                store.append("pr_opened", actor=actor, subject=pid,
-                             payload={"pr_url": first["url"], "branch": first.get("headRefName")})
-                notes.append(f"{pid}: PR open {first['url']}")
+            if packet["state"] == "pr_open":
+                continue
+            first = prs[states.index("OPEN")]
+            kind = "pr_opened"
+            payload = {"pr_url": first["url"], "branch": first.get("headRefName")}
+            note = f"{pid}: PR open {first['url']}"
         elif merged:
             packet["amendments"] = packet_amendments(store, pid)
             c = write_completion(packet, merged)
@@ -119,13 +131,15 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
                 "prs": [pr["url"] for pr in merged],
                 "closed_unmerged": [pr["url"] for pr, st in zip(prs, states) if st == "CLOSED"],
             }
-            with store.transaction():
-                store.append("packet_merged", actor=actor, subject=pid, payload={
-                    "pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"],
-                })
-            notes.append(f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups banked)")
+            kind = "packet_merged"
+            payload = {"pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"]}
+            note = f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups banked)"
         elif packet["state"] in ("pr_open", "blocked"):
-            store.append("run_failed", actor=actor, subject=pid,
-                         payload={"reason": "all PRs closed without merging: " + ", ".join(pr["url"] for pr in prs)})
-            notes.append(f"{pid}: PRs closed without merging")
+            kind = "run_failed"
+            payload = {"reason": "all PRs closed without merging: " + ", ".join(pr["url"] for pr in prs)}
+            note = f"{pid}: PRs closed without merging"
+        else:
+            continue
+        if _record_pr_outcome(store, packet, kind, actor, payload):
+            notes.append(note)
     return notes

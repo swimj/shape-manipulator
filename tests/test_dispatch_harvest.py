@@ -437,14 +437,61 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     assert core.store.verify() == []
 
 
-def test_blocked_counts_as_in_flight(world):
+def test_abandon_frees_blocked_lane_and_preserves_worktree(world):
     cfg, core, instance, repo = app_world(world)
-    approve(core)
+    original = approve(core)
     second = approve(core)
-    run = lambda c, plan: agents.RunResult(plan.run_id, 0, "Which one?", 1.0, thread_id="t")
-    dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run)
-    assert dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run) == "nothing to dispatch"
-    assert core._packet(second)["state"] == "approved"
+    gh = FakeGh()
+
+    def ask(cfg, plan):
+        work_on(plan.cwd, "feature/original")
+        return agents.RunResult(plan.run_id, 0, "Which format?", 1.0, thread_id="t")
+
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=ask)
+    assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=ask) == "nothing to dispatch"
+    packet = core.packet_get(SHAPER, original)
+    worktree = Path(packet["worktree"])
+    commit = git("rev-parse", "HEAD", cwd=worktree)
+    tension = core.tension_open(SHAPER, "Which format?", packet_id=original)["id"]
+    answer = "Replace the binary export with CSV."
+    core.tension_resolve(CHIEF, tension, answer)
+    core.packet_abandon(SHAPER, original, answer)
+    revised = core.packet_propose(SHAPER, "Export CSV", "S", answer, packet["item_ids"],
+                                  "Justin changed the export format.", supersedes=original)["id"]
+
+    def finish(cfg, plan):
+        assert plan.subject == second
+        work_on(plan.cwd, "feature/next")
+        gh.open("feature/next")
+        return agents.RunResult(plan.run_id, 0, "Done", 1.0)
+
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=finish)
+    assert core._packet(second)["state"] == "pr_open" and core._packet(revised)["state"] == "proposed"
+    assert core._packet(original)["state"] == "abandoned"
+    assert git("rev-parse", "HEAD", cwd=worktree) == git("rev-parse", "feature/original", cwd=repo) == commit
+    assert (worktree / "done.txt").read_text() == "done\n"
+
+
+@pytest.mark.parametrize("operation", ["link", "harvest"])
+def test_pr_lookup_cannot_revive_concurrently_abandoned_packet(world, operation):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    gh = FakeGh()
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, open_pr=False))
+    gh.open("feature/done")
+
+    def abandon_during_lookup(argv, **kwargs):
+        if argv[0] == "gh":
+            core.packet_abandon(SHAPER, pid, "Justin ruled out this approach.")
+        return gh(argv, **kwargs)
+
+    if operation == "link":
+        with pytest.raises(ValueError, match="changed state"):
+            link_pr(cfg, core.store, instance, pid, "1", cmd=abandon_during_lookup)
+    else:
+        assert harvest_once(cfg, core.store, instance, cmd=abandon_during_lookup, write_completion=Writer()) == []
+    assert core._packet(pid)["state"] == "abandoned"
+    assert not core.store.events(kinds=["pr_opened"])
 
 
 def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):

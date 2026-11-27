@@ -52,14 +52,25 @@ Open a tension with the packet id and a short title. Omit the body so the server
 If a decision or the wiki appears to settle it, put the reply you would send in `suggested_reply`
 for Justin to judge. Always wait for the chief to record his answer.
 
-For a `newly_resolved` tension with a `packet_id`, read `packet_get` for the goal, acceptance
-checks, amendments and current state. If the answer fills a gap in the approved brief, call
-`run_reply(tension_id, context)`. Supply only useful engineering or product context in plain
-words (an empty string is fine). The server supplies Justin's exact words. If his answer changes
-the goal or acceptance, call `run_reply_defer(tension_id, reason)` to leave it blocked. Give the
-chief one sentence identifying the goal or acceptance check that would change.
-Skip replies to packets already continued by hand and tensions whose `blocked_seq` belongs to an
-earlier stop. Handle any follow-up intake separately.
+When a resolved tension concerns a stopped run, read the packet with `packet_get`. For an
+item-linked tension, use `item_get` to find its packet. Read the approved goal, acceptance
+checks, amendments and current state. Skip a packet-linked answer from an earlier
+`blocked_seq` and any run already continued by hand.
+
+- Abandon a **blocked or failed** packet only when the chief has recorded Justin's answer in a
+  resolved tension and that answer changes the goal or acceptance, or rules out the work already
+  done. A failure or a repeated stop alone is insufficient.
+- Prepare the replacement and check there is room to propose it. Call `packet_abandon(id, reason)`
+  naming the tension and explaining what Justin's answer changes. In the **same pass**, call
+  `packet_propose` with the reopened items and any relevant follow-ups, passing the old packet's
+  id in `supersedes`. Fold the answer into the new brief in plain words. The new packet needs
+  Justin's go/no-go. If the proposal queue is full, leave the packet in its current state.
+  When a slot opens, revisit the stopped run's answer with `tension_list(state="resolved")`,
+  including answers deferred in an earlier pass. On retry after abandonment, check for an
+  existing replacement before proposing.
+- If the answer clarifies the approved brief and the work can continue, call
+  `run_reply(tension_id, context)` for the current packet-linked stop. The server supplies Justin's exact words.
+  Supply any useful engineering or product context in plain words. Handle separate follow-ups as intake.
 
 Each entry in `newly_resolved` is a question you asked and Justin's answer, given in conversation
 with the chief. `follow_up_ids` are new items that came out of that conversation; they refer

@@ -135,7 +135,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def packet_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
         """Packet summaries, optionally filtered by state (proposed, discuss, approved, queued,
-        running, pr_open, merged, failed, rejected, abandoned). [chief, shaper, compactor]"""
+        running, blocked, pr_open, merged, failed, rejected, abandoned). [chief, shaper, compactor]"""
         return await call(ctx, "packet_list", state=state)
 
     @mcp.tool()
@@ -238,14 +238,22 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         rationale: str,
         wiki_refs: list[str] | None = None,
         execution: str = "handoff",
+        supersedes: str | None = None,
     ) -> dict[str, Any]:
         """Propose a work packet (size S, M or L) built from open or held items. Cite the wiki pages
         relied on in wiki_refs. An L packet's rationale must say why it can't be split. Suggest
-        execution "attached" when Justin wants to work alongside it, else "handoff". [shaper]"""
+        execution "attached" when Justin wants to work alongside it, else "handoff".
+        For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
-            rationale=rationale, wiki_refs=wiki_refs, execution=execution,
+            rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes,
         )
+
+    @mcp.tool()
+    async def packet_abandon(ctx: Context, id: str, reason: str) -> dict[str, Any]:
+        """Abandon a blocked or failed packet and reopen its intake. Explain how Justin's
+        recorded answer changes the brief or rules out the work done. [shaper]"""
+        return await call(ctx, "packet_abandon", id=id, reason=reason)
 
     @mcp.tool()
     async def packet_review(ctx: Context, id: str, verdict: str, note: str) -> dict[str, Any]:
