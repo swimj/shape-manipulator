@@ -437,3 +437,53 @@ def test_run_stats(core):
     runs = core.status(CHIEF)["runs"]
     assert runs["recent"][0]["run_id"] == "run_1"
     assert runs["totals_by_role"] == [{"role": "shaper", "runs": 1, "cost_usd": 0.12, "input_tokens": 150, "output_tokens": 20}]
+
+
+# -- packet handles ----------------------------------------------------------------
+
+
+def test_short_handle_extends_only_on_collision():
+    from shape_manipulator.ids import is_handle, short_handle
+
+    assert short_handle("pkt_01J0000000000000000000ABK7", set()) == "k7"
+    assert short_handle("pkt_01J0000000000000000000ABK7", {"k7"}) == "bk7"
+    assert short_handle("pkt_01J0000000000000000000ABK7", {"k7", "bk7"}) == "abk7"
+    assert is_handle("k7") and not is_handle("k") and not is_handle("K7") and not is_handle("ku")
+
+
+def test_packets_are_addressed_by_handle_exactly(core):
+    a, b = core.intake_add(CHIEF, "a")["id"], core.intake_add(CHIEF, "b")["id"]
+    out = core.packet_propose(SHAPER, title="Settings refactor", size="S", body_md="x", item_ids=[a], rationale="r")
+    other = propose(core, [b])
+    h = out["handle"]
+    assert len(h) == 2 and core.packet_get(CHIEF, h)["id"] == out["id"]
+    assert core.status(CHIEF)["awaiting_decision"][0]["handle"] == h
+    assert core.packet_get(CHIEF, h)["handle"] != core.packet_get(CHIEF, other)["handle"]
+
+    decided = core.packet_decide(CHIEF, h.upper(), "go")
+    assert (decided["id"], decided["handle"], decided["title"]) == (out["id"], h, "Settings refactor")
+    assert core.store.events()[-1].subject == out["id"]  # the log always names the full id
+    for ref in (h[0], out["id"][:10], "Settings refactor", "1"):
+        with pytest.raises(HandleError):
+            core.packet_get(CHIEF, ref)
+
+
+def test_handle_collision_lengthens_the_new_packet_only():
+    store = Store(":memory:")
+    first, second = "pkt_01J000000000000000000AAK7", "pkt_01J000000000000000000BBK7"
+    for pid in (first, second):
+        store.append("packet_proposed", actor="shaper", subject=pid,
+                     payload={"title": pid, "size": "S", "body_md": "x", "item_ids": [], "rationale": "r"})
+    handles = lambda: dict(store.query("SELECT id, handle FROM packets"))  # noqa: E731
+    assert handles() == {first: "k7", second: "bk7"}
+    store.rebuild_index()
+    assert handles() == {first: "k7", second: "bk7"}  # replay gives the same handles
+
+
+def test_recorded_handle_is_kept_and_a_taken_one_is_replaced():
+    store = Store(":memory:")
+    store.append("packet_proposed", actor="shaper", subject="pkt_01J000000000000000000AAK7",
+                 payload={"handle": "zz", "title": "t", "size": "S", "body_md": "x", "item_ids": [], "rationale": "r"})
+    store.append("packet_proposed", actor="shaper", subject="pkt_01J000000000000000000AAQ4",
+                 payload={"handle": "zz", "title": "t", "size": "S", "body_md": "x", "item_ids": [], "rationale": "r"})
+    assert [r[0] for r in store.query("SELECT handle FROM packets ORDER BY created_seq")] == ["zz", "q4"]

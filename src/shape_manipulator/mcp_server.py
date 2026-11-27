@@ -129,7 +129,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
 
     @mcp.tool()
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
-        """One packet with its body and items. [chief, shaper, compactor]"""
+        """One packet with its body and items. id: its full id or its short handle. [chief, shaper, compactor]"""
         return await call(ctx, "packet_get", id=id)
 
     @mcp.tool()
@@ -143,6 +143,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         ctx: Context, id: str, decision: str, note: str | None = None, execution: str | None = None
     ) -> dict[str, Any]:
         """Record Justin's go / no_go / discuss on a proposed packet. Only on his explicit word.
+        id: the packet's handle as he said it, or its full id; matched exactly, never guessed.
+        Returns the packet's handle and title: repeat them back to him.
         On go, execution may override how it runs: handoff (an agent does it unattended) or
         attached (a worktree is prepared and Justin works alongside an agent). [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution)

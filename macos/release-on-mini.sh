@@ -1,8 +1,8 @@
 #!/bin/sh
 # Run in the release account's clean checkout of the selected GitHub tag.
 set -eu
-tag=${1:?usage: release-on-mini.sh vX.Y.Z https://host/path/appcast.xml}
-feed_url=${2:?missing HTTPS feed URL}
+tag=${1:?usage: release-on-mini.sh vX.Y.Z [https://host/path/appcast.xml]}
+feed_url=${2:-https://mini.tailcd85d4.ts.net/shape-manipulator/appcast.xml}
 cd "$(dirname "$0")/.."
 version=$(awk -F '"' '/^version = / {print $2; exit}' pyproject.toml)
 test "$tag" = "v$version"

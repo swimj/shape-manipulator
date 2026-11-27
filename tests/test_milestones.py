@@ -125,3 +125,14 @@ def test_failed_compactor_leaves_sources_for_retry(tmp_path, monkeypatch):
     assert store.query_one("SELECT COUNT(*) FROM pending_deltas")[0] == 1
     assert not store.query("SELECT * FROM wiki_diffs")
     assert store.query_one("SELECT exit_code FROM runs")[0] == 1
+
+
+def test_snapshot_shows_packet_handles(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    core = Core(Store(cfg.db_path))
+    item = core.intake_add(Caller.for_role("chief"), "a")["id"]
+    packet = core.packet_propose(Caller.for_role("shaper", "t"), "T", "S", "b", [item], "r")
+    view = snapshot(cfg)
+    assert [p["handle"] for p in view["packets"]] == [packet["handle"]]
+    assert view["events"][0]["subject"] == packet["id"] and view["events"][0]["handle"] == packet["handle"]
+    assert view["events"][1]["handle"] is None  # an intake event has no packet handle

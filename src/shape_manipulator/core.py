@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any, Callable
 
 from .config import DEFAULT_POLICY, ROLES
-from .ids import new_id
+from .ids import new_id, short_handle
 from .projector import EXECUTIONS
 from .store import Store
 
@@ -141,10 +141,15 @@ class Core:
 
     # -- lookups ---------------------------------------------------------------
 
-    def _packet(self, packet_id: str) -> dict[str, Any]:
-        p = _row(self.store.query_one("SELECT * FROM packets WHERE id = ?", (packet_id,)))
-        _require(p is not None, f"no packet {packet_id!r}")
+    def _packet(self, ref: str) -> dict[str, Any]:
+        """A packet by its full id or its handle. Exact match only: no prefixes, titles or guesses."""
+        _require(isinstance(ref, str), "packet must be a full id (pkt_...) or a handle")
+        p = _row(self.store.query_one("SELECT * FROM packets WHERE id = ? OR handle = ?", (ref, ref.lower())))
+        _require(p is not None, f"no packet with id or handle {ref!r}")
         return p  # type: ignore[return-value]
+
+    def _new_handle(self, packet_id: str) -> str:
+        return short_handle(packet_id, {r[0] for r in self.store.query("SELECT handle FROM packets")})
 
     def _item(self, item_id: str) -> dict[str, Any]:
         i = _row(self.store.query_one("SELECT * FROM items WHERE id = ?", (item_id,)))
@@ -189,7 +194,7 @@ class Core:
     @staticmethod
     def _summary(p: dict[str, Any]) -> dict[str, Any]:
         keys = (
-            "id", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
+            "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "failure", "worktree",
         )
         return {k: p.get(k) for k in keys}
@@ -281,13 +286,14 @@ class Core:
         decision = decision.replace("-", "_").lower() if isinstance(decision, str) else decision
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
         p = self._packet(id)
-        _require(p["state"] == "proposed", f"packet {id} is {p['state']}; only proposed packets can be decided")
+        id = p["id"]
+        _require(p["state"] == "proposed", f"packet {p['handle']} is {p['state']}; only proposed packets can be decided")
         _require(execution is None or execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         payload: dict[str, Any] = {"note": note}
         if execution and decision == "go":
             payload["execution"] = execution
         ev = self.store.append(DECISIONS[decision], actor=caller.actor, subject=id, payload=payload)
-        return {"id": id, "state": self._packet(id)["state"], "seq": ev.seq}
+        return {"id": id, "handle": p["handle"], "title": p["title"], "state": self._packet(id)["state"], "seq": ev.seq}
 
     # -- reading intake and tensions ---------------------------------------------
     # Roles are limited on writes, not reads: the chief sees the whole
@@ -396,7 +402,7 @@ class Core:
     ) -> dict[str, Any]:
         _nonempty(what_happened, "what_happened")
         _nonempty(why_premature, "why_premature")
-        self._packet(packet_id)
+        packet_id = self._packet(packet_id)["id"]
         ev = self.store.append(
             "premature_delegation", actor=caller.actor, subject=packet_id,
             payload={"what_happened": what_happened, "why_premature": why_premature},
@@ -495,32 +501,36 @@ class Core:
             "open tensions, hold or subsume instead",
         )
         packet_id = new_id("pkt")
-        ev = self.store.append(
-            "packet_proposed",
-            actor=caller.actor,
-            subject=packet_id,
-            payload={
-                "title": title,
-                "size": size,
-                "body_md": body_md,
-                "item_ids": item_ids,
-                "rationale": rationale,
-                "wiki_refs": wiki_refs or [],
-                "execution": execution,
-            },
-        )
-        return {"id": packet_id, "seq": ev.seq}
+        with self.store.transaction():  # the handle is checked and recorded atomically
+            handle = self._new_handle(packet_id)
+            ev = self.store.append(
+                "packet_proposed",
+                actor=caller.actor,
+                subject=packet_id,
+                payload={
+                    "handle": handle,
+                    "title": title,
+                    "size": size,
+                    "body_md": body_md,
+                    "item_ids": item_ids,
+                    "rationale": rationale,
+                    "wiki_refs": wiki_refs or [],
+                    "execution": execution,
+                },
+            )
+        return {"id": packet_id, "handle": handle, "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def packet_revise(self, caller: Caller, id: str, body_md: str, rationale: str) -> dict[str, Any]:
         _nonempty(body_md, "body_md")
         _nonempty(rationale, "rationale")
         p = self._packet(id)
-        _require(p["state"] == "discuss", f"packet {id} is {p['state']}; only packets in discuss can be revised")
+        id = p["id"]
+        _require(p["state"] == "discuss", f"packet {p['handle']} is {p['state']}; only packets in discuss can be revised")
         ev = self.store.append(
             "packet_revised", actor=caller.actor, subject=id, payload={"body_md": body_md, "rationale": rationale}
         )
-        return {"id": id, "state": "proposed", "seq": ev.seq}
+        return {"id": id, "handle": p["handle"], "state": "proposed", "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def tension_open(self, caller: Caller, title: str, body: str, item_ids: list[str]) -> dict[str, Any]:
@@ -591,6 +601,7 @@ class Core:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         item_id, packet_id = new_id("itm"), new_id("pkt")
         with self.store.transaction():
+            handle = self._new_handle(packet_id)
             self.store.append(
                 "item_added", actor=caller.actor, subject=item_id, payload={"text": text, "refs": []}
             )
@@ -599,6 +610,7 @@ class Core:
                 actor=caller.actor,
                 subject=packet_id,
                 payload={
+                    "handle": handle,
                     "title": title,
                     "size": size,
                     "body_md": body_md,
@@ -611,18 +623,19 @@ class Core:
                 },
             )
             ev = self.store.append("shape_requested", actor=caller.actor, subject="")
-        return {"item_id": item_id, "packet_id": packet_id, "seq": ev.seq, "state": "awaiting shaper review"}
+        return {"item_id": item_id, "packet_id": packet_id, "handle": handle, "seq": ev.seq, "state": "awaiting shaper review"}
 
     @handle("shaper", writes=True)
     def packet_review(self, caller: Caller, id: str, verdict: str, note: str) -> dict[str, Any]:
         _require(verdict in ("clear", "flag"), "verdict must be clear or flag")
         _nonempty(note, "note")
         p = self._packet(id)
-        _require(bool(p["urgent"]), f"packet {id} is not a fast-lane packet")
-        _require(p["state"] == "proposed", f"packet {id} is {p['state']}; only proposed packets are reviewed")
+        id = p["id"]
+        _require(bool(p["urgent"]), f"packet {p['handle']} is not a fast-lane packet")
+        _require(p["state"] == "proposed", f"packet {p['handle']} is {p['state']}; only proposed packets are reviewed")
         kind = "packet_cleared" if verdict == "clear" else "packet_flagged"
         ev = self.store.append(kind, actor=caller.actor, subject=id, payload={"note": note})
-        return {"id": id, "state": self._packet(id)["state"], "seq": ev.seq}
+        return {"id": id, "handle": p["handle"], "state": self._packet(id)["state"], "seq": ev.seq}
 
     def _run_stats(self) -> dict[str, Any]:
         recent = _rows(self.store.query("SELECT * FROM runs ORDER BY recorded_seq DESC LIMIT 5"))

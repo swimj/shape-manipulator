@@ -138,7 +138,8 @@ def test_work_and_status_show_the_board(capsys):
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper", "t")
     a = core.intake_add(chief, "a")["id"]
     b = core.intake_add(chief, "b")["id"]
-    waiting = core.packet_propose(shaper, "Waiting one", "S", "body", [a], "r")["id"]
+    proposed = core.packet_propose(shaper, "Waiting one", "S", "body", [a], "r")
+    waiting, waiting_handle = proposed["id"], proposed["handle"]
     approved = core.packet_propose(shaper, "Approved one", "M", "body", [b], "r", execution="attached")["id"]
     core.packet_decide(chief, approved, "go")
     core.tension_open(shaper, "Which shelf?", "body", [])
@@ -147,11 +148,13 @@ def test_work_and_status_show_the_board(capsys):
         code, out, _ = run(capsys, *argv)
         assert code == 0
         assert "0 ideas in intake, 1 open question, 0 wiki gaps" in out
-        assert "Waiting for your decision" in out and waiting in out
+        assert "Waiting for your decision" in out and f"  {waiting_handle}  " in out and waiting not in out
         assert "Approved, not dispatched yet" in out and "dispatch --once" in out and "attached" in out
         assert "Which shelf?" in out
     code, out, _ = run(capsys, "status", "--json")
     assert json.loads(out)["awaiting_decision"][0]["id"] == waiting
+    code, _, err = run(capsys, "work", waiting_handle.upper())
+    assert code == 2 and "is not attached work that is ready" in err
 
 
 def test_config_with_legacy_front_role_explains_the_rename(tmp_path):
