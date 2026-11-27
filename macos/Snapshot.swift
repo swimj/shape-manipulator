@@ -42,6 +42,7 @@ struct Page: Decodable, Identifiable {
 struct WikiDiff: Decodable, Identifiable {
     let seq: Int
     let ts: String
+    let summary: String?
     let changes: [String: String]
     var id: Int { seq }
 }

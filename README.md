@@ -24,4 +24,4 @@ In a laptop terminal, connect to the mini once using your normal SSH host or ali
 ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 ```
 
-Open Connection Settings in the app, enter the same host and instance, and connect. **Work** shows packets and open questions, with activity and run costs under a disclosure. **Wiki** shows pages, the last five compaction diffs, and the latest weekly comparison. Refresh with ⌘R. Each refresh reads one SQLite snapshot on the mini. Role tokens stay on the mini.
+Open Connection Settings in the app, enter the same host and instance, and connect. **Work** shows packets and open questions, with activity and run costs under a disclosure. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it. Refresh with ⌘R. Each refresh reads one SQLite snapshot on the mini. Role tokens stay on the mini.

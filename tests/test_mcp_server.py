@@ -88,6 +88,18 @@ def test_lists_every_handle(server):
     assert {t.name for t in tools.tools} == set(HANDLES)
 
 
+def test_compactor_publishes_summary_over_mcp(server):
+    cfg, core = server
+    run_id = "run_summary"
+    start = core.store.append("compaction_started", actor=f"compactor:{run_id}", subject=run_id)
+    summary = "The wiki now explains how to review a compaction."
+    args = {"through_seq": start.seq, "seqs": [], "summary": summary,
+            "pages": [{"path": "index.md", "content": "Open each compaction to review its pages.", "source_seqs": []}]}
+    published = payload(call(cfg, "compactor", "wiki_publish", args, run_id=run_id))
+    event = core.store.events(kinds=["wiki_compacted"])[-1]
+    assert event.seq == published["seq"] and event.payload["summary"] == summary
+
+
 def test_chief_can_add_intake_and_read_status(server):
     cfg, core = server
     out = payload(call(cfg, "chief", "intake_add", {"text": "try a dark mode toggle"}))

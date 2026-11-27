@@ -74,7 +74,7 @@ EXAMPLE_ARGS = {
     "wiki_pending": {},
     "wiki_write": {"path": "index.md", "content": "c", "source_seqs": []},
     "wiki_mark_ingested": {"seqs": [1]},
-    "wiki_publish": {"through_seq": 1, "pages": [], "seqs": []},
+    "wiki_publish": {"through_seq": 1, "pages": [], "seqs": [], "summary": "The wiki was current."},
     "wiki_gap": {"missing": "m", "found_at": "f"},
     "fast_track": {"text": "t", "title": "t", "size": "S", "body_md": "b"},
     "packet_review": {"id": "pkt_x", "verdict": "clear", "note": "n"},

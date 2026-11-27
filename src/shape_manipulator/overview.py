@@ -49,7 +49,8 @@ def snapshot(cfg: Config) -> dict:
                                                packet.pop("pending_seq") is not None)
         diffs = []
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='wiki_diffs'").fetchone():
-            diffs = rows("SELECT d.seq,e.ts,d.actor,d.before_seq,d.changes FROM wiki_diffs d JOIN events e ON e.seq=d.seq ORDER BY d.seq DESC")
+            diffs = rows("SELECT d.seq,e.ts,d.actor,d.before_seq,d.changes,json_extract(e.payload,'$.summary') AS summary"
+                         " FROM wiki_diffs d JOIN events e ON e.seq=d.seq ORDER BY d.seq DESC")
             for diff in diffs:
                 diff["changes"] = json.loads(diff["changes"])
         audit = db.execute("SELECT seq,ts,subject,payload FROM events WHERE kind='rebuild_diffed' "
