@@ -22,7 +22,8 @@ if TYPE_CHECKING:
 
 # The partial index contains only packets in the Mac Work view's "Needs you" group.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
-    OR state IN ('discuss', 'blocked', 'failed')"""
+    OR (state = 'discuss' AND discussion_owner = 'human')
+    OR state IN ('blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS items (
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS packets (
     blocked_turn_id TEXT,
     reply_deferred TEXT,                 -- why the resolved question still needs Justin
     decision_note TEXT,
+    discussion_owner TEXT,               -- shaper after Justin's discuss, human after a fast-lane flag
     run_id        TEXT,
     run_started_at TEXT,
     branch        TEXT,
@@ -162,7 +164,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 13
+INDEX_VERSION = 14
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -289,7 +291,7 @@ def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
     added = [i for i in _list(p.get("added_item_ids")) if isinstance(i, str)]
     _set_packet(
         conn, e, state="proposed", body_md=_str(p.get("body_md")), rationale=_str(p.get("rationale")),
-        item_ids=_json(json.loads(row[0]) + added), revised_seq=e.seq, go_on_clear=0,
+        item_ids=_json(json.loads(row[0]) + added), revised_seq=e.seq, go_on_clear=0, discussion_owner=None,
     )
     for item_id in added:
         _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)
@@ -418,15 +420,15 @@ def _packet_cleared(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_flagged(conn: sqlite3.Connection, e: Event) -> None:
     """The shaper flagged an urgent packet: it goes back to Justin as discuss."""
     conn.execute(
-        "UPDATE packets SET state = CASE WHEN state = 'proposed' THEN 'discuss' ELSE state END,"
-        " go_on_clear = 0, review_note = ?, updated_seq = ? WHERE id = ?",
-        (_str(e.payload.get("note")) or None, e.seq, e.subject),
+        "UPDATE packets SET state='discuss', discussion_owner='human' WHERE id=? AND state='proposed'",
+        (e.subject,),
     )
+    _set_packet(conn, e, go_on_clear=0, review_note=_str(e.payload.get("note")) or None)
 
 
 @_on("packet_discuss")
 def _packet_discuss(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, state="discuss", decision_note=_str(e.payload.get("note")) or None)
+    _set_packet(conn, e, state="discuss", discussion_owner="shaper", decision_note=_str(e.payload.get("note")) or None)
 
 
 @_on("packet_no_go")

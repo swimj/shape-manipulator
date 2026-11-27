@@ -269,6 +269,7 @@ class Core:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
 
         blocked = self._packets(("blocked",))
+        discussions = self._packets(("discuss",))
         return {
             "awaiting_decision": [
                 self._summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
@@ -278,7 +279,8 @@ class Core:
             ],
             "ready_for_you": [{**self._summary(p), "plan": p["question"]} for p in blocked
                               if p["stop_reason"] == "plan_ready"],
-            "in_discussion": [self._summary(p) for p in self._packets(("discuss",))],
+            "with_shaper": [self._summary(p) for p in discussions if p["discussion_owner"] == "shaper"],
+            "in_discussion": [self._summary(p) for p in discussions if p["discussion_owner"] == "human"],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids", "packet_id")} for t in self._open_tensions()],
             "held_items": [
                 {"id": i["id"], "text": i["text"], "reason": i["note"]}

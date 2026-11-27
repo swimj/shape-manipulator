@@ -15,13 +15,25 @@ def _reader(cfg: Config) -> sqlite3.Connection:
     return sqlite3.connect(cfg.db_path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
+def _packet_source(index_version: int) -> str:
+    if index_version >= 14:
+        return "packets"
+    # A read-only client can arrive before the first writer replays the new projection.
+    return """(SELECT CASE WHEN p.state='discuss' THEN (
+                   SELECT CASE kind WHEN 'packet_flagged' THEN 'human' ELSE 'shaper' END
+                   FROM events WHERE subject=p.id AND kind IN ('packet_flagged','packet_discuss')
+                   ORDER BY seq DESC LIMIT 1
+               ) END AS discussion_owner, p.* FROM packets p)"""
+
+
 def heartbeat(cfg: Config) -> dict:
     with closing(_reader(cfg)) as db:
         db.execute("BEGIN")
         seq, tensions = db.execute("""
             SELECT coalesce(max(seq), 0), (SELECT count(*) FROM tensions WHERE state = 'open') FROM events
         """).fetchone()
-        packets = db.execute(f"SELECT id, state FROM packets WHERE {NEEDS_YOU} ORDER BY id").fetchall()
+        source = _packet_source(db.execute("PRAGMA user_version").fetchone()[0])
+        packets = db.execute(f"SELECT id, state FROM {source} WHERE {NEEDS_YOU} ORDER BY id").fetchall()
         digest = hashlib.blake2s(json.dumps(packets).encode(), digest_size=12).hexdigest()
         return {"seq": seq, "needs_you": digest, "open_tensions": tensions}
 
@@ -70,8 +82,9 @@ def snapshot(cfg: Config) -> dict:
         index_version = db.execute("PRAGMA user_version").fetchone()[0]
         run_fields = ("stop_reason,joined,harness" if index_version >= 12
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
-        packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,"
-                       f"thread_id,run_id,run_started_at,worktree,revised_seq,{run_fields} FROM packets"
+        packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
+                       f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{run_fields}"
+                       f" FROM {_packet_source(index_version)}"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
