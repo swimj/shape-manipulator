@@ -33,6 +33,19 @@ def snapshot(cfg: Config) -> dict:
 
     try:
         db.execute("BEGIN")
+        backlog = rows("""
+            SELECT i.id, i.text, i.state, CASE WHEN i.state='held' THEN i.note END AS hold_reason,
+                   round((julianday('now') - julianday(e.ts)) * 24, 2) AS age_hours
+            FROM items i JOIN events e ON e.seq=i.created_seq
+            WHERE i.state IN ('open','held') ORDER BY i.created_seq DESC
+        """)
+        tensions = rows("SELECT id,title,body,item_ids FROM tensions WHERE state='open' ORDER BY created_seq")
+        tensions_by_item: dict[str, list[dict]] = {}
+        for tension in tensions:
+            for item_id in json.loads(tension.pop("item_ids")):
+                tensions_by_item.setdefault(item_id, []).append(tension)
+        for item in backlog:
+            item["tensions"] = tensions_by_item.get(item["id"], [])
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
         completed = rows("""
@@ -63,7 +76,7 @@ def snapshot(cfg: Config) -> dict:
         return {
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
             "packets": packets + completed,
-            "tensions": rows("SELECT id,title,body FROM tensions WHERE state='open' ORDER BY created_seq"),
+            "backlog": backlog, "tensions": tensions,
             "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle FROM events e"
                            " LEFT JOIN packets p ON p.id=e.subject ORDER BY e.seq DESC LIMIT 40"),
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s FROM runs ORDER BY recorded_seq DESC LIMIT 25"),

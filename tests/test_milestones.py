@@ -162,6 +162,40 @@ def test_snapshot_shows_packet_handles(tmp_path):
     assert view["events"][1]["handle"] is None  # an intake event has no packet handle
 
 
+def test_snapshot_backlog_shows_open_and_held_intake_newest_first(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    core = Core(store)
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    held = store.append("item_added", actor=chief.actor, subject="itm_old", ts=yesterday.isoformat(),
+                        payload={"text": "Archive reports"}).subject
+    packed = core.intake_add(chief, "Export reports")["id"]
+    subsumed = core.intake_add(chief, "Search by name")["id"]
+    search = core.intake_add(chief, "Search reports")["id"]
+    newest = core.intake_add(chief, "Pin a report")["id"]
+    core.item_hold(shaper, held, "Waiting for storage")
+    core.packet_propose(shaper, "Export", "S", "Add export", [packed], "Ready")
+    core.item_subsume(shaper, subsumed, search, "Covered by report search")
+    scope = core.tension_open(shaper, "Scope", "Which reports?", [held, search, packed])
+    timing = core.tension_open(shaper, "Timing", "How often?", [held])
+    resolved = core.tension_open(shaper, "Pin limit", "How many pins?", [newest])
+    core.tension_resolve(chief, resolved["id"], "One")
+
+    view = snapshot(cfg)
+    scope_question = {"id": scope["id"], "title": "Scope", "body": "Which reports?"}
+    timing_question = {"id": timing["id"], "title": "Timing", "body": "How often?"}
+    assert view["tensions"] == [scope_question, timing_question]
+    assert view["backlog"] == [
+        {"id": newest, "text": "Pin a report", "state": "open", "age_hours": pytest.approx(0, abs=0.02),
+         "hold_reason": None, "tensions": []},
+        {"id": search, "text": "Search reports", "state": "open", "age_hours": pytest.approx(0, abs=0.02),
+         "hold_reason": None, "tensions": [scope_question]},
+        {"id": held, "text": "Archive reports", "state": "held", "age_hours": pytest.approx(24, abs=0.02),
+         "hold_reason": "Waiting for storage", "tensions": [scope_question, timing_question]},
+    ]
+
+
 def test_snapshot_preserves_merged_details_after_wiki_ingestion(tmp_path):
     cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
     store = Store(cfg.db_path)
