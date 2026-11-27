@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from shape_manipulator.agents import has_work
 from shape_manipulator.config import ROLES
 from shape_manipulator.core import HANDLES, Caller, Core, HandleError, RoleError
 from shape_manipulator.store import Store
@@ -243,11 +244,14 @@ def test_reply_requires_chiefs_resolution_for_this_stop(core):
     with pytest.raises(HandleError, match="thread"):
         core.tension_open(SHAPER, "Color", "Color?", packet_id=pid)
     block(thread_id="thread", worktree="/tmp/code")
+    core.store.set_cursor("shaper", core.store.max_seq())  # the old shaper already saw this stop
+    assert has_work(core.store, "shaper")
     assert [p["id"] for p in core.shaper_context(SHAPER)["newly_blocked"]] == [pid]
     t = core.tension_open(SHAPER, "Color", packet_id=core._packet(pid)["handle"], suggested_reply="Blue")
     assert core.tension_open(SHAPER, "Color", "Color?", packet_id=pid) == t
     assert core.shaper_context(SHAPER)["newly_blocked"] == []
     tid = t["id"]
+    assert not has_work(core.store, "shaper")
     assert core.tension_list(CHIEF)[0]["suggested_reply"] == "Blue"
     assert core.tension_get(CHIEF, tid)["body"] == "Color?"
     assert core.tension_get(CHIEF, tid)["packet_id"] == pid

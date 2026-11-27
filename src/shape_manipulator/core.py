@@ -103,6 +103,16 @@ def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
                              " WHERE packet_id = ? ORDER BY seq", (packet_id,)))
 
 
+def blocked_without_tension(store: Store) -> list[dict[str, Any]]:
+    return _rows(store.query(
+        "SELECT p.id, p.handle, p.title, p.question, p.item_ids FROM packets p"
+        " WHERE p.state = 'blocked' AND p.execution = 'handoff'"
+        " AND p.thread_id IS NOT NULL AND p.worktree IS NOT NULL AND p.question IS NOT NULL"
+        " AND NOT EXISTS (SELECT 1 FROM tensions t WHERE t.blocked_seq = p.blocked_seq)"
+        " ORDER BY p.blocked_seq"
+    ))
+
+
 def _require(cond: bool, message: str) -> None:
     if not cond:
         raise HandleError(message)
@@ -491,13 +501,7 @@ class Core:
             "open_items": items,
             "packets": self._packets(ACTIVE_PACKET_STATES),
             "open_tensions": self._open_tensions(),
-            "newly_blocked": _rows(self.store.query(
-                "SELECT p.id, p.handle, p.title, p.question, p.item_ids FROM packets p"
-                " WHERE p.state = 'blocked' AND p.execution = 'handoff'"
-                " AND p.thread_id IS NOT NULL AND p.worktree IS NOT NULL AND p.question IS NOT NULL"
-                " AND NOT EXISTS (SELECT 1 FROM tensions t WHERE t.blocked_seq = p.blocked_seq)"
-                " ORDER BY p.blocked_seq"
-            )),
+            "newly_blocked": blocked_without_tension(self.store),
             "newly_resolved": [
                 {**{k: t[k] for k in TENSION_FIELDS},
                  "follow_up_ids": [i["id"] for i in self._follow_ups(t["id"])]}

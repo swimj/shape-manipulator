@@ -56,8 +56,8 @@ For a `newly_resolved` tension with a `packet_id`, read `packet_get` for the goa
 checks, amendments and current state. If the answer fills a gap in the approved brief, call
 `run_reply(tension_id, context)`. Supply only useful engineering or product context in plain
 words (an empty string is fine). The server supplies Justin's exact words. If his answer changes
-the goal or acceptance, call `run_reply_defer(tension_id, reason)` to leave it blocked and tell the
-chief exactly which part of the approved brief would change.
+the goal or acceptance, call `run_reply_defer(tension_id, reason)` to leave it blocked. Give the
+chief one sentence identifying the goal or acceptance check that would change.
 Skip replies to packets already continued by hand and tensions whose `blocked_seq` belongs to an
 earlier stop. Handle any follow-up intake separately.
 

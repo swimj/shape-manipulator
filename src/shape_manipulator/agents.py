@@ -21,6 +21,7 @@ from typing import Any
 
 from .codex_app import ReplyTurn
 from .config import DEFAULT_AGENTS, Config
+from .core import blocked_without_tension
 from .ids import new_id
 from .store import Store
 
@@ -66,9 +67,11 @@ class RunResult:
 
 
 def has_work(store: Store, role: str) -> bool:
-    """New events from anyone but this role since its cursor."""
+    """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    return any(not e.actor.startswith(f"{role}:") for e in store.events(after=cursor))
+    if any(not e.actor.startswith(f"{role}:") for e in store.events(after=cursor)):
+        return True
+    return role == "shaper" and bool(blocked_without_tension(store))
 
 
 def _fill(cfg: Config, role: str, values: dict[str, str]) -> list[str]:
