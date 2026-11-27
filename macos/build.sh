@@ -20,7 +20,21 @@ for size in 16 32 128 256 512; do
         sips -z "$pixels" "$pixels" "$stage/icon.png" --out "$stage/Tangram.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
     done
 done
-iconutil -c icns "$stage/Tangram.iconset" -o "$app/Contents/Resources/Tangram.icns"
+icon="$app/Contents/Resources/Tangram.icns"
+if ! iconutil -c icns "$stage/Tangram.iconset" -o "$icon"; then
+    if [ "$#" -eq 3 ]; then
+        echo "error: --updates requires the full Tangram icon from iconutil" >&2
+        exit 1
+    fi
+    echo "warning: iconutil failed. Building the development icon from the 1x images." >&2
+    # tiff2icns reads the pixel sizes directly, without a LaunchServices iconset lookup.
+    tiffutil -catnosizecheck "$stage"/Tangram.iconset/*[0-9].png -out "$stage/Tangram.tiff"
+    tiff2icns "$stage/Tangram.tiff" "$icon"
+fi
+if [ ! -s "$icon" ]; then
+    echo "error: no Tangram.icns was produced" >&2
+    exit 1
+fi
 plist="$app/Contents/Info.plist"
 cp macos/Info.plist "$plist"
 if [ "$#" -eq 3 ]; then
