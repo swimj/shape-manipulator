@@ -310,6 +310,8 @@ The laptop discovers projects on its configured SSH host with `sm instances`. It
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
+Work shows elapsed time and the latest activity under each running hand-off. The disclosure shows up to 20 timestamped agent messages, commands, edits and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full log.
+
 Recently merged shows the packet title, up to three lines of its completion summary, and links to its merged PRs. Expanding a row reveals the full summary, notable changes, decisions, follow-ups and wiki delta. The wiki delta shows whether the compactor has ingested it.
 
 The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions with their summaries when available, and the most recent independent comparison. Opening a compaction or comparison displays all its page diffs. Each page diff can be collapsed individually. Agent-written text renders as markdown. Diffs show raw text with additions in green, deletions in red, and hunk headers in blue.
