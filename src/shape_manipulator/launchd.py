@@ -7,6 +7,7 @@ import math
 import os
 import plistlib
 import re
+import shlex
 import subprocess
 import sys
 from contextlib import ExitStack
@@ -18,14 +19,48 @@ from . import agents
 from .config import Config
 
 
+_LAUNCHER = "launchd-sm"
+
+
+def _replace_file(path: Path, content: bytes) -> None:
+    with NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        try:
+            out.write(content)
+            out.flush()
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def _tool_path() -> str:
+    return os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
+
+
+def _install_launcher(home: Path) -> None:
+    # Resolving the Python symlink would lose the venv. launchd also needs
+    # the installing shell's absolute tool directories to find Claude, Codex and gh.
+    content = os.fsencode(
+        f"export PATH={shlex.quote(_tool_path())}\n"
+        f'exec {shlex.quote(sys.executable)} -m shape_manipulator.cli "$@"\n'
+    )
+    launcher = home / _LAUNCHER
+    if not launcher.exists() or launcher.read_bytes() != content:
+        _replace_file(launcher, content)
+
+
+def _legacy_plist(content: bytes) -> bytes:
+    """Recognize an already-correct pre-launcher job without re-registering it."""
+    job = plistlib.loads(content)
+    job["ProgramArguments"][:2] = [sys.executable, "-m", "shape_manipulator.cli"]
+    job["EnvironmentVariables"]["PATH"] = _tool_path()
+    return plistlib.dumps(job)
+
+
 def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
     home = home.resolve()
     tag = re.sub(r"[^A-Za-z0-9_-]", "-", home.name)[:48]
     digest = hashlib.sha256(os.fsencode(home)).hexdigest()[:12]
     prefix = f"local.shape-manipulator.{tag}.{digest}"
-    # launchd does not start a login shell. Keep the absolute tool directories from
-    # installation (Claude, Codex, git, gh and their dependencies), never shell secrets.
-    path = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
     jobs = plistlib.loads((files("shape_manipulator") / "launchd-jobs.plist").read_bytes())
     hours = cfg.policy["shaper_interval_hours"]
     if type(hours) not in (int, float) or not math.isfinite(hours) or hours * 3600 < 1:
@@ -37,8 +72,8 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
         log = str(home / "runs" / f"launchd-{role}.log")
         job = {
             **template, "Label": label,
-            "ProgramArguments": [sys.executable, "-m", "shape_manipulator.cli", *template["ProgramArguments"]],
-            "WorkingDirectory": str(home), "EnvironmentVariables": {"SM_HOME": str(home), "PATH": path},
+            "ProgramArguments": ["/bin/sh", str(home / _LAUNCHER), *template["ProgramArguments"]],
+            "WorkingDirectory": str(home), "EnvironmentVariables": {"SM_HOME": str(home)},
             "StandardOutPath": log, "StandardErrorPath": log,
         }
         result[label] = plistlib.dumps(job)
@@ -51,14 +86,19 @@ def install(cfg: Config, home: Path, render_only: Path | None = None) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     domain = f"gui/{os.getuid()}"
     with agents.locked(home, "install-launchd"):
+        if render_only is None:
+            _install_launcher(home)
         for label, content in jobs.items():
             path = directory / f"{label}.plist"
-            changed = not path.exists() or path.read_bytes() != content
+            installed = path.read_bytes() if path.exists() else None
+            changed = installed != content
             loaded = False
             with ExitStack() as locks:
                 if render_only is None:
                     loaded = subprocess.run(["launchctl", "print", f"{domain}/{label}"],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+                    if loaded and changed and installed == _legacy_plist(content):
+                        changed = False
                     if changed and loaded:
                         role = label.rsplit(".", 1)[1]
                         roles = ["shaper", "compactor", "dispatcher", "harvester"] if role == "serve" else [role]
@@ -67,9 +107,7 @@ def install(cfg: Config, home: Path, render_only: Path | None = None) -> None:
                         subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], check=True)
                         loaded = False
                 if changed:
-                    with NamedTemporaryFile(dir=directory, delete=False) as out:
-                        out.write(content)
-                    os.replace(out.name, path)
+                    _replace_file(path, content)
                 if render_only is None and not loaded:
                     subprocess.run(["launchctl", "bootstrap", domain, str(path)], check=True)
             print(path)

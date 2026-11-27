@@ -1,6 +1,5 @@
 """Timer installation, wiki publication, audit, and read-only Mac snapshots."""
 import plistlib
-import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,10 +21,9 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     assert {name: job["StartInterval"] for name, job in jobs.items() if name != "serve"} == {
         "shaper": 7200, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800}
     for name, job in jobs.items():
-        assert job["EnvironmentVariables"]["SM_HOME"] == str(home.resolve())
-        assert set(job["EnvironmentVariables"]) == {"SM_HOME", "PATH"}
-        assert job["ProgramArguments"][0] == sys.executable
-        cli.build_parser().parse_args(job["ProgramArguments"][3:])
+        assert job["EnvironmentVariables"] == {"SM_HOME": str(home.resolve())}
+        assert job["ProgramArguments"][:2] == ["/bin/sh", str(home.resolve() / "launchd-sm")]
+        cli.build_parser().parse_args(job["ProgramArguments"][2:])
         assert not any(token.encode() in rendered[job["Label"]] for token in cfg.tokens.values())
 
     loaded, calls = set(), []

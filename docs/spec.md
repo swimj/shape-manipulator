@@ -332,8 +332,8 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
 - Timers (`StartInterval`): `sm tick shaper`, `sm dispatch --once`, `sm harvest --once`, `sm tick compactor`, one set per instance. Each exits fast if its lock is taken or it has nothing to do.
-- `sm install-launchd` renders the plists from config and loads them.
-- `sm upgrade` installs the newest `vX.Y.Z` tag with `uv tool install --reinstall` when it is newer than the installed version. Then, in the new code, it reinstalls the LaunchAgents of every instance that has them. It restarts each server while holding all four role locks, and waits while any role run holds its lock.
+- `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script, which sets the install-time tool `PATH` and executes the installed Python with the job's arguments. The installer atomically replaces the script when either path changes. `--render-only <dir>` previews the plists without updating the launcher or calling launchctl.
+- `sm upgrade` installs the newest `vX.Y.Z` tag with `uv tool install --reinstall` when it is newer than the installed version. The new code refreshes each managed instance and restarts its server with `launchctl kickstart -k` while holding all four role locks. Timers pick up the new launcher on their next firing. A changed job definition is reloaded under its role locks. A loaded legacy plist that already specifies the right interpreter, tool path and job settings stays in place until it needs a reload.
 
 ### Agent configuration
 
