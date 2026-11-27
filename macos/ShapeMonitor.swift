@@ -25,6 +25,7 @@ struct ShapeMonitor: App {
     var body: some Scene {
         Window("Shape Manipulator", id: "overview") { Overview() }
             .defaultSize(width: 740, height: 580)
+            .windowToolbarStyle(.unified(showsTitle: false))
             #if SM_UPDATES
             .commands {
                 CommandGroup(after: .appInfo) {
@@ -38,7 +39,9 @@ struct ShapeMonitor: App {
 
 struct Overview: View {
     @AppStorage("sshHost") private var host = ""
-    @AppStorage("smInstance") private var instance = "csa"
+    @AppStorage("smInstance") private var instance = ""
+    @ViewState private var projects: [String] = []
+    @ViewState private var discoveryError: String?
     @ViewState private var snapshot: Snapshot?
     @ViewState private var error: String?
     @ViewState private var loading = false
@@ -49,7 +52,7 @@ struct Overview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let error {
+            if let error = error ?? discoveryError {
                 Text(error).foregroundStyle(.red).textSelection(.enabled).padding()
             }
             if let snapshot {
@@ -57,24 +60,30 @@ struct Overview: View {
                 else { WikiView(snapshot: snapshot) }
             } else if loading {
                 ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if host.isEmpty {
                 VStack(spacing: 12) {
                     Text("Connect to your Mac mini").font(.title3)
                     Button("Connection Settings…") { settings = true }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if error == nil && discoveryError == nil {
+                Text("No projects on this mini.").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Spacer()
             }
         }
         .frame(minWidth: 520, minHeight: 360)
-        .navigationTitle(snapshot?.project ?? "Shape Manipulator")
-        .navigationSubtitle(lastRefresh.map { "Updated " + $0.formatted(date: .omitted, time: .shortened) } ?? "")
+        .navigationTitle(projectTitle)
         .toolbar {
             if #available(macOS 26, *) {
+                projectMenu.sharedBackgroundVisibility(.hidden)
                 viewPicker.sharedBackgroundVisibility(.hidden)
             } else {
+                projectMenu
                 viewPicker
             }
             ToolbarItem {
-                Button { Task { await refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                Button { refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r").disabled(loading || host.isEmpty).help("Refresh")
             }
             ToolbarItem {
@@ -83,18 +92,49 @@ struct Overview: View {
             }
         }
         .sheet(isPresented: $settings) {
-            ConnectionForm(host: host, instance: instance) { newHost, newInstance in
-                generation += 1
+            ConnectionForm(host: host) { newHost in
+                if host != newHost {
+                    projects = []
+                    select("")
+                }
                 host = newHost
-                instance = newInstance
-                snapshot = nil
-                error = nil
-                lastRefresh = nil
                 settings = false
-                Task { await refresh() }
+                refresh()
             }
         }
-        .task { if !host.isEmpty { await refresh() } }
+        .onAppear { if !host.isEmpty { refresh() } }
+    }
+
+    private var projectTitle: String { snapshot?.project ?? (instance.isEmpty ? "Shape Manipulator" : instance) }
+
+    private var projectMenu: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            VStack(alignment: .leading, spacing: 1) {
+                Menu {
+                    if !projects.isEmpty {
+                        Picker("Project", selection: Binding(get: { instance }, set: { selected in
+                            guard selected != instance else { return }
+                            select(selected)
+                            refresh(discoverProjects: false)
+                        })) {
+                            ForEach(projects, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                        Divider()
+                    }
+                    Button("Connection Settings…") { settings = true }
+                } label: {
+                    Text(projectTitle).font(.headline).lineLimit(1)
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .accessibilityLabel("Switch project, " + projectTitle)
+                .help("Switch project")
+                if let lastRefresh {
+                    Text("Updated " + lastRefresh.formatted(date: .omitted, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private var viewPicker: some ToolbarContent {
@@ -109,42 +149,62 @@ struct Overview: View {
         }
     }
 
+    private func select(_ project: String) {
+        instance = project
+        snapshot = nil
+        lastRefresh = nil
+    }
+
     @MainActor
-    private func refresh() async {
+    private func refresh(discoverProjects: Bool = true) {
         generation += 1
         let request = generation
         let connection = Connection(host: host, instance: instance)
         loading = true
         error = nil
-        defer { if request == generation { loading = false } }
-        do {
-            let next = try await Task.detached { try connection.read() }.value
-            guard request == generation else { return }
-            snapshot = next
-            lastRefresh = Date()
-        } catch {
-            if request == generation { self.error = error.localizedDescription }
+        if discoverProjects { discoveryError = nil }
+        Task {
+            defer { if request == generation { loading = false } }
+            if discoverProjects {
+                do {
+                    let names = try await Task.detached { try connection.instances() }.value
+                    guard request == generation else { return }
+                    projects = names
+                    if !names.contains(instance) { select(names.first ?? "") }
+                } catch {
+                    guard request == generation else { return }
+                    discoveryError = "Couldn't load projects. " + error.localizedDescription
+                }
+            }
+            guard !instance.isEmpty else { return }
+            let selected = Connection(host: host, instance: instance)
+            do {
+                let next = try await Task.detached { try selected.read() }.value
+                guard request == generation else { return }
+                snapshot = next
+                lastRefresh = Date()
+            } catch {
+                if request == generation { self.error = error.localizedDescription }
+            }
         }
     }
 }
 
 struct ConnectionForm: View {
     @ViewState var host: String
-    @ViewState var instance: String
-    let save: (String, String) -> Void
+    let save: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Connection").font(.title2)
             Form {
                 TextField("SSH host", text: $host, prompt: Text("user@mini or SSH alias"))
-                TextField("Project instance", text: $instance)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Connect") { save(host.trimmingCharacters(in: .whitespaces), instance) }
-                    .keyboardShortcut(.defaultAction).disabled(host.isEmpty || instance.isEmpty)
+                Button("Connect") { save(host.trimmingCharacters(in: .whitespaces)) }
+                    .keyboardShortcut(.defaultAction).disabled(host.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }.padding(24).frame(width: 390)
     }

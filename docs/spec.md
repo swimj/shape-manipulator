@@ -276,6 +276,8 @@ A separate weekly job uses the harvest pipe to export regular tracked files at o
 
 ### Read-only native Mac client
 
+The laptop discovers projects on its configured SSH host with `sm instances`. Its title-bar project menu selects an instance for Work and Wiki and remembers the selection across launches. Refreshing discovers new instances and reloads the selected project's snapshot.
+
 Recently merged shows the packet title, up to three lines of its completion summary, and links to its merged PRs. Expanding a row reveals the full summary, notable changes, decisions, follow-ups and wiki delta. The wiki delta shows whether the compactor has ingested it.
 
 The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions with their summaries when available, and the most recent independent comparison. Opening a compaction or comparison displays all its page diffs. Each page diff can be collapsed individually. Agent-written text renders as markdown. Diffs show raw text with additions in green, deletions in red, and hunk headers in blue.
