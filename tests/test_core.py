@@ -36,6 +36,7 @@ SPEC_ROLES = {
     "packet_revise": {"shaper"},
     "tension_open": {"shaper"},
     "run_reply": {"shaper"},
+    "run_steer": {"shaper"},
     "run_reply_defer": {"shaper"},
     "item_hold": {"shaper"},
     "item_subsume": {"shaper"},
@@ -73,6 +74,7 @@ EXAMPLE_ARGS = {
     "packet_revise": {"id": "pkt_x", "body_md": "b", "rationale": "r"},
     "tension_open": {"title": "t", "body": "b", "item_ids": []},
     "run_reply": {"tension_id": "ten_x"},
+    "run_steer": {"packet_id": "pkt_x", "message": "Use the existing default."},
     "run_reply_defer": {"tension_id": "ten_x", "reason": "Changes acceptance"},
     "item_hold": {"id": "itm_x", "reason": "r"},
     "item_subsume": {"id": "itm_x", "by": "itm_y", "rationale": "r"},
@@ -662,3 +664,32 @@ def test_recorded_handle_is_kept_and_a_taken_one_is_replaced():
     store.append("packet_proposed", actor="shaper", subject="pkt_01J000000000000000000AAQ4",
                  payload={"handle": "zz", "title": "t", "size": "S", "body_md": "x", "item_ids": [], "rationale": "r"})
     assert [r[0] for r in store.query("SELECT handle FROM packets ORDER BY created_seq")] == ["zz", "q4"]
+
+
+def test_steer_requires_the_dispatcher_owned_handoff_turn(core):
+    item = core.intake_add(CHIEF, "label")["id"]
+    pid = propose(core, [item])
+    def steer(message="Use the current label."):
+        return core.run_steer(SHAPER, pid, message)
+    with pytest.raises(HandleError, match="running"):
+        steer()
+    def record(kind, **payload):
+        core.store.append(kind, actor="dispatcher", subject=pid, payload=payload)
+    record("run_started", run_id="r", harness="codex")
+    with pytest.raises(HandleError, match="no recorded thread"):
+        steer()
+    record("run_started", run_id="r", thread_id="t", harness="claude")
+    with pytest.raises(HandleError, match="no active Codex app-server turn"):
+        steer()
+    record("run_started", run_id="r", thread_id="t", harness="codex")
+    record("run_steering_opened", run_id="r", turn_id="turn")
+    with pytest.raises(HandleError, match="non-empty"):
+        steer("   ")
+    record("run_joined", thread_id="t")
+    with pytest.raises(HandleError, match="joined"):
+        steer()
+    attached = propose(core, [core.intake_add(CHIEF, "preview")["id"]], execution="attached")
+    core.store.append("run_started", actor="dispatcher", subject=attached, payload={"run_id": "ra", "thread_id": "ta"})
+    with pytest.raises(HandleError, match="hand-off"):
+        core.run_steer(SHAPER, attached, "Use the current label.")
+    assert not core.store.events(kinds=["run_steer_requested"])

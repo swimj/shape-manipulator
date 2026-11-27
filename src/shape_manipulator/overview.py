@@ -8,6 +8,7 @@ from contextlib import closing
 from .activity import recent_activity
 from .config import Config
 from .projector import NEEDS_YOU
+from .steering import RECENT_STEERS
 
 
 def _reader(cfg: Config) -> sqlite3.Connection:
@@ -66,7 +67,8 @@ def snapshot(cfg: Config) -> dict:
         for item in backlog:
             item["tensions"] = tensions_by_item.get(item["id"], [])
         # Snapshot can be the first read after an upgrade, before a writer rebuilds the index.
-        run_fields = ("stop_reason,joined,harness" if db.execute("PRAGMA user_version").fetchone()[0] >= 12
+        index_version = db.execute("PRAGMA user_version").fetchone()[0]
+        run_fields = ("stop_reason,joined,harness" if index_version >= 12
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,"
                        f"thread_id,run_id,run_started_at,worktree,revised_seq,{run_fields} FROM packets"
@@ -106,6 +108,7 @@ def snapshot(cfg: Config) -> dict:
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
             "packets": packets + completed,
             "backlog": backlog, "tensions": tensions,
+            "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],
             "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle FROM events e"
                            " LEFT JOIN packets p ON p.id=e.subject ORDER BY e.seq DESC LIMIT 40"),
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s FROM runs ORDER BY recorded_seq DESC LIMIT 25"),

@@ -54,6 +54,19 @@ For each item, or group of items that belong together, choose one:
 Items already `in_packet` belong to a packet; don't propose them again. Before proposing, check the
 active packets and open tensions so you never duplicate one.
 
+## Steering a running hand-off
+
+If you learn a fact that fills in or corrects a detail of a running hand-off, read its approved
+goal, acceptance checks, amendments and previous steers with `packet_get`. Use
+`run_steer(packet_id, message)` only while the dispatcher owns its active Codex turn. Send a short,
+factual message in the worker's terms. Your own reasoning or context Justin gave the chief may
+supply the fact. If it would change scope or acceptance, open a tension for Justin with a question
+and the relevant item IDs. Leave attached work and threads Justin has joined to him.
+
+Check the recorded delivery before repeating yourself. An unconfirmed steer may already have arrived.
+An undeliverable steer stays with you. If the worker blocked, reconsider the information when
+handling Justin’s answer to that stop.
+
 ## Answers: newly resolved tensions
 
 An attached plan is waiting for Justin in the agent's own thread. Leave those questions there.

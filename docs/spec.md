@@ -72,9 +72,9 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
 | intake | item_added | chief (including follow-ups from a resolved tension) |
-| shaping | packet_proposed, packet_revised, packet_amended, run_reply_deferred, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
+| shaping | packet_proposed, packet_revised, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
 | decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
-| dispatch | packet_queued, run_started, run_resumed, run_joined, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened and run_failed), `sm link` (pr_opened), shaper (packet_abandoned) |
+| dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened and run_failed), `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation | chief |
@@ -89,6 +89,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), execution, run_id, harness, worktree, thread_id, joined, question, stop_reason, branch, pr_url, created_seq, revised_seq, approved_seq, updated_seq. `revised_seq` records the latest `packet_revised` event when present. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
+- **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
@@ -165,6 +166,12 @@ id before starting a turn. It records the recovered turn's outcome if the reply 
 The packet can open a PR, fail, or block on a fresh question. Justin can still attach manually.
 Hand-offs without an app-server thread use the existing manual path.
 
+During a dispatcher-owned Codex hand-off, the shaper can send a short, factual clarification or correction with `run_steer`. It must fit the approved goal and acceptance checks. A change to scope or acceptance goes to Justin as a tension on the relevant items. Attached work and hand-offs Justin has joined are ineligible.
+
+The dispatcher polls once a second and sends each pending message verbatim with `turn/steer` on the owning connection. The recorded turn ID binds the request to that turn. A matching acknowledgement records delivery. When the turn ends or Justin joins, unsent steers become undeliverable. If the worker blocks, the shaper can reconsider the context alongside Justin's eventual answer through the usual `run_reply` path. A subsequent turn starts with only its own input.
+
+If the dispatcher loses an acknowledgement, the steer is shown as unconfirmed. Dispatch checks stored turn history for the matching client message ID on its next pass. A receipt confirms delivery. A finished turn with full history and no receipt marks the steer undeliverable. Recovery never sends the message again.
+
 A hold never waits on you. The shaper holds an item only for time or other work (such as an in-flight packet's outcome), and anything that needs your input is a tension. Hold reasons are visible in `status`.
 
 ## Handles
@@ -192,6 +199,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?)` | shaper | packet_revised records the full body, rationale and newly attached item IDs. Open or held items move to in_packet. IDs already on the packet are accepted. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
+| `run_steer(packet_id, message)` | shaper | Queues a clarification or correction for the active hand-off turn. The message must fit the approved goal and acceptance. |
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
 | `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
 | `item_hold(id, reason)` / `item_subsume(id, by, rationale)` | shaper | item_held / item_subsumed |
@@ -210,7 +218,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
 | Chief | interactive Claude session on the mini, your chief of staff | you | all control state: status, intake, tensions, packets, wiki | intake, decisions, interventions, resolutions with follow-ups, requests |
-| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, tensions, holds, subsumes, then `run_complete` |
+| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | a go through the server, or a lane freed with approved work waiting, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened; packet_merged once none of its PRs is open and one merged, with a completion record written by sm's completion run; run_failed if all closed unmerged |
@@ -327,7 +335,9 @@ The laptop discovers projects on its configured SSH host with `sm instances`. It
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
-Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
+Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits, shaper steers and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
+
+The run log and activity feed show the shaper’s words and their delivery outcome. `sm status`, the snapshot and Work’s Recent activity list the latest 20 steers across runs, including stopped packets.
 
 sm does not push hand-offs into the Codex desktop sidebar or assign them to a desktop project. Justin has seen threads appear around PR time, initially outside any project, then move under the project when he opens them.
 

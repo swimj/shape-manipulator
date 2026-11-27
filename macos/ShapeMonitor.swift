@@ -447,6 +447,7 @@ private struct RunActivityRow: View {
         case "command": return Text(verbatim: "$ " + entry.text)
         case "edit": return Text(verbatim: "edit: " + entry.text)
         case "error": return Text(verbatim: "error: " + entry.text)
+        case "steer": return Text(verbatim: "Shaper steer · " + entry.text)
         default: return Text(verbatim: entry.text)
         }
     }
@@ -675,6 +676,21 @@ struct WorkView: View {
                 Text("No packets or open questions.").foregroundStyle(.secondary)
             }
             WorkSection("Recent activity", initiallyExpanded: false) {
+                if let steers = snapshot.recent_steers, !steers.isEmpty {
+                    Row(id: "shaper-steers", toggled: $expanded) { Text("Shaper steers") } detail: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(steers) { steer in
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: steer.handle + " · " + steer.status)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: steer.message)
+                                    if let reason = steer.reason { Text(verbatim: reason).foregroundStyle(.secondary) }
+                                }
+                                .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
                 ForEach(snapshot.events) { event in
                     VStack(spacing: 0) {
                         LabeledContent {

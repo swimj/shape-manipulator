@@ -7,7 +7,7 @@ from typing import Any, TextIO
 
 from .store import now_iso
 
-PREFIX = {"agent": "agent: ", "command": "$ ", "edit": "edit: ", "error": "error: "}
+PREFIX = {"agent": "agent: ", "command": "$ ", "edit": "edit: ", "error": "error: ", "steer": "shaper steer: "}
 ENTRY_LIMIT = 20
 TEXT_LIMIT = 240
 TAIL_BYTES = 64 * 1024  # room for started/completed pairs and multi-byte text
