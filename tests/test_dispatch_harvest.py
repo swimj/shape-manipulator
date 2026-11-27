@@ -5,16 +5,16 @@ from __future__ import annotations
 import json
 import subprocess
 import tomllib
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from shape_manipulator import agents, completion
+from shape_manipulator import agents, cli, completion, config, dispatch, launchd
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.dispatch import CommandError, Project, dispatch_once, next_packet, prepare_worktree, run_cmd
 from shape_manipulator.harvest import harvest_once, link_pr
-from shape_manipulator.store import Store
 
 CHIEF = Caller.for_role("chief")
 SHAPER = Caller.for_role("shaper", "run_t")
@@ -33,8 +33,8 @@ def git(*args: str, cwd: Path) -> str:
 
 
 @pytest.fixture
-def world(tmp_path):
-    """A bare 'origin', a clone as the codeline, a store with one approved packet."""
+def world(tmp_path, monkeypatch):
+    """A bare 'origin', a clone as the codeline, and a scratch instance."""
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
@@ -46,9 +46,12 @@ def world(tmp_path):
     git("push", "-q", "origin", "main", cwd=repo)
 
     instance = tmp_path / "instance"
-    cfg = Config(project={"name": "demo", "repo_path": str(repo), "github": "o/demo"})
+    cfg = Config(instance_dir=instance, db_path=instance / "state.db",
+                 project={"name": "demo", "repo_path": str(repo), "github": "o/demo"})
     cfg.agents["implementer"] = ["codex", "exec", "--worktree", "-"]  # harness-made worktrees
-    core = Core(Store(":memory:"))
+    core = cli._core(cfg)
+    (instance / "config.toml").write_text(config.render(cfg))
+    monkeypatch.setenv("SM_HOME", str(instance))
     return cfg, core, instance, repo
 
 
@@ -305,7 +308,7 @@ def test_attached_waits_for_justin_and_lanes_are_separate(world):
     assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run) == "nothing to dispatch"
 
 
-def test_legacy_attached_pr_found_by_body_releases_lane(world):
+def test_legacy_attached_pr_found_by_body_releases_lane(world, monkeypatch):
     cfg, core, instance, _ = world
     pid = approve(core, execution="attached")
     second = approve(core, execution="attached")
@@ -315,10 +318,35 @@ def test_legacy_attached_pr_found_by_body_releases_lane(world):
     core.store.append("run_started", actor="human:work", subject=pid, payload={"run_id": "attached"})
     assert dispatch_once(cfg, core.store, instance, cmd=gh) == "nothing to dispatch"
     gh.open("codex/capture", body=f"Trials.\n\n~~~sm-meta\npacket: {pid}\n~~~\n")
+
+    def kick(home):
+        with agents.locked(home, "harvester"):  # a reply can be claimed immediately
+            assert cli.main(["dispatch"]) == 0
+
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
-    dispatch_once(cfg, core.store, instance, cmd=gh)
     assert core._packet(second)["state"] == "queued"
+
+
+@pytest.mark.parametrize(("previous", "pr_state", "waiting_lane", "should_kick"), [
+    ("run_blocked", "MERGED", "handoff", True),
+    ("run_blocked", "CLOSED", "handoff", True),
+    ("run_blocked", "MERGED", "attached", False),
+    ("pr_opened", "MERGED", "handoff", False),
+])
+def test_harvest_kicks_only_for_work_waiting_in_a_newly_free_lane(
+        world, monkeypatch, previous, pr_state, waiting_lane, should_kick):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    core.store.append(previous, actor="dispatcher:test", subject=pid)
+    approve(core, execution=waiting_lane)
+    gh = FakeGh()
+    gh.open("feature/rescued", body=pid)["state"] = pr_state
+    kicks = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert kicks == ([instance] if should_kick else [])
 
 
 def test_dispatch_starts_packets_in_go_order(world):
@@ -398,11 +426,12 @@ def test_completion_writer_runs_claude_with_schema(world, monkeypatch):
 def app_world(world):
     cfg, core, instance, repo = world
     cfg.agents["implementer"] = ["codex", "app-server", "--listen", "stdio://"]
+    (instance / "config.toml").write_text(config.render(cfg))
     return cfg, core, instance, repo
 
 
-def test_next_handoff_starts_from_base_while_first_pr_is_open(world):
-    cfg, core, instance, repo = app_world(world)
+def test_dispatch_starts_next_handoff_from_base_while_first_pr_is_open(world, monkeypatch, capsys):
+    _, core, _, repo = app_world(world)
     first, second = approve(core), approve(core)
     base = git("rev-parse", "origin/main", cwd=repo)
     gh = FakeGh()
@@ -415,11 +444,57 @@ def test_next_handoff_starts_from_base_while_first_pr_is_open(world):
         gh.open(branch)
         return agents.RunResult(plan.run_id, 0, "PR is up.", 1.0)
 
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh, run_agent=run))
+    assert cli.main(["dispatch", "--once"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "nothing to dispatch"
+    assert [(e.kind, e.subject) for e in core.store.events(kinds=["packet_queued", "pr_opened"])] == [
+        ("packet_queued", first), ("pr_opened", first), ("packet_queued", second), ("pr_opened", second),
+    ]
     for pid in (first, second):
-        dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
         packet = core._packet(pid)
         assert (packet["state"], packet["branch"]) == ("pr_open", f"feature/{pid}")
-    assert core._packet(first)["state"] == "pr_open"
+
+
+def test_dispatch_stops_on_block_and_notifies_once(world, monkeypatch, capsys):
+    _, core, _, _ = world
+    first, second = approve(core), approve(core, execution="attached")
+    notifications = []
+    monkeypatch.setattr(agents, "notify", lambda c, title, msg: notifications.append(msg))
+    gh = FakeGh()
+
+    def ask(cfg, plan):
+        assert plan.subject == first
+        assert cli.main(["dispatch"]) == 0  # a simultaneous wake-up
+        return agents.RunResult(plan.run_id, 0, "Which format?", 1)
+
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh, run_agent=ask))
+    assert cli.main(["dispatch"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "dispatcher is already running for this instance" in lines
+    assert "needs you: Which format?" in lines[-1]
+    assert len(notifications) == 1 and "Which format?" in notifications[0]
+    assert core._packet(first)["state"] == "blocked"
+    assert core._packet(second)["state"] == "approved"
+
+
+def test_dispatch_continues_after_attached_ready_and_handoff_failure(world, monkeypatch, capsys):
+    _, core, _, _ = world
+    attached, failed, next_handoff = approve(core, execution="attached"), approve(core), approve(core)
+    gh = FakeGh()
+
+    def run(cfg, plan):
+        if plan.subject == failed:
+            return agents.RunResult(plan.run_id, 1, "implementer failed", 1)
+        return fake_implementer(gh)(cfg, plan)
+
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh, run_agent=run))
+    assert cli.main(["dispatch"]) == 0
+    assert [core._packet(pid)["state"] for pid in (attached, failed, next_handoff)] == ["queued", "failed", "pr_open"]
+    capsys.readouterr()
+    before = core.store.max_seq()
+    assert cli.main(["dispatch"]) == 0
+    assert capsys.readouterr().out.strip() == "nothing to dispatch"
+    assert core.store.max_seq() == before
 
 
 def test_app_thread_runs_in_sm_worktree(world, codex_config):
@@ -522,7 +597,7 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     assert core.store.verify() == []
 
 
-def test_abandon_frees_blocked_lane_and_preserves_worktree(world):
+def test_abandon_frees_blocked_lane_and_preserves_worktree(world, monkeypatch):
     cfg, core, instance, repo = app_world(world)
     original = approve(core)
     second = approve(core)
@@ -540,9 +615,6 @@ def test_abandon_frees_blocked_lane_and_preserves_worktree(world):
     tension = core.tension_open(SHAPER, "Which format?", packet_id=original)["id"]
     answer = "Replace the binary export with CSV."
     core.tension_resolve(CHIEF, tension, answer)
-    core.packet_abandon(SHAPER, original, answer)
-    revised = core.packet_propose(SHAPER, "Export CSV", "S", answer, packet["item_ids"],
-                                  "Justin changed the export format.", supersedes=original)["id"]
 
     def finish(cfg, plan):
         assert plan.subject == second
@@ -550,7 +622,15 @@ def test_abandon_frees_blocked_lane_and_preserves_worktree(world):
         gh.open("feature/next")
         return agents.RunResult(plan.run_id, 0, "Done", 1.0)
 
-    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=finish)
+    def kick(home):
+        assert home == instance and core._packet(original)["state"] == "abandoned"
+        assert cli.main(["dispatch"]) == 0
+
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh, run_agent=finish))
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
+    assert cli.main(["call", "--role", "shaper", "packet_abandon", f"id={original}", f"reason={answer}"]) == 0
+    revised = core.packet_propose(SHAPER, "Export CSV", "S", answer, packet["item_ids"],
+                                  "Justin changed the export format.", supersedes=original)["id"]
     assert core._packet(second)["state"] == "pr_open" and core._packet(revised)["state"] == "proposed"
     assert core._packet(original)["state"] == "abandoned"
     assert git("rev-parse", "HEAD", cwd=worktree) == git("rev-parse", "feature/original", cwd=repo) == commit

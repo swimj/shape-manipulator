@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agents
+from . import agents, launchd
 from .codex_app import AppServerDisconnected
 from .codex_trust import trust_worktree
 from .config import Config
@@ -82,11 +83,33 @@ def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:
     return path
 
 
+LANE_HOLDING_STATES = ("queued", "running", "blocked")
+
+
 def lane_busy(store: Store, execution: str) -> bool:
     return store.query_one(
-        "SELECT 1 FROM packets WHERE execution = ? AND state IN ('queued', 'running', 'blocked') LIMIT 1",
-        (execution,),
+        "SELECT 1 FROM packets WHERE execution = ? AND state IN (?, ?, ?) LIMIT 1",
+        (execution, *LANE_HOLDING_STATES),
     ) is not None
+
+
+def nudge_if_waiting(store: Store, instance_dir: Path, released_lanes: Iterable[str]) -> None:
+    for lane in released_lanes:
+        if not lane_busy(store, lane) and store.query_one(
+            "SELECT 1 FROM packets WHERE execution = ? AND state = 'approved' LIMIT 1", (lane,)
+        ):
+            launchd.kick_dispatcher(instance_dir)
+            return
+
+
+def dispatch_can_continue(store: Store, after: int) -> bool:
+    # Harvest can append PR outcomes during a long run. Only this lock holder's
+    # completed work (or newly ready attached packet) warrants another pass.
+    outcomes = store.events(after=after, kinds=["pr_opened", "run_failed", "packet_queued"])
+    return any(
+        event.kind != "packet_queued" or event.payload.get("execution") == "attached"
+        for event in outcomes if event.actor.startswith("dispatcher:")
+    )
 
 
 def next_packet(store: Store) -> dict[str, Any] | None:

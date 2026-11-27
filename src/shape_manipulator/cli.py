@@ -19,7 +19,12 @@ def _store(cfg: config.Config) -> Store:
 
 
 def _core(cfg: config.Config) -> Core:
-    return Core(_store(cfg), policy=cfg.policy, project=cfg.project)
+    from .dispatch import nudge_if_waiting
+
+    store = _store(cfg)
+    instance_dir = cfg.instance_dir or cfg.db_path.parent
+    return Core(store, policy=cfg.policy, project=cfg.project,
+                on_lane_freed=lambda lane: nudge_if_waiting(store, instance_dir, (lane,)))
 
 
 def _print(value: Any) -> None:
@@ -288,24 +293,28 @@ def cmd_tick(args: argparse.Namespace) -> int:
 
     urgent = store.query_one("SELECT COUNT(*) FROM packets WHERE state = 'approved' AND urgent = 1")
     if (urgent and urgent[0]) or pending_reply(store):
-        print(_dispatch(cfg, store, instance_dir))
+        _dispatch(cfg, store, instance_dir)
     return result.exit_code
 
 
-def _dispatch(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
+def _dispatch(cfg: config.Config, store: Store, instance_dir: Path) -> None:
     from . import agents
-    from .dispatch import dispatch_once
+    from .dispatch import dispatch_can_continue, dispatch_once
 
     try:
         with agents.locked(instance_dir, "dispatcher"):
-            return dispatch_once(cfg, store, instance_dir)
+            while True:
+                before = store.max_seq()
+                print(dispatch_once(cfg, store, instance_dir), flush=True)
+                if not dispatch_can_continue(store, before):
+                    return
     except agents.LockBusy as exc:
-        return str(exc)
+        print(str(exc))
 
 
 def cmd_dispatch(args: argparse.Namespace) -> int:
     cfg = config.load()
-    print(_dispatch(cfg, _store(cfg), config.config_path().parent))
+    _dispatch(cfg, _store(cfg), config.config_path().parent)
     return 0
 
 
@@ -316,8 +325,7 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     cfg = config.load()
     instance_dir = config.config_path().parent
     try:
-        with agents.locked(instance_dir, "harvester"):
-            notes = harvest_once(cfg, _store(cfg), instance_dir)
+        notes = harvest_once(cfg, _store(cfg), instance_dir)
     except agents.LockBusy as exc:
         print(str(exc))
         return 0
@@ -543,8 +551,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
     sub.add_parser("heartbeat", help="latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
-    p = sub.add_parser("dispatch", help="send the next approved packet out (one hand-off, one attached at a time)")
-    p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
+    p = sub.add_parser("dispatch", help="dispatch approved packets while a lane is free")
+    p.add_argument("--once", action="store_true", help="exit when a run blocks or no eligible work remains (default)")
     p.set_defaults(func=cmd_dispatch)
 
     p = sub.add_parser("harvest", help="record PR state, merges, completion records and follow-ups")

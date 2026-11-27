@@ -22,7 +22,7 @@ from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, packet_amendments
 from . import completion as completion_mod
-from .dispatch import CommandError, Cmd, Project, find_prs, run_cmd
+from .dispatch import LANE_HOLDING_STATES, CommandError, Cmd, Project, find_prs, nudge_if_waiting, run_cmd
 from .ids import new_id
 from .store import Store
 
@@ -83,8 +83,18 @@ def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> 
 
 def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = run_cmd,
                  write_completion: completion_mod.Write | None = None) -> list[str]:
+    with locked(instance_dir, "harvester"):
+        notes, released_lanes = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
+    # A dispatcher delivering a pending reply will need the harvester lock.
+    nudge_if_waiting(store, instance_dir, released_lanes)
+    return notes
+
+
+def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
+                    write_completion: completion_mod.Write | None) -> tuple[list[str], set[str]]:
     actor = f"harvester:{new_id('run')}"
     notes: list[str] = []
+    released_lanes: set[str] = set()
     # A failed run Justin continues in its thread or worktree still delivers its PRs.
     eligible = ("state IN ('blocked', 'pr_open', 'failed') OR "
                 "(execution = 'attached' AND state IN ('queued', 'running'))")
@@ -96,7 +106,7 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
     except LockBusy:
         candidates = _rows(store.query(f"SELECT * FROM packets WHERE {eligible} ORDER BY created_seq"))
     if not candidates:
-        return notes
+        return notes, released_lanes
     proj = Project.from_config(cfg, instance_dir)
     if write_completion is None:
         repo_args = ["--repo", proj.github] if proj.github else []
@@ -142,4 +152,6 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
             continue
         if _record_pr_outcome(store, packet, kind, actor, payload):
             notes.append(note)
-    return notes
+            if packet["state"] in LANE_HOLDING_STATES:
+                released_lanes.add(packet["execution"])
+    return notes, released_lanes
