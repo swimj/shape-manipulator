@@ -238,7 +238,12 @@ struct WorkView: View {
                     } content: {
                         ForEach(packets) { packet in
                             Row(id: packet.id, expanded: $expanded) {
-                                Markdown.inline(packet.title)
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    if let handle = packet.handle {
+                                        Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                    Markdown.inline(packet.title)
+                                }
                             } detail: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
@@ -281,8 +286,17 @@ struct WorkView: View {
                     Divider().padding(.top, 5)
                     ForEach(snapshot.events) { event in
                         VStack(spacing: 0) {
-                            LabeledContent(event.kind.replacingOccurrences(of: "_", with: " "), value: "#\(event.seq)")
-                                .padding(.vertical, 5).help(event.subject + " · " + event.ts)
+                            LabeledContent {
+                                Text("#\(event.seq)")
+                            } label: {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(event.kind.replacingOccurrences(of: "_", with: " "))
+                                    if let handle = event.handle {
+                                        Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 5).help(event.subject + " · " + event.ts)
                             Divider()
                         }
                     }

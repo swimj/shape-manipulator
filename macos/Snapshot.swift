@@ -2,6 +2,7 @@ import Foundation
 
 struct Packet: Decodable, Identifiable {
     let id, title, state, execution, body_md: String
+    let handle: String?
     let go_on_clear: Int
     let question, pr_url, failure: String?
     var group: String {
@@ -15,6 +16,7 @@ struct Tension: Decodable, Identifiable { let id, title, body: String }
 struct Event: Decodable, Identifiable {
     let seq: Int
     let ts, kind, subject: String
+    let handle: String?
     var id: Int { seq }
 }
 struct Run: Decodable, Identifiable {

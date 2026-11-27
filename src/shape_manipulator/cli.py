@@ -77,7 +77,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     def line(p: dict) -> str:
         mode = "attached" if p["execution"] == "attached" else "hand-off"
         title = p["title"] if len(p["title"]) <= 72 else p["title"][:71] + "…"
-        return f"  {p['id']}  {p['size']}  {mode:<8}  {title}"
+        return f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {title}"
 
     groups = [
         ("proposed", lambda p: not p["go_on_clear"], "Waiting for your decision",
@@ -86,7 +86,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("discuss", None, "In discussion", "the shaper revises these on its next run"),
         ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
         ("queued", lambda p: p["execution"] == "attached", "Ready for you (attached)",
-         f"`sm -i {name} work <packet id>` gives you the brief"),
+         f"`sm -i {name} work <handle>` gives you the brief"),
         ("blocked", None, "Needs you: the agent stopped with a question",
          "answer it in the agent's thread; sm notices the PR when it opens"),
         ("running", None, "Being worked on", None),
@@ -131,7 +131,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     if merged:
         out.append("Recently merged")
-        out += [f"  {p['id']}  {p['title'][:72]}  {p['pr_url'] or ''}" for p in merged]
+        out += [f"  {p['handle']:<4}  {p['title'][:72]}  {p['pr_url'] or ''}" for p in merged]
         out.append("")
     if cost and cost[0]:
         out.append(f"sm overhead so far: {cost[0]} Claude runs, ${cost[1]}  (details: `sm -i {name} runs`)")
@@ -361,7 +361,9 @@ def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
 def cmd_snapshot(args: argparse.Namespace) -> int:
     from .overview import snapshot
 
-    _print(snapshot(config.load()))
+    cfg = config.load()
+    _store(cfg).close()  # brings an index from an older version up to date before the read-only read
+    _print(snapshot(cfg))
     return 0
 
 
@@ -380,7 +382,9 @@ def cmd_work(args: argparse.Namespace) -> int:
     if not args.packet:
         print(board(cfg, store, instance_dir), end="")
         return 0
-    packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (args.packet,)))
+    packet = _row(store.query_one(
+        "SELECT * FROM packets WHERE id = ? OR handle = ?", (args.packet, args.packet.lower())
+    ))
     if packet is None or packet["execution"] != "attached" or packet["state"] not in ("queued", "running"):
         print(f"error: {args.packet} is not attached work that is ready (see `sm work`)", file=sys.stderr)
         return 2
@@ -506,7 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_harvest)
 
     p = sub.add_parser("work", help="overview of open work; with a packet id, start on attached work")
-    p.add_argument("packet", nargs="?")
+    p.add_argument("packet", nargs="?", help="the packet's handle (as shown in the overview) or full id")
     p.add_argument("--launch", action="store_true", help="start an interactive Claude session in the worktree")
     p.set_defaults(func=cmd_work)
 

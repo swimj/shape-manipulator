@@ -15,6 +15,8 @@ from dataclasses import replace
 from difflib import unified_diff
 from typing import TYPE_CHECKING, Any, Callable
 
+from .ids import is_handle, short_handle
+
 if TYPE_CHECKING:
     from .store import Event
 
@@ -32,6 +34,7 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE TABLE IF NOT EXISTS packets (
     id            TEXT PRIMARY KEY,
+    handle        TEXT NOT NULL UNIQUE,  -- short name for people, never reused (ids.short_handle)
     title         TEXT NOT NULL,
     size          TEXT NOT NULL,         -- S | M | L
     body_md       TEXT NOT NULL,
@@ -115,7 +118,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 5
+INDEX_VERSION = 6
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -194,12 +197,21 @@ def _item_added(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     item_ids = [i for i in _list(p.get("item_ids")) if isinstance(i, str)]
+    if conn.execute("SELECT 1 FROM packets WHERE id = ?", (e.subject,)).fetchone():
+        return
+    # The handle is chosen when the packet is proposed and recorded in the event;
+    # packets proposed before handles existed get one derived in log order.
+    taken = {r[0] for r in conn.execute("SELECT handle FROM packets")}
+    handle = _str(p.get("handle"))
+    if not is_handle(handle) or handle in taken:
+        handle = short_handle(e.subject, taken)
     conn.execute(
-        "INSERT OR IGNORE INTO packets (id, title, size, body_md, item_ids, wiki_refs,"
+        "INSERT INTO packets (id, handle, title, size, body_md, item_ids, wiki_refs,"
         " rationale, state, execution, urgent, go_on_clear, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)",
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)",
         (
             e.subject,
+            handle,
             _str(p.get("title")),
             _str(p.get("size"), "M"),
             _str(p.get("body_md")),

@@ -64,6 +64,8 @@ Every state change is one row. Rows are never updated or deleted.
 
 Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 
+Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools and `sm work` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
+
 ### Ledgers and event kinds
 
 | Ledger | Kinds | Written by |
@@ -83,7 +85,7 @@ Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
-- **packets:** id, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
 - **tensions:** id, title, body, item_ids, state (open, resolved), resolution.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
@@ -148,8 +150,8 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `status()` | chief, shaper | digest: proposals awaiting a decision, open tensions, held items with their reasons, in-flight packet, completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read tensions: the question in full, its items, the resolution and follow-ups. Open tensions by default |
-| `packet_get(id)` / `packet_list(state?)` | chief, shaper, compactor | read packets |
-| `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word |
+| `packet_get(id)` / `packet_list(state?)` | chief, shaper, compactor | read packets; `id` is a full id or a handle |
+| `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. From the chief, each follow-up is also an item_added whose refs name the tension, and a shape_requested follows, in one transaction |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | premature_delegation |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |

@@ -15,9 +15,9 @@ def snapshot(cfg: Config) -> dict:
 
     try:
         db.execute("BEGIN")
-        packets = rows("SELECT id,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
+        packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
-        completed = rows("SELECT id,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
+        completed = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
                          " WHERE state='merged' ORDER BY updated_seq DESC LIMIT 10")
         diffs = []
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='wiki_diffs'").fetchone():
@@ -35,7 +35,8 @@ def snapshot(cfg: Config) -> dict:
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
             "packets": packets + completed,
             "tensions": rows("SELECT id,title,body FROM tensions WHERE state='open' ORDER BY created_seq"),
-            "events": rows("SELECT seq,ts,kind,subject,actor FROM events ORDER BY seq DESC LIMIT 40"),
+            "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle FROM events e"
+                           " LEFT JOIN packets p ON p.id=e.subject ORDER BY e.seq DESC LIMIT 40"),
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s FROM runs ORDER BY recorded_seq DESC LIMIT 25"),
             "wiki": rows("SELECT path,content FROM wiki_pages ORDER BY path != 'index.md',path"),
             "diffs": diffs, "rebuild": comparison,

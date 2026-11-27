@@ -51,7 +51,7 @@ docs/vision.md           # the why
 docs/spec.md             # the implementation contract
 BACKLOG.md               # framework backlog
 src/shape_manipulator/
-  ids.py                 # prefixed ULIDs (itm_, pkt_, ten_, run_)
+  ids.py                 # prefixed ULIDs (itm_, pkt_, ten_, run_) and packet handles
   store.py               # SQLite event log (WAL): append, read by cursor, cursors
   projector.py           # event -> index updates; full replay; verify
   core.py                # every handle as a plain function, with role checks
@@ -143,7 +143,7 @@ uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send the next approved packet out
 sm -i <project> harvest --once   # record PR state, merges and follow-ups
-sm -i <project> work [<packet>]  # same overview; with an id, start on attached work
+sm -i <project> work [<packet>]  # same overview; with a handle or id, start on attached work
 sm -i <project> runs             # headless runs with tokens and cost
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
