@@ -376,6 +376,66 @@ def test_blocked_counts_as_in_flight(world):
     assert core._packet(second)["state"] == "approved"
 
 
+def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
+    cfg, core, instance, _ = app_world(world)
+    pid, gh = approve(core), FakeGh()
+
+    def dispatch(runner):
+        return dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=runner)
+
+    def ask(c, plan):
+        work_on(plan.cwd, "feature/choice")
+        return agents.RunResult(plan.run_id, 0, "Color?", 1, thread_id="same", turn_id="first")
+
+    dispatch(ask)
+    worktree = Path(core._packet(pid)["worktree"])
+
+    def answer(text, context):
+        q, = core.shaper_context(SHAPER)["newly_blocked"]
+        tension = core.tension_open(SHAPER, q["question"], q["question"], packet_id=q["id"])["id"]
+        core.tension_resolve(CHIEF, tension, text)
+        core.run_reply(SHAPER, tension, context)
+
+    answer("Blue", "Keep existing sizes.")
+    attempts = []
+    def crash(c, plan):
+        attempts.append(plan.run_id)
+        assert core._packet(pid)["state"] == "running"
+        assert plan.cwd == worktree and plan.reply.thread_id == "same" and plan.reply.blocked_turn_id == "first"
+        assert plan.task == "Blue\n\nKeep existing sizes." and plan.use_mcp is False
+        raise RuntimeError("timer stopped")
+
+    with pytest.raises(RuntimeError, match="timer stopped"):
+        dispatch(crash)
+
+    def recover(c, plan):
+        assert plan.run_id == attempts[0] == plan.reply.client_id
+        return agents.RunResult(plan.run_id, 0, "Contrast?", 1, thread_id="same", turn_id="second")
+
+    assert "Contrast?" in dispatch(recover)
+    assert dispatch(recover) == "nothing to dispatch"
+    assert len(core.store.events(kinds=["run_resumed"])) == 1
+    answer("Use white.", "")
+
+    def finish(c, plan):
+        assert plan.reply.blocked_turn_id == "second" and plan.reply.client_id != attempts[0]
+        assert plan.task == "Use white."
+        gh.open("feature/choice")
+        return agents.RunResult(plan.run_id, 0, "PR open", 1, thread_id="same", turn_id="third")
+
+    assert "PR opened" in dispatch(finish)
+    gh.prs[0]["state"] = "MERGED"
+    def writer(packet, prs):
+        assert packet["amendments"] == core.packet_get(CHIEF, pid)["amendments"]
+        task = completion.task_text(packet, prs, {}, [])
+        assert task.index("Blue\n\nKeep existing sizes.") < task.index("Use white.") < task.index("Merged pull requests")
+        return COMPLETION
+
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert core._packet(pid)["state"] == "merged"
+    assert core.store.verify() == []
+
+
 def test_blocked_survives_gh_errors(world):
     cfg, core, instance, repo = app_world(world)
     pid = approve(core)

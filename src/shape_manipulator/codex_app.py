@@ -6,7 +6,7 @@ interactive thread: it shows up in the desktop app (and over remote control), so
 Justin can watch it and pick it up when it stops.
 
 The app-server protocol is marked experimental by OpenAI; this module keeps to a
-small part of it: initialize, thread/start, thread/name/set, turn/start, and the
+small part of it: initialize, thread/start, thread/resume, thread/turns/list, thread/name/set, turn/start, and the
 item / turn notifications. Approvals are off (policy "never"). The thread gets no
 instructions from sm, only the brief. If the agent asks the user something
 (item/tool/requestUserInput), sm answers as an away user would: Justin will reply in
@@ -39,19 +39,31 @@ class ThreadResult:
     usage: dict[str, Any] = field(default_factory=dict)
     thread_id: str | None = None
     asked: list[str] = field(default_factory=list)  # questions the agent asked via requestUserInput
+    turn_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ReplyTurn:
+    thread_id: str
+    blocked_turn_id: str | None
+    client_id: str  # stable across dispatch retries, outside the text sent to the model
 
 
 class AppServerError(RuntimeError):
     pass
 
 
+class AppServerDisconnected(AppServerError):
+    """The server may have accepted the request before the connection was lost."""
+
+
 class AppServer:
     """A JSON-RPC client over the stdio of one `codex app-server` process."""
 
-    def __init__(self, argv: list[str], *, env: dict[str, str], cwd: Path):
+    def __init__(self, argv: list[str], *, env: dict[str, str], cwd: Path, pass_fds: tuple[int, ...] = ()):
         self.proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, bufsize=1, env={**os.environ, **env}, cwd=cwd,
+            text=True, bufsize=1, env={**os.environ, **env}, cwd=cwd, pass_fds=pass_fds,
         )
         self.inbox: queue.Queue[dict[str, Any]] = queue.Queue()
         self.pending: list[dict[str, Any]] = []
@@ -87,9 +99,9 @@ class AppServer:
                     raise AppServerError(f"{method}: {msg['error']}")
                 return msg["result"]
             if msg.get("method") == "__closed__":
-                raise AppServerError(f"{method}: app-server exited")
+                raise AppServerDisconnected(f"{method}: app-server exited")
             self.pending.append(msg)
-        raise AppServerError(f"{method}: no reply in {timeout}s")
+        raise AppServerDisconnected(f"{method}: no reply in {timeout}s")
 
     def next_message(self, timeout: float) -> dict[str, Any] | None:
         if self.pending:
@@ -105,6 +117,7 @@ class AppServer:
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
+            self.proc.wait()
 
 
 def _live(item: dict[str, Any]) -> str | None:
@@ -121,6 +134,40 @@ def _live(item: dict[str, Any]) -> str | None:
     return None
 
 
+def _reply_turn(server: AppServer, reply: ReplyTurn) -> dict[str, Any] | None:
+    """Recover the turn by its user-message receipt before considering another send."""
+    turns = server.request("thread/turns/list", {"threadId": reply.thread_id, "itemsView": "full",
+                                                 "sortDirection": "desc", "limit": 2})["data"]
+    if not turns or turns[0].get("itemsView") != "full":
+        raise AppServerError("could not read the blocked thread's history")
+    last = turns[0]
+    if any(i.get("type") == "userMessage" and i.get("clientId") == reply.client_id for i in last["items"]):
+        return last
+    # Legacy blocked runs had one initial turn and did not record its id.
+    at_question = last["id"] == reply.blocked_turn_id if reply.blocked_turn_id else len(turns) == 1
+    if not at_question or last["status"] == "inProgress":
+        raise AppServerError("the thread has already continued since this question; check it in Codex")
+    return None
+
+
+def _finish_turn(result: ThreadResult, turn: dict[str, Any]) -> None:
+    status = turn["status"]
+    result.exit_code = 0 if status in ("completed", "complete") else 1
+    if result.exit_code and not result.text:
+        result.text = f"turn {status}: {json.dumps(turn.get('error') or {})[:300]}"
+
+
+def _token_counts(params: dict[str, Any]) -> dict[str, int]:
+    usage = params.get("tokenUsage") or params.get("usage") or {}
+    total = usage.get("total") or usage
+    cached = int(total.get("cachedInputTokens") or total.get("cached_input_tokens") or 0)
+    return {
+        "input_tokens": int(total.get("inputTokens") or total.get("input_tokens") or 0) - cached,
+        "cache_read_tokens": cached,
+        "output_tokens": int(total.get("outputTokens") or total.get("output_tokens") or 0),
+    }
+
+
 def run_thread(
     argv: list[str],
     *,
@@ -131,30 +178,53 @@ def run_thread(
     config: dict[str, Any],
     log: TextIO,
     timeout: float = 3600,
+    reply: ReplyTurn | None = None,
     server_factory: Callable[..., AppServer] = AppServer,
 ) -> ThreadResult:
-    """Start a named thread in `cwd`, run one turn, and return its final message and usage."""
+    """Run the brief in a new thread, or deliver a reply to an existing thread once."""
     started = time.monotonic()
     server = server_factory(argv, env=env, cwd=cwd)
     result = ThreadResult(exit_code=1, text="", duration_s=0.0)
     try:
         server.request("initialize", {"clientInfo": {"name": "shape-manipulator", "title": "shape-manipulator", "version": "1"}})
         server.send({"method": "initialized"})
-        thread = server.request("thread/start", {
+        options = {
             "cwd": str(cwd),
             "approvalPolicy": "never",
             "sandbox": "workspace-write",
             "config": config,
-        })["thread"]
+        }
+        if reply:
+            thread = server.request("thread/resume", {**options, "threadId": reply.thread_id, "excludeTurns": True})["thread"]
+            if thread["id"] != reply.thread_id:
+                raise AppServerError("app-server resumed a different thread")
+        else:
+            thread = server.request("thread/start", options)["thread"]
         result.thread_id = thread["id"]
         log.write(f"# codex thread {result.thread_id}: \"{name}\" (open it in the Codex app)\n\n")
         log.flush()
-        try:
-            server.request("thread/name/set", {"threadId": result.thread_id, "name": name})
-        except AppServerError:
-            pass  # a name is a convenience
-        server.request("turn/start", {"threadId": result.thread_id, "input": [{"type": "text", "text": task}]})
+        turn_params = {"threadId": result.thread_id, "input": [{"type": "text", "text": task}]}
+        existing = None
+        if reply:
+            existing = _reply_turn(server, reply)
+            turn_params["clientUserMessageId"] = reply.client_id
+        else:
+            try:
+                server.request("thread/name/set", {"threadId": result.thread_id, "name": name})
+            except AppServerError:
+                pass  # a name is a convenience
+        if existing:
+            result.turn_id = existing["id"]
+            for item in existing["items"]:
+                if item.get("type") == "agentMessage":
+                    result.text = item["text"]
+            if existing["status"] != "inProgress":
+                _finish_turn(result, existing)
+                return result
+        else:
+            result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
 
+        previous_usage = {}
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             msg = server.next_message(timeout=5)
@@ -163,8 +233,14 @@ def run_thread(
             method = msg.get("method", "")
             params = msg.get("params") or {}
             if method == "__closed__":
-                result.text = result.text or "app-server exited before the turn completed"
-                break
+                raise AppServerDisconnected("app-server exited before the turn completed")
+            if params.get("threadId", result.thread_id) != result.thread_id:
+                continue
+            if params.get("turnId", result.turn_id) != result.turn_id:
+                # Resume publishes the previous turn's cumulative usage before the new one.
+                if reply and method == "thread/tokenUsage/updated":
+                    previous_usage = _token_counts(params)
+                continue
             if method == "item/completed":
                 item = params.get("item") or {}
                 line = _live(item)
@@ -174,15 +250,7 @@ def run_thread(
                 if item.get("type") in ("agentMessage", "agent_message"):
                     result.text = str(item.get("text") or "")
             elif method == "thread/tokenUsage/updated":
-                usage = params.get("tokenUsage") or params.get("usage") or {}
-                total = usage.get("total") if isinstance(usage.get("total"), dict) else usage
-                if isinstance(total, dict):
-                    cached = int(total.get("cachedInputTokens") or total.get("cached_input_tokens") or 0)
-                    result.usage = {
-                        "input_tokens": int(total.get("inputTokens") or total.get("input_tokens") or 0) - cached,
-                        "cache_read_tokens": cached,
-                        "output_tokens": int(total.get("outputTokens") or total.get("output_tokens") or 0),
-                    }
+                result.usage = {key: total - previous_usage.get(key, 0) for key, total in _token_counts(params).items()}
             elif method == "item/tool/requestUserInput" and "id" in msg:
                 questions = params.get("questions") or []
                 result.asked += [str(q.get("question")) for q in questions if isinstance(q, dict)]
@@ -195,14 +263,17 @@ def run_thread(
                 server.send({"id": msg["id"], "error": {"code": -32601, "message": "not supported by shape-manipulator"}})
             elif method == "turn/completed":
                 turn = params.get("turn") or {}
-                status = str(turn.get("status") or "completed")
-                result.exit_code = 0 if status in ("completed", "complete") else 1
-                if result.exit_code and not result.text:
-                    result.text = f"turn {status}: {json.dumps(turn.get('error') or {})[:300]}"
+                if turn.get("id", result.turn_id) != result.turn_id:
+                    continue
+                _finish_turn(result, turn)
                 break
         else:
             result.exit_code = 124
             result.text = result.text or "timed out"
+    except (AppServerDisconnected, BrokenPipeError) as exc:
+        if reply:
+            raise AppServerDisconnected(str(exc)) from exc
+        result.text = result.text or str(exc)
     except AppServerError as exc:
         result.text = result.text or str(exc)
     finally:

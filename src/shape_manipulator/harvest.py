@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .config import Config
 from .agents import LockBusy, locked
-from .core import _rows
+from .core import _rows, packet_amendments
 from . import completion as completion_mod
 from .dispatch import CommandError, Cmd, Project, find_prs, run_cmd
 from .ids import new_id
@@ -83,6 +83,7 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
                              payload={"pr_url": first["url"], "branch": first.get("headRefName")})
                 notes.append(f"{pid}: PR open {first['url']}")
         elif merged:
+            packet["amendments"] = packet_amendments(store, pid)
             c = write_completion(packet, merged)
             record = {
                 "summary": c["summary"], "changes": c["changes"], "decisions": c["decisions"],

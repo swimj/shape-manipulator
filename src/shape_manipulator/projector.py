@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS packets (
     worktree      TEXT,
     thread_id     TEXT,                  -- the implementer's agent thread or session
     question      TEXT,                  -- what a blocked run asks Justin
+    blocked_seq   INTEGER,               -- identifies this particular stop, even after a restart
+    blocked_turn_id TEXT,
+    reply_deferred TEXT,                 -- why the resolved question still needs Justin
     decision_note TEXT,
     run_id        TEXT,
     branch        TEXT,
@@ -62,10 +65,22 @@ CREATE TABLE IF NOT EXISTS tensions (
     title       TEXT NOT NULL,
     body        TEXT NOT NULL,
     item_ids    TEXT NOT NULL,           -- JSON list
+    packet_id   TEXT,
+    blocked_seq INTEGER UNIQUE,
+    suggested_reply TEXT,
     state       TEXT NOT NULL,           -- open | resolved
     resolution  TEXT,
     created_seq INTEGER NOT NULL,
     updated_seq INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS packet_amendments (
+    seq         INTEGER PRIMARY KEY,
+    packet_id   TEXT NOT NULL,
+    blocked_seq INTEGER UNIQUE,
+    tension_id  TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    answer      TEXT NOT NULL,
+    reply       TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS wiki_pages (
     path        TEXT PRIMARY KEY,
@@ -118,12 +133,13 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 6
+INDEX_VERSION = 7
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
     "packets": "id",
     "tensions": "id",
+    "packet_amendments": "seq",
     "wiki_pages": "path",
     "wiki_diffs": "seq",
     "pending_deltas": "seq",
@@ -143,6 +159,10 @@ def _list(value: Any) -> list:
 
 def _str(value: Any, default: str = "") -> str:
     return value if isinstance(value, str) else default
+
+
+def _seq(value: Any) -> int | None:
+    return value if type(value) is int and 0 < value < 2**63 else None
 
 
 EXECUTIONS = ("handoff", "attached")
@@ -241,13 +261,16 @@ def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
 def _tension_opened(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     conn.execute(
-        "INSERT OR IGNORE INTO tensions (id, title, body, item_ids, state,"
-        " created_seq, updated_seq) VALUES (?, ?, ?, ?, 'open', ?, ?)",
+        "INSERT OR IGNORE INTO tensions (id, title, body, item_ids, packet_id, blocked_seq,"
+        " suggested_reply, state, created_seq, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
         (
             e.subject,
             _str(p.get("title")),
             _str(p.get("body")),
             _json(_list(p.get("item_ids"))),
+            _str(p.get("packet_id")) or None,
+            _seq(p.get("blocked_seq")),
+            _str(p.get("suggested_reply")) or None,
             e.seq,
             e.seq,
         ),
@@ -260,6 +283,28 @@ def _tension_resolved(conn: sqlite3.Connection, e: Event) -> None:
         "UPDATE tensions SET state = 'resolved', resolution = ?, updated_seq = ? WHERE id = ?",
         (_str(e.payload.get("resolution")), e.seq, e.subject),
     )
+
+
+@_on("packet_amended")
+def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute(
+        "INSERT OR IGNORE INTO packet_amendments (seq, packet_id, blocked_seq, tension_id, run_id, answer, reply)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (e.seq, e.subject, _seq(p.get("blocked_seq")), _str(p.get("tension_id")),
+         _str(p.get("run_id")), _str(p.get("answer")), _str(p.get("reply"))),
+    )
+    conn.execute("UPDATE packets SET updated_seq = ? WHERE id = ?", (e.seq, e.subject))
+
+
+@_on("run_resumed")
+def _run_resumed(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), question=None)
+
+
+@_on("run_reply_deferred")
+def _run_reply_deferred(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, reply_deferred=_str(e.payload.get("reason")))
 
 
 @_on("item_held")
@@ -399,9 +444,9 @@ def _run_failed(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("run_blocked")
 def _run_blocked(conn: sqlite3.Connection, e: Event) -> None:
-    """The implementer stopped to ask Justin something; he continues its thread himself."""
     p = e.payload
-    _set_packet(conn, e, state="blocked", question=_str(p.get("question")) or None)
+    _set_packet(conn, e, state="blocked", question=_str(p.get("question")) or None,
+                blocked_seq=e.seq, blocked_turn_id=_str(p.get("turn_id")) or None, reply_deferred=None)
     for col in ("thread_id", "worktree"):
         if p.get(col):
             _set_packet(conn, e, **{col: _str(p.get(col))})

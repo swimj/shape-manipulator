@@ -76,7 +76,11 @@ def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> 
 
 
 def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str, str], wiki_pages: list[str]) -> str:
-    parts = ["## The brief the coding agent was given", "", agents.packet_task(packet), "## Merged pull requests"]
+    parts = ["## The brief the coding agent was given", "", agents.packet_task(packet)]
+    for amendment in packet.get("amendments", []):
+        parts += ["## Brief amendment", "", "### Justin's recorded answer", "", amendment["answer"],
+                  "", "### Full reply", "", amendment["reply"], ""]
+    parts.append("## Merged pull requests")
     for pr in prs:
         diff = diffs.get(pr["url"], "")
         if len(diff) > DIFF_LIMIT:

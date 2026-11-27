@@ -1,7 +1,7 @@
 # Completion writer: {project}
 
 A piece of work for **{project}** has just merged. Your task holds the brief that the coding
-agent was given and the merged pull requests (titles, descriptions, diffs). The agent knew nothing
+agent was given, its amendments with Justin's answers and the full replies, and the merged pull requests (titles, descriptions, diffs). The agent knew nothing
 about this record, so read what actually changed, not only what the descriptions claim.
 
 Write the completion record as JSON matching your output schema:

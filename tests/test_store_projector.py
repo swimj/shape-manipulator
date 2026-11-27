@@ -45,7 +45,8 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         ),
         "packet_revised": st.fixed_dictionaries({"body_md": text, "rationale": text}),
         "tension_opened": st.fixed_dictionaries(
-            {"title": text, "body": text, "item_ids": st.lists(st.sampled_from(ITEMS), max_size=2)}
+            {"title": text, "body": text, "item_ids": st.lists(st.sampled_from(ITEMS), max_size=2),
+             "packet_id": st.sampled_from(PACKETS), "blocked_seq": st.integers(1, 60), "suggested_reply": text}
         ),
         "tension_resolved": st.fixed_dictionaries({"resolution": text}),
         "item_held": st.fixed_dictionaries({"reason": text}),
@@ -54,6 +55,10 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "packet_no_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_discuss": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "run_started": st.fixed_dictionaries({"run_id": text, "branch": text}),
+        "run_blocked": st.fixed_dictionaries({"question": text, "thread_id": text, "turn_id": text}),
+        "run_resumed": st.fixed_dictionaries({"run_id": text}),
+        "packet_amended": st.fixed_dictionaries({"blocked_seq": st.integers(1, 60), "tension_id": text,
+                                                 "run_id": text, "answer": text, "reply": text}),
         "pr_opened": st.fixed_dictionaries({"pr_url": text, "branch": st.one_of(st.none(), text)}),
         "run_failed": st.fixed_dictionaries({"reason": text}),
         "packet_abandoned": st.fixed_dictionaries({"reason": text}),

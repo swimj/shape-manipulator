@@ -87,8 +87,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
         ("queued", lambda p: p["execution"] == "attached", "Ready for you (attached)",
          f"`sm -i {name} work <handle>` gives you the brief"),
-        ("blocked", None, "Needs you: the agent stopped without a PR",
-         "pick it up in the agent's thread; sm notices the PR when it opens"),
+        ("blocked", None, "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
         ("pr_open", None, "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
         ("failed", None, "Failed", None),
@@ -114,6 +113,10 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 q = " ".join((p.get("question") or "").split())
                 out.append(f"      said: {q[:200] + ('…' if len(q) > 200 else '') if q else '(see the thread)'}")
                 if p.get("thread_id"):
+                    if p.get("reply_deferred"):
+                        out.append(f"      scope change: {p['reply_deferred']}")
+                    else:
+                        out.append(f"      answer the shaper's question in `sm -i {name} chief`")
                     out.append(f"      continue in the Codex app: thread \"sm: {p['title'][:60]}\" ({p['thread_id']})")
                 elif p.get("worktree"):
                     out.append(f"      worktree: {p['worktree']}")
@@ -278,9 +281,11 @@ def cmd_tick(args: argparse.Namespace) -> int:
     cost = result.usage.get("cost_usd")
     print(f"{args.role} run {plan.run_id} exited {result.exit_code} in {result.duration_s}s"
           + (f", ${cost:.4f}" if isinstance(cost, (int, float)) else ""))
-    # Fast lane: a packet the shaper just cleared runs now, not on the next timer.
+    # Deliver a reply or a fast-lane go as soon as the shaper finishes.
+    from .dispatch import pending_reply
+
     urgent = store.query_one("SELECT COUNT(*) FROM packets WHERE state = 'approved' AND urgent = 1")
-    if urgent and urgent[0]:
+    if (urgent and urgent[0]) or pending_reply(store):
         print(_dispatch(cfg, store, instance_dir))
     return result.exit_code
 
