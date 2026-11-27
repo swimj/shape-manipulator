@@ -11,7 +11,7 @@ sm -i csa install-launchd
 
 The command prints the installed plist paths. Each label includes the instance directory's name and a digest of its absolute path. The agents live in `~/Library/LaunchAgents/`. The server starts at login and restarts if it exits. Dispatch runs every five minutes, harvest every ten, and shaping follows `policy.shaper_interval_hours`. The compactor checks every ten minutes for a request, the batch threshold, or pending work due for the daily pass. A separate job runs the independent wiki comparison weekly. The instance's `runs/launchd-*.log` files hold job output.
 
-Reinstall after changing a schedule, executable location, or tool PATH. An identical loaded definition stays in place. After upgrading a pinned install, restart the server when its role runs are idle so it serves the new MCP handles. To inspect or restart one job, substitute its printed label.
+Reinstall after changing a schedule, executable location, or tool PATH. An identical loaded definition stays in place. `sm upgrade` installs the newest release when it is newer than this install. It reinstalls each instance's LaunchAgents and restarts each server when its role runs are idle, so the server serves the new MCP handles. To inspect or restart one job, substitute its printed label.
 
 ```sh
 launchctl print "gui/$(id -u)/$label"

@@ -297,6 +297,7 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
 - Timers (`StartInterval`): `sm tick shaper`, `sm dispatch --once`, `sm harvest --once`, `sm tick compactor`, one set per instance. Each exits fast if its lock is taken or it has nothing to do.
 - `sm install-launchd` renders the plists from config and loads them.
+- `sm upgrade` installs the newest `vX.Y.Z` tag with `uv tool install --reinstall` when it is newer than the installed version. Then, in the new code, it reinstalls the LaunchAgents of every instance that has them. It restarts each server while holding all four role locks, and waits while any role run holds its lock.
 
 ### Agent configuration
 
