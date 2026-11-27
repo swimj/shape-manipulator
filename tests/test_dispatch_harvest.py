@@ -309,6 +309,8 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     def run_thread(argv, *, cwd, task, on_thread_started, defer_answer, **kwargs):
         assert cwd == instance / "worktrees" / pid / repo.name
         assert "read-only" in task and "Wait for Justin" in task and "use the last paragraph" in task
+        assert agents.HANDOFF_INSTRUCTION not in task
+        assert "features.default_mode_request_user_input" not in kwargs["config"]
         assert "plan and questions" in defer_answer
         on_thread_started("thread")
         assert core._packet(pid)["state"] == "running"
@@ -756,6 +758,7 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
         attempts.append(plan.run_id)
         assert core._packet(pid)["state"] == "running"
         assert plan.cwd == worktree and plan.reply.thread_id == "same" and plan.reply.blocked_turn_id == "first"
+        assert plan.app_server_config["features.default_mode_request_user_input"] is True
         assert plan.task == "Blue\n\nKeep existing sizes." and plan.use_mcp is False
         raise RuntimeError("timer stopped")
 

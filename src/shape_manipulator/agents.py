@@ -30,6 +30,11 @@ from .store import Store
 
 READ_TOOLS = ["Read", "Grep", "Glob"]
 
+HANDOFF_INSTRUCTION = (
+    "Nobody is watching this run live. If you need human input, use request_user_input or end your turn "
+    "with the question. Don't ask in a progress update and keep working."
+)
+
 SHAPER_TASK = (
     "Run one shaping pass now, following your instructions: start with shaper_context, "
     "act with the sm tools, finish with run_complete, then reply with a short summary."
@@ -56,6 +61,7 @@ class RunPlan:
     use_mcp: bool = True
     reply: ReplyTurn | None = None
     defer_answer: str = DEFER_ANSWER
+    app_server_config: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -178,14 +184,20 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
         argv = DEFAULT_AGENTS["implementer"]  # this thread predates the configured harness change
     task = amendment["reply"] if amendment else packet_task(packet)
     defer_answer = DEFER_ANSWER
+    app_server_config = {}
     if packet.get("execution") == "attached":
         task = prompt("implementer-attached.md").replace("{packet}", task.rstrip())
         defer_answer = "Justin will join this thread. End this turn with your plan and questions. Leave the worktree untouched."
+    elif amendment or is_app_server(cfg):
+        app_server_config["features.default_mode_request_user_input"] = True
+        if not amendment:
+            task += f"\n{HANDOFF_INSTRUCTION}\n"
     return RunPlan(
         "implementer", run_id, repo, argv, task,
         instance_dir / "runs" / f"{run_id}.log",
         mcp_path, subject=packet["id"], last_message_path=last_message,
         thread_name=f"sm: {packet['title']}", use_mcp=False, defer_answer=defer_answer,
+        app_server_config=app_server_config,
         reply=ReplyTurn(packet["thread_id"], packet["blocked_turn_id"], run_id) if amendment else None,
     )
 
@@ -204,7 +216,8 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     # Codex protects the linked worktree's Git directory even when its parent is writable.
-    config = {"sandbox_workspace_write": {"network_access": True, "writable_roots": git_dirs}}
+    config = {**plan.app_server_config,
+              "sandbox_workspace_write": {"network_access": True, "writable_roots": git_dirs}}
     with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,

@@ -8,11 +8,13 @@ import queue
 from datetime import datetime
 from pathlib import Path
 
+from shape_manipulator import agents, codex_app
 from shape_manipulator.activity import recent_activity
-from shape_manipulator.codex_app import DEFER_ANSWER, ReplyTurn, run_thread
+from shape_manipulator.codex_app import DEFER_ANSWER, AppServer, ReplyTurn, run_thread
+from shape_manipulator.config import Config
 
 
-class FakeServer:
+class FakeServer(AppServer):
     """Answers requests and plays back notifications like `codex app-server` would."""
 
     def __init__(self, argv, *, env, cwd, script, turns=()):
@@ -22,6 +24,7 @@ class FakeServer:
         self.script = script
         self.turns = turns
         self.closed = False
+        self._next = 0
 
     def send(self, message):
         self.sent.append(message)
@@ -41,24 +44,6 @@ class FakeServer:
             for note in self.script:
                 self.inbox.put(note)
 
-    def request(self, method, params, timeout=120):
-        from shape_manipulator.codex_app import AppServer
-
-        return AppServer.request(self, method, params, timeout)  # same matching logic
-
-    def next_message(self, timeout):
-        from shape_manipulator.codex_app import AppServer
-
-        return AppServer.next_message(self, timeout)
-
-    @property
-    def _next(self):
-        return len(self.sent)
-
-    @_next.setter
-    def _next(self, value):
-        pass
-
     def close(self):
         self.closed = True
 
@@ -66,7 +51,7 @@ class FakeServer:
 def factory(script, turns=()):
     servers = []
 
-    def make(argv, *, env, cwd):
+    def make(argv, *, env, cwd, pass_fds=()):
         s = FakeServer(argv, env=env, cwd=cwd, script=script, turns=turns)
         servers.append(s)
         return s
@@ -81,6 +66,24 @@ def run(script, *, turns=(), task="# T", **kw):
                         task=task, config={"x": 1},
                         log=log, timeout=30, server_factory=make, **kw)
     return result, servers[0], log.getvalue()
+
+
+def test_handoff_starts_with_input_tool_and_unattended_notice(tmp_path, monkeypatch):
+    cfg = Config(project={"name": "demo"})
+    assert agents.is_app_server(cfg)
+    packet = {"id": "pkt_1", "title": "Do X", "body_md": "b"}
+    plan = agents.plan_implementer(cfg, tmp_path, packet, tmp_path)
+    assert plan.thread_name == "sm: Do X" and plan.env == {}
+    make, servers = factory([{"method": "turn/completed", "params": {"turn": {"status": "completed"}}}])
+    monkeypatch.setattr(codex_app, "AppServer", make)
+    assert agents.execute_app_thread(plan, git_dirs=[]).exit_code == 0
+
+    params = {m["method"]: m["params"] for m in servers[0].sent if "params" in m}
+    assert params["thread/start"]["config"]["features.default_mode_request_user_input"] is True
+    assert params["turn/start"]["input"] == [{"type": "text", "text": (
+        "# Do X\n\nb\n\nNobody is watching this run live. If you need human input, use request_user_input "
+        "or end your turn with the question. Don't ask in a progress update and keep working.\n"
+    )}]
 
 
 def test_completed_turn(tmp_path):
@@ -105,7 +108,7 @@ def test_completed_turn(tmp_path):
     assert (result.exit_code, result.thread_id, result.text) == (0, "thr_9", "## Summary\ndone")
     assert result.usage == {"input_tokens": 20, "cache_read_tokens": 80, "output_tokens": 7}
     start = next(m for m in server.sent if m.get("method") == "thread/start")["params"]
-    assert start["cwd"] == "/tmp/wt" and "developerInstructions" not in start  # sm sends only the brief
+    assert start["cwd"] == "/tmp/wt" and "developerInstructions" not in start
     assert start["approvalPolicy"] == "never" and start["config"] == {"x": 1}
     assert any(m.get("method") == "thread/name/set" and m["params"]["name"] == "sm: T" for m in server.sent)
     assert "$ npm test  (exit 0)" in log and 'thread thr_9: "sm: T"' in log and server.closed

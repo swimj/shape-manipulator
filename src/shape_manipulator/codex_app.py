@@ -6,7 +6,7 @@ log and the feed behind the Mac app's Work view. Codex controls its own sidebar.
 The app-server protocol is marked experimental by OpenAI; this module keeps to a
 small part of it: initialize, thread/start, thread/resume, thread/turns/list, thread/name/set, turn/start, and the
 item / turn notifications. Approvals are off (policy "never"). The first user
-message carries the brief and any attached planning instruction. If the agent
+message carries the brief and instructions for its execution mode. If the agent
 requests user input, sm defers the answer until Justin can respond.
 """
 

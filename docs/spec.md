@@ -291,7 +291,7 @@ Out: ...
 Constraints, risks, things to avoid.
 ```
 
-The agent receives `# <title>`, the body, and Justin's decision note (in his words) if he left one. Attached work adds an opening instruction to inspect the code, write the plan and questions in the thread, and stop before implementation.
+The agent receives `# <title>`, the body, and Justin's decision note (in his words) if he left one. For a Codex app-server hand-off, the kickoff ends with one line explaining that nobody is watching live and asking the agent to use the structured user-input tool or end its turn with the question. Attached work adds an opening instruction to inspect the code, write the plan and questions in the thread, and stop before implementation.
 
 ### Completion record (written by sm at merge)
 
