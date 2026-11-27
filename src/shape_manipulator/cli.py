@@ -70,7 +70,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
-    from .core import _rows
+    from .core import LESSONS_BY_STATE, _rows
     from .steering import RECENT_STEERS
 
     name = cfg.name
@@ -154,6 +154,14 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     if not shown:
         out += ["No packets in progress.", ""]
+    lessons = store.query(LESSONS_BY_STATE, ("active",))
+    if lessons:
+        out.append("Active lessons")
+        for lesson in lessons:
+            packet = lesson["handle"] or lesson["packet_id"]
+            out.append(f"  #{lesson['id']}  packet {packet}  {lesson['what_happened']}")
+            out.append(f"      {lesson['why_premature']}")
+        out.append("")
     steers = store.query(RECENT_STEERS)
     if steers:
         out.append("Recent shaper steers")

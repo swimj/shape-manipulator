@@ -29,6 +29,8 @@ SPEC_ROLES = {
     "tension_list": {"chief", "shaper"},
     "tension_get": {"chief", "shaper"},
     "intervention_log": {"chief"},
+    "lesson_close": {"chief"},
+    "lesson_list": {"chief", "shaper"},
     "request_shape": {"chief"},
     "request_compact": {"chief"},
     "shaper_context": {"shaper"},
@@ -68,6 +70,8 @@ EXAMPLE_ARGS = {
     "tension_list": {},
     "tension_get": {"id": "ten_x"},
     "intervention_log": {"packet_id": "pkt_x", "what_happened": "w", "why_premature": "y"},
+    "lesson_close": {"id": 1, "outcome": "dropped", "note": "Resolved"},
+    "lesson_list": {},
     "request_shape": {},
     "request_compact": {},
     "shaper_context": {},
@@ -297,13 +301,64 @@ def test_reply_requires_chiefs_resolution_for_this_stop(core):
     assert core.store.verify() == []
 
 
-def test_intervention_log_feeds_shaper_context(core):
+def test_every_active_lesson_survives_new_interventions_and_shaper_passes(core):
     pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
-    core.intervention_log(CHIEF, pkt, "redid the API", "the schema wasn't settled")
+    ids = [core.intervention_log(CHIEF, pkt, "redid the API", "the schema wasn't settled")["id"]]
+    for n in range(21):
+        ids.append(core.intervention_log(CHIEF, pkt, f"redirected work {n}", "too early")["id"])
     ctx = core.shaper_context(SHAPER)
-    assert ctx["recent_interventions"][0]["why_premature"] == "the schema wasn't settled"
+    assert "recent_interventions" not in ctx
+    first_event = next(e for e in ctx["new_events"] if e["seq"] == ids[0])
+    assert first_event["payload"] == {"lesson_id": ids[0]}
+    core.run_complete(SHAPER, "shaper", ctx["through_seq"])
+    lessons = core.shaper_context(SHAPER)["active_lessons"]
+    assert lessons == ctx["active_lessons"] == core.status(CHIEF)["active_lessons"]
+    assert [lesson["id"] for lesson in lessons] == ids
+    assert all(lesson["state"] == "active" and lesson["packet_id"] == pkt for lesson in lessons)
+    assert lessons[0]["what_happened"] == "redid the API"
+    assert lessons[0]["why_premature"] == "the schema wasn't settled"
     with pytest.raises(HandleError):
         core.intervention_log(CHIEF, "pkt_nope", "w", "y")
+
+
+@pytest.mark.parametrize("outcome,note", [
+    ("integrated", "Added to the project's packaging guide."),
+    ("dropped", "The old packaging tool was retired."),
+])
+def test_lesson_closure_is_terminal_and_replays(core, outcome, note):
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    lesson = core.intervention_log(CHIEF, pkt, "rebuilt the app", "signing was unsettled")["id"]
+    other = core.intervention_log(CHIEF, pkt, "redid the copy", "translation was pending")["id"]
+    closed = core.lesson_close(CHIEF, lesson, outcome, note)
+    event, = core.store.events(after=other)
+    assert (event.kind, event.subject, event.actor) == (f"lesson_{outcome}", pkt, CHIEF.actor)
+    assert event.payload == {"lesson_id": lesson, "note": note}
+    assert closed == {"id": lesson, "state": outcome, "seq": event.seq}
+    with pytest.raises(HandleError, match="already"):
+        core.lesson_close(CHIEF, lesson, "dropped", "Changed my mind")
+    assert core.store.max_seq() == event.seq
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    active = core.shaper_context(SHAPER)["active_lessons"]
+    assert [entry["id"] for entry in active] == [other]
+    assert core.status(CHIEF)["active_lessons"] == active
+    record, = core.lesson_list(CHIEF, outcome)
+    assert (record["id"], record["state"], record["note"], record["closed_by"]) == (lesson, outcome, note, CHIEF.actor)
+    assert record["packet_id"] == pkt
+    assert record["what_happened"] == "rebuilt the app"
+    assert record["why_premature"] == "signing was unsettled"
+
+
+def test_invalid_lesson_decisions_leave_the_log_alone(core):
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    lesson = core.intervention_log(CHIEF, pkt, "w", "y")["id"]
+    for id, outcome, note in [
+        (lesson, "expired", "old"), (lesson, "integrated", "  "), (lesson + 1, "dropped", "why"),
+    ]:
+        with pytest.raises(HandleError):
+            core.lesson_close(CHIEF, id, outcome, note)
+    assert core.store.max_seq() == lesson
+    assert core.lesson_list(CHIEF)[0]["state"] == "active"
 
 
 def test_requests(core):

@@ -99,8 +99,11 @@ When Justin explicitly asks for something to be done now, not just captured ("do
 - When an attached plan is ready, tell him to join the existing thread with
   `sm -i {project} attach <handle>`. He discusses its plan and questions there.
   The same command opens a running or blocked hand-off with a recorded thread.
-- When he says a delegated packet had to be redone or redirected because it came too early, record
-  it with `intervention_log`: what happened and why it was premature.
+- When he says a delegated packet had to be redone or redirected because it came too early,
+  record what happened and why with `intervention_log`. This starts a local lesson visible in
+  `status`. Only on Justin's explicit decision, use `lesson_close` with the lesson ID. For
+  `integrated`, name where the guidance now lives in the project or sm. For `dropped`, record
+  his reason. Use `lesson_list` to look up earlier decisions by state.
 - `request_shape` asks for an immediate shaper pass, including during the quiet or spacing interval.
 - Merged work banks follow-ups (things the work suggested or left undone); they don't go to
   intake. When he wants to go through them, list them with `followup_list` and discuss. Add only

@@ -28,6 +28,12 @@ AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {"go": "packet_go", "no_go": "packet_no_go", "discuss": "packet_discuss"}
+LESSON_OUTCOMES = ("integrated", "dropped")
+LESSONS_BY_STATE = """
+    SELECT i.seq AS id, i.packet_id, p.handle, i.what_happened, i.why_premature, i.state, i.note, i.closed_by
+    FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
+    WHERE i.state = ? ORDER BY i.seq
+"""
 JSON_COLUMNS = {"refs", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 
@@ -303,6 +309,7 @@ class Core:
             "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
                         for p in blocked if p["stop_reason"] != "plan_ready"],
             "completions_since_last_look": completions,
+            "active_lessons": self.lesson_list(caller),
             "recent_steers": _rows(self.store.query(RECENT_STEERS)),
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -481,7 +488,26 @@ class Core:
             "premature_delegation", actor=caller.actor, subject=packet_id,
             payload={"what_happened": what_happened, "why_premature": why_premature},
         )
-        return {"seq": ev.seq}
+        return {"id": ev.seq, "state": "active", "seq": ev.seq}
+
+    @handle("chief", "shaper")
+    def lesson_list(self, caller: Caller, state: str = "active") -> list[dict[str, Any]]:
+        _require(state in ("active", *LESSON_OUTCOMES), "state must be active, integrated or dropped")
+        return _rows(self.store.query(LESSONS_BY_STATE, (state,)))
+
+    @handle("chief", writes=True)
+    def lesson_close(self, caller: Caller, id: int, outcome: str, note: str) -> dict[str, Any]:
+        _require(type(id) is int and 0 < id < 2**63, "id must be an intervention event sequence")
+        _require(outcome in LESSON_OUTCOMES, "outcome must be integrated or dropped")
+        _nonempty(note, "note")
+        with self.store.transaction():
+            lesson = self.store.query_one("SELECT packet_id, state FROM interventions WHERE seq = ?", (id,))
+            if lesson is None:
+                raise HandleError(f"no lesson with id {id}")
+            _require(lesson["state"] == "active", f"lesson {id} is already {lesson['state']}")
+            ev = self.store.append(f"lesson_{outcome}", actor=caller.actor, subject=lesson["packet_id"],
+                                   payload={"lesson_id": id, "note": note})
+        return {"id": id, "state": outcome, "seq": ev.seq}
 
     @handle("chief", writes=True)
     def request_shape(self, caller: Caller) -> dict[str, Any]:
@@ -504,12 +530,13 @@ class Core:
         for item in items:
             item["age_hours"] = self._age_hours(item["created_seq"])
             item["idle_hours"] = self._age_hours(item["updated_seq"])
-        interventions = _rows(self.store.query("SELECT * FROM interventions ORDER BY seq DESC LIMIT 20"))
         awaiting = self._awaiting_count()
         events = []
         for event in self.store.events(after=cursor, through=through):
             entry = event.as_dict()
-            if event.kind == "wiki_compacted":
+            if event.kind == "premature_delegation":
+                entry["payload"] = {"lesson_id": event.seq}  # The full text lives in active_lessons.
+            elif event.kind == "wiki_compacted":
                 entry["payload"] = {"changed_pages": [p["path"] for p in event.payload.get("pages", [])]}
             elif event.kind == "rebuild_diffed":
                 entry["payload"] = {"compared_pages": sorted(event.payload.get("changes", {}))}
@@ -532,7 +559,7 @@ class Core:
                 ))
             ],
             "wiki_index": self._wiki_page("index.md"),
-            "recent_interventions": interventions,
+            "active_lessons": self.lesson_list(caller),
             "recently_rejected": [
                 {k: p[k] for k in ("id", "title", "item_ids", "decision_note")}
                 for p in _rows(self.store.query(

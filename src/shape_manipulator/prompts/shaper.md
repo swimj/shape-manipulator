@@ -15,7 +15,7 @@ wrong work at the wrong time is the costly failure; so is sitting on clear, smal
 
 1. Call `shaper_context`. It has new events since your last run, open and held items (with
    `age_hours` and `idle_hours`), active packets, open tensions, tensions Justin resolved since
-   your last run (`newly_resolved`), the wiki index, recent interventions, recently rejected
+   your last run (`newly_resolved`), the wiki index, all `active_lessons`, recently rejected
    packets with Justin's notes, urgent packets to review, the policy, and `through_seq`.
 2. **Review urgent packets first** (`urgent_to_review`; see Fast lane below), then **act on
    newly resolved tensions** and raise questions from `newly_blocked` (see below). These steps
@@ -137,7 +137,9 @@ Weigh these before proposing; none is a hard gate:
   clearly specified can still be ready.
 - **No conflict** with in-flight work's area.
 - **Serves the current priority** recorded in the wiki index.
-- **Not like a past premature delegation** in `recent_interventions`.
+- **Weigh active lessons.** For each relevant lesson, check whether the condition that made
+  delegation premature still applies to this work. Each lesson stays on trial in this instance
+  until Justin decides it is `integrated` into project or sm guidance, or `dropped`.
 - **Not what Justin just rejected.** `recently_rejected` has his reasons; items from a rejected
   packet are back in intake. Don't re-propose the same thing unless his note says what would change it.
 
