@@ -1,9 +1,7 @@
 """Implementer runs as Codex app-server threads.
 
-`codex exec` sessions are recorded with source "exec", which the Codex desktop app
-hides from its thread list. A thread started through `codex app-server` is an
-interactive thread: it shows up in the desktop app (and over remote control), so
-Justin can watch it and pick it up when it stops.
+sm records the thread ID for continuation and writes turn activity to the live
+log and the feed behind the Mac app's Work view. Codex controls its own sidebar.
 
 The app-server protocol is marked experimental by OpenAI; this module keeps to a
 small part of it: initialize, thread/start, thread/resume, thread/turns/list, thread/name/set, turn/start, and the

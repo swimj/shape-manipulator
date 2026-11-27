@@ -213,9 +213,6 @@ Codex app-server (the default implementer):
 - With `approvalPolicy: never`, current Codex refuses MCP tool calls that would need approval
   ("MCP tool call requires approval, but approval policy is never"). This broke an implementer run
   that had the sm MCP server attached (Nov 27, 2026); the implementer now gets no MCP servers.
-- Threads started this way are "interactive" and show in the Codex desktop app (verified Nov 26,
-  2026, after updating the app on the remote machine). `thread/list` defaults to interactive
-  sources; `codex exec` threads (source `exec`) are hidden there.
 - The protocol has no worktree option (desktop worktree mode is client-side), so sm makes the
   worktree.
 
@@ -229,12 +226,44 @@ Codex CLI `0.167.2` (`codex exec`, an alternative implementer):
 - No system-prompt flag; sm needs none, since the implementer gets only the brief on stdin.
 - `--json` emits JSONL: `item.completed` items (`agent_message`, `command_execution`) and
   `turn.completed` with `usage` (input, cached input, output tokens; no cost).
-- `codex app <path>` opens the Codex desktop app on a folder; its threads choose Local or Worktree
-  mode, and Worktree mode makes a new worktree rather than reusing one.
 
 Claude Code as implementer (alternative): `claude -p -w sm-<packet id>` creates
 `<repo>/.claude/worktrees/sm-<packet id>` on branch `worktree-sm-<packet id>` and copies the
 files listed in the repo's `.worktreeinclude`; it does not report the path in its JSON output.
+
+### Finding and reopening a Codex hand-off
+
+**Monitoring.** Follow the run in the sm Mac app's Work view or tail the per-run log shown by
+`sm status`. sm leaves desktop placement to Codex. Justin has seen threads appear around PR
+time, initially ungrouped, then move under the project when he opens them.
+
+**CLI resume (0.167.2).** Yes. Run `codex resume <thread-id>` in the trusted packet worktree
+with the same `CODEX_HOME`. A scratch Linux run reopened its history and committed a file containing
+the previous turn's marker and its actual cwd. Resume retained `workspace-write`, write access
+to the common and worktree Git directories, and approval policy `never`. Network access defaulted
+off. Passing `-c sandbox_workspace_write.network_access=true` restored it. The mini's sandboxed
+test shell needed `--no-daemon` to reopen history and send a reply. macOS denied the nested
+sandbox before `pwd` ran, so a native terminal commit is still unverified.
+While the original app-server held the thread, the CLI showed history read-only. Closing the
+server and pressing `R` enabled continuation.
+
+**Discovery (CLI 0.167.2).** A scratch rollout recorded source `vscode`, originator
+`shape-manipulator` and the worktree cwd. A second app-server's database-only `thread/list`
+missed it just after naming and found it by the end of the first turn, still on detached HEAD.
+Filtering by the checkout cwd missed it. Even with the checkout registered as a project,
+`state_5.sqlite` showed a null `threads.project_id` after a branch push to a local bare remote.
+
+**Project grouping (desktop 26.1120.50957).** The sidebar checks explicit assignments and project
+root paths. For a remote linked worktree it can match Git origin URL, or common Git directory if
+there is no origin URL. An sm worktree is outside the checkout, so its cwd alone misses a direct
+path match. Opening the thread may supply missing Git metadata. The timing of sidebar refresh and
+any connection to PR creation are unconfirmed.
+
+**Desktop attach.** `codex app <path>` opens a folder, and choosing Worktree mode creates a new
+worktree. OpenAI documents `codex://threads/<thread-id>` for an existing local thread. The
+installed Mac app registers `codex://` and its thread-link handler accepts `hostId`. Opening a
+mini thread from the laptop still needs a test with the mini's Codex connection and recorded ID.
+[OpenAI desktop deep links](https://learn.chatgpt.com/docs/reference/commands#deep-links)
 
 ## Working rules
 
