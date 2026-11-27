@@ -422,6 +422,10 @@ private struct PacketTitle: View {
             if let handle = packet.handle {
                 Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
             }
+            if let size = packet.size {
+                Text(size).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    .accessibilityLabel("Size \(size)")
+            }
             Markdown.inline(packet.title)
             if packet.state == "proposed", packet.revised_seq != nil {
                 Text("Revised").font(.caption).foregroundStyle(.secondary).fixedSize()
