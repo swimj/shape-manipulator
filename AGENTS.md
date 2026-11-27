@@ -120,7 +120,7 @@ Justin keeps a light touch on this repo.
 
 - **Commit whenever it makes sense.** Don't wait to be asked.
 - **Every change reaches `main` through a pull request.** Push your branch and open a PR. Merge
-  it yourself (`gh pr merge --merge`) when it clearly does what he asked and can't do serious
+  it yourself (`gh pr merge --squash`) when it clearly does what he asked and can't do serious
   harm, even if part of it is unverified and he will check it in use (say what is unverified).
   Otherwise leave it for him. Never commit to, merge into or push `main` locally: a local `main`
   only moves by `git pull --ff-only`.
@@ -132,8 +132,10 @@ Justin keeps a light touch on this repo.
 Every release is a `vX.Y.Z` tag on GitHub with a GitHub Release holding the Python wheel and
 the Mac app ZIP, plus a signed update feed the mini serves to the laptop app. Once he says go:
 
-1. Bump `version` in `pyproject.toml` in a PR, and merge it.
-2. Tag the merge commit and push only the tag: `git tag -a vX.Y.Z -m vX.Y.Z <commit>`, then
+1. Bump `version` in `pyproject.toml` in a PR and squash-merge it into `main`.
+2. Tag the squash commit the version-bump PR created on `main`. Run `git fetch origin main`
+   and get the commit SHA with `gh pr view <PR-number> --json mergeCommit --jq '.mergeCommit.oid'`.
+   Create the tag with `git tag -a vX.Y.Z -m vX.Y.Z <SHA>` and push only the tag with
    `git push origin vX.Y.Z`.
 3. Build and publish as the `smrelease` account, which holds the Sparkle signing key and its own
    `gh` login: `ssh smrelease@localhost 'cd ~/shape-manipulator && git fetch --tags &&
