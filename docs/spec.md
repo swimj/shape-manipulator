@@ -337,6 +337,8 @@ Backlog lists open and held intake items newest first, with their age since capt
 
 Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits, shaper steers and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
 
+For running Codex hand-offs, `sm status` and the snapshot include the effective `model`, `reasoning_effort` and `service_tier` recorded on `run_started`. Work displays the model and effort under the packet title and adds the tier for speeds other than `default`. Older events and snapshots can omit these fields.
+
 The run log and activity feed show the shaper’s words and their delivery outcome. `sm status`, the snapshot and Work’s Recent activity list the latest 20 steers across runs, including stopped packets.
 
 sm does not push hand-offs into the Codex desktop sidebar or assign them to a desktop project. Justin has seen threads appear around PR time, initially outside any project, then move under the project when he opens them.
@@ -372,6 +374,7 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 - `[project]`: the one codeline: name, repo path on disk, GitHub `owner/repo`, base branch, worktree root
 - `[policy]`: `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - `[agents]`: the command lines for the shaper, compactor, completion writer and implementer, so switching Claude and Codex is a config change
+- `[implementer]` holds the instance's Codex hand-off `model`, `reasoning_effort` and `service_tier`. Run `sm -i <project> config` to show them, or set one with a command such as `sm -i <project> config implementer.service_tier priority`. Use `default` for standard speed.
 
 ### Processes (launchd, in `ops/launchd/`)
 
@@ -383,6 +386,8 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 
 ### Agent configuration
 
+- On upgrade, sm pins missing hand-off settings for each Codex app-server instance and prints the values. The first `sm config` or app-server hand-off also bootstraps them. An ephemeral thread resolves the existing Codex settings in the project without starting a model turn. If Codex returns a null effort, sm looks up the resolved model's default effort in its provider's catalog. Later hand-offs read the pins from the instance config.
+- On hand-off thread start and resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. Attached planning and interactive joins use their existing harness settings.
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
 - The chief and the shaper run with `--model opus --effort medium`; the compactor uses the CLI's default model.
 - Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
