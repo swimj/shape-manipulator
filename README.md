@@ -24,6 +24,6 @@ In a laptop terminal, connect to the mini once using your normal SSH host or ali
 ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 ```
 
-Open Connection Settings in the app, enter the same SSH host, and connect. Click the project name at the top left to switch between the instances on that mini. The app remembers your selection. Refresh with ⌘R to discover newly initialized projects and read the selected project's SQLite snapshot. Role tokens stay on the mini.
+Open Connection Settings in the app, enter the same SSH host, and connect. Click the project name at the top left to switch between the instances on that mini. The app discovers new projects and refreshes the selected snapshot every 5 minutes by default. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Press ⌘R to refresh immediately and restart the countdown. Role tokens stay on the mini.
 
 **Work** shows packets and open questions, with activity and run costs under a disclosure. **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

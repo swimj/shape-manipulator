@@ -305,7 +305,7 @@ A separate weekly job uses the harvest pipe to export regular tracked files at o
 
 ### Read-only native Mac client
 
-The laptop discovers projects on its configured SSH host with `sm instances`. Its title-bar project menu selects an instance for Work, Backlog and Wiki and remembers the selection across launches. Refreshing discovers new instances and reloads the selected project's snapshot.
+The laptop discovers projects on its configured SSH host with `sm instances`. Its title-bar project menu selects an instance for Work, Backlog and Wiki and remembers the selection across launches. Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. A slider beside Refresh selects 15 seconds, 1 minute, 5 minutes or 20 minutes and remembers the choice across launches. Manual refresh and connection changes restart the countdown. Only one SSH read runs at a time.
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
