@@ -5,12 +5,22 @@ struct Packet: Decodable, Identifiable {
     let handle: String?
     let go_on_clear: Int
     let question, pr_url, failure: String?
+    let completion: Completion?
     var group: String {
         if state == "merged" { return "Recently merged" }
         if (state == "proposed" && go_on_clear == 0) || ["discuss", "blocked", "failed"].contains(state)
             || (state == "queued" && execution == "attached") { return "Needs you" }
         return "In progress"
     }
+}
+struct Completion: Decodable {
+    let summary, harvested_at: String
+    let changes, decisions, follow_ups, prs: [String]
+    let wiki_delta: [WikiDelta]
+    let wiki_pending: Bool
+}
+struct WikiDelta: Decodable {
+    let page, change: String
 }
 struct Tension: Decodable, Identifiable { let id, title, body: String }
 struct Event: Decodable, Identifiable {
