@@ -96,8 +96,9 @@ def test_completed_turn(tmp_path):
         {"method": "error", "params": {"error": {"message": "Retrying connection"}, "willRetry": True}},
         {"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"total": {"inputTokens": 100, "cachedInputTokens": 80, "outputTokens": 7}}}},
         {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
-    ], on_thread_started=threads.append, activity_path=tmp_path / "r.activity.jsonl")
-    assert threads == ["thr_9"]
+    ], on_thread_started=lambda thread, settings: threads.append((thread, settings)),
+       activity_path=tmp_path / "r.activity.jsonl")
+    assert threads == [("thr_9", {})]
     entries = recent_activity(tmp_path, "r")
     assert [(e["kind"], e["text"]) for e in entries] == [
         ("command", "npm test (exit 0)"), ("edit", "x.py"),
@@ -160,8 +161,11 @@ def test_reply_uses_original_thread_and_recovers_by_receipt():
         {"type": "userMessage", "clientId": "run_stable", "content": sent["input"]},
         {"type": "agentMessage", "text": "Size?"},
     ]}
-    recovered, retry, _ = run([], turns=[delivered, previous], task=text, reply=reply)
+    starts = []
+    recovered, retry, _ = run([], turns=[delivered, previous], task=text, reply=reply,
+                              on_thread_started=lambda *args: starts.append(args))
     assert (recovered.exit_code, recovered.turn_id, recovered.text) == (0, "turn_1", "Size?")
+    assert not starts
     assert all(m.get("method") != "turn/start" for m in retry.sent)
     # A manual continuation, even with identical text, isn't a receipt for this dispatch.
     manual = {**previous, "id": "manual"}

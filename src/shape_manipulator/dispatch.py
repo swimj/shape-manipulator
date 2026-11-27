@@ -21,10 +21,10 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agents, launchd
+from . import agents, implementer, launchd
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
-from .config import DEFAULT_AGENTS, Config
+from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config
 from .core import _row, _rows
 from .ids import new_id
 from .steering import Steering
@@ -283,8 +283,13 @@ def dispatch_once(
 
     plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
 
-    def record_start(thread_id: str | None = None) -> None:
-        payload = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name}
+    def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> None:
+        payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name, **(effective or {})}
+        if amendment:
+            # A retry before turn/start can reopen the thread for this same reply.
+            if effective and packet["run_id"] == plan.run_id and all(packet[k] == v for k, v in effective.items()):
+                return
+            payload["resumed"] = True
         if before is None:  # sm prepared this worktree; other harnesses create theirs during the run
             payload["worktree"] = str(cwd)
         if thread_id:
@@ -306,15 +311,22 @@ def dispatch_once(
                     raise CommandError(f"worktree Git directory {worktree_dir} is outside {common_dir}")
                 steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent)
                             if packet["execution"] == "handoff" else None)
+                settings = None
+                if amendment and packet["run_id"] == plan.run_id and packet["model"]:
+                    # Reconnect with the settings already recorded for this reply.
+                    settings = {k: packet[k] for k in IMPLEMENTER_KEYS}
+                elif packet["execution"] == "handoff":
+                    settings = implementer.settings(cfg, instance_dir, cwd=cwd)
                 result = agents.execute_app_thread(plan, git_dirs=[common_dir, worktree_dir],
                                                    timeout=timeout, pass_fds=(lock.f.fileno(),),
-                                                   steering=steering,
-                                                   on_thread_started=None if amendment else record_start)
+                                                   steering=steering, settings=settings, on_thread_started=record_start)
             else:
                 result = agents.execute(cfg, plan, timeout=timeout)
     except AppServerDisconnected as exc:
-        return f"{packet['id']}: will check the thread for the reply on the next dispatch: {exc}"
-    except (CommandError, OSError) as exc:
+        if amendment:
+            return f"{packet['id']}: will check the thread for the reply on the next dispatch: {exc}"
+        result = agents.RunResult(plan.run_id, 1, str(exc), 0)
+    except (CommandError, AppServerError, ValueError, OSError) as exc:
         result = agents.RunResult(plan.run_id, 1, str(exc), 0)
     worktree: str | None = str(plan.cwd) if before is None else None
     try:

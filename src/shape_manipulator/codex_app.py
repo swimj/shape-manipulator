@@ -17,6 +17,7 @@ import queue
 import subprocess
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TextIO
@@ -130,6 +131,49 @@ class AppServer:
         self.send({"method": "initialized"})
 
 
+def _thread_options(settings: dict[str, str], config: dict[str, Any]) -> dict[str, Any]:
+    options: dict[str, Any] = {"config": dict(config)}
+    if "model" in settings:
+        options["model"] = settings["model"]
+    if "service_tier" in settings:
+        options["serviceTier"] = settings["service_tier"]
+    if "reasoning_effort" in settings:
+        options["config"]["model_reasoning_effort"] = settings["reasoning_effort"]
+    return options
+
+
+def _effective_settings(server: AppServer, response: dict[str, Any]) -> dict[str, str]:
+    model = response.get("model")
+    if not model:
+        raise AppServerError("Codex did not report the thread model")
+    effort = response.get("reasoningEffort")
+    if effort is None:
+        # An unset effort inherits the catalog entry for the resolved model/provider.
+        params = {"includeHidden": True, "modelProvider": response.get("modelProvider")}
+        while True:
+            page = server.request("model/list", params)
+            entry = next((m for m in page["data"] if m["model"] == model), None)
+            if entry:
+                effort = entry["defaultReasoningEffort"]
+                break
+            if not page.get("nextCursor"):
+                raise AppServerError(f"Codex reports no default reasoning effort for {model!r}. "
+                                     "Set it with sm config implementer.reasoning_effort <effort>.")
+            params["cursor"] = page["nextCursor"]
+    return {"model": model, "reasoning_effort": effort, "service_tier": response.get("serviceTier") or "default"}
+
+
+def discover_settings(argv: list[str], cwd: Path, settings: dict[str, str]) -> dict[str, str]:
+    """Resolve defaults in the same project as dispatch, without starting a model turn."""
+    with closing(AppServer(argv, env={}, cwd=cwd)) as server:
+        server.initialize()
+        response = server.request("thread/start", {
+            "ephemeral": True, "cwd": str(cwd), "approvalPolicy": "never", "sandbox": "workspace-write",
+            **_thread_options(settings, {}),
+        })
+        return _effective_settings(server, response)
+
+
 def _reply_turn(server: AppServer, reply: ReplyTurn) -> dict[str, Any] | None:
     """Recover the turn by its user-message receipt before considering another send."""
     turns = server.request("thread/turns/list", {"threadId": reply.thread_id, "itemsView": "full",
@@ -177,7 +221,8 @@ def run_thread(
     reply: ReplyTurn | None = None,
     defer_answer: str = DEFER_ANSWER,
     activity_path: Path | None = None,
-    on_thread_started: Callable[[str], None] | None = None,
+    settings: dict[str, str] | None = None,
+    on_thread_started: Callable[[str, dict[str, str]], None] | None = None,
     steering: Steering | None = None,
     server_factory: Callable[..., AppServer] = AppServer,
 ) -> ThreadResult:
@@ -193,29 +238,19 @@ def run_thread(
             "cwd": str(cwd),
             "approvalPolicy": "never",
             "sandbox": "workspace-write",
-            "config": config,
+            **_thread_options(settings or {}, config),
         }
         if reply:
-            thread = server.request("thread/resume", {**options, "threadId": reply.thread_id, "excludeTurns": True})["thread"]
-            if thread["id"] != reply.thread_id:
+            response = server.request("thread/resume", {**options, "threadId": reply.thread_id, "excludeTurns": True})
+            if response["thread"]["id"] != reply.thread_id:
                 raise AppServerError("app-server resumed a different thread")
         else:
-            thread = server.request("thread/start", options)["thread"]
-        result.thread_id = thread["id"]
-        if on_thread_started:
-            on_thread_started(result.thread_id)
+            response = server.request("thread/start", options)
+        result.thread_id = response["thread"]["id"]
         log.write(f"# codex thread {result.thread_id}: \"{name}\" (open it in the Codex app)\n\n")
         log.flush()
         turn_params = {"threadId": result.thread_id, "input": [{"type": "text", "text": task}]}
-        existing = None
-        if reply:
-            existing = _reply_turn(server, reply)
-            turn_params["clientUserMessageId"] = reply.client_id
-        else:
-            try:
-                server.request("thread/name/set", {"threadId": result.thread_id, "name": name})
-            except AppServerError:
-                pass  # a name is a convenience
+        existing = _reply_turn(server, reply) if reply else None
         if existing:
             result.turn_id = existing["id"]
             for item in existing["items"]:
@@ -225,6 +260,15 @@ def run_thread(
                 _finish_turn(result, existing)
                 return result
         else:
+            if on_thread_started:
+                on_thread_started(result.thread_id, _effective_settings(server, response) if settings else {})
+            if reply:
+                turn_params["clientUserMessageId"] = reply.client_id
+            else:
+                try:
+                    server.request("thread/name/set", {"threadId": result.thread_id, "name": name})
+                except AppServerError:
+                    pass  # a name is a convenience
             result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
 
         previous_usage = {}

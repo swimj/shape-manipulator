@@ -6,7 +6,39 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator import agents, cli, config, launchd, upgrade
+from shape_manipulator import agents, cli, codex_app, config, launchd, upgrade
+
+
+@pytest.fixture(autouse=True)
+def codex_defaults(monkeypatch):
+    values = {"model": "scratch-model", "reasoning_effort": "medium", "service_tier": "priority"}
+    monkeypatch.setattr(codex_app, "discover_settings", lambda *args: values.copy())
+    return values
+
+
+def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_defaults):
+    home = config.root() / "demo"
+    path = home / "config.toml"
+    cfg, _ = config.init(path, project_name="demo")
+    with path.open("a") as f:
+        f.write('\n[custom] # keep this comment\nvalue = "unchanged"\n')
+    original = path.read_bytes()
+    monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
+    assert cli.main(["upgrade", "--finish"]) == 0
+    assert "pinned implementer model=scratch-model, reasoning_effort=medium, service_tier=priority" in capsys.readouterr().out
+    assert config.load(path).implementer == codex_defaults
+    assert original in path.read_bytes() and path.stat().st_mode & 0o777 == 0o600
+    monkeypatch.setattr(codex_app, "discover_settings", lambda *a: pytest.fail("already pinned"))
+    assert cli.main(["upgrade", "--finish"]) == 0
+    for key, value in [("model", "next-model"), ("reasoning_effort", "low"), ("service_tier", "default")]:
+        assert cli.main(["config", f"implementer.{key}", value]) == 0
+    assert cli.main(["config", "implementer.model", " "]) == 1
+    capsys.readouterr()
+    assert cli.main(["config"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "implementer.model = next-model", "implementer.reasoning_effort = low", "implementer.service_tier = default",
+    ]
+    assert config.load(path).tokens == cfg.tokens
 
 
 def test_upgrade_installs_only_a_newer_release(monkeypatch, capsys):

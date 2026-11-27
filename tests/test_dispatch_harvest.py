@@ -312,7 +312,8 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
         assert agents.HANDOFF_INSTRUCTION not in task
         assert "features.default_mode_request_user_input" not in kwargs["config"]
         assert "plan and questions" in defer_answer
-        on_thread_started("thread")
+        assert kwargs["settings"] is None
+        on_thread_started("thread", {})
         assert core._packet(pid)["state"] == "running"
         return codex_app.ThreadResult(0, plan, 1, thread_id="thread", turn_id="first", asked=["Which default should it use?"])
 
@@ -597,30 +598,71 @@ def test_prepare_only_trusts_sm_worktrees(world, codex_config):
     assert not codex_config.exists()
 
 
-def test_app_thread_lists_common_and_worktree_git_dirs_as_writable(world, monkeypatch):
+def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(world, monkeypatch, capsys):
+    from unittest.mock import Mock
     from shape_manipulator import codex_app
+    from shape_manipulator.overview import snapshot
 
     cfg, core, instance, repo = app_world(world)
-    pid = approve(core)
-    gh = FakeGh()
+    store = core.store
+    pid, gh = approve(core), FakeGh()
+    defaults = {"model": "initial-model", "reasoningEffort": None, "serviceTier": None}
+    reported = {"model": "served-model", "reasoningEffort": "high", "serviceTier": "priority"}
+    expected = {"model": "served-model", "reasoning_effort": "high", "service_tier": "priority"}
+    methods = []
+    worker = Mock(spec=codex_app.AppServer)
 
-    def run_thread(argv, *, cwd, config, **kwargs):
-        assert cwd == instance / "worktrees" / pid / repo.name
-        assert config["sandbox_workspace_write"] == {
-            "network_access": True,
-            "writable_roots": [str(repo.resolve() / ".git"), git("rev-parse", "--absolute-git-dir", cwd=cwd).strip()],
-        }
-        kwargs["on_thread_started"]("thread")
-        event, = core.store.events(kinds=["run_started"])
-        packet = core._packet(pid)
-        assert event.payload == {"harness": "codex", "run_id": packet["run_id"], "thread_id": "thread", "worktree": str(cwd)}
-        assert (packet["state"], packet["run_started_at"], packet["worktree"], packet["thread_id"]) == (
-            "running", event.ts, str(cwd), "thread",
-        )
-        return codex_app.ThreadResult(0, "Done", 1, thread_id="thread")
+    def request(method, params):
+        if params.get("ephemeral"):
+            assert method == "thread/start"
+            methods.append("probe")
+            return defaults.copy()
+        if method == "model/list":
+            return {"data": [{"model": "initial-model", "defaultReasoningEffort": "low"}]}
+        if method in ("thread/start", "thread/resume"):
+            methods.append(method)
+            cwd = instance / "worktrees" / pid / repo.name
+            assert params["cwd"] == str(cwd)
+            assert params["config"]["sandbox_workspace_write"] == {
+                "network_access": True,
+                "writable_roots": [str(repo.resolve() / ".git"), git("rev-parse", "--absolute-git-dir", cwd=cwd).strip()],
+            }
+            assert params["model"] == "initial-model"
+            assert params["config"]["model_reasoning_effort"] == "low"
+            assert params["serviceTier"] == ("default" if method == "thread/start" else "fast")
+            return {"thread": {"id": "thread"}, **reported}
+        if method == "thread/turns/list":
+            return {"data": [{"id": "first", "status": "completed", "itemsView": "full", "items": []}]}
+        if method == "turn/start":
+            packet = snapshot(cfg)["packets"][0]
+            event = store.events(kinds=["run_started"])[-1]
+            assert packet["state"] == "running" and packet["run_id"] == event.payload["run_id"]
+            assert packet["thread_id"] == "thread"
+            for view in (packet, event.payload, core.status(CHIEF)["in_flight"][0]):
+                assert {k: view[k] for k in expected} == expected
+            assert " · ".join(expected.values()) in cli.board(cfg, store, instance)
+            return {"turn": {"id": "first"}}
+        assert method == "thread/name/set"
+        return {}
 
-    monkeypatch.setattr(codex_app, "run_thread", run_thread)
-    assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=gh)
+    worker.request.side_effect = request
+    worker.next_message.return_value = {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: worker)
+    assert cli.main(["config"]) == 0
+    assert "pinned implementer model=initial-model, reasoning_effort=low, service_tier=default" in capsys.readouterr().out
+    defaults.update(model="different-desktop-model", reasoningEffort="high", serviceTier="priority")
+    assert "needs you" in dispatch_once(cfg, store, instance, cmd=gh)
+    assert cli.main(["config", "implementer.service_tier", "fast"]) == 0
+    tension = core.tension_open(SHAPER, "Question", packet_id=pid)["id"]
+    core.tension_resolve(CHIEF, tension, "Proceed")
+    core.run_reply(SHAPER, tension, "")
+    reported["reasoningEffort"] = expected["reasoning_effort"] = "medium"
+    assert "needs you" in dispatch_once(cfg, store, instance, cmd=gh)
+    assert methods == ["probe", "thread/start", "thread/resume"]
+    assert len(store.events(kinds=["run_started"])) == 2
+    store.rebuild_index()
+    assert {k: core._packet(pid)[k] for k in expected} == expected
+    assert store.verify() == []
 
 
 def test_asked_question_hands_thread_to_justin(world, monkeypatch):
@@ -645,16 +687,37 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     assert core.store.verify() == []
 
 
+def test_first_handoff_with_unresolved_defaults_releases_lane(world, monkeypatch):
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core)
+    path = instance / "config.toml"
+    before = path.read_bytes()
+
+    def disconnected(*args):
+        raise codex_app.AppServerDisconnected("lost settings probe")
+
+    monkeypatch.setattr(codex_app, "discover_settings", disconnected)
+    assert "run failed" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
+    assert core._packet(pid)["state"] == "failed" and path.read_bytes() == before
+    assert not core.store.events(kinds=["run_started"])
+    waiting = approve(core)
+    assert next_packet(core.store)["id"] == waiting
+
+
 @pytest.mark.parametrize("opens_pr", [False, True])
 def test_join_while_dispatch_owns_the_turn(world, monkeypatch, opens_pr):
     from shape_manipulator import codex_app
 
     cfg, core, instance, _ = app_world(world)
+    cfg.implementer = {"model": "test", "reasoning_effort": "low", "service_tier": "default"}
+    (instance / "config.toml").write_text(config.render(cfg))
     pid = approve(core)
     gh = FakeGh()
 
     def run_thread(argv, *, on_thread_started, cwd, **kwargs):
-        on_thread_started("thread")
+        on_thread_started("thread", kwargs["settings"])
         core.store.append("run_joined", actor="human:attach", subject=pid, payload={"thread_id": "thread"})
         if opens_pr:
             work_on(cwd, "feature/joined")

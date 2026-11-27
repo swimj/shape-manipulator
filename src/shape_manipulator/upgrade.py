@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
 
-from . import agents, config, launchd
+from . import agents, config, implementer, launchd
 
 REPO = "https://github.com/swimj/shape-manipulator"
 ROLES = ["shaper", "compactor", "dispatcher", "harvester"]
@@ -38,7 +38,7 @@ def upgrade() -> int:
     tag = latest_tag()
     if _parse(tag) <= _parse(installed):
         print(f"sm {installed} is current (latest release {tag}).")
-        return 0
+        return pin_implementers()
     print(f"Upgrading sm {installed} -> {tag}")
     subprocess.run(["uv", "tool", "install", "--reinstall", f"git+{REPO}@{tag}"], check=True)
     # The rest runs in the new code, so the LaunchAgents match the new release.
@@ -63,7 +63,22 @@ def _when_idle(home: Path, what: str, step, poll: float) -> None:
             time.sleep(poll)
 
 
+def pin_implementers() -> int:
+    homes = [config.home()] if os.environ.get("SM_HOME") else [config.root() / name for name in config.instances()]
+    failed = False
+    for home in homes:
+        try:
+            cfg = config.load(home / "config.toml")
+            if agents.is_app_server(cfg):
+                implementer.settings(cfg, home)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"{home.name}: could not pin implementer settings: {exc}. Retry with sm config.", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
 def finish(poll: float = 10.0) -> int:
+    result = pin_implementers()
     for home in managed_instances():
         cfg = config.load(home / "config.toml")
         label = next(label for label in launchd.definitions(cfg, home) if label.endswith(".serve"))
@@ -77,4 +92,4 @@ def finish(poll: float = 10.0) -> int:
         _when_idle(home, "refresh LaunchAgents", lambda: launchd.install(cfg, home), poll)
         _when_idle(home, "restart the server", restart, poll)
         print(f"{home.name}: server restarted on sm {version('shape-manipulator')}")
-    return 0
+    return result

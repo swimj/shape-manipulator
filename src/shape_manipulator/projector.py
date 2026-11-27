@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS packets (
     discussion_owner TEXT,               -- shaper after Justin's discuss, human after a fast-lane flag
     run_id        TEXT,
     run_started_at TEXT,
+    model         TEXT,
+    reasoning_effort TEXT,
+    service_tier  TEXT,
     branch        TEXT,
     pr_url        TEXT,
     failure       TEXT,
@@ -164,7 +167,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 14
+INDEX_VERSION = 15
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -340,7 +343,7 @@ def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
 @_on("run_resumed")
 def _run_resumed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), run_started_at=e.ts,
-                joined=0, stop_reason=None, question=None)
+                joined=0, stop_reason=None, question=None, model=None, reasoning_effort=None, service_tier=None)
 
 
 @_on("run_steering_opened", "run_steering_closed")
@@ -491,9 +494,14 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
 @_on("run_started")
 def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
+    settings = {k: _str(p.get(k)) or None for k in ("model", "reasoning_effort", "service_tier")}
+    if p.get("resumed"):
+        # run_resumed already claimed this run. A human may have joined it since.
+        _set_packet(conn, e, **settings)
+        return
     _set_packet(
         conn, e, state="running", run_id=_str(p.get("run_id")) or None, run_started_at=e.ts,
-        branch=_str(p.get("branch")) or None, harness=_str(p.get("harness")) or "codex", joined=0,
+        branch=_str(p.get("branch")) or None, harness=_str(p.get("harness")) or "codex", joined=0, **settings,
     )
     for col in ("thread_id", "worktree"):
         if p.get(col):

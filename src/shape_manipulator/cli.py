@@ -117,6 +117,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         for p in rows:
             out.append(line(p))
             if state == "running":
+                if p["execution"] == "handoff" and p["model"]:
+                    settings = (p["model"], p["reasoning_effort"], p["service_tier"])
+                    out.append("      " + " · ".join(v for v in settings if v))
                 if p["joined"] or p["run_id"] == "attached":
                     out.append("      working with you")
                 elif p["run_id"]:
@@ -412,6 +415,21 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_config(args: argparse.Namespace) -> int:
+    from . import implementer
+
+    key = args.key.removeprefix("implementer.") if args.key else None
+    updates = {key: args.value} if args.value is not None else {}
+    try:
+        values = implementer.settings(config.load(), config.home(), updates=updates)
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"implementer settings: {exc}", file=sys.stderr)
+        return 1
+    for name in (key,) if key else config.IMPLEMENTER_KEYS:
+        print(f"implementer.{name} = {values[name]}")
+    return 0
+
+
 def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
     from . import agents, wiki
     from .dispatch import CommandError
@@ -538,6 +556,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("add", help="add an intake item (chief role)")
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("config", help="show or set this instance's Codex hand-off settings")
+    p.add_argument("key", nargs="?", choices=[f"implementer.{key}" for key in config.IMPLEMENTER_KEYS])
+    p.add_argument("value", nargs="?")
+    p.set_defaults(func=cmd_config)
 
     p = sub.add_parser("status", help="overview of open work and what needs you")
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")

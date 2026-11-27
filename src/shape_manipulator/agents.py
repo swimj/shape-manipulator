@@ -210,7 +210,8 @@ def is_app_server(cfg: Config) -> bool:
 
 
 def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 3600,
-                       pass_fds: tuple[int, ...] = (), on_thread_started: Callable[[str], None] | None = None,
+                       pass_fds: tuple[int, ...] = (), settings: dict[str, str] | None = None,
+                       on_thread_started: Callable[[str, dict[str, str]], None] | None = None,
                        steering: Steering | None = None) -> RunResult:
     """Run the implementer as a named Codex app-server thread, logging live."""
     from functools import partial
@@ -224,7 +225,7 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
                        task=plan.task, config=config, log=log, timeout=timeout, reply=plan.reply,
-                       defer_answer=plan.defer_answer, steering=steering,
+                       defer_answer=plan.defer_answer, steering=steering, settings=settings,
                        activity_path=plan.log_path.with_suffix(".activity.jsonl"), on_thread_started=on_thread_started,
                        server_factory=partial(AppServer, pass_fds=pass_fds))
         log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
