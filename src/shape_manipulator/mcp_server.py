@@ -262,12 +262,16 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
 
     @mcp.tool()
     async def packet_revise(
-        ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None
+        ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
+        minor: bool | None = None,
     ) -> dict[str, Any]:
-        """Revise a proposed or discuss packet for Justin's decision. Supply the full revised body
-        and rationale. Optionally add open or held item_ids. Existing items stay attached.
-        Use packet_review for a fast-lane packet awaiting review. [shaper]"""
-        return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale, item_ids=item_ids)
+        """Supply the full revised body and rationale, optionally adding open or held items.
+        Omit minor on proposed/discuss packets. On approved/queued packets before run start,
+        minor=true keeps Justin's go for changes within the goal and acceptance. Set minor=false
+        for changes to scope or acceptance that need a fresh go. Use packet_review for pending
+        fast-lane review and run_steer for an active Codex hand-off. [shaper]"""
+        return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale,
+                          item_ids=item_ids, minor=minor)
 
     @mcp.tool()
     async def tension_open(ctx: Context, title: str, body: str | None = None, item_ids: list[str] | None = None,

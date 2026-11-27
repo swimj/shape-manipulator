@@ -35,6 +35,10 @@ class CommandError(RuntimeError):
     pass
 
 
+class _QueueClaimLost(Exception):
+    """The packet changed during startup. Select again before sending a brief."""
+
+
 def run_cmd(argv: list[str], cwd: Path | None = None, stdin: str | None = None) -> str:
     proc = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True)
     if proc.returncode != 0:
@@ -254,8 +258,26 @@ def dispatch_once(
 ) -> str:
     actor = f"dispatcher:{new_id('run')}"
     _recover_steers(cfg, store, instance_dir, actor)
+    while True:
+        try:
+            return _dispatch_next(cfg, store, instance_dir, actor, cmd, run_agent, timeout)
+        except _QueueClaimLost:
+            continue
+
+
+def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cmd: Cmd,
+                   run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None, timeout: int) -> str:
     amendment = pending_reply(store)
     before = None  # only harnesses that make their own worktree need a before/after comparison
+    queued_seq = None
+
+    def check_queue_claim() -> None:
+        # Call inside the transaction that records a start or a startup failure.
+        if queued_seq is not None and not store.query_one(
+            "SELECT 1 FROM packets WHERE id=? AND state='queued' AND updated_seq=?", (packet["id"], queued_seq)
+        ):
+            raise _QueueClaimLost
+
     if amendment:
         # A harvester may already be checking PRs for the manually continued packet.
         # Finish that pass before claiming it. Later passes skip our running hand-off.
@@ -269,12 +291,15 @@ def dispatch_once(
                 store.append("run_resumed", actor=actor, subject=packet["id"], payload={"run_id": amendment["run_id"]})
         cwd = Path(packet["worktree"])
     else:
-        packet = next_packet(store)
-        if packet is None:
-            return "nothing to dispatch"
-        proj = Project.from_config(cfg, instance_dir)
-        if packet["state"] == "approved":
-            store.append("packet_queued", actor=actor, subject=packet["id"], payload={"execution": packet["execution"]})
+        with store.transaction():
+            packet = next_packet(store)
+            if packet is None:
+                return "nothing to dispatch"
+            proj = Project.from_config(cfg, instance_dir)
+            queued_seq = packet["updated_seq"]
+            if packet["state"] == "approved":
+                queued_seq = store.append("packet_queued", actor=actor, subject=packet["id"],
+                                          payload={"execution": packet["execution"]}).seq
         try:
             if packet["execution"] == "attached" and not agents.is_app_server(cfg):
                 raise CommandError("attached planning requires a resumable implementer (codex app-server)")
@@ -285,12 +310,15 @@ def dispatch_once(
                 cwd = proj.repo
                 before = worktrees(proj.repo, cmd)
         except CommandError as exc:
-            store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
+            with store.transaction():
+                check_queue_claim()
+                store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
             return f"{packet['id']}: failed: {exc}"
 
     plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
 
     def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> None:
+        nonlocal queued_seq
         payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name, **(effective or {})}
         if amendment:
             # A retry before turn/start can reopen the thread for this same reply.
@@ -301,9 +329,12 @@ def dispatch_once(
             payload["worktree"] = str(cwd)
         if thread_id:
             payload["thread_id"] = thread_id
-        store.append("run_started", actor=actor, subject=packet["id"], payload=payload)
+        with store.transaction():
+            check_queue_claim()
+            store.append("run_started", actor=actor, subject=packet["id"], payload=payload)
+            queued_seq = None
 
-    print(f"{packet['id']}: implementer started; watch: tail -f {plan.log_path}", flush=True)
+    print(f"Starting implementer for {packet['id']}. Follow the log with tail -f {plan.log_path}", flush=True)
     try:
         with agents.locked(instance_dir, "implementer") as lock:
             if not amendment and (run_agent or before is not None):
@@ -347,6 +378,7 @@ def dispatch_once(
         prs = []  # a stopped run needs Justin either way; don't let a gh error hide that
     where = {"run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id}
     with store.transaction():
+        check_queue_claim()  # the harness may have failed before opening its thread
         agents.record(store, plan, result)
         current = store.query_one("SELECT state, joined FROM packets WHERE id=?", (packet["id"],))
         # A joined thread can be harvested before its original turn finishes.

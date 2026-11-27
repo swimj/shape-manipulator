@@ -4,7 +4,7 @@ struct Packet: Decodable, Identifiable {
     let id, title, state, execution, body_md: String
     let handle, size: String?
     let go_on_clear: Int
-    let revised_seq: Int?
+    let revised_seq, revision_kept_go: Int?
     let decision_note: String?
     var discussion_owner: String?
     let question, pr_url, failure: String?

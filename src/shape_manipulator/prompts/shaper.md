@@ -41,6 +41,14 @@ For each item, or group of items that belong together, choose one:
   `discuss`. Read its brief and decision note. Use the items' text and refs to judge fit, fold
   them into the full brief, and pass their IDs in `item_ids`. The same packet goes back to Justin
   for his go. Use this for fitting items even when the proposal queue is full.
+- **Revise after go** when late intake bears on an `approved` or `queued` packet whose run has
+  yet to start. Read its approved goal, acceptance checks and Justin's decision note. Call
+  `packet_revise` with the full revised body, your rationale, and any added item IDs. Set
+  `minor=true` only when the change stays within the existing goal and acceptance. Justin's go
+  stands and the packet keeps its dispatch order. If scope or acceptance changes, set
+  `minor=false` to return the revised proposal to Justin for a fresh decision.
+- **Steer a running hand-off** if dispatch started first. Re-read the packet and follow the
+  `run_steer` guidance below for an in-scope clarification on an active Codex turn.
 - **Open a tension** (`tension_open`) when it surfaces an open question only Justin can answer, a
   contradiction with other intake or with the wiki, or research worth doing first. A tension is a
   valid result, not a failure to shape. This is your only way to ask Justin something: write the
@@ -138,7 +146,7 @@ open question gets proposed, whatever its strategic timing.
 
 ## Guardrails
 
-- If `policy.may_propose` is false, the queue is full. You can still revise pending packets,
+- If `policy.may_propose` is false, the queue is full. You can still revise existing packets before startup,
   handle blocked runs, open tensions, hold and subsume.
 - Prefer small packets. Split rather than bundle. An L packet's rationale must say why it can't be split.
 - Every proposal cites its item ids and, in `wiki_refs`, the wiki pages it relied on.

@@ -458,14 +458,28 @@ def test_revise_rejects_unavailable_items_atomically(core, unavailable):
     assert core.item_get(CHIEF, valid)["state"] == "open"
 
 
-@pytest.mark.parametrize("event", ["packet_go", "packet_no_go", "packet_queued", "run_started", "pr_opened",
+@pytest.mark.parametrize("event", ["packet_no_go", "run_started", "pr_opened",
                                    "run_blocked", "run_failed", "packet_merged", "packet_abandoned"])
-def test_revise_refuses_packets_outside_proposed_and_discuss(core, event):
+def test_revise_refuses_packets_outside_pre_start_states(core, event):
     pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
     core.store.append(event, subject=pkt, actor="test")
-    with pytest.raises(HandleError, match="Only proposed or discuss"):
-        core.packet_revise(SHAPER, pkt, "new body", "why")
-    assert not core.store.events(kinds=["packet_revised"])
+    before = core.store.max_seq()
+    with pytest.raises(HandleError, match=core._packet(pkt)["state"]):
+        core.packet_revise(SHAPER, pkt, "new body", "why", minor=True)
+    assert core.store.max_seq() == before
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_revise_after_go_requires_explicit_classification(core, queued):
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    core.packet_decide(CHIEF, pkt, "go")
+    if queued:
+        core.store.append("packet_queued", subject=pkt, actor="dispatcher")
+    before = core.store.max_seq()
+    for invalid in (None, "false", 0):
+        with pytest.raises(HandleError, match="set minor"):
+            core.packet_revise(SHAPER, pkt, "new body", "why", minor=invalid)
+    assert core.store.max_seq() == before
 
 
 @pytest.mark.parametrize("discussion", ["flag", "discuss"])
