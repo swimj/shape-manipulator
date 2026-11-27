@@ -145,6 +145,22 @@ def test_handle_errors_surface_as_tool_errors(server):
     assert result.is_error and "no packet" in result.content[0].text
 
 
+def test_shaper_abandons_and_reproposes_over_mcp(server):
+    cfg, core = server
+    item = payload(call(cfg, "chief", "intake_add", {"text": "Export my notes"}))["id"]
+    brief = {"title": "Export notes", "size": "S", "body_md": "Export JSON.", "item_ids": [item], "rationale": "r"}
+    original = payload(call(cfg, "shaper", "packet_propose", brief))
+    core.store.append("run_failed", actor="dispatcher", subject=original["id"])
+    args = {"id": original["handle"], "reason": "Justin needs CSV for his spreadsheet."}
+    assert call(cfg, "shaper", "packet_abandon", {"id": original["handle"]}).is_error
+    assert call(cfg, "chief", "packet_abandon", args).is_error
+    assert payload(call(cfg, "shaper", "packet_abandon", args))["state"] == "abandoned"
+    replacement = payload(call(cfg, "shaper", "packet_propose",
+                               {**brief, "body_md": "Export CSV.", "supersedes": original["handle"]}))
+    packet = payload(call(cfg, "chief", "packet_get", {"id": replacement["id"]}))
+    assert packet["supersedes"] == original["id"] and packet["state"] == "proposed"
+
+
 def test_implementer_has_no_token(server):
     cfg, _ = server
     assert "implementer" not in cfg.tokens  # the implementer never reaches the control plane

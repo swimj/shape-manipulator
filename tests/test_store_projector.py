@@ -41,7 +41,8 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
                 "execution": st.sampled_from(["handoff", "attached", "bogus"]),
                 "urgent": st.booleans(),
                 "go_on_clear": st.booleans(),
-            }
+            },
+            optional={"supersedes": st.sampled_from(PACKETS)},
         ),
         "packet_revised": st.fixed_dictionaries({"body_md": text, "rationale": text}),
         "tension_opened": st.fixed_dictionaries(
@@ -196,6 +197,31 @@ def test_projection_basics():
     assert store.query_one("SELECT seq FROM pending_deltas")[0] == merged.seq
     store.append("deltas_ingested", actor="t", subject="", payload={"seqs": [merged.seq]})
     assert store.query("SELECT * FROM pending_deltas") == []
+
+
+@pytest.mark.parametrize("stop", ["run_blocked", "run_failed"])
+def test_replay_abandonment_then_reproposal(stop):
+    store = Store(":memory:")
+    fill(store, [
+        ("item_added", "itm_a", {"text": "a"}),
+        ("packet_proposed", "pkt_old", {"item_ids": ["itm_a"]}),
+        ("packet_go", "pkt_old", {}),
+        ("run_started", "pkt_old", {"branch": "original", "worktree": "/wt"}),
+        (stop, "pkt_old", {}),
+        ("packet_abandoned", "pkt_old", {"reason": "Changed acceptance"}),
+    ])
+    store.rebuild_index()
+    item = store.query_one("SELECT state, packet_id FROM items WHERE id = 'itm_a'")
+    assert tuple(item) == ("open", None)
+    store.append("packet_proposed", actor="shaper", subject="pkt_new",
+                 payload={"item_ids": ["itm_a"], "supersedes": "pkt_old"})
+    assert store.verify() == []
+    store.rebuild_index()
+    assert tuple(store.query_one("SELECT state, failure, branch, worktree FROM packets WHERE id = 'pkt_old'")) == (
+        "abandoned", "Changed acceptance", "original", "/wt",
+    )
+    assert tuple(store.query_one("SELECT state, supersedes FROM packets WHERE id = 'pkt_new'")) == ("proposed", "pkt_old")
+    assert tuple(store.query_one("SELECT state, packet_id FROM items WHERE id = 'itm_a'")) == ("in_packet", "pkt_new")
 
 
 def test_cursors():

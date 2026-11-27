@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS packets (
     item_ids      TEXT NOT NULL,         -- JSON list
     wiki_refs     TEXT NOT NULL,         -- JSON list
     rationale     TEXT NOT NULL,
+    supersedes    TEXT,                  -- id of the abandoned packet this proposal replaces
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
     execution     TEXT NOT NULL,         -- handoff | attached
     urgent        INTEGER NOT NULL,      -- fast lane: 1 if Justin asked for it now
@@ -133,7 +134,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 7
+INDEX_VERSION = 8
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -227,8 +228,8 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
         handle = short_handle(e.subject, taken)
     conn.execute(
         "INSERT INTO packets (id, handle, title, size, body_md, item_ids, wiki_refs,"
-        " rationale, state, execution, urgent, go_on_clear, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)",
+        " rationale, supersedes, state, execution, urgent, go_on_clear, created_seq, updated_seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)",
         (
             e.subject,
             handle,
@@ -238,6 +239,7 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
             _json(item_ids),
             _json(_list(p.get("wiki_refs"))),
             _str(p.get("rationale")),
+            _str(p.get("supersedes")) or None,
             _execution(p.get("execution")),
             1 if p.get("urgent") is True else 0,
             1 if p.get("go_on_clear") is True else 0,
@@ -360,7 +362,10 @@ def _packet_discuss(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_no_go")
 def _packet_no_go(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="rejected", decision_note=_str(e.payload.get("note")) or None)
-    # Vision: "no-go: back to intake". The packet's items return to open.
+    _reopen_items(conn, e)
+
+
+def _reopen_items(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute(
         "UPDATE items SET state = 'open', packet_id = NULL, updated_seq = ?"
         " WHERE packet_id = ? AND state = 'in_packet'",
@@ -455,6 +460,7 @@ def _run_blocked(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_abandoned")
 def _packet_abandoned(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="abandoned", failure=_str(e.payload.get("reason")) or None)
+    _reopen_items(conn, e)
 
 
 @_on("packet_merged")
