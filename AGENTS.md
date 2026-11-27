@@ -115,6 +115,8 @@ Justin keeps a light touch on this repo.
 - **Merge straight to `main`** when the change clearly does what he asked and can't do serious
   harm, even if part of it is unverified and he will check it in use (say what is unverified).
   Stop and check with him first only when you are unsure the result matches his intent.
+  From a worktree, do the merge yourself: if the main checkout is clean, run
+  `git -C <main checkout> merge --ff-only <your branch>` (rebase first if `main` moved).
 - **Releases need his explicit go**, because tagging, signing and publishing are heavyweight.
   Merging to `main` doesn't mean releasing.
 
