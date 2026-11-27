@@ -135,6 +135,12 @@ def test_shaper_flow_records_run_id_as_actor(server):
     assert core.store.events()[-1].actor == "shaper:run_abc"
     payload(call(cfg, "shaper", "run_complete", {"role": "shaper", "through_seq": ctx["through_seq"]}))
 
+    late = payload(call(cfg, "chief", "intake_add", {"text": "Update the settings breadcrumb too"}))["id"]
+    revised = payload(call(cfg, "shaper", "packet_revise", {
+        "id": pkt, "body_md": "Rename settings and update its breadcrumb.", "rationale": "Same rename", "item_ids": [late],
+    }))
+    assert revised["state"] == "proposed"
+    assert payload(call(cfg, "chief", "packet_get", {"id": pkt}))["item_ids"] == [item, late]
     decided = payload(call(cfg, "chief", "packet_decide", {"id": pkt, "decision": "go"}))
     assert decided["state"] == "approved"
 

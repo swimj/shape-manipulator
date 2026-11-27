@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS packets (
     pr_url        TEXT,
     failure       TEXT,
     created_seq   INTEGER NOT NULL,
+    revised_seq   INTEGER,               -- most recent packet_revised event
     approved_seq  INTEGER,
     updated_seq   INTEGER NOT NULL
 );
@@ -143,7 +144,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 10
+INDEX_VERSION = 11
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -263,9 +264,16 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_revised")
 def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
+    row = conn.execute("SELECT item_ids FROM packets WHERE id = ?", (e.subject,)).fetchone()
+    if row is None:
+        return
+    added = [i for i in _list(p.get("added_item_ids")) if isinstance(i, str)]
     _set_packet(
-        conn, e, state="proposed", body_md=_str(p.get("body_md")), rationale=_str(p.get("rationale"))
+        conn, e, state="proposed", body_md=_str(p.get("body_md")), rationale=_str(p.get("rationale")),
+        item_ids=_json(json.loads(row[0]) + added), revised_seq=e.seq, go_on_clear=0,
     )
+    for item_id in added:
+        _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)
 
 
 @_on("tension_opened")

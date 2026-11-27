@@ -423,6 +423,9 @@ private struct PacketTitle: View {
                 Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
             }
             Markdown.inline(packet.title)
+            if packet.state == "proposed", packet.revised_seq != nil {
+                Text("Revised").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
             if packet.state == "pr_open" {
                 Text("PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
             }

@@ -86,7 +86,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), branch, pr_url, created_seq, approved_seq, updated_seq. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), branch, pr_url, created_seq, revised_seq, approved_seq, updated_seq. `revised_seq` records the latest `packet_revised` event when present. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
@@ -105,6 +105,7 @@ stateDiagram-v2
   [*] --> proposed
   proposed --> approved: go
   proposed --> discuss: discuss
+  proposed --> proposed: revised
   discuss --> proposed: revised
   proposed --> rejected: no-go
   approved --> queued: picked up
@@ -121,7 +122,7 @@ stateDiagram-v2
   failed --> abandoned: shaper abandons with reason
 ```
 
-Go, no-go and discuss are your decisions, recorded through the chief. A revision after discuss returns the same packet to proposed. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
+Go, no-go and discuss are your decisions, recorded through the chief. The shaper can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` first. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
 
 A blocked packet is one whose run ended without a PR, usually because the agent stopped to ask something. Its last message is recorded as the question. You can pick it up in the agent's own thread or worktree, and the harvester notices the PR when it opens. The harvester also follows a failed packet that has a worktree, so a run you rescue by hand is still harvested.
 
@@ -161,7 +162,7 @@ id before starting a turn. It records the recovered turn's outcome if the reply 
 The packet can open a PR, fail, or block on a fresh question. Justin can still attach manually.
 Hand-offs without an app-server thread use the existing manual path.
 
-A hold never waits on you. The shaper holds an item only for time or other work (an in-flight packet, a related item settling), and anything that needs your input is a tension. Hold reasons are visible in `status`.
+A hold never waits on you. The shaper holds an item only for time or other work (such as an in-flight packet's outcome), and anything that needs your input is a tension. Hold reasons are visible in `status`.
 
 ## Handles
 
@@ -186,7 +187,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, recent interventions, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?)` | shaper | packet_proposed moves the items to in_packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
-| `packet_revise(id, body_md, rationale)` | shaper | packet_revised (after a discuss); the same body rule |
+| `packet_revise(id, body_md, rationale, item_ids?)` | shaper | packet_revised records the full body, rationale and newly attached item IDs. Open or held items move to in_packet. IDs already on the packet are accepted. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
 | `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
@@ -226,7 +227,8 @@ The shaper turns new and open intake into a few concrete outcomes per run, guide
 
 Per item or group of items, one outcome:
 
-- **Propose a packet** when the group forms a coherent unit of work.
+- **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. A concrete proposal helps you decide.
+- **Revise a pending packet** when late intake fits its brief. The shaper judges fit from the items' text and refs.
 - **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a valid result on its own, not a failure to shape.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
 - **Hold** when it is waiting on time or other work; record what would unblock it. Anything waiting on your input is a tension, not a hold.
@@ -244,7 +246,7 @@ The bias to build: an item sized S that has been open for at least `build_bias_h
 
 Guardrails (all in config):
 
-- at most `max_pending_proposals` (default 5) packets awaiting a decision; past that, the shaper only opens tensions, holds and subsumes
+- at most `max_pending_proposals` (default 5) packets awaiting a decision. At the limit, the shaper can still revise a pending packet, open tensions, hold and subsume
 - prefer small packets; an L packet must say why it can't be split
 - every proposal cites its item ids and the wiki pages it relied on
 

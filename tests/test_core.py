@@ -404,13 +404,77 @@ def test_max_pending_proposals(core):
         propose(core, [items[2]])
 
 
-def test_packet_revise_only_after_discuss(core):
+@pytest.mark.parametrize("discuss", [False, True])
+def test_revise_pending_packet_absorbs_intake_and_replays(core, discuss):
+    core.policy["max_pending_proposals"] = 1
+    original, late, held = [core.intake_add(CHIEF, text)["id"] for text in ("Export notes", "CSV", "Include dates")]
+    pkt = propose(core, [original])
+    core.item_hold(SHAPER, held, "Waiting for export")
+    if discuss:
+        core.packet_decide(CHIEF, pkt, "discuss", note="include the date")
+    proposal = core.packet_get(CHIEF, pkt)
+    assert proposal["revised_seq"] is None
+    revision = core.packet_revise(SHAPER, proposal["handle"], "Export dated notes as CSV.", "Same export",
+                                  item_ids=[held, original, late])
+    event, = core.store.events(kinds=["packet_revised"])
+    assert event.subject == pkt and event.payload["added_item_ids"] == [held, late]
+    assert event.seq == revision["seq"]
+    # Another body-only revision retains all three items.
+    revision = core.packet_revise(SHAPER, pkt, "Export notes as CSV with ISO dates.", "Clarify the date format")
+    packet = core.packet_get(CHIEF, pkt)
+    assert (packet["body_md"], packet["rationale"]) == ("Export notes as CSV with ISO dates.", "Clarify the date format")
+    assert packet["state"] == revision["state"] == "proposed"
+    assert packet["revised_seq"] == core.status(CHIEF)["awaiting_decision"][0]["revised_seq"] == revision["seq"]
+    assert packet["item_ids"] == [original, held, late]
+    assert {i["id"] for i in packet["items"] if i["state"] == "in_packet"} == {original, late, held}
+    assert core.item_list(CHIEF) == []
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    assert core.packet_get(CHIEF, pkt) == packet
+    core.packet_decide(CHIEF, pkt, "no_go")
+    assert {i["id"] for i in core.item_list(CHIEF, "open")} == {original, late, held}
+
+
+@pytest.mark.parametrize("unavailable", ["in_packet", "subsumed"])
+def test_revise_rejects_unavailable_items_atomically(core, unavailable):
+    original, valid, invalid = [core.intake_add(CHIEF, text)["id"] for text in ("a", "b", "c")]
+    pkt = propose(core, [original])
+    if unavailable == "in_packet":
+        propose(core, [invalid])
+    else:
+        core.item_subsume(SHAPER, invalid, valid, "Covered")
+    before = core.packet_get(CHIEF, pkt)
+    with pytest.raises(HandleError, match=unavailable):
+        core.packet_revise(SHAPER, pkt, "new body", "why", [valid, invalid])
+    assert not core.store.events(kinds=["packet_revised"])
+    assert core.packet_get(CHIEF, pkt) == before
+    assert core.item_get(CHIEF, valid)["state"] == "open"
+
+
+@pytest.mark.parametrize("event", ["packet_go", "packet_no_go", "packet_queued", "run_started", "pr_opened",
+                                   "run_blocked", "run_failed", "packet_merged", "packet_abandoned"])
+def test_revise_refuses_packets_outside_proposed_and_discuss(core, event):
     pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
-    with pytest.raises(HandleError):
-        core.packet_revise(SHAPER, pkt, "new", "why")
-    core.packet_decide(CHIEF, pkt, "discuss", note="split it")
-    out = core.packet_revise(SHAPER, pkt, "new body", "split as asked")
-    assert out["state"] == "proposed" and core._packet(pkt)["body_md"] == "new body"
+    core.store.append(event, subject=pkt, actor="test")
+    with pytest.raises(HandleError, match="Only proposed or discuss"):
+        core.packet_revise(SHAPER, pkt, "new body", "why")
+    assert not core.store.events(kinds=["packet_revised"])
+
+
+@pytest.mark.parametrize("discussion", ["flag", "discuss"])
+def test_fast_lane_revision_needs_justins_go(core, discussion):
+    pkt = core.fast_track(CHIEF, "Export now", "Export", "S", "Export notes.")["packet_id"]
+    with pytest.raises(HandleError, match="packet_review"):
+        core.packet_revise(SHAPER, pkt, "Export CSV.", "Use CSV")
+    assert not core.store.events(kinds=["packet_revised"])
+    if discussion == "flag":
+        core.packet_review(SHAPER, pkt, "flag", "Which format?")
+    else:
+        core.packet_decide(CHIEF, pkt, "discuss", "Use CSV")
+    core.packet_revise(SHAPER, pkt, "Export CSV.", "Use CSV")
+    assert core.shaper_context(SHAPER)["urgent_to_review"] == []
+    assert [p["id"] for p in core.status(CHIEF)["awaiting_decision"]] == [pkt]
+    assert core.packet_decide(CHIEF, pkt, "go")["state"] == "approved"
 
 
 def test_tension_open_checks_items(core):
