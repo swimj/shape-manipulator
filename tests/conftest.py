@@ -1,4 +1,4 @@
-"""Every test runs against a throwaway instance root, never ~/.shape-manipulator."""
+"""Every test uses throwaway sm instances and Codex settings."""
 
 import pytest
 
@@ -9,3 +9,10 @@ def isolated_root(tmp_path, monkeypatch):
     monkeypatch.delenv("SM_HOME", raising=False)
     monkeypatch.delenv("SM_INSTANCE", raising=False)
     return tmp_path / "sm-root"
+
+
+@pytest.fixture(autouse=True)
+def codex_config(tmp_path, monkeypatch):
+    home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home / "config.toml"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from shape_manipulator import agents, completion
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
-from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet, run_cmd
+from shape_manipulator.dispatch import CommandError, Project, dispatch_once, next_packet, prepare_worktree, run_cmd
 from shape_manipulator.harvest import harvest_once, link_pr
 from shape_manipulator.store import Store
 
@@ -421,13 +422,14 @@ def test_next_handoff_starts_from_base_while_first_pr_is_open(world):
     assert core._packet(first)["state"] == "pr_open"
 
 
-def test_app_thread_runs_in_sm_worktree(world):
+def test_app_thread_runs_in_sm_worktree(world, codex_config):
     cfg, core, instance, repo = app_world(world)
     pid = approve(core)
     gh = FakeGh()
     seen = {}
 
     def run(c, plan):
+        assert tomllib.loads(codex_config.read_text())["projects"] == {str(plan.cwd): {"trust_level": "trusted"}}
         seen.update(cwd=plan.cwd, name=plan.thread_name, task=plan.task)
         work_on(plan.cwd, "codex/library")
         gh.open("codex/library")
@@ -439,6 +441,37 @@ def test_app_thread_runs_in_sm_worktree(world):
     assert seen["name"] == "sm: T" and seen["task"].startswith("# T\n")
     p = core._packet(pid)
     assert p["thread_id"] == "thr_1" and p["worktree"] == str(seen["cwd"]) and p["branch"] == "codex/library"
+
+
+def test_prepare_retries_trust_after_config_is_fixed(world, codex_config):
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core)
+    codex_config.parent.mkdir()
+    codex_config.write_bytes(b"[invalid")
+    msg = dispatch_once(cfg, core.store, instance, cmd=FakeGh())
+    assert "invalid Codex config" in msg and core._packet(pid)["state"] == "failed"
+    assert codex_config.read_bytes() == b"[invalid"
+
+    proj = Project.from_config(cfg, instance)
+    assert (proj.worktree_root / pid / proj.repo.name / ".git").is_file()
+    codex_config.unlink()
+    path = prepare_worktree(proj, pid, run_cmd)
+    assert tomllib.loads(codex_config.read_text())["projects"] == {str(path): {"trust_level": "trusted"}}
+
+
+def test_prepare_only_trusts_sm_worktrees(world, codex_config):
+    cfg, _, instance, repo = world
+    proj = Project.from_config(cfg, instance)
+    folder = proj.worktree_root / "pkt_test" / repo.name
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(repo)
+    with pytest.raises(CommandError, match="unexpected packet worktree path"):
+        prepare_worktree(proj, "pkt_test", run_cmd)
+    folder.unlink()
+    folder.mkdir()
+    with pytest.raises(CommandError, match="not a registered worktree"):
+        prepare_worktree(proj, "pkt_test", run_cmd)
+    assert not codex_config.exists()
 
 
 def test_app_thread_lists_common_and_worktree_git_dirs_as_writable(world, monkeypatch):

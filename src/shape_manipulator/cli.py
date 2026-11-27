@@ -404,7 +404,7 @@ def cmd_work(args: argparse.Namespace) -> int:
 
     from . import agents
     from .core import _row, _rows
-    from .dispatch import Project, prepare_worktree, run_cmd
+    from .dispatch import CommandError, Project, prepare_worktree, run_cmd
 
     cfg = config.load()
     store = _store(cfg)
@@ -421,8 +421,12 @@ def cmd_work(args: argparse.Namespace) -> int:
     proj = Project.from_config(cfg, instance_dir)
     worktree = Path(packet["worktree"]) if packet.get("worktree") else None
     if worktree is None:
-        run_cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
-        worktree = prepare_worktree(proj, packet["id"], run_cmd)
+        try:
+            run_cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
+            worktree = prepare_worktree(proj, packet["id"], run_cmd)
+        except CommandError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         store.append("run_started", actor="human:work", subject=packet["id"],
                      payload={"run_id": "attached", "worktree": str(worktree)})
     brief_text = agents.prompt("implementer-attached.md").replace("{packet}", agents.packet_task(packet))

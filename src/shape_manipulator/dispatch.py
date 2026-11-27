@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from . import agents
 from .codex_app import AppServerDisconnected
+from .codex_trust import trust_worktree
 from .config import Config
 from .core import _row, _rows
 from .ids import new_id
@@ -64,10 +65,20 @@ class Project:
 def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:
     """sm's worktree for a packet: detached at the base branch; the agent names branches per
     the codeline's rules. Used for app-server threads and for attached work."""
-    path = proj.worktree_root / packet_id / proj.repo.name
-    if not path.exists():
+    root = proj.worktree_root.resolve()
+    path = (root / packet_id / proj.repo.name).resolve()
+    if not path.is_relative_to(root) or path.relative_to(root).parts != (packet_id, proj.repo.name):
+        raise CommandError(f"unexpected packet worktree path: {path}")
+    if path.exists():
+        if str(path) not in worktrees(proj.repo, cmd):
+            raise CommandError(f"{path} is not a registered worktree of {proj.repo}")
+    else:
         path.parent.mkdir(parents=True, exist_ok=True)
         cmd(["git", "-C", str(proj.repo), "worktree", "add", "--detach", str(path), f"origin/{proj.base}"])
+    try:
+        trust_worktree(path)
+    except (OSError, ValueError) as exc:
+        raise CommandError(f"could not trust worktree in Codex: {exc}") from exc
     return path
 
 
@@ -97,8 +108,8 @@ def pending_reply(store: Store) -> dict[str, Any] | None:
 
 
 def worktrees(repo: Path, cmd: Cmd) -> set[str]:
-    out = cmd(["git", "-C", str(repo), "worktree", "list", "--porcelain"])
-    return {line.split(" ", 1)[1] for line in out.splitlines() if line.startswith("worktree ")}
+    out = cmd(["git", "-C", str(repo), "worktree", "list", "--porcelain", "-z"])
+    return {field.removeprefix("worktree ") for field in out.split("\0") if field.startswith("worktree ")}
 
 
 def find_run_worktree(proj: Project, before: set[str], packet_id: str, cmd: Cmd) -> str | None:
