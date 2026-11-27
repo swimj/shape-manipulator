@@ -68,6 +68,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
     from .core import _rows
+    from .steering import RECENT_STEERS
 
     name = cfg.name
     packets = _rows(store.query(
@@ -141,6 +142,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     if not shown:
         out += ["No packets in progress.", ""]
+    steers = store.query(RECENT_STEERS)
+    if steers:
+        out.append("Recent shaper steers")
+        for s in steers:
+            reason = f" ({s['reason']})" if s["reason"] else ""
+            out.append(f"  {s['handle']}  {s['status']}{reason}  {s['message']}")
+        out.append("")
     if tensions:
         out.append(f"Open questions for you  (answer in `sm -i {name} chief`)")
         out += [f"  {t['id']}  {t['title']}" for t in tensions]

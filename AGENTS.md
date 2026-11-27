@@ -214,6 +214,12 @@ Codex app-server (the default implementer):
   `turn/start`, and the `item/completed`, `thread/tokenUsage/updated`, `turn/completed`
   notifications. `item/tool/requestUserInput` is a request to the client; sm answers it as an
   away user would (reply later in this thread). Other client requests are declined.
+- **Steering a hand-off (0.167.2).** The owning dispatcher calls `turn/steer` with the
+  `threadId`, `expectedTurnId`, text input and a stable `clientUserMessageId`. It injects input
+  into the running turn without an interrupt or a new turn. Success returns that turn’s ID.
+  In a scratch run the worker used the corrected label in its final answer, and a fresh
+  `thread/read` with `includeTurns: true` showed one matching `userMessage.clientId` in that turn.
+  [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)
 - **Asking for input (0.167.2).** Codex lists `request_user_input` even when a call would fail.
   With the default settings, Plan mode can call it and Default mode returns
   `request_user_input is unavailable in Default mode`. sm sets

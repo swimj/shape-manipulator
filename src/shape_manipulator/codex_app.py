@@ -3,9 +3,8 @@
 sm records the thread ID for continuation and writes turn activity to the live
 log and the feed behind the Mac app's Work view. Codex controls its own sidebar.
 
-The app-server protocol is marked experimental by OpenAI; this module keeps to a
-small part of it: initialize, thread/start, thread/resume, thread/turns/list, thread/name/set, turn/start, and the
-item / turn notifications. Approvals are off (policy "never"). The first user
+The client uses the experimental thread and turn APIs, including turn/steer for mid-turn input, and item / turn
+notifications. Approvals are off (policy "never"). The first user
 message carries the brief and instructions for its execution mode. If the agent
 requests user input, sm defers the answer until Justin can respond.
 """
@@ -20,9 +19,14 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import TYPE_CHECKING, Any, Callable, TextIO
 
 from .activity import RunActivity
+
+if TYPE_CHECKING:
+    from .steering import Steering
+
+STEER_POLL_SECONDS = 1.0
 
 DEFER_ANSWER = (
     "I'm away right now and will reply in this thread later. Commit what you have, then end your "
@@ -83,10 +87,13 @@ class AppServer:
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
         self.proc.stdin.flush()
 
-    def request(self, method: str, params: dict[str, Any], timeout: float = 120) -> Any:
+    def start_request(self, method: str, params: dict[str, Any]) -> int:
         self._next += 1
-        rid = self._next
-        self.send({"id": rid, "method": method, "params": params})
+        self.send({"id": self._next, "method": method, "params": params})
+        return self._next
+
+    def request(self, method: str, params: dict[str, Any], timeout: float = 120) -> Any:
+        rid = self.start_request(method, params)
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             try:
@@ -117,6 +124,10 @@ class AppServer:
         except Exception:
             self.proc.kill()
             self.proc.wait()
+
+    def initialize(self) -> None:
+        self.request("initialize", {"clientInfo": {"name": "shape-manipulator", "title": "shape-manipulator", "version": "1"}})
+        self.send({"method": "initialized"})
 
 
 def _reply_turn(server: AppServer, reply: ReplyTurn) -> dict[str, Any] | None:
@@ -167,6 +178,7 @@ def run_thread(
     defer_answer: str = DEFER_ANSWER,
     activity_path: Path | None = None,
     on_thread_started: Callable[[str], None] | None = None,
+    steering: Steering | None = None,
     server_factory: Callable[..., AppServer] = AppServer,
 ) -> ThreadResult:
     """Run the brief in a new thread, or deliver a reply to an existing thread once."""
@@ -174,9 +186,9 @@ def run_thread(
     activity = RunActivity(log, activity_path, cwd)
     server = server_factory(argv, env=env, cwd=cwd)
     result = ThreadResult(exit_code=1, text="", duration_s=0.0)
+    steering_open = False
     try:
-        server.request("initialize", {"clientInfo": {"name": "shape-manipulator", "title": "shape-manipulator", "version": "1"}})
-        server.send({"method": "initialized"})
+        server.initialize()
         options = {
             "cwd": str(cwd),
             "approvalPolicy": "never",
@@ -217,9 +229,22 @@ def run_thread(
 
         previous_usage = {}
         deadline = time.monotonic() + timeout
+        next_poll = time.monotonic() + STEER_POLL_SECONDS
+        if steering:
+            steering.open(result.turn_id)
+            steering_open = True
         while time.monotonic() < deadline:
-            msg = server.next_message(timeout=5)
+            wait = 5.0
+            if steering:
+                if time.monotonic() >= next_poll:
+                    steering.poll(result.turn_id, server)
+                    next_poll = time.monotonic() + STEER_POLL_SECONDS
+                wait = max(0, next_poll - time.monotonic())
+            msg = server.next_message(timeout=min(wait, max(0, deadline - time.monotonic())))
             if msg is None:
+                continue
+            if steering and "method" not in msg:
+                steering.acknowledge(msg)
                 continue
             method = msg.get("method", "")
             params = msg.get("params") or {}
@@ -272,6 +297,10 @@ def run_thread(
         activity.error(str(exc))
         result.text = result.text or str(exc)
     finally:
-        server.close()
+        try:
+            if steering_open:
+                steering.close("the turn ended before delivery")
+        finally:
+            server.close()
         result.duration_s = round(time.monotonic() - started, 1)
     return result

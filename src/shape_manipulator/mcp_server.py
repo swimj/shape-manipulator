@@ -273,6 +273,12 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
                           packet_id=packet_id, suggested_reply=suggested_reply)
 
     @mcp.tool()
+    async def run_steer(ctx: Context, packet_id: str, message: str) -> dict[str, Any]:
+        """Send a short factual correction or clarification within a running hand-off's approved goal
+        and acceptance. Open a tension for scope changes. [shaper]"""
+        return await call(ctx, "run_steer", packet_id=packet_id, message=message)
+
+    @mcp.tool()
     async def run_reply(ctx: Context, tension_id: str, context: str = "") -> dict[str, Any]:
         """Queue an in-scope answer for the blocked run. Supply only supporting context.
         The server prepends the chief's recorded resolution verbatim. [shaper]"""

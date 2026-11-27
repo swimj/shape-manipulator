@@ -168,3 +168,87 @@ def test_reply_uses_original_thread_and_recovers_by_receipt():
     refused, server, _ = run([], turns=[manual, previous], task=text, reply=reply)
     assert refused.exit_code and "already continued" in refused.text
     assert all(m.get("method") != "turn/start" for m in server.sent)
+
+
+def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from shape_manipulator import cli
+    from shape_manipulator.core import Caller, Core
+    from shape_manipulator.overview import snapshot
+    from shape_manipulator.steering import Steering
+    from shape_manipulator.store import Store
+
+    cfg = Config(instance_dir=tmp_path, db_path=tmp_path / "state.db", project={"name": "scratch"})
+    store = Store(cfg.db_path)
+    core = Core(Store(cfg.db_path))  # the shaper has its own connection
+    shaper = Caller.for_role("shaper")
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    steer = Steering(store, "p", "r", "dispatcher:test", runs)
+    store.append("packet_proposed", actor="shaper", subject="p")
+    store.append("run_started", actor=steer.actor, subject="p", payload={"thread_id": "thr_9", "run_id": "r"})
+    monkeypatch.setattr(codex_app, "STEER_POLL_SECONDS", 0.01)
+
+    messages = ["Keep the existing default.", "Use β for the label.", "Use the same caption."]
+    sent = []
+    class Worker(FakeServer):
+        def next_message(self, timeout):
+            if not store.events(kinds=["run_steer_requested"]):
+                for message in messages:
+                    core.run_steer(shaper, "p", message)
+            msg = super().next_message(timeout)
+            if msg and msg.get("method") == "turn/completed":
+                core.run_steer(shaper, "p", "Arrived at the end.")
+            return msg
+
+        def send(self, msg):
+            if msg.get("method") != "turn/steer":
+                return super().send(msg)
+            sent.append(msg["params"])
+            if len(sent) == 3:
+                self.inbox.put({"id": msg["id"], "error": {"message": "no active turn"}})
+                self.inbox.put({"method": "turn/completed", "params": {"turn": {"id": "turn_1", "status": "completed"}}})
+            else:
+                self.inbox.put({"id": msg["id"], "result": {"turnId": "turn_1"}})
+
+    def make(argv, *, env, cwd):
+        return Worker(argv, env=env, cwd=cwd, script=[])
+
+    result = run_thread([], cwd=tmp_path, env={}, name="T", task="Set the label", config={}, log=io.StringIO(),
+                        steering=steer, timeout=2, server_factory=make)
+    assert result.exit_code == 0
+    rows = core.packet_get(shaper, "p")["steers"]
+    assert [r["status"] for r in rows] == ["delivered", "delivered", "undeliverable", "undeliverable"]
+    assert rows[2]["reason"] == "no active turn"
+    assert sent == [{"threadId": "thr_9", "expectedTurnId": "turn_1", "clientUserMessageId": f"r-steer-{r['seq']}",
+                     "input": [{"type": "text", "text": r["message"]}]} for r in rows[:3]]
+    assert [e.payload["status"] for e in store.events(kinds=["run_steer_result"])] == [
+        "delivered", "delivered", "undeliverable", "undeliverable"]
+    assert store.query_one("SELECT steer_turn_id FROM packets")[0] is None
+    view = snapshot(cfg)
+    assert view["recent_steers"] == core.status(shaper)["recent_steers"]
+    entries = view["packets"][0]["activity"]
+    log = (runs / "r.log").read_text()
+    board = cli.board(cfg, store, tmp_path)
+    for r in rows:
+        assert any(r["message"] in e["text"] and "queued" in e["text"] for e in entries)
+        assert any(r["message"] in e["text"] and r["status"] in e["text"] for e in entries)
+        assert r["message"] in log and r["message"] in board
+    # A blocked run's reply gets a new run and turn on the same thread.
+    store.append("run_blocked", actor=steer.actor, subject="p", payload={"turn_id": "turn_1"})
+    store.append("run_resumed", actor=steer.actor, subject="p", payload={"run_id": "reply"})
+    resumed = Steering(store, "p", "reply", steer.actor, runs)
+    resumed.open("turn_2")
+    connection = Mock()
+    resumed.poll("turn_2", connection)
+    connection.start_request.assert_not_called()
+    core.run_steer(shaper, "p", "Do this only while unattended.")
+    store.append("run_joined", actor="human:attach", subject="p")
+    resumed.poll("turn_2", connection)
+    connection.start_request.assert_not_called()
+    assert core.packet_get(shaper, "p")["steers"][-1]["status"] == "undeliverable"
+    resumed.close("completed")
+    store.rebuild_index()
+    assert core.packet_get(shaper, "p")["steers"][:-1] == rows
+    assert store.verify() == []

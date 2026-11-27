@@ -15,16 +15,19 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Any, Callable
 
 from . import agents, launchd
-from .codex_app import AppServerDisconnected
+from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
-from .config import Config
+from .config import DEFAULT_AGENTS, Config
 from .core import _row, _rows
 from .ids import new_id
+from .steering import Steering
 from .store import Store
 
 
@@ -201,6 +204,38 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     return [found[n] for n in sorted(found)]
 
 
+def _recover_steers(cfg: Config, store: Store, instance_dir: Path, actor: str) -> None:
+    """Under the dispatcher lock, retire orphaned turns and check missing acknowledgements."""
+    runs_dir = instance_dir / "runs"
+    for row in store.query("SELECT id, run_id FROM packets WHERE steer_turn_id IS NOT NULL"):
+        Steering(store, row["id"], row["run_id"], actor, runs_dir).close("the owning dispatcher exited")
+
+    unresolved = store.query("SELECT * FROM run_steers WHERE status='unconfirmed' ORDER BY thread_id,seq")
+    if not unresolved:
+        return
+    # Reading stored turns does not resume the worker or start a turn. The receipt
+    # is the client id, since a human or another steer could have used identical text.
+    argv = cfg.agents["implementer"] if agents.is_app_server(cfg) else DEFAULT_AGENTS["implementer"]
+    try:
+        with closing(AppServer(argv, env={}, cwd=instance_dir)) as server:
+            server.initialize()
+            for thread_id, group in groupby(unresolved, key=lambda row: row["thread_id"]):
+                try:
+                    history = server.request("thread/read", {"threadId": thread_id, "includeTurns": True}, timeout=5)
+                except AppServerDisconnected:
+                    break
+                except AppServerError:
+                    continue  # leave unconfirmed visible for a later read
+                turns = {t["id"]: t for t in history["thread"]["turns"]}
+                for steer in group:
+                    turn = turns.get(steer["turn_id"])
+                    if turn:
+                        delivery = Steering(store, steer["packet_id"], steer["run_id"], actor, runs_dir)
+                        delivery.reconcile(steer, turn)
+    except (OSError, AppServerError) as exc:
+        print(f"Could not check Codex steer receipts: {exc}", flush=True)
+
+
 def dispatch_once(
     cfg: Config,
     store: Store,
@@ -210,8 +245,9 @@ def dispatch_once(
     run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None = None,
     timeout: int = 3600,
 ) -> str:
-    amendment = pending_reply(store)
     actor = f"dispatcher:{new_id('run')}"
+    _recover_steers(cfg, store, instance_dir, actor)
+    amendment = pending_reply(store)
     before = None  # only harnesses that make their own worktree need a before/after comparison
     if amendment:
         # A harvester may already be checking PRs for the manually continued packet.
@@ -268,8 +304,11 @@ def dispatch_once(
                 worktree_dir = cmd(["git", "rev-parse", "--absolute-git-dir"], cwd=plan.cwd).strip()
                 if not Path(worktree_dir).is_relative_to(common_dir):
                     raise CommandError(f"worktree Git directory {worktree_dir} is outside {common_dir}")
+                steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent)
+                            if packet["execution"] == "handoff" else None)
                 result = agents.execute_app_thread(plan, git_dirs=[common_dir, worktree_dir],
                                                    timeout=timeout, pass_fds=(lock.f.fileno(),),
+                                                   steering=steering,
                                                    on_thread_started=None if amendment else record_start)
             else:
                 result = agents.execute(cfg, plan, timeout=timeout)

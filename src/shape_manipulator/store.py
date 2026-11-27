@@ -33,11 +33,13 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
             "packet_flagged",
             "packet_amended",
             "run_reply_deferred",
+            "run_steer_requested",
         }
     ),
     "decision": frozenset({"packet_go", "packet_no_go", "packet_discuss"}),
     "dispatch": frozenset(
-        {"packet_queued", "run_started", "run_resumed", "run_joined", "pr_opened", "run_failed", "run_blocked", "packet_abandoned"}
+        {"packet_queued", "run_started", "run_resumed", "run_joined", "pr_opened", "run_failed", "run_blocked",
+         "packet_abandoned", "run_steering_opened", "run_steering_closed", "run_steer_sending", "run_steer_result"}
     ),
     "completion": frozenset({"packet_merged"}),
     "wiki": frozenset({"page_written", "deltas_ingested", "compaction_started", "wiki_compacted", "rebuild_diffed", "gap_reported"}),

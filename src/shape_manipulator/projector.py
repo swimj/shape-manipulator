@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS packets (
     review_note   TEXT,                  -- the shaper's review of an urgent packet
     worktree      TEXT,
     thread_id     TEXT,                  -- the implementer's agent thread or session
+    steer_turn_id TEXT,                  -- turn currently owned by a hand-off dispatcher
     harness       TEXT NOT NULL DEFAULT 'codex',
     joined        INTEGER NOT NULL DEFAULT 0,
     stop_reason   TEXT,                  -- plan_ready identifies a planned attached stop
@@ -73,6 +74,19 @@ CREATE TABLE IF NOT EXISTS packets (
 );
 CREATE INDEX IF NOT EXISTS packets_needing_you ON packets(id, state) WHERE {NEEDS_YOU};
 CREATE INDEX IF NOT EXISTS packets_state_review ON packets(state, go_on_clear);
+CREATE TABLE IF NOT EXISTS run_steers (
+    seq         INTEGER PRIMARY KEY,
+    packet_id   TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    thread_id   TEXT NOT NULL,
+    turn_id     TEXT NOT NULL,
+    message     TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    reason      TEXT,
+    updated_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS run_steers_pending ON run_steers(status, run_id, seq);
+CREATE INDEX IF NOT EXISTS run_steers_recent ON run_steers(updated_seq);
 CREATE TABLE IF NOT EXISTS tensions (
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
@@ -148,13 +162,14 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 12
+INDEX_VERSION = 13
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
     "packets": "id",
     "tensions": "id",
     "packet_amendments": "seq",
+    "run_steers": "seq",
     "wiki_pages": "path",
     "wiki_diffs": "seq",
     "pending_deltas": "seq",
@@ -324,6 +339,29 @@ def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
 def _run_resumed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), run_started_at=e.ts,
                 joined=0, stop_reason=None, question=None)
+
+
+@_on("run_steering_opened", "run_steering_closed")
+def _steering_window(conn: sqlite3.Connection, e: Event) -> None:
+    turn = _str(e.payload.get("turn_id")) if e.kind == "run_steering_opened" else None
+    conn.execute("UPDATE packets SET steer_turn_id=? WHERE id=? AND run_id=?",
+                 (turn, e.subject, _str(e.payload.get("run_id"))))
+
+
+@_on("run_steer_requested")
+def _steer_requested(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute("INSERT INTO run_steers(seq,packet_id,run_id,thread_id,turn_id,message,status,updated_seq)"
+                 " VALUES (?,?,?,?,?,?,'pending',?)",
+                 (e.seq, e.subject, _str(p.get("run_id")), _str(p.get("thread_id")), _str(p.get("turn_id")),
+                  _str(p.get("message")), e.seq))
+
+
+@_on("run_steer_sending", "run_steer_result")
+def _steer_status(conn: sqlite3.Connection, e: Event) -> None:
+    status = "sending" if e.kind == "run_steer_sending" else _str(e.payload.get("status"))
+    conn.execute("UPDATE run_steers SET status=?, reason=?, updated_seq=? WHERE seq=? AND packet_id=?",
+                 (status, _str(e.payload.get("reason")) or None, e.seq, _seq(e.payload.get("steer_seq")), e.subject))
 
 
 @_on("run_joined")

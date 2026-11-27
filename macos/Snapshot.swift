@@ -35,6 +35,12 @@ struct Packet: Decodable, Identifiable {
 struct ActivityEntry: Decodable {
     let ts, kind, text: String
 }
+struct Steer: Decodable, Identifiable {
+    let seq: Int
+    let handle, status, message: String
+    let reason: String?
+    var id: Int { seq }
+}
 
 func snapshotDate(_ timestamp: String) -> Date? {
     (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
@@ -87,6 +93,7 @@ struct Snapshot: Decodable {
     let backlog: [BacklogItem]?
     let tensions: [Tension]
     let events: [Event]
+    let recent_steers: [Steer]?
     let runs: [Run]
     let wiki: [Page]
     let diffs: [WikiDiff]

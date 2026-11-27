@@ -850,3 +850,52 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
     assert event.payload["changes"]["index.md"].endswith("-old\n+new\n")
     assert core.wiki_read(CHIEF)["content"] == "old\n"
     assert core.store.verify() == []
+
+
+def test_dispatch_recovers_steer_receipts_without_resending(world, monkeypatch):
+    """Simulate losing the owner after two writes to its pipe and before either acknowledgement."""
+    from unittest.mock import Mock
+
+    from shape_manipulator.steering import Steering
+
+    cfg, core, instance, repo = app_world(world)
+    pid = approve(core)
+    runs = instance / "runs"
+    runs.mkdir(exist_ok=True)
+    store = core.store
+    store.append("run_started", actor="dispatcher", subject=pid, payload={"run_id": "r", "thread_id": "thread"})
+    delivery = Steering(store, pid, "r", "dispatcher", runs)
+    delivery.open("turn_1")
+    for _ in range(2):
+        core.run_steer(SHAPER, pid, "Same text")
+    connection = Mock()
+    connection.start_request.side_effect = [1, 2]
+    delivery.poll("turn_1", connection)
+    core.run_steer(SHAPER, pid, "Never sent")
+    first, second = [call.args[1]["clientUserMessageId"] for call in connection.start_request.call_args_list]
+
+    calls = []
+    class History:
+        def __init__(self, *args, **kw): pass
+        def initialize(self): pass
+        def close(self): pass
+        def request(self, method, params, timeout):
+            assert method == "thread/read" and params == {"threadId": "thread", "includeTurns": True}
+            calls.append(method)
+            return {"thread": {"turns": [
+                {"id": "turn_1", "itemsView": "full", "status": "completed", "items": [
+                    {"type": "userMessage", "clientId": first}]},
+                {"id": "other", "itemsView": "full", "status": "completed", "items": [
+                    {"type": "userMessage", "clientId": second}]},
+            ]}}
+    monkeypatch.setattr(dispatch, "AppServer", History)
+    for _ in range(2):
+        assert dispatch_once(cfg, store, instance) == "nothing to dispatch"
+    assert calls == ["thread/read"]
+    assert [s["status"] for s in core.packet_get(SHAPER, pid)["steers"]] == [
+        "delivered", "undeliverable", "undeliverable"]
+    assert len([e for e in store.events(kinds=["run_steer_result"]) if e.payload["status"] == "delivered"]) == 1
+    with pytest.raises(HandleError, match="no active Codex app-server turn"):
+        core.run_steer(SHAPER, pid, "Owner exited")
+    store.rebuild_index()
+    assert store.verify() == []

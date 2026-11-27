@@ -18,6 +18,7 @@ from typing import Any, Callable
 from .config import DEFAULT_POLICY, ROLES
 from .ids import new_id, short_handle
 from .projector import EXECUTIONS
+from .steering import RECENT_STEERS
 from .store import Store
 
 ALL_ROLES = ROLES
@@ -288,6 +289,7 @@ class Core:
             "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
                         for p in blocked if p["stop_reason"] != "plan_ready"],
             "completions_since_last_look": completions,
+            "recent_steers": _rows(self.store.query(RECENT_STEERS)),
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
             "runs": self._run_stats(),
@@ -299,6 +301,7 @@ class Core:
     def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:
         p = self._packet(id)
         p["amendments"] = packet_amendments(self.store, p["id"])
+        p["steers"] = _rows(self.store.query("SELECT * FROM run_steers WHERE packet_id=? ORDER BY seq", (p["id"],)))
         p["items"] = [
             {k: i[k] for k in ("id", "text", "state", "refs")}
             for i in _rows(
@@ -654,6 +657,22 @@ class Core:
         p = self._blocked_thread(t["packet_id"])
         _require(t["blocked_seq"] == p["blocked_seq"], "this tension belongs to an earlier stop")
         return t, p
+
+    @handle("shaper", writes=True)
+    def run_steer(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
+        _nonempty(message, "message")
+        _require(not SM_ID.search(message), "steer message must not cite sm ids")
+        with self.store.transaction():
+            p = self._packet(packet_id)
+            _require(p["state"] == "running", f"steering requires a running packet ({p['handle']} is {p['state']})")
+            _require(p["execution"] == "handoff", "steering is only available for hand-off packets")
+            _require(not p["joined"], "Justin has joined this thread")
+            _require(p["thread_id"], "the packet has no recorded thread")
+            _require(p["steer_turn_id"], "the dispatcher has no active Codex app-server turn for this packet")
+            event = self.store.append("run_steer_requested", actor=caller.actor, subject=p["id"], payload={
+                "run_id": p["run_id"], "thread_id": p["thread_id"], "turn_id": p["steer_turn_id"], "message": message,
+            })
+            return {"id": p["id"], "seq": event.seq, "status": "pending"}
 
     @handle("shaper", writes=True)
     def run_reply(self, caller: Caller, tension_id: str, context: str = "") -> dict[str, Any]:
