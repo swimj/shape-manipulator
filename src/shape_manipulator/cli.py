@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 import subprocess
 from pathlib import Path
@@ -92,9 +94,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("proposed", lambda p: p["go_on_clear"], "Fast lane, in shaper review", "runs as soon as the shaper clears it"),
         ("discuss", None, "In discussion", "the shaper revises these on its next run"),
         ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
-        ("queued", lambda p: p["execution"] == "attached", "Ready for you (attached)",
-         f"`sm -i {name} work <handle>` gives you the brief"),
-        ("blocked", None, "Needs you: the agent stopped without a PR", None),
+        ("queued", None, "Queued for startup", None),
+        ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
+        ("blocked", lambda p: p["stop_reason"] != "plan_ready", "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
         ("pr_open", None, "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
         ("failed", None, "Failed", None),
@@ -113,20 +115,23 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         for p in rows:
             out.append(line(p))
             if state == "running":
-                who = "you, attached" if p["execution"] == "attached" else "the implementer"
-                log = instance_dir / "runs" / f"{p['run_id']}.log" if p.get("run_id") not in (None, "attached") else None
-                out.append(f"      {who}" + (f"; watch: tail -f {log}" if log else ""))
+                if p["joined"] or p["run_id"] == "attached":
+                    out.append("      working with you")
+                elif p["run_id"]:
+                    log = instance_dir / "runs" / f"{p['run_id']}.log"
+                    out.append(f"      watch: tail -f {log}")
             if state == "blocked":
                 q = " ".join((p.get("question") or "").split())
                 out.append(f"      said: {q[:200] + ('…' if len(q) > 200 else '') if q else '(see the thread)'}")
-                if p.get("thread_id"):
+                if p.get("thread_id") and p["execution"] == "handoff":
                     if p.get("reply_deferred"):
                         out.append(f"      scope change: {p['reply_deferred']}")
                     else:
                         out.append(f"      answer the shaper's question in `sm -i {name} chief`")
-                    out.append(f"      continue in the Codex app: thread \"sm: {p['title'][:60]}\" ({p['thread_id']})")
-                elif p.get("worktree"):
+                elif not p.get("thread_id") and p.get("worktree"):
                     out.append(f"      worktree: {p['worktree']}")
+            if p.get("thread_id") and p.get("worktree") and state in ("running", "blocked", "failed"):
+                out.append(f"      join with `{cfg.attach_command(p['handle'])}`")
             if p.get("pr_url"):
                 out.append(f"      {p['pr_url']}")
             if p.get("worktree") and state in ("pr_open", "failed"):
@@ -414,54 +419,38 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_work(args: argparse.Namespace) -> int:
-    """Attached packets: list them, or start working on one in a harness of Justin's choice."""
-    import os
-    import shlex
+# Resume keeps the thread's Git roots. Codex needs the network override again to push PRs.
+RESUME_COMMANDS = {"codex": ("codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true")}
 
-    from . import agents
-    from .core import _row, _rows
-    from .dispatch import CommandError, Project, prepare_worktree, run_cmd
 
-    cfg = config.load()
-    store = _store(cfg)
-    instance_dir = config.config_path().parent
-    if not args.packet:
-        print(board(cfg, store, instance_dir), end="")
-        return 0
-    packet = _row(store.query_one(
-        "SELECT * FROM packets WHERE id = ? OR handle = ?", (args.packet, args.packet.lower())
-    ))
-    if packet is None or packet["execution"] != "attached" or packet["state"] not in ("queued", "running"):
-        print(f"error: {args.packet} is not attached work that is ready (see `sm work`)", file=sys.stderr)
+def cmd_attach(args: argparse.Namespace) -> int:
+    from contextlib import closing
+
+    try:
+        with closing(_store(config.load())) as store, store.transaction():
+            packet = Core(store)._packet(args.packet)
+            if not packet["thread_id"]:
+                if packet["state"] in ("proposed", "discuss", "approved", "queued", "rejected"):
+                    raise ValueError(f"{packet['handle']} has no recorded thread. Its implementer has not started yet.")
+                reason = ("This legacy run or harness did not record a thread ID." if packet["run_id"]
+                          else "The run ended before a thread was recorded.")
+                raise ValueError(f"{packet['handle']} has no recorded thread. {reason}")
+            if not packet["worktree"]:
+                raise ValueError(f"{packet['handle']} has no recorded worktree for its thread")
+            command = RESUME_COMMANDS.get(packet["harness"])
+            if not command:
+                raise ValueError(f"no resume command for the recorded harness {packet['harness']!r}")
+            os.chdir(packet["worktree"])
+            if not shutil.which(command[0]):
+                raise ValueError(f"could not find the resume command {command[0]!r} on PATH")
+            argv = [*command, packet["thread_id"]]
+            store.append("run_joined", actor="human:attach", subject=packet["id"],
+                         payload={"thread_id": packet["thread_id"]})
+        os.execvp(argv[0], argv)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
-    proj = Project.from_config(cfg, instance_dir)
-    worktree = Path(packet["worktree"]) if packet.get("worktree") else None
-    if worktree is None:
-        try:
-            run_cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
-            worktree = prepare_worktree(proj, packet["id"], run_cmd)
-        except CommandError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
-        store.append("run_started", actor="human:work", subject=packet["id"],
-                     payload={"run_id": "attached", "worktree": str(worktree)})
-    brief_text = agents.prompt("implementer-attached.md").replace("{packet}", agents.packet_task(packet))
-    brief = instance_dir / "runs" / f"work-{packet['id']}.md"
-    brief.parent.mkdir(parents=True, exist_ok=True)
-    brief.write_text(brief_text)
-    if not args.launch:
-        wt = shlex.quote(str(worktree))
-        print(f"Worktree: {worktree}\nBrief: {brief}\n")
-        print("Open a session in that worktree and tell it:")
-        print(f'  "Read {brief} and let\'s work on it together."\n')
-        print(f"  Codex desktop: codex app {wt}")
-        print(f"  Claude desktop: open {wt} as the project folder")
-        print(f"  Terminal: sm -i {cfg.name} work {packet['id']} --launch")
-        return 0
-    os.chdir(worktree)
-    os.execvp("claude", ["claude", "--append-system-prompt", brief_text])
-    return 0  # not reached
+    return 0  # exec replaces this process
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -564,10 +553,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("pr", help="pull request number or URL")
     p.set_defaults(func=cmd_link)
 
-    p = sub.add_parser("work", help="overview of open work; with a packet id, start on attached work")
-    p.add_argument("packet", nargs="?", help="the packet's handle (as shown in the overview) or full id")
-    p.add_argument("--launch", action="store_true", help="start an interactive Claude session in the worktree")
-    p.set_defaults(func=cmd_work)
+    sub.add_parser("work", help="overview of open work").set_defaults(func=cmd_status, json=False)
+    p = sub.add_parser("attach", help="join a packet's recorded thread in its worktree")
+    p.add_argument("packet", help="packet handle or full id")
+    p.set_defaults(func=cmd_attach)
 
     p = sub.add_parser("runs", help="recent headless runs with tokens and cost")
     p.add_argument("--last", type=int, default=20)

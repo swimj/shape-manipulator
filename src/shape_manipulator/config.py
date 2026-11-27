@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import shlex
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,7 +64,7 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
         "--tools", "", "--output-format", "json", "--append-system-prompt", "{prompt_text}",
     ],
-    # sm starts a resumable app-server thread in the packet worktree and sends only the brief.
+    # sm starts a resumable thread with the brief. Attached work opens with a planning turn.
     # The codeline's own guidance governs setup, verification, commits and PRs.
     # Alternatives (set under [agents] in config.toml); these harnesses make their own worktree:
     #   ["codex", "exec", "--worktree", "-s", "workspace-write",
@@ -149,6 +150,9 @@ class Config:
     @property
     def mcp_url(self) -> str:
         return f"http://{self.host}:{self.port}/mcp"
+
+    def attach_command(self, handle: str) -> str:
+        return shlex.join(["sm", "-i", self.name, "attach", handle])
 
     def role_for_token(self, token: str) -> str | None:
         for role, expected in self.tokens.items():

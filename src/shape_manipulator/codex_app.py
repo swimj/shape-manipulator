@@ -5,10 +5,9 @@ log and the feed behind the Mac app's Work view. Codex controls its own sidebar.
 
 The app-server protocol is marked experimental by OpenAI; this module keeps to a
 small part of it: initialize, thread/start, thread/resume, thread/turns/list, thread/name/set, turn/start, and the
-item / turn notifications. Approvals are off (policy "never"). The thread gets no
-instructions from sm, only the brief. If the agent asks the user something
-(item/tool/requestUserInput), sm answers as an away user would: Justin will reply in
-this thread, so commit and end the turn with the question.
+item / turn notifications. Approvals are off (policy "never"). The first user
+message carries the brief and any attached planning instruction. If the agent
+requests user input, sm defers the answer until Justin can respond.
 """
 
 from __future__ import annotations
@@ -165,6 +164,7 @@ def run_thread(
     log: TextIO,
     timeout: float = 3600,
     reply: ReplyTurn | None = None,
+    defer_answer: str = DEFER_ANSWER,
     activity_path: Path | None = None,
     on_thread_started: Callable[[str], None] | None = None,
     server_factory: Callable[..., AppServer] = AppServer,
@@ -246,7 +246,7 @@ def run_thread(
                 result.asked += [str(q.get("question")) for q in questions if isinstance(q, dict)]
                 log.write("asked: " + " | ".join(result.asked[-len(questions):]) + "\n")
                 server.send({"id": msg["id"], "result": {
-                    "answers": {str(q.get("id")): {"answers": [DEFER_ANSWER]} for q in questions if isinstance(q, dict)}
+                    "answers": {str(q.get("id")): {"answers": [defer_answer]} for q in questions if isinstance(q, dict)}
                 }})
             elif "id" in msg and method:
                 # Any other request to the client (approvals, elicitations): decline.

@@ -289,23 +289,63 @@ def test_link_refusals_leave_packet_alone(world):
     assert not core.store.events(kinds=["pr_opened"])
 
 
-def test_attached_waits_for_justin_and_lanes_are_separate(world):
-    cfg, core, instance, _ = world
-    attached = approve(core, execution="attached")
+@pytest.mark.parametrize("legacy_queue", [False, True])
+def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, legacy_queue):
+    from shape_manipulator import codex_app
+    from shape_manipulator.overview import snapshot
+
+    cfg, core, instance, repo = app_world(world)
+    pid = approve(core, execution="attached")
+    handle = core._packet(pid)["handle"]
+    if legacy_queue:
+        core.store.append("packet_queued", actor="dispatcher:old", subject=pid, payload={"execution": "attached"})
+    second = approve(core, execution="attached")
     handoff = approve(core)
-    calls = []
     gh = FakeGh()
-    inner = fake_implementer(gh)
-    run = lambda c, p: (calls.append(p.subject), inner(c, p))[1]
+    notifications = []
+    monkeypatch.setattr(agents, "notify", lambda c, title, message: notifications.append(message))
+    plan = "Read the parser and extend its options.\n\nWhich default should it use?"
 
-    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
-    assert "ready for you" in msg and calls == []
-    assert core._packet(attached)["state"] == "queued"
-    assert [p["id"] for p in core.status(CHIEF)["ready_for_you"]] == [attached]
+    def run_thread(argv, *, cwd, task, on_thread_started, defer_answer, **kwargs):
+        assert cwd == instance / "worktrees" / pid / repo.name
+        assert "read-only" in task and "Wait for Justin" in task and "use the last paragraph" in task
+        assert "plan and questions" in defer_answer
+        on_thread_started("thread")
+        assert core._packet(pid)["state"] == "running"
+        return codex_app.ThreadResult(0, plan, 1, thread_id="thread", turn_id="first", asked=["Which default should it use?"])
 
-    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)  # the hand-off lane is free
-    assert calls == [handoff]
-    assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run) == "nothing to dispatch"
+    monkeypatch.setattr(codex_app, "run_thread", run_thread)
+    dispatch_once(cfg, core.store, instance, cmd=gh)
+    p = core._packet(pid)
+    assert (p["state"], p["thread_id"], p["harness"], p["question"], p["blocked_turn_id"]) == (
+        "blocked", "thread", "codex", plan, "first")
+    wt = Path(p["worktree"])
+    assert git("status", "--porcelain", cwd=wt) == ""
+    assert git("rev-parse", "HEAD", cwd=wt) == git("rev-parse", "origin/main", cwd=repo)
+    assert len(notifications) == 1 and f"attach {handle}" in notifications[0]
+    shaping = core.shaper_context(SHAPER)
+    assert pid in {p["id"] for p in shaping["packets"]} and shaping["newly_blocked"] == []
+    with pytest.raises(HandleError, match="blocked hand-off"):
+        core.tension_open(SHAPER, "Which default?", packet_id=pid)
+    status = core.status(CHIEF)
+    assert status["ready_for_you"][0]["plan"] == plan and not status["blocked"]
+    view = snapshot(cfg)["packets"][0]
+    assert (view["stop_reason"], view["attach_command"]) == ("plan_ready", f"sm -i demo attach {handle}")
+    board = cli.board(cfg, core.store, instance)
+    assert "attached plan ready to join" in board and f"sm -i demo attach {handle}" in board
+    assert "answer the shaper" not in board
+    assert next_packet(core.store)["id"] == handoff
+
+    core.store.append("run_joined", actor="human:attach", subject=pid, payload={"thread_id": "thread"})
+    assert core._packet(pid)["state"] == "running" and not core.status(CHIEF)["ready_for_you"]
+    assert next_packet(core.store)["id"] == handoff
+    work_on(wt, "feature/planned")
+    gh.open("feature/planned")
+    monkeypatch.setattr(launchd, "kick_dispatcher", lambda _: None)
+    with agents.locked(instance, "dispatcher"):
+        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "pr_open" and next_packet(core.store)["id"] == second
+    assert core.store.verify() == []
 
 
 def test_legacy_attached_pr_found_by_body_releases_lane(world, monkeypatch):
@@ -313,20 +353,22 @@ def test_legacy_attached_pr_found_by_body_releases_lane(world, monkeypatch):
     pid = approve(core, execution="attached")
     second = approve(core, execution="attached")
     gh = FakeGh()
-    dispatch_once(cfg, core.store, instance, cmd=gh)
-    assert dispatch_once(cfg, core.store, instance, cmd=gh) == "nothing to dispatch"
+    core.store.append("packet_queued", actor="dispatcher:old", subject=pid, payload={"execution": "attached"})
     core.store.append("run_started", actor="human:work", subject=pid, payload={"run_id": "attached"})
     assert dispatch_once(cfg, core.store, instance, cmd=gh) == "nothing to dispatch"
     gh.open("codex/capture", body=f"Trials.\n\n~~~sm-meta\npacket: {pid}\n~~~\n")
 
     def kick(home):
-        with agents.locked(home, "harvester"):  # a reply can be claimed immediately
-            assert cli.main(["dispatch"]) == 0
+        with agents.locked(home, "harvester"):
+            assert next_packet(core.store)["id"] == second
+            kicks.append(home)
+
+    kicks = []
 
     monkeypatch.setattr(launchd, "kick_dispatcher", kick)
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
-    assert core._packet(second)["state"] == "queued"
+    assert kicks == [instance]
 
 
 @pytest.mark.parametrize(("previous", "pr_state", "waiting_lane", "should_kick"), [
@@ -478,18 +520,22 @@ def test_dispatch_stops_on_block_and_notifies_once(world, monkeypatch, capsys):
 
 
 def test_dispatch_continues_after_attached_ready_and_handoff_failure(world, monkeypatch, capsys):
-    _, core, _, _ = world
+    _, core, _, _ = app_world(world)
     attached, failed, next_handoff = approve(core, execution="attached"), approve(core), approve(core)
     gh = FakeGh()
 
     def run(cfg, plan):
+        if plan.subject == attached:
+            return agents.RunResult(plan.run_id, 0, "Plan ready.", 1, thread_id="thread")
         if plan.subject == failed:
             return agents.RunResult(plan.run_id, 1, "implementer failed", 1)
-        return fake_implementer(gh)(cfg, plan)
+        work_on(plan.cwd, "feature/done")
+        gh.open("feature/done")
+        return agents.RunResult(plan.run_id, 0, "PR open", 1)
 
     monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh, run_agent=run))
     assert cli.main(["dispatch"]) == 0
-    assert [core._packet(pid)["state"] for pid in (attached, failed, next_handoff)] == ["queued", "failed", "pr_open"]
+    assert [core._packet(pid)["state"] for pid in (attached, failed, next_handoff)] == ["blocked", "failed", "pr_open"]
     capsys.readouterr()
     before = core.store.max_seq()
     assert cli.main(["dispatch"]) == 0
@@ -565,7 +611,7 @@ def test_app_thread_lists_common_and_worktree_git_dirs_as_writable(world, monkey
         kwargs["on_thread_started"]("thread")
         event, = core.store.events(kinds=["run_started"])
         packet = core._packet(pid)
-        assert event.payload == {"run_id": packet["run_id"], "thread_id": "thread", "worktree": str(cwd)}
+        assert event.payload == {"harness": "codex", "run_id": packet["run_id"], "thread_id": "thread", "worktree": str(cwd)}
         assert (packet["state"], packet["run_started_at"], packet["worktree"], packet["thread_id"]) == (
             "running", event.ts, str(cwd), "thread",
         )
@@ -587,7 +633,7 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     assert "needs you: Keep the context field optional?" in msg
     p = core._packet(pid)
     assert (p["state"], p["question"], p["thread_id"]) == ("blocked", "Keep the context field optional?", "thr_2")
-    assert sent and "Keep the context field optional?" in sent[0][1] and "sm: T" in sent[0][1]
+    assert sent and "Keep the context field optional?" in sent[0][1] and f"attach {p['handle']}" in sent[0][1]
 
     # Justin continues in the thread; the agent branches and opens the PR in sm's worktree.
     work_on(Path(p["worktree"]), "codex/answered")
@@ -595,6 +641,31 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
     assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("opens_pr", [False, True])
+def test_join_while_dispatch_owns_the_turn(world, monkeypatch, opens_pr):
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core)
+    gh = FakeGh()
+
+    def run_thread(argv, *, on_thread_started, cwd, **kwargs):
+        on_thread_started("thread")
+        core.store.append("run_joined", actor="human:attach", subject=pid, payload={"thread_id": "thread"})
+        if opens_pr:
+            work_on(cwd, "feature/joined")
+            gh.open("feature/joined")
+            harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        return codex_app.ThreadResult(0, "Continuing with Justin", 1, thread_id="thread")
+
+    monkeypatch.setattr(codex_app, "run_thread", run_thread)
+    with agents.locked(instance, "dispatcher"):
+        dispatch_once(cfg, core.store, instance, cmd=gh)
+    assert core._packet(pid)["state"] == ("pr_open" if opens_pr else "running")
+    assert len(core.store.events(kinds=["pr_opened"])) == int(opens_pr)
+    assert not core.store.events(kinds=["run_blocked"])
 
 
 def test_abandon_frees_blocked_lane_and_preserves_worktree(world, monkeypatch):

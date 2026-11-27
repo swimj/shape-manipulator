@@ -65,7 +65,7 @@ Every state change is one row. Rows are never updated or deleted.
 
 Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
 
-Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools, `sm work` and `sm link` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
+Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools, `sm attach` and `sm link` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
 
 ### Ledgers and event kinds
 
@@ -74,7 +74,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_amended, run_reply_deferred, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
 | decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
-| dispatch | packet_queued, run_started, run_resumed, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher, harvester (pr_opened and run_failed), `sm link` (pr_opened), shaper (packet_abandoned) |
+| dispatch | packet_queued, run_started, run_resumed, run_joined, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened and run_failed), `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation | chief |
@@ -86,7 +86,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), branch, pr_url, created_seq, revised_seq, approved_seq, updated_seq. `revised_seq` records the latest `packet_revised` event when present. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), execution, run_id, harness, worktree, thread_id, joined, question, stop_reason, branch, pr_url, created_seq, revised_seq, approved_seq, updated_seq. `revised_seq` records the latest `packet_revised` event when present. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
@@ -113,7 +113,8 @@ stateDiagram-v2
   running --> pr_open: PR opened
   running --> failed: run fails
   running --> blocked: run ends without a PR
-  blocked --> running: dispatcher resumes the thread with an approved answer
+  blocked --> running: you join or the dispatcher delivers an approved answer
+  failed --> running: you join the recorded thread
   blocked --> pr_open: PR found or linked
   blocked --> abandoned: shaper abandons with reason
   failed --> pr_open: PR found or linked
@@ -124,7 +125,9 @@ stateDiagram-v2
 
 Go, no-go and discuss are your decisions, recorded through the chief. The shaper can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` first. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
 
-A blocked packet is one whose run ended without a PR, usually because the agent stopped to ask something. Its last message is recorded as the question. You can pick it up in the agent's own thread or worktree, and the harvester notices the PR when it opens. The harvester also follows a failed packet that has a worktree, so a run you rescue by hand is still harvested.
+Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It runs `notify_command` and appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-offs.
+
+A hand-off that ends without a PR also blocks. Its last message or explicit question goes to you. You can answer through the chief or join the thread yourself. The harvester follows the worktree's branches after you join, including work you recover from a failed run.
 
 If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. This works on blocked or failed packets in either execution mode. The command looks up the PR in the instance's GitHub repository and records its URL and head branch in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, the next harvest writes the completion record.
 
@@ -209,7 +212,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Chief | interactive Claude session on the mini, your chief of staff | you | all control state: status, intake, tensions, packets, wiki | intake, decisions, interventions, resolutions with follow-ups, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h), or immediately on a shape request (a fast-lane packet, a resolved tension, or `request_shape`) | `shaper_context` | proposals, revisions, abandonments, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | when harvest or abandonment frees a lane with approved work waiting, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
-| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, with no instructions from sm (or by config `codex exec --worktree`, `claude -p -w`) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the codeline's own agent guidance | commits and one or more PRs, delivered the codeline's way. It knows nothing of sm |
+| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened; packet_merged once none of its PRs is open and one merged, with a completion record written by sm's completion run; run_failed if all closed unmerged |
 | Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with a summary, page replacements, acknowledged sources and the cursor |
 
@@ -218,7 +221,7 @@ Rules that keep runs safe:
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
 - **One in flight per lane.** A queued, running or blocked packet holds its hand-off or attached slot. Once its PR is recorded, the harvester follows it to merge or closure. The dispatcher can start the next approved packet in that lane from the configured base branch while the earlier PR is still open.
 - **Dispatch order.** Each pass first checks for a pending reply to a blocked run. Among approved packets whose lane is free, the dispatcher picks urgent packets first. Within each priority it starts the earliest approval first. The creation sequence substitutes for a missing approval sequence and breaks ties.
-- **Dispatch continues under one lock.** After recording a PR, a failure, or an attached packet ready for Justin, the dispatcher immediately checks for more eligible work. A ready attached packet still holds its attached slot. A run that blocks sends its notification and ends the invocation. An empty queue, busy lanes, or a pass that makes no progress also ends it.
+- **Dispatch continues under one lock.** After recording a PR, a failure, or an attached packet ready for Justin, the dispatcher immediately checks for more eligible work. A ready attached packet still holds its attached slot. A hand-off that blocks sends its notification and ends the invocation. An empty queue, busy lanes, or a pass that makes no progress also ends it.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **Run records.** Every agent run's stdout and stderr go to `~/.shape-manipulator/<project>/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
 
@@ -277,7 +280,7 @@ Out: ...
 Constraints, risks, things to avoid.
 ```
 
-The agent receives `# <title>`, the body, and Justin's decision note (in his words) if he left one. Attached work adds one opening line asking the agent to show options early and check before opening PRs.
+The agent receives `# <title>`, the body, and Justin's decision note (in his words) if he left one. Attached work adds an opening instruction to inspect the code, write the plan and questions in the thread, and stop before implementation.
 
 ### Completion record (written by sm at merge)
 
@@ -313,7 +316,7 @@ The laptop discovers projects on its configured SSH host with `sm instances`. It
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
-Follow hand-offs in the sm Mac app’s Work view. It shows elapsed time and the latest activity under each running hand-off. The disclosure shows up to 20 timestamped agent messages, commands, edits and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
+Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
 
 sm does not push hand-offs into the Codex desktop sidebar or assign them to a desktop project. Justin has seen threads appear around PR time, initially outside any project, then move under the project when he opens them.
 
@@ -323,13 +326,21 @@ The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` o
 
 While the app runs, it also polls `sm -i <instance> heartbeat` over SSH about every 15 seconds. The command returns one JSON object with `seq` (latest event sequence, zero on an empty instance), `needs_you` (a fixed-size digest of the IDs and states of packets needing Justin), and `open_tensions` (count). Two indexed queries read these values in one read-only transaction. A sequence different from the displayed snapshot's `through_seq` triggers a full refresh. An idle heartbeat leaves the full-refresh countdown running. Both timers share the same SSH read slot.
 
-The first snapshot after launch or a host or project switch sets the notification baseline. Each later refresh compares packet IDs in Work's “Needs you” group with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, discussion, blocked or failed runs, and queued attached work. The app asks for alert permission on the first arrival. Clicking an alert brings the window forward. Polling and refresh continue if permission is denied.
+The first snapshot after launch or a host or project switch sets the notification baseline. Each later refresh compares packet IDs in Work's “Needs you” group with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, discussion, failed runs and blocked runs, including attached plans ready to join. The app asks for alert permission on the first arrival. Clicking an alert brings the window forward. Polling and refresh continue if permission is denied.
 
 ## Operations
 
 Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.shape-manipulator/<project>/`.
 
 The Mac client checks for app updates on user request. The mini serves a signed Sparkle feed and the versioned Mac ZIP from GitHub Releases over private HTTPS. Publishing the feed and upgrading an instance are independent operations.
+
+### Joining implementation work
+
+`sm work` prints the board. Run `sm -i <project> attach <handle-or-id>` in a terminal on the mini to join a packet with a recorded thread and worktree. This works during a run, after a planned stop or question, and when revisiting a PR. The command changes into the recorded worktree and replaces itself with the resume command for the harness in `run_started`. Older runs default to Codex. A packet that has never started and an older run without a thread report why joining is unavailable.
+
+For Codex, attach runs `codex resume --no-daemon -c sandbox_workspace_write.network_access=true <thread-id>`. Use the same Codex home as dispatch. The resumed turn retains the worktree and Git writable roots. The network override preserves access for PR delivery. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
+
+The `run_joined` event records actor `human:attach`. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. A waiting or joined attached packet holds the attached lane through its planned stop and subsequent work until a PR or other lane-releasing outcome is recorded.
 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 
@@ -352,10 +363,10 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
 - The chief and the shaper run with `--model opus --effort medium`; the compactor uses the CLI's default model.
 - Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
-- For the default Codex app-server implementer, the dispatcher creates a detached worktree at the base branch (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. It sends no developer instructions and no MCP servers, only the brief as the first message. By config the implementer can instead be a harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); the dispatcher then finds the run's worktree by comparing `git worktree list` before and after. Either way sm needs the worktree: the packet's PRs are the ones on branches made there (its current branch and any local branch in its history but not in the base branch, which covers stacks). The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs.
+- For the default Codex app-server implementer, the dispatcher creates a detached worktree at the base branch (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. The first message carries the brief and, for attached work, the planning instruction. Attached execution requires the resumable app-server harness. A hand-off can use a configured harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); the dispatcher then finds the run's worktree by comparing `git worktree list` before and after. Either way sm needs the worktree: the packet's PRs are the ones on branches made there (its current branch and any local branch in its history but not in the base branch, which covers stacks). The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs.
 - When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry, which remains after cleanup. Repeated preparation reuses the entry.
 - At thread start and resume, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
-- **Runs that end without a PR.** sm adds no stop marker. If the turn ends and no PR is on the worktree's branches, the dispatcher records `run_blocked` with the agent's last message as the question (or what it asked through the app-server's user-input request, which sm answers as an away user would: reply later in this thread, commit and end the turn with the question). It runs the instance's `notify_command` with the last paragraph, and the overview lists the packet under "Needs you". Justin can answer the linked question through the chief or continue in the thread or worktree himself. The harvester finds the PR by branch. sm never opens a PR itself. Only a crashed or timed-out harness records `run_failed`.
+- **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A crashed or timed-out harness records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Interactive chief sessions register each instance under its own name, `sm-<project>`, with that instance's chief token.
 

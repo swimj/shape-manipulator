@@ -265,7 +265,7 @@ class Core:
         def count(state: str) -> int:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
 
-        queued = self._packets(("queued",))
+        blocked = self._packets(("blocked",))
         return {
             "awaiting_decision": [
                 self._summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
@@ -273,7 +273,8 @@ class Core:
             "fast_lane_in_review": [
                 self._summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
-            "ready_for_you": [self._summary(p) for p in queued if p["execution"] == "attached"],
+            "ready_for_you": [{**self._summary(p), "plan": p["question"]} for p in blocked
+                              if p["stop_reason"] == "plan_ready"],
             "in_discussion": [self._summary(p) for p in self._packets(("discuss",))],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids", "packet_id")} for t in self._open_tensions()],
             "held_items": [
@@ -283,7 +284,7 @@ class Core:
             "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
             "failed": [self._summary(p) for p in self._packets(("failed",))],
             "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
-                        for p in self._packets(("blocked",))],
+                        for p in blocked if p["stop_reason"] != "plan_ready"],
             "completions_since_last_look": completions,
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -501,7 +502,8 @@ class Core:
             "through_seq": through,
             "new_events": events,
             "open_items": items,
-            "packets": self._packets(ACTIVE_PACKET_STATES),
+            "packets": [p for p in self._packets((*ACTIVE_PACKET_STATES, "blocked"))
+                        if p["state"] != "blocked" or p["stop_reason"] == "plan_ready"],
             "open_tensions": self._open_tensions(),
             "newly_blocked": blocked_without_tension(self.store),
             "newly_resolved": [

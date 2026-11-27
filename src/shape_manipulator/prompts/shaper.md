@@ -52,7 +52,8 @@ active packets and open tensions so you never duplicate one.
 
 ## Answers: newly resolved tensions
 
-For each packet in `newly_blocked`, read its brief and the relevant wiki and past decisions.
+An attached plan is waiting for Justin in the agent's own thread. Leave those questions there.
+For each hand-off in `newly_blocked`, read its brief and the relevant wiki and past decisions.
 Open a tension with the packet id and a short title. Omit the body so the server copies the agent's exact question.
 If a decision or the wiki appears to settle it, put the reply you would send in `suggested_reply`
 for Justin to judge. Always wait for the chief to record his answer.

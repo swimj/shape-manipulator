@@ -429,6 +429,9 @@ private struct PacketTitle: View {
             if packet.state == "pr_open" {
                 Text("PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
+            if packet.state == "blocked", packet.stop_reason == "plan_ready" {
+                Text("Plan ready to join").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -634,7 +637,7 @@ struct WorkView: View {
                             if packet.state == "merged" {
                                 MergedPacketRow(packet: packet)
                             } else {
-                                let started = packet.state == "running" && packet.execution == "handoff"
+                                let started = packet.state == "running" && packet.activity != nil
                                     ? packet.run_started_at.flatMap(snapshotDate) : nil
                                 Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
                                     PacketTitle(packet: packet)
@@ -642,6 +645,10 @@ struct WorkView: View {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
                                             .font(.caption).foregroundStyle(.secondary)
+                                        if let command = packet.attach_command {
+                                            Text(verbatim: command)
+                                                .font(.body.monospaced()).textSelection(.enabled)
+                                        }
                                         if let message = packet.question ?? packet.failure { Markdown(message).bold() }
                                         Markdown(packet.body_md)
                                         if let link = packet.pr_url, let url = URL(string: link), url.scheme == "https" {

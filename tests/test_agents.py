@@ -123,6 +123,7 @@ def test_default_implementer_is_app_server_thread(tmp_path):
 def test_stop_message_and_notify(monkeypatch):
     assert agents.stop_message(agents.RunResult("r", 0, "  which one?\n", 1.0)) == "which one?"
     assert agents.stop_message(agents.RunResult("r", 0, "x", 1.0, asked=["a?", "b?"])) == "a? | b?"
+    assert agents.stop_message(agents.RunResult("r", 0, "Plan.", 1.0, asked=["a?"]), planning=True) == "Plan.\n\na?"
     assert "without a message" in agents.stop_message(agents.RunResult("r", 0, "", 1.0))
     c = Config()
     assert agents.notify(c, "t", "m") is False  # nothing configured

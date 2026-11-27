@@ -6,6 +6,7 @@ struct Packet: Decodable, Identifiable {
     let go_on_clear: Int
     let revised_seq: Int?
     let question, pr_url, failure: String?
+    let stop_reason, attach_command: String?
     let run_id, run_started_at: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
@@ -13,8 +14,7 @@ struct Packet: Decodable, Identifiable {
         switch state {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
         case "discuss", "blocked", "failed": return "Needs you"
-        case "approved": return "Queued"
-        case "queued": return execution == "attached" ? "Needs you" : "Queued"
+        case "approved", "queued": return "Queued"
         case "running", "pr_open": return "In progress"
         case "merged": return "Recently merged"
         default:
@@ -27,7 +27,7 @@ struct Packet: Decodable, Identifiable {
         switch state {
         case "proposed": return "awaiting your go"
         case "discuss": return "needs discussion"
-        case "queued": return "ready to start"
+        case "blocked" where stop_reason == "plan_ready": return "attached plan ready"
         default: return state
         }
     }
