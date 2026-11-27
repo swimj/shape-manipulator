@@ -250,7 +250,7 @@ The agent receives `# <title>`, the body, and Justin's decision note (in his wor
 
 The implementer is never asked for one. When a packet's PRs have merged, the harvester runs a short headless Claude pass (`prompts/completion.md`, no tools, structured output) over the brief and the merged PRs' titles, descriptions and diffs, plus the list of wiki pages. It returns:
 
-- `summary`: what is now true, in two or three sentences
+- `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
 - `changes`: notable changes by area
 - `decisions`: choices the brief didn't settle
 - `follow_ups`: work it suggests or leaves undone
@@ -275,6 +275,8 @@ The projector compares the complete wiki immediately before and after each publi
 A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. The compactor rebuilds a candidate from those sources, the decision log, and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. Publishing a correction goes through normal compaction.
 
 ### Read-only native Mac client
+
+Recently merged shows the packet title, up to three lines of its completion summary, and links to its merged PRs. Expanding a row reveals the full summary, notable changes, decisions, follow-ups and wiki delta. The wiki delta shows whether the compactor has ingested it.
 
 The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions with their summaries when available, and the most recent independent comparison. Opening a compaction or comparison displays all its page diffs. Each page diff can be collapsed individually. Agent-written text renders as markdown. Diffs show raw text with additions in green, deletions in red, and hunk headers in blue.
 

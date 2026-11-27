@@ -6,7 +6,8 @@ about this record, so read what actually changed, not only what the descriptions
 
 Write the completion record as JSON matching your output schema:
 
-- `summary`: what is now true for the product, in two or three plain sentences.
+- `summary`: state the main outcome in one plain sentence. Aim for 25 words or fewer.
+  Put supporting details in `changes`.
 - `changes`: notable changes, one short line each, by area.
 - `decisions`: choices made during the work that the brief didn't settle, and why where it is
   visible.

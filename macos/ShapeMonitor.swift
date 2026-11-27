@@ -223,6 +223,120 @@ private struct Row<Label: View, Detail: View>: View {
     }
 }
 
+private struct PacketTitle: View {
+    let packet: Packet
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let handle = packet.handle {
+                Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
+            }
+            Markdown.inline(packet.title)
+        }
+    }
+}
+
+private struct MergedPacketRow: View {
+    let packet: Packet
+    @ViewState private var expanded = false
+
+    private var prLinks: AttributedString {
+        var links = AttributedString()
+        var urls = packet.completion?.prs ?? []
+        if urls.isEmpty, let primary = packet.pr_url { urls = [primary] }
+        for raw in urls {
+            guard let url = URL(string: raw), url.scheme == "https", url.host != nil else { continue }
+            if !links.characters.isEmpty { links += AttributedString("   ") }
+            let number = Int(url.lastPathComponent)
+            var link = AttributedString(number.map { "PR #\($0)" } ?? "Open pull request")
+            link.link = url
+            links += link
+        }
+        return links
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            PacketTitle(packet: packet).fontWeight(.semibold)
+            if let summary = packet.completion?.summary, !summary.isEmpty {
+                Markdown.inline(summary)
+                    .lineLimit(expanded ? nil : 3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            let links = prLinks
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if !links.characters.isEmpty { Text(links) }
+                if packet.completion != nil {
+                    Spacer(minLength: 0)
+                    Button {
+                        expanded.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(expanded ? "Hide details" : "Details")
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        }
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                }
+            }.font(.callout)
+            if expanded, let completion = packet.completion {
+                CompletionDetails(completion: completion)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        Divider()
+    }
+}
+
+private struct CompletionDetails: View {
+    let completion: Completion
+
+    @ViewBuilder
+    private func section(_ title: String, entries: [String]) -> some View {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                ForEach(entries.indices, id: \.self) { i in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•").foregroundStyle(.secondary)
+                        Markdown(entries[i])
+                    }
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            section("Changes", entries: completion.changes)
+            section("Decisions", entries: completion.decisions)
+            section("Follow-ups", entries: completion.follow_ups)
+            if !completion.wiki_delta.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Wiki delta").font(.headline)
+                        Text(completion.wiki_pending ? "Pending" : "Ingested").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(completion.wiki_delta.indices, id: \.self) { i in
+                        let entry = completion.wiki_delta[i]
+                        Text(entry.page).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                        Markdown(entry.change)
+                    }
+                }
+            }
+            let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if let date = try? format.parse(completion.harvested_at) {
+                Text("Harvested \(date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.top, 4)
+    }
+}
+
 struct WorkView: View {
     let snapshot: Snapshot
     @Environment(\.colorScheme) private var scheme
@@ -239,21 +353,18 @@ struct WorkView: View {
                         sectionHeading(name, scheme: scheme)
                     } content: {
                         ForEach(packets) { packet in
-                            Row(id: packet.id, toggled: $expanded) {
-                                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    if let handle = packet.handle {
-                                        Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
-                                    }
-                                    Markdown.inline(packet.title)
-                                }
-                            } detail: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    if let message = packet.question ?? packet.failure { Markdown(message).bold() }
-                                    Markdown(packet.body_md)
-                                    if let link = packet.pr_url, let url = URL(string: link), url.scheme == "https" {
-                                        Link("Open pull request", destination: url)
+                            if packet.state == "merged" {
+                                MergedPacketRow(packet: packet)
+                            } else {
+                                Row(id: packet.id, toggled: $expanded) { PacketTitle(packet: packet) } detail: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        if let message = packet.question ?? packet.failure { Markdown(message).bold() }
+                                        Markdown(packet.body_md)
+                                        if let link = packet.pr_url, let url = URL(string: link), url.scheme == "https" {
+                                            Link("Open pull request", destination: url)
+                                        }
                                     }
                                 }
                             }

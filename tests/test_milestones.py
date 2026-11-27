@@ -160,3 +160,28 @@ def test_snapshot_shows_packet_handles(tmp_path):
     assert [p["handle"] for p in view["packets"]] == [packet["handle"]]
     assert view["events"][0]["subject"] == packet["id"] and view["events"][0]["handle"] == packet["handle"]
     assert view["events"][1]["handle"] is None  # an intake event has no packet handle
+
+
+def test_snapshot_preserves_merged_details_after_wiki_ingestion(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    actor = "harvester:r"
+    store.append("packet_proposed", actor="shaper:r", subject="p", payload={"title": "Search"})
+    prs = ["https://github.com/org/demo/pull/8", "https://github.com/org/demo/pull/9"]
+    record = {"summary": "Search includes archived pages.", "changes": ["Index archived pages."],
+              "decisions": ["Include archives by default."], "follow_ups": ["Add a date filter."], "prs": prs}
+    delta = [{"page": "search.md", "change": "Search includes the archive."}]
+    event = store.append("packet_merged", actor=actor, subject="p",
+                         payload={"completion": record, "wiki_delta": delta, "pr_url": prs[-1]})
+
+    details = {**record, "wiki_delta": delta, "harvested_at": event.ts, "wiki_pending": True}
+    assert snapshot(cfg)["packets"][0]["completion"] == details
+    Core(store).wiki_mark_ingested(Caller.for_role("compactor"), [event.seq])
+    store.rebuild_index()
+    assert snapshot(cfg)["packets"][0]["completion"] == {**details, "wiki_pending": False}
+
+    store.append("packet_proposed", actor="shaper:r", subject="older-format", payload={"title": "Fix links"})
+    store.append("packet_merged", actor=actor, subject="older-format", payload={"pr_url": prs[0]})
+    latest, previous = snapshot(cfg)["packets"]
+    assert latest["pr_url"] == prs[0] and latest["completion"]["summary"] == ""
+    assert previous["id"] == "p"

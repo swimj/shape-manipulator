@@ -6,6 +6,24 @@ import sqlite3
 from .config import Config
 
 
+def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
+    record = merge.get("completion")
+    if not isinstance(record, dict):
+        record = {}
+    result: dict = {"harvested_at": harvested_at, "wiki_pending": wiki_pending}
+    summary = record.get("summary")
+    result["summary"] = summary.strip() if isinstance(summary, str) else ""
+    for key in ("changes", "decisions", "follow_ups", "prs"):
+        entries = record.get(key)
+        result[key] = [s for s in entries if isinstance(s, str) and s.strip()] if isinstance(entries, list) else []
+    delta = merge.get("wiki_delta")
+    result["wiki_delta"] = [
+        d for d in delta if isinstance(d, dict)
+        and all(isinstance(d.get(key), str) and d[key].strip() for key in ("page", "change"))
+    ] if isinstance(delta, list) else []
+    return result
+
+
 def snapshot(cfg: Config) -> dict:
     db = sqlite3.connect(cfg.db_path.resolve().as_uri() + "?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
@@ -17,8 +35,18 @@ def snapshot(cfg: Config) -> dict:
         db.execute("BEGIN")
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
-        completed = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
-                         " WHERE state='merged' ORDER BY updated_seq DESC LIMIT 10")
+        completed = rows("""
+            SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,
+                   p.pr_url,p.failure,p.thread_id,e.payload,e.ts AS harvested_at,d.seq AS pending_seq
+            FROM packets p JOIN events e ON e.seq = (
+                SELECT seq FROM events WHERE subject=p.id AND kind='packet_merged' ORDER BY seq DESC LIMIT 1
+            )
+            LEFT JOIN pending_deltas d ON d.seq=e.seq
+            WHERE p.state='merged' ORDER BY e.seq DESC LIMIT 10
+        """)
+        for packet in completed:
+            packet["completion"] = _completion(json.loads(packet.pop("payload")), packet.pop("harvested_at"),
+                                               packet.pop("pending_seq") is not None)
         diffs = []
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='wiki_diffs'").fetchone():
             diffs = rows("SELECT d.seq,e.ts,d.actor,d.before_seq,d.changes,json_extract(e.payload,'$.summary') AS summary"
