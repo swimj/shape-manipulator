@@ -343,6 +343,16 @@ def cmd_install_launchd(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_upgrade(args: argparse.Namespace) -> int:
+    from . import agents, upgrade
+
+    try:
+        return upgrade.finish() if args.finish else upgrade.upgrade()
+    except (agents.LockBusy, ValueError, RuntimeError, subprocess.CalledProcessError, OSError) as exc:
+        print(f"upgrade failed: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
     from . import agents, wiki
     from .dispatch import CommandError
@@ -492,6 +502,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("install-launchd", help="install this instance's server and timer jobs at login")
     p.add_argument("--render-only", type=Path, metavar="DIR", help="write plists to DIR for inspection")
     p.set_defaults(func=cmd_install_launchd)
+    p = sub.add_parser("upgrade", help="install the newest release if newer, then refresh LaunchAgents and restart servers")
+    p.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_upgrade)
     p = sub.add_parser("wiki-rebuild", help="independently rebuild the wiki and record the comparison")
     p.add_argument("--timeout", type=int, default=1800)
     p.set_defaults(func=cmd_wiki_rebuild)

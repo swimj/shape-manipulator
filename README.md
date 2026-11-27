@@ -8,7 +8,7 @@ Every new version is published to [GitHub Releases](https://github.com/swimj/sha
 
 ## On the mini
 
-To install a release on the mini, pin its tag explicitly. For example, `uv tool install git+https://github.com/swimj/shape-manipulator@v0.8.0` installs 0.8.0. When choosing to upgrade an existing install, add `--reinstall` and restart its servers once current jobs finish.
+To install a release on the mini, pin its tag explicitly. For example, `uv tool install git+https://github.com/swimj/shape-manipulator@v0.8.0` installs 0.8.0. To upgrade, run `sm upgrade`. It installs the newest release tag only if it is newer than the installed one. Then it refreshes every instance's LaunchAgents and restarts each server once its role runs are idle.
 
 The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 

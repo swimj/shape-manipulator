@@ -152,8 +152,8 @@ This repo is for working on the framework itself. **Live instances never run fro
 
 - Live: install a pinned copy and run instances from it:
   `uv tool install git+https://github.com/swimj/shape-manipulator@<tag>` puts `sm` on PATH.
-  Upgrading a live install is a deliberate step (`uv tool install --reinstall ...@<newer tag>`,
-  then restart its servers). Schema changes need a migration or a fresh instance.
+  Upgrading a live install is a deliberate step: `sm upgrade` installs a newer release tag, then
+  refreshes the LaunchAgents and restarts the servers. Schema changes need a migration or a fresh instance.
 - Dev: `uv run sm ...` from this repo, against a throwaway instance
   (`SM_HOME=$(mktemp -d) uv run sm init scratch --port 8799`). Tests isolate themselves via
   `tests/conftest.py` (temporary `SM_ROOT`) and never read `~/.shape-manipulator`.
