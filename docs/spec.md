@@ -288,7 +288,7 @@ A separate weekly job uses the harvest pipe to export regular tracked files at o
 
 ### Read-only native Mac client
 
-The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions, and the most recent independent comparison.
+The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions, and the most recent independent comparison. Agent-written text (packet titles and bodies, questions, failures, tensions and wiki pages) renders as markdown; only diffs show raw text.
 
 ## Operations
 

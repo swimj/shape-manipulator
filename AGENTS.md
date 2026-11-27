@@ -107,6 +107,17 @@ Tried first, written into `docs/spec.md` once they hold up:
   role lock, logs to `runs/<run id>.log`, and deletes its token-bearing MCP config afterwards. In
   transition mode it runs in the codeline with Read/Grep/Glob; otherwise with no file tools.
 
+## Working agreement
+
+Justin keeps a light touch on this repo.
+
+- **Commit whenever it makes sense.** Don't wait to be asked.
+- **Merge straight to `main`** when the change clearly does what he asked and can't do serious
+  harm, even if part of it is unverified and he will check it in use (say what is unverified).
+  Stop and check with him first only when you are unsure the result matches his intent.
+- **Releases need his explicit go**, because tagging, signing and publishing are heavyweight.
+  Merging to `main` doesn't mean releasing.
+
 ## Live vs dev: don't step on running instances
 
 This repo is for working on the framework itself. **Live instances never run from this checkout.**

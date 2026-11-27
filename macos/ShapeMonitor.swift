@@ -150,121 +150,208 @@ struct ConnectionForm: View {
     }
 }
 
+private func sectionHeading(_ name: String, scheme: ColorScheme) -> some View {
+    let rgb: Int
+    switch name {
+    case "Needs you": rgb = 0xeaa450
+    case "In progress": rgb = 0x558f99
+    case "Recently merged": rgb = 0x93b9ad
+    case "Open questions": rgb = 0xa983a2
+    case "Recent activity": rgb = 0x395a76
+    default: rgb = -1
+    }
+    guard rgb >= 0 else { return Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.primary) }
+    // Shade the icon colors on light surfaces and tint them on dark surfaces.
+    func channel(_ value: Int) -> Double {
+        let component = Double(value & 255) / 255
+        return scheme == .dark ? component + (1 - component) * 0.36 : component * 0.66
+    }
+    return Text(name).font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(Color(red: channel(rgb >> 16), green: channel(rgb >> 8), blue: channel(rgb)))
+}
+
+/// A scrolling column of sections. Every gap is set here, so no table-view header metrics apply.
+private struct Sheet<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.vertical, 14)
+        }
+    }
+}
+
+private struct SheetSection<Header: View, Content: View>: View {
+    @ViewBuilder let header: Header
+    @ViewBuilder let content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header.padding(.bottom, 5)
+            Divider()
+            content
+        }
+    }
+}
+
+/// A row that expands in place. The whole label toggles it; expansion is keyed by a stable id.
+private struct Row<Label: View, Detail: View>: View {
+    let id: String
+    @Binding var expanded: Set<String>
+    @ViewBuilder let label: Label
+    @ViewBuilder let detail: Detail
+    var body: some View {
+        let open = expanded.contains(id)
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if open { expanded.remove(id) } else { expanded.insert(id) }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 10)
+                    label.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 5).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if open { detail.padding(.leading, 18).padding(.top, 2).padding(.bottom, 10) }
+            Divider()
+        }
+    }
+}
+
 struct WorkView: View {
     let snapshot: Snapshot
     @Environment(\.colorScheme) private var scheme
     @ViewState private var activityExpanded = false
+    @ViewState private var expanded: Set<String> = []
     private let groups = ["Needs you", "In progress", "Recently merged"]
-    private func heading(_ name: String) -> some View {
-        let rgb: Int
-        switch name {
-        case "Needs you": rgb = 0xeaa450
-        case "In progress": rgb = 0x558f99
-        case "Recently merged": rgb = 0x93b9ad
-        case "Open questions": rgb = 0xa983a2
-        default: rgb = 0x395a76
-        }
-        // Shade the icon colors on light surfaces and tint them on dark surfaces.
-        func channel(_ value: Int) -> Double {
-            let component = Double(value & 255) / 255
-            return scheme == .dark ? component + (1 - component) * 0.36 : component * 0.66
-        }
-        return Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(red: channel(rgb >> 16),
-            green: channel(rgb >> 8), blue: channel(rgb)))
-    }
 
     var body: some View {
-        List {
+        Sheet {
             ForEach(groups, id: \.self) { name in
                 let packets = snapshot.packets.filter { $0.group == name }
                 if !packets.isEmpty {
-                    Section {
+                    SheetSection {
+                        sectionHeading(name, scheme: scheme)
+                    } content: {
                         ForEach(packets) { packet in
-                            DisclosureGroup(packet.title) {
+                            Row(id: packet.id, expanded: $expanded) {
+                                Markdown.inline(packet.title)
+                            } detail: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
                                         .font(.caption).foregroundStyle(.secondary)
-                                    if let message = packet.question ?? packet.failure { Text(message).bold() }
-                                    Text(packet.body_md).textSelection(.enabled)
+                                    if let message = packet.question ?? packet.failure { Markdown(message).bold() }
+                                    Markdown(packet.body_md)
                                     if let link = packet.pr_url, let url = URL(string: link), url.scheme == "https" {
                                         Link("Open pull request", destination: url)
                                     }
-                                }.padding(.vertical, 6)
+                                }
                             }
                         }
-                    } header: {
-                        heading(name)
                     }
-                    .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
                 }
             }
             if !snapshot.tensions.isEmpty {
-                Section {
+                SheetSection {
+                    sectionHeading("Open questions", scheme: scheme)
+                } content: {
                     ForEach(snapshot.tensions) { tension in
-                        DisclosureGroup(tension.title) { Text(tension.body).textSelection(.enabled) }
-                    }
-                } header: { heading("Open questions") }
-            }
-            if snapshot.packets.isEmpty && snapshot.tensions.isEmpty { Text("No packets or open questions.").foregroundStyle(.secondary) }
-            Section {
-                if activityExpanded {
-                    ForEach(snapshot.events) { event in
-                        LabeledContent(event.kind.replacingOccurrences(of: "_", with: " "), value: "#\(event.seq)")
-                            .help(event.subject + " · " + event.ts)
-                    }
-                    DisclosureGroup("Run costs") {
-                        ForEach(snapshot.runs) { run in
-                            LabeledContent(run.role, value: run.cost_usd.map { String(format: "$%.4f", $0) } ?? "Unreported")
-                        }
+                        Row(id: tension.id, expanded: $expanded) { Markdown.inline(tension.title) } detail: { Markdown(tension.body) }
                     }
                 }
-            } header: {
+            }
+            if snapshot.packets.isEmpty && snapshot.tensions.isEmpty {
+                Text("No packets or open questions.").foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 0) {
                 Button { activityExpanded.toggle() } label: {
                     HStack(spacing: 5) {
-                        heading("Recent activity")
+                        sectionHeading("Recent activity", scheme: scheme)
                         Image(systemName: activityExpanded ? "chevron.down" : "chevron.right")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(activityExpanded ? "Expanded" : "Collapsed")
+                if activityExpanded {
+                    Divider().padding(.top, 5)
+                    ForEach(snapshot.events) { event in
+                        VStack(spacing: 0) {
+                            LabeledContent(event.kind.replacingOccurrences(of: "_", with: " "), value: "#\(event.seq)")
+                                .padding(.vertical, 5).help(event.subject + " · " + event.ts)
+                            Divider()
+                        }
+                    }
+                    Row(id: "run-costs", expanded: $expanded) { Text("Run costs") } detail: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(snapshot.runs) { run in
+                                LabeledContent(run.role, value: run.cost_usd.map { String(format: "$%.4f", $0) } ?? "Unreported")
+                            }
+                        }
+                    }
+                }
             }
         }
-        .environment(\.defaultMinListHeaderHeight, 0)
-        .listStyle(.inset)
     }
 }
 
 struct WikiView: View {
     let snapshot: Snapshot
+    @Environment(\.colorScheme) private var scheme
+    @ViewState private var expanded: Set<String> = []
     var body: some View {
-        List {
-            Section {
-                if snapshot.wiki.isEmpty { Text("The wiki is empty.").foregroundStyle(.secondary) }
+        Sheet {
+            SheetSection { sectionHeading("Pages", scheme: scheme) } content: {
+                if snapshot.wiki.isEmpty { Text("The wiki is empty.").foregroundStyle(.secondary).padding(.vertical, 5) }
                 ForEach(snapshot.wiki) { page in
-                    DisclosureGroup(page.path) { WikiMarkdown(page.content).padding(.vertical, 6) }
+                    Row(id: "page:" + page.path, expanded: $expanded) { Text(page.path) } detail: { Markdown(page.content) }
                 }
-            } header: { Text("Pages").font(.system(size: 14, weight: .semibold)) }
+            }
             if !snapshot.diffs.isEmpty {
-                Section { ForEach(snapshot.diffs) { DiffView(diff: $0) } } header: { Text("Recent compactions").font(.system(size: 14, weight: .semibold)) }
+                SheetSection { sectionHeading("Recent compactions", scheme: scheme) } content: {
+                    ForEach(snapshot.diffs) { DiffView(diff: $0, expanded: $expanded) }
+                }
             }
             if let rebuild = snapshot.rebuild {
-                Section { DiffView(diff: rebuild) } header: { Text("Weekly comparison").font(.system(size: 14, weight: .semibold)) }
+                SheetSection { sectionHeading("Weekly comparison", scheme: scheme) } content: {
+                    DiffView(diff: rebuild, expanded: $expanded)
+                }
             }
-        }.listStyle(.inset)
+        }
+        // Links between wiki pages open the target page in place.
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == nil, let page = snapshot.wiki.first(where: { $0.path == url.path }) else {
+                return .systemAction
+            }
+            expanded.insert("page:" + page.path)
+            return .handled
+        })
     }
 }
 
-private struct WikiMarkdown: View {
+/// Renders agent-written markdown as native text: headings, lists, quotes, code and inline styles.
+struct Markdown: View {
     private struct Block {
         var text: AttributedString
         var font: Font = .body
         var marker = ""
         var depth = 0
         var code = false
+        var quote = false
+        var heading = false
     }
 
     private let blocks: [Block]
+
+    /// One line of inline markdown, for titles.
+    static func inline(_ source: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return Text((try? AttributedString(markdown: source, options: options)) ?? AttributedString(source))
+    }
 
     init(_ source: String) {
         guard let document = try? AttributedString(markdown: source) else {
@@ -277,16 +364,23 @@ private struct WikiMarkdown: View {
                 switch component.kind {
                 case .header(let level):
                     block.font = level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline
+                    block.heading = true
                 case .listItem(let ordinal) where block.marker.isEmpty:
                     let ordered = intent?.components.first {
                         $0.kind == .orderedList || $0.kind == .unorderedList
                     }?.kind == .orderedList
                     block.marker = ordered ? "\(ordinal)." : "•"
-                case .orderedList, .unorderedList, .blockQuote:
+                case .orderedList, .unorderedList:
                     block.depth += 1
+                case .blockQuote:
+                    block.quote = true
                 case .codeBlock:
                     block.font = .system(.callout, design: .monospaced)
                     block.code = true
+                    if block.text.characters.last == "\n" { block.text.characters.removeLast() }
+                case .thematicBreak:
+                    block.text = AttributedString()
+                    block.marker = "—"
                 default: break
                 }
             }
@@ -294,17 +388,32 @@ private struct WikiMarkdown: View {
         }
     }
 
+    private func gap(before index: Int) -> CGFloat {
+        guard index > 0 else { return 0 }
+        if blocks[index].heading { return 14 }
+        if !blocks[index].marker.isEmpty && !blocks[index - 1].marker.isEmpty { return 4 }
+        return 8
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks.indices, id: \.self) { index in
                 let block = blocks[index]
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if !block.marker.isEmpty { Text(block.marker).foregroundStyle(.secondary) }
                     Text(block.text).font(block.font)
+                        .foregroundStyle(block.quote ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(block.code ? 6 : 0)
-                        .background(block.code ? Color.secondary.opacity(0.08) : .clear)
+                        .frame(maxWidth: block.code ? .infinity : nil, alignment: .leading)
+                        .background(block.code ? Color.secondary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 4))
                 }
-                .padding(.leading, CGFloat(block.depth) * 10)
+                .padding(.leading, CGFloat(block.depth) * 12)
+                .overlay(alignment: .leading) {
+                    if block.quote { Rectangle().fill(.quaternary).frame(width: 2).offset(x: -8) }
+                }
+                .padding(.leading, block.quote ? 10 : 0)
+                .padding(.top, gap(before: index))
             }
         }.textSelection(.enabled)
     }
@@ -312,22 +421,25 @@ private struct WikiMarkdown: View {
 
 struct DiffView: View {
     let diff: WikiDiff
+    @Binding var expanded: Set<String>
     var body: some View {
-        DisclosureGroup {
-            if diff.changes.isEmpty { Text("No pages changed.").foregroundStyle(.secondary) }
-            ForEach(diff.changes.keys.sorted(), id: \.self) { path in
-                DisclosureGroup(path) {
-                    Text(diff.changes[path] ?? "").font(.system(.callout, design: .monospaced))
-                        .textSelection(.enabled).padding(.vertical, 6)
-                }
-            }
-        } label: {
+        Row(id: "diff:\(diff.seq)", expanded: $expanded) {
             HStack {
                 let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
                 if let date = try? format.parse(diff.ts) { Text(date.formatted(date: .abbreviated, time: .shortened)) }
                 else { Text(diff.ts) }
                 Spacer()
                 Text(diff.changes.count == 1 ? "1 page" : "\(diff.changes.count) pages").foregroundStyle(.secondary)
+            }
+        } detail: {
+            VStack(alignment: .leading, spacing: 0) {
+                if diff.changes.isEmpty { Text("No pages changed.").foregroundStyle(.secondary) }
+                ForEach(diff.changes.keys.sorted(), id: \.self) { path in
+                    Row(id: "diff:\(diff.seq):" + path, expanded: $expanded) { Text(path) } detail: {
+                        Text(diff.changes[path] ?? "").font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
     }
