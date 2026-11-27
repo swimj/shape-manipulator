@@ -28,6 +28,7 @@ ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {"go": "packet_go", "no_go": "packet_no_go", "discuss": "packet_discuss"}
 JSON_COLUMNS = {"refs", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
+TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 
 
 class RoleError(PermissionError):
@@ -95,6 +96,11 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 def _rows(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
     return [_row(r) for r in rows]  # type: ignore[misc]
+
+
+def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
+    return _rows(store.query("SELECT tension_id, answer, reply FROM packet_amendments"
+                             " WHERE packet_id = ? ORDER BY seq", (packet_id,)))
 
 
 def _require(cond: bool, message: str) -> None:
@@ -257,13 +263,15 @@ class Core:
             ],
             "ready_for_you": [self._summary(p) for p in queued if p["execution"] == "attached"],
             "in_discussion": [self._summary(p) for p in self._packets(("discuss",))],
-            "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids")} for t in self._open_tensions()],
+            "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids", "packet_id")} for t in self._open_tensions()],
             "held_items": [
                 {"id": i["id"], "text": i["text"], "reason": i["note"]}
                 for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
             ],
             "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
             "failed": [self._summary(p) for p in self._packets(("failed",))],
+            "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
+                        for p in self._packets(("blocked",))],
             "completions_since_last_look": completions,
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -275,6 +283,7 @@ class Core:
     @handle("chief", "shaper", "compactor")
     def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:
         p = self._packet(id)
+        p["amendments"] = packet_amendments(self.store, p["id"])
         p["items"] = [
             {k: i[k] for k in ("id", "text", "state", "refs")}
             for i in _rows(
@@ -368,14 +377,14 @@ class Core:
             sql += " WHERE state = ?"
             params.append(state)
         return [
-            {k: t[k] for k in ("id", "title", "body", "item_ids", "state", "resolution")}
+            {k: t[k] for k in TENSION_FIELDS}
             for t in _rows(self.store.query(sql + " ORDER BY created_seq", params))
         ]
 
     @handle("chief", "shaper")
     def tension_get(self, caller: Caller, id: str) -> dict[str, Any]:
         t = self._tension(id)
-        out = {k: t[k] for k in ("id", "title", "body", "item_ids", "state", "resolution")}
+        out = {k: t[k] for k in TENSION_FIELDS}
         out["items"] = [self._item_view(self._item(i)) for i in t["item_ids"] or []]
         out["follow_ups"] = self._follow_ups(id)
         return out
@@ -394,10 +403,12 @@ class Core:
             "follow_ups must be a list of non-empty strings",
         )
         _require(caller.role == "chief" or not follow_ups, "only the chief adds follow-up intake")
-        t = self._tension(id)
-        _require(t["state"] == "open", f"tension {id} is already resolved")
         item_ids = []
         with self.store.transaction():
+            t = self._tension(id)
+            _require(t["state"] == "open", f"tension {id} is already resolved")
+            if t["packet_id"] and caller.role != "chief":
+                raise RoleError("only the chief can record Justin's answer to a blocked run")
             for text in follow_ups:
                 item_id = new_id("itm")
                 self.store.append("item_added", actor=caller.actor, subject=item_id,
@@ -480,8 +491,15 @@ class Core:
             "open_items": items,
             "packets": self._packets(ACTIVE_PACKET_STATES),
             "open_tensions": self._open_tensions(),
+            "newly_blocked": _rows(self.store.query(
+                "SELECT p.id, p.handle, p.title, p.question, p.item_ids FROM packets p"
+                " WHERE p.state = 'blocked' AND p.execution = 'handoff'"
+                " AND p.thread_id IS NOT NULL AND p.worktree IS NOT NULL AND p.question IS NOT NULL"
+                " AND NOT EXISTS (SELECT 1 FROM tensions t WHERE t.blocked_seq = p.blocked_seq)"
+                " ORDER BY p.blocked_seq"
+            )),
             "newly_resolved": [
-                {**{k: t[k] for k in ("id", "title", "body", "item_ids", "resolution")},
+                {**{k: t[k] for k in TENSION_FIELDS},
                  "follow_up_ids": [i["id"] for i in self._follow_ups(t["id"])]}
                 for t in _rows(self.store.query(
                     "SELECT * FROM tensions WHERE state = 'resolved' AND updated_seq > ? AND updated_seq <= ?"
@@ -566,19 +584,71 @@ class Core:
         return {"id": id, "handle": p["handle"], "state": "proposed", "seq": ev.seq}
 
     @handle("shaper", writes=True)
-    def tension_open(self, caller: Caller, title: str, body: str, item_ids: list[str]) -> dict[str, Any]:
+    def tension_open(self, caller: Caller, title: str, body: str | None = None, item_ids: list[str] | None = None,
+                     packet_id: str | None = None, suggested_reply: str | None = None) -> dict[str, Any]:
         _nonempty(title, "title")
-        _nonempty(body, "body")
         if item_ids:
             self._check_items(item_ids, states=None)
-        tension_id = new_id("ten")
-        ev = self.store.append(
-            "tension_opened",
-            actor=caller.actor,
-            subject=tension_id,
-            payload={"title": title, "body": body, "item_ids": item_ids or []},
-        )
-        return {"id": tension_id, "seq": ev.seq}
+        with self.store.transaction():
+            payload = {"title": title, "body": body, "item_ids": item_ids or []}
+            if suggested_reply is not None:
+                payload["suggested_reply"] = _nonempty(suggested_reply, "suggested_reply")
+            if packet_id is not None:
+                p = self._blocked_thread(packet_id)
+                _require(body is None or body == p["question"], "the body must match the blocked run's current question")
+                existing = self.store.query_one("SELECT id, created_seq FROM tensions WHERE blocked_seq = ?",
+                                                (p["blocked_seq"],))
+                if existing:
+                    return {"id": existing["id"], "seq": existing["created_seq"]}
+                payload.update(packet_id=p["id"], blocked_seq=p["blocked_seq"], body=p["question"])
+            _nonempty(payload["body"], "body")
+            tension_id = new_id("ten")
+            ev = self.store.append("tension_opened", actor=caller.actor, subject=tension_id, payload=payload)
+            return {"id": tension_id, "seq": ev.seq}
+
+    def _blocked_thread(self, packet_id: str) -> dict[str, Any]:
+        p = self._packet(packet_id)
+        _require(p["state"] == "blocked" and p["execution"] == "handoff" and p["thread_id"] and p["worktree"],
+                 "reply requires a blocked hand-off packet with a Codex thread and worktree")
+        return p
+
+    def _reply_target(self, tension_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        t = self._tension(tension_id)
+        _require(t["state"] == "resolved" and t["packet_id"], "reply requires a resolved packet-linked tension")
+        p = self._blocked_thread(t["packet_id"])
+        _require(t["blocked_seq"] == p["blocked_seq"], "this tension belongs to an earlier stop")
+        return t, p
+
+    @handle("shaper", writes=True)
+    def run_reply(self, caller: Caller, tension_id: str, context: str = "") -> dict[str, Any]:
+        """Queue the chief's recorded answer and the shaper's supporting context for dispatch."""
+        _require(isinstance(context, str), "context must be a string")
+        _require(not SM_ID.search(context), "reply context must not cite sm ids")
+        with self.store.transaction():
+            t, p = self._reply_target(tension_id)
+            _require(not p["reply_deferred"], "this answer changes the approved brief")
+            existing = self.store.query_one("SELECT seq FROM packet_amendments WHERE blocked_seq = ?", (p["blocked_seq"],))
+            if existing:
+                return {"id": p["id"], "seq": existing["seq"]}
+            answer = t["resolution"]
+            ev = self.store.append("packet_amended", actor=caller.actor, subject=p["id"], payload={
+                "blocked_seq": p["blocked_seq"], "tension_id": tension_id, "run_id": new_id("run"),
+                "answer": answer, "reply": answer + ("\n\n" + context if context else ""),
+            })
+            return {"id": p["id"], "seq": ev.seq}
+
+    @handle("shaper", writes=True)
+    def run_reply_defer(self, caller: Caller, tension_id: str, reason: str) -> dict[str, Any]:
+        """Explain to the chief why a scope-changing answer leaves the packet blocked."""
+        _nonempty(reason, "reason")
+        with self.store.transaction():
+            t, p = self._reply_target(tension_id)
+            if not p["reply_deferred"]:
+                queued = self.store.query_one("SELECT 1 FROM packet_amendments WHERE blocked_seq = ?", (p["blocked_seq"],))
+                _require(not queued, "a reply has already been queued")
+                self.store.append("run_reply_deferred", actor=caller.actor, subject=p["id"],
+                                  payload={"tension_id": t["id"], "reason": reason})
+            return {"id": p["id"], "state": "blocked", "reason": p["reply_deferred"] or reason}
 
     @handle("shaper", writes=True)
     def item_hold(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:

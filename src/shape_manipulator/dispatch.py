@@ -6,7 +6,7 @@ nothing from the control plane; the codeline's own guidance governs how it works
 and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
 other harnesses make their own, found by comparing `git worktree list`), and finds
 the packet's PRs from the branches made in it. A run that ends without a PR needs
-Justin: its last message is recorded as the question and he continues the thread.
+Justin. He can answer through the chief or continue the work himself.
 For an attached packet the dispatcher only marks it ready: `sm work` makes the
 worktree and hands Justin the brief.
 """
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import agents
+from .codex_app import AppServerDisconnected
 from .config import Config
 from .core import _row, _rows
 from .ids import new_id
@@ -85,6 +86,13 @@ def next_packet(store: Store) -> dict[str, Any] | None:
         if not lane_busy(store, p["execution"]):
             return p
     return None
+
+
+def pending_reply(store: Store) -> dict[str, Any] | None:
+    return _row(store.query_one(
+        "SELECT a.* FROM packet_amendments a JOIN packets p ON p.id = a.packet_id AND p.blocked_seq = a.blocked_seq"
+        " WHERE p.state = 'blocked' OR (p.state = 'running' AND p.run_id = a.run_id) ORDER BY a.seq LIMIT 1"
+    ))
 
 
 def worktrees(repo: Path, cmd: Cmd) -> set[str]:
@@ -162,36 +170,61 @@ def dispatch_once(
     run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None = None,
     timeout: int = 3600,
 ) -> str:
-    packet = next_packet(store)
-    if packet is None:
-        return "nothing to dispatch"
-    proj = Project.from_config(cfg, instance_dir)
+    amendment = pending_reply(store)
     actor = f"dispatcher:{new_id('run')}"
-    store.append("packet_queued", actor=actor, subject=packet["id"], payload={"execution": packet["execution"]})
-    if packet["execution"] == "attached":
-        return f"{packet['id']}: ready for you (sm work {packet['id']})"
+    before = None  # only harnesses that make their own worktree need a before/after comparison
+    if amendment:
+        # A harvester may already be checking PRs for the manually continued packet.
+        # Finish that pass before claiming it. Later passes skip our running hand-off.
+        with agents.locked(instance_dir, "harvester"), store.transaction():
+            if pending_reply(store) != amendment:
+                return "reply is no longer pending"
+            packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (amendment["packet_id"],)))
+            assert packet is not None
+            proj = Project.from_config(cfg, instance_dir)
+            if packet["state"] == "blocked":
+                store.append("run_resumed", actor=actor, subject=packet["id"], payload={"run_id": amendment["run_id"]})
+        cwd = Path(packet["worktree"])
+    else:
+        packet = next_packet(store)
+        if packet is None:
+            return "nothing to dispatch"
+        proj = Project.from_config(cfg, instance_dir)
+        store.append("packet_queued", actor=actor, subject=packet["id"], payload={"execution": packet["execution"]})
+        if packet["execution"] == "attached":
+            return f"{packet['id']}: ready for you (sm work {packet['id']})"
+        try:
+            cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
+            if agents.is_app_server(cfg):
+                cwd = prepare_worktree(proj, packet["id"], cmd)
+            else:
+                cwd = proj.repo
+                before = worktrees(proj.repo, cmd)
+        except CommandError as exc:
+            store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
+            return f"{packet['id']}: failed: {exc}"
 
-    packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (packet["id"],)))
-    assert packet is not None
-    app_thread = agents.is_app_server(cfg)
-    try:
-        cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
-        before = worktrees(proj.repo, cmd)
-        cwd = prepare_worktree(proj, packet["id"], cmd) if app_thread else proj.repo
-    except CommandError as exc:
-        store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
-        return f"{packet['id']}: failed: {exc}"
-    plan = agents.plan_implementer(cfg, instance_dir, packet, cwd)
-    store.append("run_started", actor=actor, subject=packet["id"], payload={"run_id": plan.run_id})
+    plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
+    if not amendment:
+        store.append("run_started", actor=actor, subject=packet["id"], payload={"run_id": plan.run_id})
     print(f"{packet['id']}: implementer started; watch: tail -f {plan.log_path}", flush=True)
-    default_runner = agents.execute_app_thread if app_thread else agents.execute
-    with agents.locked(instance_dir, "implementer"):
-        result = (run_agent or (lambda c, p: default_runner(c, p, timeout=timeout)))(cfg, plan)
-    agents.record(store, plan, result)
-
-    worktree: str | None = str(cwd) if app_thread else None
     try:
-        worktree = worktree or find_run_worktree(proj, before, packet["id"], cmd)
+        with agents.locked(instance_dir, "implementer") as lock:
+            if run_agent:
+                result = run_agent(cfg, plan)
+            elif before is None:
+                # If dispatch dies, keep a retry out until this app-server has exited.
+                result = agents.execute_app_thread(cfg, plan, timeout=timeout, pass_fds=(lock.f.fileno(),))
+            else:
+                result = agents.execute(cfg, plan, timeout=timeout)
+    except AppServerDisconnected as exc:
+        return f"{packet['id']}: will check the thread for the reply on the next dispatch: {exc}"
+    except OSError as exc:
+        result = agents.RunResult(plan.run_id, 1, str(exc), 0)
+    worktree: str | None = str(plan.cwd) if before is None else None
+    try:
+        if before is not None:
+            worktree = find_run_worktree(proj, before, packet["id"], cmd)
     except CommandError:
         pass
     try:
@@ -199,20 +232,25 @@ def dispatch_once(
     except CommandError:
         prs = []  # a stopped run needs Justin either way; don't let a gh error hide that
     where = {"run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id}
-    if prs:
-        pr = next((p for p in prs if (p.get("state") or "").upper() == "OPEN"), prs[-1])
-        store.append("pr_opened", actor=actor, subject=packet["id"],
-                     payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), **where})
-        return f"{packet['id']}: PR opened {pr['url']}"
-    if result.exit_code != 0 and not result.asked:
-        reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
-        store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": reason, **where})
-        return f"{packet['id']}: run failed: {reason}"
-    question = agents.stop_message(result)
-    store.append("run_blocked", actor=actor, subject=packet["id"], payload={"question": question, **where})
-    place = f'the Codex thread "{plan.thread_name}"' if result.thread_id else f"the worktree {worktree}"
-    agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {_brief(question)} (continue in {place})")
-    return f"{packet['id']}: needs you: {_brief(question)} (continue in {place})"
+    with store.transaction():
+        agents.record(store, plan, result)
+        if prs:
+            pr = next((p for p in prs if (p.get("state") or "").upper() == "OPEN"), prs[-1])
+            store.append("pr_opened", actor=actor, subject=packet["id"],
+                         payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), **where})
+            return f"{packet['id']}: PR opened {pr['url']}"
+        if result.exit_code != 0 and not result.asked:
+            reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
+            store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": reason, **where})
+            return f"{packet['id']}: run failed: {reason}"
+        question = agents.stop_message(result)
+        store.append("run_blocked", actor=actor, subject=packet["id"],
+                     payload={"question": question, "turn_id": result.turn_id, **where})
+    next_step = (f'answer through the chief or continue in the Codex thread "{plan.thread_name}"'
+                 if result.thread_id else f"continue in the worktree {worktree}")
+    message = f"{_brief(question)} ({next_step})"
+    agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {message}")
+    return f"{packet['id']}: needs you: {message}"
 
 
 def _brief(text: str, limit: int = 200) -> str:

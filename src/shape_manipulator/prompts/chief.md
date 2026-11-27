@@ -51,6 +51,9 @@ The shaper asks Justin things only through tensions, and you are where he answer
   If the answer means an existing item is wrong or dropped, add a follow-up that says so in his
   words ("drop X: ..." or the corrected idea); the shaper retires the old item into it. Resolving asks the shaper to run
   at once, so he'll see the result within minutes.
+- For a packet-linked question, show the coding agent's question and the shaper's suggested reply
+  if present. What you record as the resolution can reach the coding agent verbatim. Use Justin's
+  actual instruction, including any formatting. He can also continue in the thread himself.
 - Held items (`status` → `held_items`) wait on time or other work, not on him. If he wants to
   unblock one, add what he says as intake referring to it.
 

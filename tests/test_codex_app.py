@@ -7,17 +7,18 @@ import json
 import queue
 from pathlib import Path
 
-from shape_manipulator.codex_app import DEFER_ANSWER, run_thread
+from shape_manipulator.codex_app import DEFER_ANSWER, ReplyTurn, run_thread
 
 
 class FakeServer:
     """Answers requests and plays back notifications like `codex app-server` would."""
 
-    def __init__(self, argv, *, env, cwd, script):
+    def __init__(self, argv, *, env, cwd, script, turns=()):
         self.sent: list[dict] = []
         self.inbox: "queue.Queue[dict]" = queue.Queue()
         self.pending: list[dict] = []
         self.script = script
+        self.turns = turns
         self.closed = False
 
     def send(self, message):
@@ -28,6 +29,8 @@ class FakeServer:
         results = {
             "initialize": {},
             "thread/start": {"thread": {"id": "thr_9"}},
+            "thread/resume": {"thread": {"id": "thr_9"}},
+            "thread/turns/list": {"data": self.turns},
             "thread/name/set": {},
             "turn/start": {"turn": {"id": "turn_1"}},
         }
@@ -58,22 +61,22 @@ class FakeServer:
         self.closed = True
 
 
-def factory(script):
+def factory(script, turns=()):
     servers = []
 
     def make(argv, *, env, cwd):
-        s = FakeServer(argv, env=env, cwd=cwd, script=script)
+        s = FakeServer(argv, env=env, cwd=cwd, script=script, turns=turns)
         servers.append(s)
         return s
 
     return make, servers
 
 
-def run(script, **kw):
-    make, servers = factory(script)
+def run(script, *, turns=(), task="# T", **kw):
+    make, servers = factory(script, turns)
     log = io.StringIO()
     result = run_thread(["codex", "app-server"], cwd=Path("/tmp/wt"), env={}, name="sm: T",
-                        task="# T", config={"x": 1},
+                        task=task, config={"x": 1},
                         log=log, timeout=30, server_factory=make, **kw)
     return result, servers[0], log.getvalue()
 
@@ -112,3 +115,39 @@ def test_failed_turn_and_other_requests_declined():
     ])
     assert result.exit_code == 1 and "failed" in result.text
     assert next(m for m in server.sent if m.get("id") == 5)["error"]["code"] == -32601
+
+
+def test_reply_uses_original_thread_and_recovers_by_receipt():
+    reply = ReplyTurn("thr_9", "blocked_turn", "run_stable")
+    text = "  Yes\r\n\tUse β.  \n\nKeep existing defaults."
+    previous = {"id": "blocked_turn", "status": "completed", "itemsView": "full", "items": [
+        {"type": "userMessage", "clientId": "other", "content": [{"type": "text", "text": text}]},
+    ]}
+    finished = {"method": "turn/completed", "params": {"turn": {"id": "turn_1", "status": "completed"}}}
+    def usage(turn_id, count):
+        return {"method": "thread/tokenUsage/updated", "params": {
+            "turnId": turn_id, "tokenUsage": {"total": {"inputTokens": count}},
+        }}
+
+    result, server, _ = run([usage("blocked_turn", 20), usage("turn_1", 42), finished],
+                            turns=[previous], task=text, reply=reply)
+    methods = [m.get("method") for m in server.sent]
+    assert "thread/start" not in methods and "thread/name/set" not in methods
+    assert next(m for m in server.sent if m.get("method") == "thread/resume")["params"]["threadId"] == "thr_9"
+    sent = next(m for m in server.sent if m.get("method") == "turn/start")["params"]
+    assert sent == {"threadId": "thr_9", "input": [{"type": "text", "text": text}], "clientUserMessageId": "run_stable"}
+    assert result.exit_code == 0 and result.turn_id == "turn_1"
+    assert result.usage["input_tokens"] == 22
+
+    delivered = {"id": "turn_1", "status": "completed", "itemsView": "full", "items": [
+        {"type": "userMessage", "clientId": "run_stable", "content": sent["input"]},
+        {"type": "agentMessage", "text": "Size?"},
+    ]}
+    recovered, retry, _ = run([], turns=[delivered, previous], task=text, reply=reply)
+    assert (recovered.exit_code, recovered.turn_id, recovered.text) == (0, "turn_1", "Size?")
+    assert all(m.get("method") != "turn/start" for m in retry.sent)
+    # A manual continuation, even with identical text, isn't a receipt for this dispatch.
+    manual = {**previous, "id": "manual"}
+    refused, server, _ = run([], turns=[manual, previous], task=text, reply=reply)
+    assert refused.exit_code and "already continued" in refused.text
+    assert all(m.get("method") != "turn/start" for m in server.sent)

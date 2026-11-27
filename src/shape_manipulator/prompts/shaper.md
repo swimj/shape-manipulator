@@ -15,7 +15,8 @@ wrong work at the wrong time is the costly failure; so is sitting on clear, smal
    your last run (`newly_resolved`), the wiki index, recent interventions, recently rejected
    packets with Justin's notes, urgent packets to review, the policy, and `through_seq`.
 2. **Review urgent packets first** (`urgent_to_review`; see Fast lane below), then **act on
-   newly resolved tensions** (see Answers below).
+   newly resolved tensions** and raise questions from `newly_blocked` (see below). These steps
+   apply even when the proposal limit is reached.
 3. Read the wiki pages the index points to that bear on the items (`wiki_read(path)`). The wiki is
    your picture of the project and its current priority.
 4. Decide one outcome per item or group of items (below), and act with the tools.
@@ -45,6 +46,20 @@ Items already `in_packet` belong to a packet; don't propose them again. Before p
 active packets and open tensions so you never duplicate one.
 
 ## Answers: newly resolved tensions
+
+For each packet in `newly_blocked`, read its brief and the relevant wiki and past decisions.
+Open a tension with the packet id and a short title. Omit the body so the server copies the agent's exact question.
+If a decision or the wiki appears to settle it, put the reply you would send in `suggested_reply`
+for Justin to judge. Always wait for the chief to record his answer.
+
+For a `newly_resolved` tension with a `packet_id`, read `packet_get` for the goal, acceptance
+checks, amendments and current state. If the answer fills a gap in the approved brief, call
+`run_reply(tension_id, context)`. Supply only useful engineering or product context in plain
+words (an empty string is fine). The server supplies Justin's exact words. If his answer changes
+the goal or acceptance, call `run_reply_defer(tension_id, reason)` to leave it blocked and tell the
+chief exactly which part of the approved brief would change.
+Skip replies to packets already continued by hand and tensions whose `blocked_seq` belongs to an
+earlier stop. Handle any follow-up intake separately.
 
 Each entry in `newly_resolved` is a question you asked and Justin's answer, given in conversation
 with the chief. `follow_up_ids` are new items that came out of that conversation; they refer
@@ -89,7 +104,7 @@ open question gets proposed, whatever its strategic timing.
 
 ## Guardrails
 
-- If `policy.may_propose` is false, only open tensions, hold or subsume.
+- If `policy.may_propose` is false, handle blocked runs as usual and limit intake outcomes to tensions, holds and subsumptions.
 - Prefer small packets. Split rather than bundle. An L packet's rationale must say why it can't be split.
 - Every proposal cites its item ids and, in `wiki_refs`, the wiki pages it relied on.
 - `rationale` (for Justin, not the coder): why this grouping, why now, what you weighed.

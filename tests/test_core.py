@@ -33,6 +33,8 @@ SPEC_ROLES = {
     "packet_propose": {"shaper"},
     "packet_revise": {"shaper"},
     "tension_open": {"shaper"},
+    "run_reply": {"shaper"},
+    "run_reply_defer": {"shaper"},
     "item_hold": {"shaper"},
     "item_subsume": {"shaper"},
     "run_complete": {"shaper", "compactor"},
@@ -67,6 +69,8 @@ EXAMPLE_ARGS = {
     "packet_propose": {"title": "t", "size": "S", "body_md": "b", "item_ids": ["itm_x"], "rationale": "r"},
     "packet_revise": {"id": "pkt_x", "body_md": "b", "rationale": "r"},
     "tension_open": {"title": "t", "body": "b", "item_ids": []},
+    "run_reply": {"tension_id": "ten_x"},
+    "run_reply_defer": {"tension_id": "ten_x", "reason": "Changes acceptance"},
     "item_hold": {"id": "itm_x", "reason": "r"},
     "item_subsume": {"id": "itm_x", "by": "itm_y", "rationale": "r"},
     "run_complete": {"role": "shaper", "through_seq": 0},
@@ -226,6 +230,61 @@ def test_only_chief_adds_follow_ups(core):
     assert core._tension(t)["state"] == "open"
     core.tension_resolve(SHAPER, t, "r")
     assert core.store.events()[-1].kind == "tension_resolved"  # no shape request from the shaper itself
+
+
+def test_reply_requires_chiefs_resolution_for_this_stop(core):
+    pid = propose(core, [core.intake_add(CHIEF, "color")["id"]])
+
+    def block(**where):
+        core.store.append("run_blocked", actor="dispatcher", subject=pid, payload={"question": "Color?", **where})
+
+    block(worktree="/tmp/legacy")
+    assert core.shaper_context(SHAPER)["newly_blocked"] == []
+    with pytest.raises(HandleError, match="thread"):
+        core.tension_open(SHAPER, "Color", "Color?", packet_id=pid)
+    block(thread_id="thread", worktree="/tmp/code")
+    assert [p["id"] for p in core.shaper_context(SHAPER)["newly_blocked"]] == [pid]
+    t = core.tension_open(SHAPER, "Color", packet_id=core._packet(pid)["handle"], suggested_reply="Blue")
+    assert core.tension_open(SHAPER, "Color", "Color?", packet_id=pid) == t
+    assert core.shaper_context(SHAPER)["newly_blocked"] == []
+    tid = t["id"]
+    assert core.tension_list(CHIEF)[0]["suggested_reply"] == "Blue"
+    assert core.tension_get(CHIEF, tid)["body"] == "Color?"
+    assert core.tension_get(CHIEF, tid)["packet_id"] == pid
+    with pytest.raises(RoleError):
+        core.tension_resolve(SHAPER, tid, "Blue")
+    with pytest.raises(HandleError, match="resolved"):
+        core.run_reply(SHAPER, tid)
+    unrelated = core.tension_open(SHAPER, "Other", "Which size?")["id"]
+    core.tension_resolve(CHIEF, unrelated, "Small")
+    with pytest.raises(HandleError, match="packet-linked"):
+        core.run_reply(SHAPER, unrelated)
+    answer = "  Rød 🌷\r\n\tkeep this spacing.\n "
+    core.tension_resolve(CHIEF, tid, answer)
+    assert next(t for t in core.shaper_context(SHAPER)["newly_resolved"] if t["id"] == tid)["packet_id"] == pid
+    with pytest.raises(HandleError, match="sm ids"):
+        core.run_reply(SHAPER, tid, f"Read {tid}")
+    requested = core.run_reply(SHAPER, tid, "Use the existing palette.")
+    assert core.run_reply(SHAPER, tid, "A later guess.") == requested
+    with pytest.raises(HandleError, match="already been queued"):
+        core.run_reply_defer(SHAPER, tid, "Changes the goal")
+    amendments = core.packet_get(CHIEF, pid)["amendments"]
+    assert amendments == [{"tension_id": tid, "answer": answer, "reply": answer + "\n\nUse the existing palette."}]
+    core.store.append("run_resumed", actor="dispatcher", subject=pid, payload={"run_id": "r"})
+    with pytest.raises(HandleError, match="blocked"):
+        core.run_reply(SHAPER, tid)
+    block(thread_id="thread")
+    with pytest.raises(HandleError, match="earlier stop"):
+        core.run_reply(SHAPER, tid)
+    assert core.shaper_context(SHAPER)["newly_blocked"][0]["id"] == pid
+    next_tension = core.tension_open(SHAPER, "Color again", "Color?", packet_id=pid)["id"]
+    core.tension_resolve(CHIEF, next_tension, "Build a theme editor too.")
+    core.run_reply_defer(SHAPER, next_tension, "A theme editor changes the goal.")
+    assert core.status(CHIEF)["blocked"][0]["reply_deferred"] == "A theme editor changes the goal."
+    with pytest.raises(HandleError, match="changes the approved brief"):
+        core.run_reply(SHAPER, next_tension)
+    assert core._packet(pid)["state"] == "blocked" and len(core.store.events(kinds=["packet_amended"])) == 1
+    assert core.store.verify() == []
 
 
 def test_intervention_log_feeds_shaper_context(core):

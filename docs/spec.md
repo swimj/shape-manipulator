@@ -72,9 +72,9 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
 | intake | item_added | chief (including follow-ups from a resolved tension) |
-| shaping | packet_proposed, packet_revised, tension_opened, tension_resolved, item_held, item_subsumed | shaper (tension_resolved also chief) |
+| shaping | packet_proposed, packet_revised, packet_amended, run_reply_deferred, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
 | decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
-| dispatch | packet_queued, run_started, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
+| dispatch | packet_queued, run_started, run_resumed, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation | chief |
@@ -87,7 +87,8 @@ The projector applies each event to the index tables in the same transaction as 
 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, state (see lifecycle), branch, pr_url, updated_seq.
-- **tensions:** id, title, body, item_ids, state (open, resolved), resolution.
+- **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
+- **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
@@ -111,6 +112,7 @@ stateDiagram-v2
   running --> pr_open: PR opened
   running --> failed: run fails
   running --> blocked: run ends without a PR
+  blocked --> running: dispatcher resumes the thread with an approved answer
   blocked --> pr_open: PR opened after he answers
   pr_open --> merged: PR merged
   pr_open --> failed: PR closed
@@ -135,6 +137,20 @@ stateDiagram-v2
 3. When you have answered, the chief records it with `tension_resolve`: your answer in your words, plus any new ideas that came out of the discussion as follow-ups. Follow-ups become intake items whose refs name the tension. An item the answer drops or corrects is replaced by a follow-up that says so. The answer, the follow-ups and a shape request are written in one transaction.
 4. The shaper runs right away. It sees the answer and its follow-ups as `newly_resolved` and re-decides those items: propose, subsume the replaced ones, hold, or open a narrower follow-up tension.
 
+For a blocked hand-off with a Codex app-server thread, the next shaper pass opens one tension for
+that stop. It carries the agent's question and, when the wiki or a past decision suggests an
+answer, the shaper's proposed reply. Only the chief can resolve this tension. The shaper checks
+Justin's recorded answer against the packet's goal and acceptance. A change to either leaves the
+packet blocked, with the reason visible to the chief in status and on the packet. For a clarification it calls
+`run_reply`. The server records an amendment containing the exact resolution and the full reply.
+The full reply starts with the resolution unchanged, followed by a blank line and any context.
+
+The dispatcher delivers this message in the existing worktree using `thread/resume` and
+`turn/start`. On retry it checks the thread history for the amendment's stable client message
+id before starting a turn. It records the recovered turn's outcome if the reply already arrived.
+The packet can open a PR, fail, or block on a fresh question. Justin can still attach manually.
+Hand-offs without an app-server thread use the existing manual path.
+
 A hold never waits on you. The shaper holds an item only for time or other work (an in-flight packet, a related item settling), and anything that needs your input is a tension. Hold reasons are visible in `status`.
 
 ## Handles
@@ -150,17 +166,19 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `intake_add(text, refs?)` | chief | item_added; returns the item id |
 | `status()` | chief, shaper | digest: proposals awaiting a decision, open tensions, held items with their reasons, in-flight packet, completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
-| `tension_list(state?)` / `tension_get(id)` | chief, shaper | read tensions: the question in full, its items, the resolution and follow-ups. Open tensions by default |
-| `packet_get(id)` / `packet_list(state?)` | chief, shaper, compactor | read packets; `id` is a full id or a handle |
+| `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
+| `packet_get(id)` / `packet_list(state?)` | chief, shaper, compactor | read packets by full id or handle. The detail view includes amendments in the order they were recorded |
 | `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
-| `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. From the chief, each follow-up is also an item_added whose refs name the tension, and a shape_requested follows, in one transaction |
+| `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. From the chief, each follow-up is also an item_added whose refs name the tension, and a shape_requested follows, in one transaction |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | premature_delegation |
 | `followup_list(limit?)` | chief | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, tensions resolved since its cursor with their follow-ups, the wiki index, recent interventions, policy settings |
+| `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, recent interventions, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?)` | shaper | packet_proposed; the items move to in_packet. Refused past `max_pending_proposals`, or when `body_md` cites an sm id (provenance belongs in `rationale`, `item_ids` and `wiki_refs`) |
 | `packet_revise(id, body_md, rationale)` | shaper | packet_revised (after a discuss); the same body rule |
-| `tension_open(title, body, item_ids)` | shaper | tension_opened |
+| `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
+| `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
+| `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
 | `item_hold(id, reason)` / `item_subsume(id, by, rationale)` | shaper | item_held / item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
 | `wiki_read(path?)` | chief, shaper, compactor | the index page with no path, else that page |
@@ -248,7 +266,7 @@ The agent receives `# <title>`, the body, and Justin's decision note (in his wor
 
 ### Completion record (written by sm at merge)
 
-The implementer is never asked for one. When a packet's PRs have merged, the harvester runs a short headless Claude pass (`prompts/completion.md`, no tools, structured output) over the brief and the merged PRs' titles, descriptions and diffs, plus the list of wiki pages. It returns:
+The implementer is never asked for one. When a packet's PRs have merged, the harvester runs a short headless Claude pass (`prompts/completion.md`, no tools, structured output) over the brief, its amendments (the recorded answer and full reply for each), and the merged PRs' titles, descriptions and diffs, plus the list of wiki pages. It returns:
 
 - `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
 - `changes`: notable changes by area
@@ -309,7 +327,7 @@ The Mac client checks for app updates on user request. The mini serves a signed 
 - The chief and the shaper run with `--model opus --effort medium`; the compactor uses the CLI's default model.
 - Headless Claude runs allow only the instance's MCP tools; the shaper and compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - The implementer runs as a Codex thread started through `codex app-server`, so it appears in the Codex desktop app (threads from `codex exec` are recorded with source `exec`, which the app's thread list hides). The dispatcher creates a detached worktree at the base branch (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. It sends no developer instructions and no MCP servers, only the brief as the first message. By config the implementer can instead be a harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); the dispatcher then finds the run's worktree by comparing `git worktree list` before and after. Either way sm needs the worktree: the packet's PRs are the ones on branches made there (its current branch and any local branch in its history but not in the base branch, which covers stacks). The codeline's own agent guidance governs how the agent sets up, verifies, commits, names branches and delivers PRs.
-- **Runs that end without a PR.** sm adds no stop marker. If the turn ends and no PR is on the worktree's branches, the dispatcher records `run_blocked` with the agent's last message as the question (or what it asked through the app-server's user-input request, which sm answers as an away user would: reply later in this thread, commit and end the turn with the question). It runs the instance's `notify_command` with the last paragraph, and the overview lists the packet under "Needs you". Justin continues in that thread or worktree, and the harvester finds the PR by branch. sm never opens a PR itself. Only a crashed or timed-out harness records `run_failed`.
+- **Runs that end without a PR.** sm adds no stop marker. If the turn ends and no PR is on the worktree's branches, the dispatcher records `run_blocked` with the agent's last message as the question (or what it asked through the app-server's user-input request, which sm answers as an away user would: reply later in this thread, commit and end the turn with the question). It runs the instance's `notify_command` with the last paragraph, and the overview lists the packet under "Needs you". Justin can answer the linked question through the chief or continue in the thread or worktree himself. The harvester finds the PR by branch. sm never opens a PR itself. Only a crashed or timed-out harness records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Interactive chief sessions register each instance under its own name, `sm-<project>`, with that instance's chief token.
 

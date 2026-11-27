@@ -166,7 +166,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     ) -> dict[str, Any]:
         """Resolve an open tension (question, contradiction or research) with Justin's answer.
         follow_ups: new ideas that came out of the discussion, added as intake linked to the
-        tension (chief only). From the chief this also requests a shaper run. [chief, shaper]"""
+        tension (chief only). Only the chief resolves a blocked run's tension. From the chief
+        this also requests a shaper run. [chief, shaper]"""
         return await call(ctx, "tension_resolve", id=id, resolution=resolution, follow_ups=follow_ups)
 
     @mcp.tool()
@@ -258,9 +259,24 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale)
 
     @mcp.tool()
-    async def tension_open(ctx: Context, title: str, body: str, item_ids: list[str]) -> dict[str, Any]:
-        """Open a tension: an open question, a contradiction, or research worth doing. [shaper]"""
-        return await call(ctx, "tension_open", title=title, body=body, item_ids=item_ids)
+    async def tension_open(ctx: Context, title: str, body: str | None = None, item_ids: list[str] | None = None,
+                           packet_id: str | None = None, suggested_reply: str | None = None) -> dict[str, Any]:
+        """Open a tension on items or a blocked packet. Supply body for an item tension.
+        For a packet, omit body to copy the agent's exact question. Optionally suggest a reply. [shaper]"""
+        return await call(ctx, "tension_open", title=title, body=body, item_ids=item_ids,
+                          packet_id=packet_id, suggested_reply=suggested_reply)
+
+    @mcp.tool()
+    async def run_reply(ctx: Context, tension_id: str, context: str = "") -> dict[str, Any]:
+        """Queue an in-scope answer for the blocked run. Supply only supporting context.
+        The server prepends the chief's recorded resolution verbatim. [shaper]"""
+        return await call(ctx, "run_reply", tension_id=tension_id, context=context)
+
+    @mcp.tool()
+    async def run_reply_defer(ctx: Context, tension_id: str, reason: str) -> dict[str, Any]:
+        """Leave the packet blocked when Justin's answer changes its goal or acceptance.
+        Explain the change for the chief. [shaper]"""
+        return await call(ctx, "run_reply_defer", tension_id=tension_id, reason=reason)
 
     @mcp.tool()
     async def item_hold(ctx: Context, id: str, reason: str) -> dict[str, Any]:

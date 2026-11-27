@@ -19,7 +19,8 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from .config import Config
+from .codex_app import ReplyTurn
+from .config import DEFAULT_AGENTS, Config
 from .ids import new_id
 from .store import Store
 
@@ -49,6 +50,7 @@ class RunPlan:
     last_message_path: Path | None = None
     thread_name: str = ""
     use_mcp: bool = True
+    reply: ReplyTurn | None = None
 
 
 @dataclass
@@ -60,6 +62,7 @@ class RunResult:
     usage: dict[str, Any] = field(default_factory=dict)
     thread_id: str | None = None
     asked: list[str] = field(default_factory=list)
+    turn_id: str | None = None
 
 
 def has_work(store: Store, role: str) -> bool:
@@ -98,19 +101,24 @@ def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
     return RunPlan("shaper", run_id, cwd, argv, SHAPER_TASK, instance_dir / "runs" / f"{run_id}.log", mcp_path)
 
 
-def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path) -> RunPlan:
+def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path,
+                     amendment: dict[str, Any] | None = None) -> RunPlan:
     """The implementer gets the packet as a plain brief and nothing from the control plane:
     no sm instructions, no MCP server, no token. The codeline's own guidance does the rest."""
-    run_id = new_id("run")
+    run_id = amendment["run_id"] if amendment else new_id("run")
     last_message = instance_dir / "runs" / f"{run_id}.last.txt"
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"  # written empty: no servers
     argv = _fill(cfg, "implementer", {
         "mcp_config": str(mcp_path), "packet_id": packet["id"], "last_message": str(last_message),
     })
+    if amendment and not is_app_server(cfg):
+        argv = DEFAULT_AGENTS["implementer"]  # this thread predates the configured harness change
     return RunPlan(
-        "implementer", run_id, repo, argv, packet_task(packet), instance_dir / "runs" / f"{run_id}.log",
+        "implementer", run_id, repo, argv, amendment["reply"] if amendment else packet_task(packet),
+        instance_dir / "runs" / f"{run_id}.log",
         mcp_path, subject=packet["id"], last_message_path=last_message,
         thread_name=f"sm: {packet['title']}", use_mcp=False,
+        reply=ReplyTurn(packet["thread_id"], packet["blocked_turn_id"], run_id) if amendment else None,
     )
 
 
@@ -120,21 +128,24 @@ def is_app_server(cfg: Config) -> bool:
     return bool(argv) and Path(argv[0]).name == "codex" and "app-server" in argv
 
 
-def execute_app_thread(cfg: Config, plan: RunPlan, *, timeout: int = 3600) -> RunResult:
+def execute_app_thread(cfg: Config, plan: RunPlan, *, timeout: int = 3600, pass_fds: tuple[int, ...] = ()) -> RunResult:
     """Run the implementer as a named Codex app-server thread, logging live."""
-    from .codex_app import run_thread
+    from functools import partial
+    from .codex_app import AppServer, run_thread
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     config = {"sandbox_workspace_write": {"network_access": True}}
-    with open(plan.log_path, "w", buffering=1) as log:
+    with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
-                       task=plan.task, config=config, log=log, timeout=timeout)
+                       task=plan.task, config=config, log=log, timeout=timeout, reply=plan.reply,
+                       server_factory=partial(AppServer, pass_fds=pass_fds))
         log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
         if r.usage:
             log.write(f"# usage: {json.dumps(r.usage)}\n")
         log.write("\n## final message\n\n" + r.text + "\n")
-    return RunResult(plan.run_id, r.exit_code, r.text, r.duration_s, r.usage, thread_id=r.thread_id, asked=r.asked)
+    return RunResult(plan.run_id, r.exit_code, r.text, r.duration_s, r.usage,
+                     thread_id=r.thread_id, asked=r.asked, turn_id=r.turn_id)
 
 
 def stop_message(result: RunResult) -> str:
