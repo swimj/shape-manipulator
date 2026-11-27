@@ -161,12 +161,14 @@ class Core:
         project: dict[str, Any] | None = None,
         clock: Callable[[], datetime] | None = None,
         on_lane_freed: Callable[[str], None] | None = None,
+        refresh_chief_copy: Callable[[], dict[str, str]] | None = None,
     ):
         self.store = store
         self.policy = {**DEFAULT_POLICY, **(policy or {})}
         self.project = dict(project or {})
         self.clock = clock or (lambda: datetime.now(UTC))
         self.on_lane_freed = on_lane_freed
+        self.refresh_chief_copy = refresh_chief_copy
 
     def call(self, caller: Caller, name: str, **kwargs: Any) -> Any:
         """Dispatch a handle by name (used by the MCP layer and the CLI)."""
@@ -236,6 +238,15 @@ class Core:
         return {k: p.get(k) for k in keys}
 
     # -- chief -----------------------------------------------------------
+
+    @handle("chief")
+    def chief_refresh(self, caller: Caller) -> dict[str, str]:
+        if self.refresh_chief_copy is None:
+            raise HandleError("No codeline copy configured")
+        try:
+            return self.refresh_chief_copy()
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HandleError(f"Could not refresh chief copy: {exc}") from exc
 
     @handle("chief", writes=True)
     def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None) -> dict[str, Any]:

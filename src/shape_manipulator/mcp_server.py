@@ -111,6 +111,11 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     # -- chief ---------------------------------------------------------------
 
     @mcp.tool()
+    async def chief_refresh(ctx: Context) -> dict[str, str]:
+        """Refresh the transition-mode code copy and return its path, ref, commit and check time. [chief]"""
+        return await call(ctx, "chief_refresh")
+
+    @mcp.tool()
     async def intake_add(ctx: Context, text: str, refs: list[str] | None = None) -> dict[str, Any]:
         """Capture an idea as an intake item. Cheap and unstructured; no shaping needed. [chief]"""
         return await call(ctx, "intake_add", text=text, refs=refs)

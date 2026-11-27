@@ -410,17 +410,18 @@ class LockBusy(RuntimeError):
 
 
 class locked:
-    """Exclusive non-blocking lock for a role on this instance."""
+    """Exclusive instance lock. Role runners skip an overlapping pass by default."""
 
-    def __init__(self, instance_dir: Path, role: str):
+    def __init__(self, instance_dir: Path, role: str, *, wait: bool = False):
         self.path = instance_dir / "locks" / f"{role}.lock"
         self.role = role
+        self.wait = wait
 
     def __enter__(self) -> locked:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.f = open(self.path, "w")
         try:
-            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(self.f, fcntl.LOCK_EX if self.wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             self.f.close()
             raise LockBusy(f"{self.role} is already running for this instance")

@@ -56,13 +56,20 @@ class Project:
     def from_config(cls, cfg: Config, instance_dir: Path) -> Project:
         p = cfg.project
         if not p.get("repo_path"):
-            raise ValueError("dispatch needs [project] repo_path in config.toml")
+            raise ValueError("configure [project] repo_path in config.toml")
         return cls(
             repo=Path(p["repo_path"]).expanduser(),
             base=str(p.get("base_branch") or "main"),
             github=p.get("github"),
             worktree_root=Path(p.get("worktree_root") or instance_dir / "worktrees").expanduser(),
         )
+
+    def fetch_base(self) -> str:
+        """Fetch the configured branch without changing local branches or FETCH_HEAD."""
+        ref = f"refs/remotes/origin/{self.base}"
+        run_cmd(["git", "fetch", "--no-tags", "--no-write-fetch-head", "origin",
+                 f"+refs/heads/{self.base}:{ref}"], cwd=self.repo)
+        return run_cmd(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=self.repo).strip()
 
 
 def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:

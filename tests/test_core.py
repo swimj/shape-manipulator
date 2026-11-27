@@ -17,6 +17,7 @@ COMPACTOR = Caller.for_role("compactor", "run_test")
 
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
+    "chief_refresh": {"chief"},
     "intake_add": {"chief"},
     "status": {"chief", "shaper"},
     "packet_get": {"chief", "shaper", "compactor"},
@@ -54,6 +55,7 @@ SPEC_ROLES = {
 
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
+    "chief_refresh": {},
     "intake_add": {"text": "x"},
     "status": {},
     "followup_list": {},
