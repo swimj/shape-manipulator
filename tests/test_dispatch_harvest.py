@@ -12,7 +12,7 @@ from shape_manipulator import agents, completion
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.dispatch import CommandError, dispatch_once, run_cmd
-from shape_manipulator.harvest import harvest_once
+from shape_manipulator.harvest import harvest_once, link_pr
 from shape_manipulator.store import Store
 
 CHIEF = Caller.for_role("chief")
@@ -71,6 +71,11 @@ class FakeGh:
     def __call__(self, argv, cwd=None, stdin=None):
         if argv[0] != "gh":
             return run_cmd(argv, cwd=cwd, stdin=stdin)
+        if argv[1:3] == ["pr", "view"]:
+            for pr in self.prs:
+                if argv[3] == str(pr["number"]):
+                    return json.dumps(pr)
+            raise CommandError(f"could not find PR {argv[3]}")
         if argv[1:3] == ["pr", "list"]:
             if "--head" in argv:
                 head = argv[argv.index("--head") + 1]
@@ -229,6 +234,53 @@ def test_crashed_run_fails(world):
     assert core._packet(pid)["state"] == "pr_open"
 
 
+@pytest.mark.parametrize(("event", "execution"), [("run_blocked", "handoff"), ("run_failed", "attached")])
+def test_link_recovers_a_packet_without_a_discoverable_branch(world, event, execution):
+    cfg, core, instance, _ = world
+    pid = approve(core, execution=execution)
+    core.store.append(event, actor="dispatcher:test", subject=pid)
+    gh, writer = FakeGh(), Writer()
+    pr = gh.open("feature/rescued")
+    pr["url"] = "https://github.com/o/demo/pull/1"
+    if event == "run_blocked":
+        ref, selector = core._packet(pid)["handle"].upper(), str(pr["number"])
+    else:
+        ref, selector = pid, pr["url"]
+        pr["state"] = "MERGED"  # a PR can already have merged when Justin links it
+    assert pr["url"] in link_pr(cfg, core.store, instance, ref, selector, cmd=gh)
+    linked, = core.store.events(kinds=["pr_opened"])
+    assert (linked.actor, linked.subject) == ("human:link", pid)
+    assert linked.payload == {"pr_url": pr["url"], "branch": pr["headRefName"]}
+    if pr["state"] == "OPEN":
+        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+        assert core._packet(pid)["state"] == "pr_open" and not writer.calls
+        pr["state"] = "MERGED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert core._packet(pid)["state"] == "merged"
+    merged, = core.store.events(kinds=["packet_merged"])
+    assert merged.payload["completion"]["prs"] == [pr["url"]]
+    assert writer.calls == [(pid, [pr["url"]])]
+    assert core.store.verify() == []
+
+
+def test_link_refusals_leave_packet_alone(world):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    gh = FakeGh()
+    gh.open("feature/rescued")
+    with pytest.raises(HandleError, match="no packet"):
+        link_pr(cfg, core.store, instance, "unknown", "1", cmd=gh)
+    with pytest.raises(ValueError, match="approved"):
+        link_pr(cfg, core.store, instance, pid, "1", cmd=gh)
+    core.store.append("run_failed", actor="dispatcher:test", subject=pid)
+    for ref, reason in (("2", "could not find PR"), ("elsewhere", "expected a PR"),
+                        ("https://github.com/another/repo/pull/1", "does not match")):
+        with pytest.raises((ValueError, CommandError), match=reason):
+            link_pr(cfg, core.store, instance, pid, ref, cmd=gh)
+    assert core._packet(pid)["state"] == "failed"
+    assert not core.store.events(kinds=["pr_opened"])
+
+
 def test_attached_waits_for_justin_and_lanes_are_separate(world):
     cfg, core, instance, _ = world
     attached = approve(core, execution="attached")
@@ -342,6 +394,25 @@ def test_app_thread_runs_in_sm_worktree(world):
     assert seen["name"] == "sm: T" and seen["task"].startswith("# T\n")
     p = core._packet(pid)
     assert p["thread_id"] == "thr_1" and p["worktree"] == str(seen["cwd"]) and p["branch"] == "codex/library"
+
+
+def test_app_thread_lists_common_and_worktree_git_dirs_as_writable(world, monkeypatch):
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, repo = app_world(world)
+    pid = approve(core)
+    gh = FakeGh()
+
+    def run_thread(argv, *, cwd, config, **kwargs):
+        assert cwd == instance / "worktrees" / pid / repo.name
+        assert config["sandbox_workspace_write"] == {
+            "network_access": True,
+            "writable_roots": [str(repo.resolve() / ".git"), git("rev-parse", "--absolute-git-dir", cwd=cwd).strip()],
+        }
+        return codex_app.ThreadResult(0, "Done", 1)
+
+    monkeypatch.setattr(codex_app, "run_thread", run_thread)
+    assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=gh)
 
 
 def test_asked_question_hands_thread_to_justin(world, monkeypatch):

@@ -323,6 +323,20 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_link(args: argparse.Namespace) -> int:
+    from .agents import LockBusy
+    from .dispatch import CommandError
+    from .harvest import link_pr
+
+    cfg = config.load()
+    try:
+        print(link_pr(cfg, _store(cfg), config.home(), args.packet, args.pr))
+    except (CommandError, ValueError, OSError, LockBusy) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def cmd_runs(args: argparse.Namespace) -> int:
     store = _store(config.load())
     rows = store.query("SELECT * FROM runs ORDER BY recorded_seq DESC LIMIT ?", (args.last,))
@@ -522,6 +536,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("harvest", help="record PR state, merges, completion records and follow-ups")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
+
+    p = sub.add_parser("link", help="link a blocked or failed packet to its pull request")
+    p.add_argument("packet", help="packet handle or full id")
+    p.add_argument("pr", help="pull request number or URL")
+    p.set_defaults(func=cmd_link)
 
     p = sub.add_parser("work", help="overview of open work; with a packet id, start on attached work")
     p.add_argument("packet", nargs="?", help="the packet's handle (as shown in the overview) or full id")
