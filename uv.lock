@@ -864,7 +864,7 @@ wheels = [
 
 [[package]]
 name = "shape-manipulator"
-version = "0.21.0"
+version = "0.22.0"
 source = { editable = "." }
 dependencies = [
     { name = "mcp", extra = ["cli"] },
