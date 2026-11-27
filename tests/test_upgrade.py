@@ -1,12 +1,14 @@
 """sm upgrade: install only a newer release, then refresh LaunchAgents and restart idle servers."""
+import fcntl
+import os
 import plistlib
 import subprocess
 import sys
-from pathlib import Path
+from contextlib import ExitStack
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, config, launchd, upgrade
+from shape_manipulator import agents, cli, codex_app, config, launchd, upgrade, upgrade_pending
 
 
 @pytest.fixture(autouse=True)
@@ -41,60 +43,74 @@ def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_
     assert config.load(path).tokens == cfg.tokens
 
 
-def test_upgrade_installs_only_a_newer_release(monkeypatch, capsys):
+def test_upgrade_installs_only_a_newer_release(monkeypatch):
+    home = config.root() / "demo"
+    config.init(home / "config.toml")
+    monkeypatch.setattr(upgrade, "managed_instances", lambda: [home])
     calls = []
+
+    def record(argv, **kw):
+        assert upgrade_pending.is_pending(home)
+        calls.append(argv)
+
     monkeypatch.setattr(upgrade, "version", lambda _: "0.10.0")
-    monkeypatch.setattr(upgrade.subprocess, "run", lambda argv, **kw: calls.append(argv))
-    monkeypatch.setattr(upgrade.os, "execv", lambda *a: calls.append(a[1]))
+    monkeypatch.setattr(upgrade.subprocess, "run", record)
+    monkeypatch.setattr(upgrade.os, "execv", lambda sm, argv: record(argv))
     monkeypatch.setattr(upgrade, "latest_tag", lambda: "v0.10.0")
-    assert upgrade.upgrade() == 0 and not calls
+    assert upgrade.upgrade() == 0 and not calls and not upgrade_pending.is_pending(home)
     monkeypatch.setattr(upgrade, "latest_tag", lambda: "v0.11.0")
     upgrade.upgrade()
     assert calls[0][-1].endswith("@v0.11.0") and calls[1][1:] == ["upgrade", "--finish"]
 
+    def fail_install(argv, **kwargs):
+        assert upgrade_pending.is_pending(home)
+        raise subprocess.CalledProcessError(1, argv)
 
-def test_finish_waits_for_idle_roles_before_restarting(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    home = config.root() / "demo"
-    config.init(home / "config.toml", project_name="demo")
-    assert upgrade.managed_instances() == []
-    monkeypatch.setattr(upgrade, "managed_instances", lambda: [home])
-    installs, kicks = [], []
-    monkeypatch.setattr(upgrade.launchd, "install", lambda cfg, h: installs.append(h))
-    held = agents.locked(home, "dispatcher").__enter__()
-
-    def run(argv, **kw):
-        kicks.append(argv)
-
-    def sleep(_):
-        held.__exit__()
-    monkeypatch.setattr(upgrade.subprocess, "run", run)
-    monkeypatch.setattr(upgrade.time, "sleep", sleep)
-    assert upgrade.finish() == 0
-    assert installs == [home] and kicks[0][:3] == ["launchctl", "kickstart", "-k"]
-    assert kicks[0][3].endswith(".serve")
+    monkeypatch.setattr(upgrade.subprocess, "run", fail_install)
+    with pytest.raises(subprocess.CalledProcessError):
+        upgrade.upgrade()
+    assert not upgrade_pending.is_pending(home)
 
 
-@pytest.fixture
-def launchctl(monkeypatch):
-    actions = []
-    loaded = set()
-    run = subprocess.run
+@pytest.mark.parametrize(("lock", "step"), [
+    ("dispatcher", "restart the server"),
+    ("install-launchd", "refresh LaunchAgents"),
+    ("settings", "restart the server"),
+])
+def test_finish_restarts_idle_instance_while_another_waits(monkeypatch, launchctl, capsys, lock, step):
+    busy, idle = [config.root() / name for name in ("a", "b")]
+    _, actions = launchctl
+    for home in (busy, idle):
+        cfg, _ = config.init(home / "config.toml")
+        launchd.install(cfg, home)
+    actions.clear()
 
-    def record(argv, **kwargs):
-        if argv[0] != "launchctl":
-            return run(argv, **kwargs)
-        if argv[1] == "print":
-            return subprocess.CompletedProcess(argv, int(argv[2].split("/")[-1] not in loaded))
-        actions.append(argv[1:])
-        if argv[1] == "bootstrap":
-            loaded.add(Path(argv[3]).stem)
-        elif argv[1] == "bootout":
-            loaded.remove(argv[2].split("/")[-1])
-        return subprocess.CompletedProcess(argv, 0)
+    def kicks(home):
+        prefix = f"gui/{os.getuid()}/"
+        return [["kickstart", "-k", prefix + launchd.job_label(home, "serve")],
+                ["kickstart", prefix + launchd.job_label(home, "dispatcher")]]
 
-    monkeypatch.setattr(subprocess, "run", record)
-    return loaded, actions
+    with ExitStack() as held:
+        if lock == "settings":
+            directory = os.open(busy, os.O_RDONLY | os.O_DIRECTORY)
+            held.callback(os.close, directory)
+            fcntl.flock(directory, fcntl.LOCK_EX)
+        else:
+            held.enter_context(agents.locked(busy, lock))
+
+        def sleep(_):
+            assert actions == kicks(idle)
+            assert upgrade_pending.is_pending(busy) and not upgrade_pending.is_pending(idle)
+            held.close()
+
+        monkeypatch.setattr(upgrade.time, "sleep", sleep)
+        assert upgrade.finish() == 0
+    assert actions == kicks(idle) + kicks(busy)
+    assert not upgrade_pending.is_pending(busy)
+    output = capsys.readouterr().out
+    assert f"a: waiting to {step}" in output
+    assert output.count("a: server restarted") == output.count("b: server restarted") == 1
+    assert output.count(f'{launchd.job_label(busy, "serve")}.plist') == 2  # setup and one refresh
 
 
 def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path, monkeypatch, launchctl):
@@ -133,8 +149,9 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
     assert render("after") == before
     assert launcher.read_bytes() == old_launcher and not actions
     assert cli.main(["upgrade", "--finish"]) == 0
-    assert len(actions) == 1 and actions[0][:2] == ["kickstart", "-k"]
+    assert len(actions) == 2 and actions[0][:2] == ["kickstart", "-k"]
     assert actions[0][2].endswith(".serve")
+    assert actions[1] == ["kickstart", f"gui/{os.getuid()}/{launchd.job_label(home, 'dispatcher')}"]
     for name, data in before.items():
         plist = agents_dir / name
         assert plist.read_bytes() == data
@@ -166,20 +183,20 @@ def test_upgrade_preserves_matching_legacy_jobs_and_migrates_stale_ones(tmp_path
         loaded.add(label)
 
     assert upgrade.finish() == 0
-    assert [cmd[0] for cmd in actions] == ["kickstart"]
+    assert [cmd[0] for cmd in actions] == ["kickstart"] * 2
     assert all(path.read_bytes() == data for path, data in legacy.items())
 
     actions.clear()
     monkeypatch.setattr(sys, "executable", "/moved/bin/python")
     assert upgrade.finish() == 0
-    assert [cmd[0] for cmd in actions] == ["bootout", "bootstrap"] * 7 + ["kickstart"]
+    assert [cmd[0] for cmd in actions] == ["bootout", "bootstrap"] * 7 + ["kickstart"] * 2
     for label, content in launchd.definitions(cfg, home).items():
         assert (directory / f"{label}.plist").read_bytes() == content
 
     actions.clear()
     monkeypatch.setattr(sys, "executable", "/moved-again/bin/python")
     assert upgrade.finish() == 0
-    assert [cmd[0] for cmd in actions] == ["kickstart"]
+    assert [cmd[0] for cmd in actions] == ["kickstart"] * 2
 
 
 @pytest.mark.parametrize(("old_hours", "expected"), [(3, 86400), (2, 7200)])

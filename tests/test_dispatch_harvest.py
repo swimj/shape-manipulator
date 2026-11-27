@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -13,7 +15,7 @@ from threading import Event
 
 import pytest
 
-from shape_manipulator import agents, cli, completion, config, dispatch, launchd
+from shape_manipulator import agents, cli, completion, config, dispatch, launchd, upgrade, upgrade_pending
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.dispatch import CommandError, Project, dispatch_once, next_packet, prepare_worktree, run_cmd
@@ -757,6 +759,104 @@ def test_dispatch_starts_next_handoff_from_base_while_first_pr_is_open(world, mo
     for pid in (first, second):
         packet = core._packet(pid)
         assert (packet["state"], packet["branch"]) == ("pr_open", f"feature/{pid}")
+
+
+def test_upgrade_pauses_dispatch_loop_and_kicks_next_packet_after_restart(world, launchctl, monkeypatch, capsys):
+    _, core, home, _ = world
+    first, second = approve(core), approve(core)
+    gh = FakeGh()
+
+    def run(cfg, plan):
+        if plan.subject == first:
+            upgrade_pending.mark(home)
+        return fake_implementer(gh, branches=(f"feature/{plan.subject}",))(cfg, plan)
+
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh, run_agent=run))
+    assert cli.main(["dispatch"]) == 0
+    assert core._packet(first)["state"] == "pr_open"
+    assert core._packet(second)["state"] == "approved"
+    with agents.locked(home, "dispatcher"):
+        assert cli.main(["dispatch", "--once"]) == 0  # timer returns immediately
+        assert capsys.readouterr().out.splitlines()[-1] == upgrade_pending.PAUSED
+    assert cli.main(["status"]) == 0
+    assert upgrade_pending.PAUSED in capsys.readouterr().out
+    assert cli.main(["status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["upgrade_pending"]
+
+    def kick(instance):
+        _, actions = launchctl
+        assert actions[-1][:2] == ["kickstart", "-k"] and actions[-1][-1].endswith(".serve")
+        assert instance == home and not upgrade_pending.is_pending(home)
+        assert cli.main(["dispatch"]) == 0
+
+    monkeypatch.setattr(upgrade, "managed_instances", lambda: [home])
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
+    assert cli.main(["upgrade", "--finish"]) == 0
+    assert core._packet(second)["state"] == "pr_open"
+    assert [e.subject for e in core.store.events(kinds=["run_started"])] == [first, second]
+    capsys.readouterr()
+    assert cli.main(["status"]) == 0
+    assert upgrade_pending.PAUSED not in capsys.readouterr().out
+
+
+def test_upgrade_during_startup_leaves_queued_handoff_for_next_dispatch(world):
+    cfg, core, home, _ = world
+    packet = approve(core)
+    gh = FakeGh()
+    marks = []
+
+    def cmd(argv, **kwargs):
+        if "fetch" in argv:
+            marks.append(upgrade_pending.mark(home))
+        return gh(argv, **kwargs)
+
+    assert dispatch_once(cfg, core.store, home, cmd=cmd, run_agent=pytest.fail) == upgrade_pending.PAUSED
+    assert core._packet(packet)["state"] == "queued"
+    assert not core.store.events(kinds=["run_started", "run_failed"])
+    mark, = marks
+    mark.unlink()
+    assert "PR opened" in dispatch_once(cfg, core.store, home, cmd=gh, run_agent=fake_implementer(gh))
+    assert len(core.store.events(kinds=["packet_queued"])) == 1
+
+
+def test_upgrade_leaves_approved_reply_pending(world):
+    cfg, core, home, _ = app_world(world)
+    packet, gh = approve(core), FakeGh()
+
+    def ask(cfg, plan):
+        return agents.RunResult(plan.run_id, 0, "Which format?", 1, thread_id="thread")
+
+    dispatch_once(cfg, core.store, home, cmd=gh, run_agent=ask)
+    tension = core.tension_open(SHAPER, "Which format?", packet_id=packet)["id"]
+    core.tension_resolve(CHIEF, tension, "CSV")
+    core.run_reply(SHAPER, tension)
+    mark = upgrade_pending.mark(home)
+    assert dispatch_once(cfg, core.store, home, cmd=gh, run_agent=pytest.fail) == upgrade_pending.PAUSED
+    assert core._packet(packet)["state"] == "blocked" and not core.store.events(kinds=["run_resumed"])
+    mark.unlink()
+    dispatch_once(cfg, core.store, home, cmd=gh, run_agent=ask)
+    assert len(core.store.events(kinds=["run_resumed"])) == 1
+
+
+@pytest.mark.parametrize("stale", ["dead", "expired"])
+def test_dispatch_ignores_stale_upgrade_mark(world, stale):
+    cfg, core, home, _ = world
+    approve(core)
+    if stale == "dead":
+        script = """
+import os, sys
+from pathlib import Path
+from shape_manipulator.upgrade_pending import mark
+mark(Path(sys.argv[1]))
+os._exit(7)
+"""
+        assert subprocess.run([sys.executable, "-c", script, str(home)]).returncode == 7
+        assert list((home / "locks").glob("upgrade-pending.*"))
+    else:
+        mark = upgrade_pending.mark(home)
+        os.utime(mark, (1, 1))
+    gh = FakeGh()
+    assert "PR opened" in dispatch_once(cfg, core.store, home, cmd=gh, run_agent=fake_implementer(gh))
 
 
 def test_dispatch_stops_on_block_and_notifies_once(world, monkeypatch, capsys):

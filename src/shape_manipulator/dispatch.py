@@ -21,7 +21,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agents, implementer, launchd
+from . import agents, implementer, launchd, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config
@@ -37,6 +37,10 @@ class CommandError(RuntimeError):
 
 class _QueueClaimLost(Exception):
     """The packet changed during startup. Select again before sending a brief."""
+
+
+class _UpgradePending(Exception):
+    """Leave the queued packet for the dispatcher on the new release."""
 
 
 def run_cmd(argv: list[str], cwd: Path | None = None, stdin: str | None = None) -> str:
@@ -126,9 +130,10 @@ def dispatch_can_continue(store: Store, after: int) -> bool:
 
 
 def next_packet(store: Store) -> dict[str, Any] | None:
-    # Older dispatchers left an attached packet queued for manual startup.
+    # An upgrade can pause startup after either lane was queued. Older dispatchers
+    # also left attached packets queued for manual startup.
     queued = _row(store.query_one(
-        "SELECT * FROM packets WHERE state='queued' AND execution='attached' ORDER BY created_seq LIMIT 1"
+        "SELECT * FROM packets WHERE state='queued' ORDER BY created_seq LIMIT 1"
     ))
     if queued:
         return queued
@@ -256,6 +261,8 @@ def dispatch_once(
     run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None = None,
     timeout: int = 3600,
 ) -> str:
+    if upgrade_pending.is_pending(instance_dir):
+        return upgrade_pending.PAUSED
     actor = f"dispatcher:{new_id('run')}"
     _recover_steers(cfg, store, instance_dir, actor)
     while True:
@@ -263,6 +270,8 @@ def dispatch_once(
             return _dispatch_next(cfg, store, instance_dir, actor, cmd, run_agent, timeout)
         except _QueueClaimLost:
             continue
+        except _UpgradePending:
+            return upgrade_pending.PAUSED
 
 
 def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cmd: Cmd,
@@ -282,6 +291,8 @@ def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cm
         # A harvester may already be checking PRs for the manually continued packet.
         # Finish that pass before claiming it. Later passes skip our running hand-off.
         with agents.locked(instance_dir, "harvester"), store.transaction():
+            if upgrade_pending.is_pending(instance_dir):
+                return upgrade_pending.PAUSED
             if pending_reply(store) != amendment:
                 return "reply is no longer pending"
             packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (amendment["packet_id"],)))
@@ -292,6 +303,8 @@ def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cm
         cwd = Path(packet["worktree"])
     else:
         with store.transaction():
+            if upgrade_pending.is_pending(instance_dir):
+                return upgrade_pending.PAUSED
             packet = next_packet(store)
             if packet is None:
                 return "nothing to dispatch"
@@ -331,6 +344,8 @@ def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cm
             payload["thread_id"] = thread_id
         with store.transaction():
             check_queue_claim()
+            if not amendment and upgrade_pending.is_pending(instance_dir):
+                raise _UpgradePending
             store.append("run_started", actor=actor, subject=packet["id"], payload=payload)
             queued_seq = None
 

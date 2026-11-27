@@ -57,7 +57,7 @@ def _prepare(path: Path, repo: Path, revision: str) -> None:
     run_cmd(checkout, cwd=path)
 
 
-def refresh(cfg: Config, home: Path) -> dict[str, str]:
+def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
     """Swap the published link only after the new checkout succeeds. Keep the preceding copy
     until the next replacement so a read already in progress can finish."""
     if not cfg.project.get("transition"):
@@ -68,7 +68,7 @@ def refresh(cfg: Config, home: Path) -> dict[str, str]:
     repo = project.repo.resolve()
     if root.is_relative_to(repo) or repo.is_relative_to(root):
         raise ValueError(f"The chief copy and repo_path must be separate directories: {root}, {repo}")
-    with locked(home, "chief-copy", wait=True):
+    with locked(home, "chief-copy", wait=wait):
         revision = project.fetch_base()
         checked_at = datetime.now(UTC).isoformat(timespec="seconds")
         if root.is_symlink() or (root.exists() and not root.is_dir()):
