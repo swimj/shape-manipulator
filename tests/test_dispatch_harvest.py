@@ -8,38 +8,23 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator import agents
+from shape_manipulator import agents, completion
 from shape_manipulator.config import Config
-from shape_manipulator.core import Caller, Core
+from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.dispatch import CommandError, dispatch_once, run_cmd
-from shape_manipulator.harvest import harvest_once, parse_completion
+from shape_manipulator.harvest import harvest_once
 from shape_manipulator.store import Store
 
 CHIEF = Caller.for_role("chief")
 SHAPER = Caller.for_role("shaper", "run_t")
 
-COMPLETION = """## Summary
-Finished readings show a done mark.
-
-## Changes
-- scrapbook: done mark
-
-## Decisions
-- Finished means the last paragraph.
-
-## Follow-ups
-- Consider an explicit mark-as-read action
-- None
-
-~~~sm-meta
-packet: {pid}
-~~~
-
-~~~wiki-delta
-- page: roadmap.md
-  change: Finished readings are marked done.
-~~~
-"""
+COMPLETION = {
+    "summary": "Finished readings show a done mark.",
+    "changes": ["scrapbook: done mark"],
+    "decisions": ["Finished means the last paragraph."],
+    "follow_ups": ["Consider an explicit mark-as-read action"],
+    "wiki_delta": [{"page": "roadmap.md", "change": "Finished readings are marked done."}],
+}
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -60,7 +45,7 @@ def world(tmp_path):
     git("push", "-q", "origin", "main", cwd=repo)
 
     instance = tmp_path / "instance"
-    cfg = Config(tokens={"implementer": "t"}, project={"name": "demo", "repo_path": str(repo), "github": "o/demo"})
+    cfg = Config(project={"name": "demo", "repo_path": str(repo), "github": "o/demo"})
     cfg.agents["implementer"] = ["codex", "exec", "--worktree", "-"]  # harness-made worktrees
     core = Core(Store(":memory:"))
     return cfg, core, instance, repo
@@ -86,24 +71,41 @@ class FakeGh:
     def __call__(self, argv, cwd=None, stdin=None):
         if argv[0] != "gh":
             return run_cmd(argv, cwd=cwd, stdin=stdin)
-        if argv[1:3] == ["pr", "create"]:
-            head = argv[argv.index("--head") + 1]
-            pr = {"number": len(self.prs) + 1, "url": f"https://gh/pr/{len(self.prs) + 1}",
-                  "state": "OPEN", "body": stdin, "title": argv[argv.index("--title") + 1], "headRefName": head}
-            self.prs.append(pr)
-            return pr["url"] + "\n"
         if argv[1:3] == ["pr", "list"]:
             if "--head" in argv:
                 head = argv[argv.index("--head") + 1]
                 return json.dumps([p for p in self.prs if p["headRefName"] == head])
             term = argv[argv.index("--search") + 1].split()[0]
             return json.dumps([p for p in self.prs if term in (p["body"] or "")])
-        raise AssertionError(argv)
+        if argv[1:3] == ["pr", "diff"]:
+            return "+done\n"
+        raise AssertionError(argv)  # sm itself never creates PRs
+
+    def open(self, head: str, title: str = "T", body: str = "Adds the thing.") -> dict:
+        pr = {"number": len(self.prs) + 1, "url": f"https://gh/pr/{len(self.prs) + 1}",
+              "state": "OPEN", "body": body, "title": title, "headRefName": head}
+        self.prs.append(pr)
+        return pr
 
 
-def fake_implementer(text_for, commit=True, open_pr=None, claude_style=False, extra_worktree=False):
+def work_on(wt: Path, branch: str, name: str = "done.txt") -> None:
+    """What an agent does in its worktree: a branch and a commit."""
+    if git("branch", "--show-current", cwd=wt).strip() != branch:
+        git("checkout", "-q", "-b", branch, cwd=wt)
+    (wt / name).write_text("done\n")
+    git("add", ".", cwd=wt)
+    git("-c", "user.email=a@example.com", "-c", "user.name=a", "commit", "-q", "-m", name, cwd=wt)
+
+
+plan_worktrees: list[Path] = []
+
+
+def fake_implementer(gh: FakeGh, text="Done; PR is up.", *, branches=("feature/done",), open_pr=True,
+                     claude_style=False, extra_worktree=False, exit_code=0, seen=None):
     """Acts like a harness: creates its own worktree in the codeline, then works in it."""
     def run(cfg, plan):
+        if seen is not None:
+            seen.update(task=plan.task, cwd=plan.cwd, use_mcp=plan.use_mcp, env=plan.env)
         repo = plan.cwd
         if extra_worktree:  # Justin made an unrelated worktree meanwhile
             run_cmd(["git", "-C", str(repo), "worktree", "add", "--detach", str(repo.parent / "unrelated")])
@@ -114,46 +116,53 @@ def fake_implementer(text_for, commit=True, open_pr=None, claude_style=False, ex
             wt = repo.parent / "codex-wt" / plan.run_id
             run_cmd(["git", "-C", str(repo), "worktree", "add", "--detach", str(wt)])
         plan_worktrees.append(wt)
-        if commit:
-            (wt / "done.txt").write_text("done\n")  # left uncommitted: the fallback commits it
-        if open_pr:
-            open_pr(plan)
-        return agents.RunResult(plan.run_id, 0, text_for(plan), 12.0, {"cost_usd": 0.5, "output_tokens": 9})
+        for i, branch in enumerate(branches):
+            work_on(wt, branch, f"part{i}.txt")
+            if open_pr:
+                gh.open(branch, title=f"part {i}")
+        return agents.RunResult(plan.run_id, exit_code, text, 12.0, {"cost_usd": 0.5, "output_tokens": 9})
     return run
 
 
-plan_worktrees: list[Path] = []
+class Writer:
+    """Stands in for sm's completion run."""
+
+    def __init__(self, result=COMPLETION):
+        self.calls: list[tuple[str, list[str]]] = []
+        self.result = result
+
+    def __call__(self, packet, prs):
+        self.calls.append((packet["id"], [pr["url"] for pr in prs]))
+        return dict(self.result)
 
 
 @pytest.mark.parametrize("claude_style", [False, True])
-def test_handoff_without_pr_gets_fallback_pr_then_harvest(world, claude_style):
+def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style):
     cfg, core, instance, repo = world
     pid = approve(core)
-    gh = FakeGh()
-    seen = {}
+    gh, seen, writer = FakeGh(), {}, Writer()
 
-    def text(plan):
-        seen["task"] = plan.task
-        seen["cwd"] = plan.cwd
-        return COMPLETION.format(pid=pid)
-
-    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(text, claude_style=claude_style))
+    msg = dispatch_once(cfg, core.store, instance, cmd=gh,
+                        run_agent=fake_implementer(gh, claude_style=claude_style, seen=seen))
     assert "PR opened https://gh/pr/1" in msg
-    assert "use the last paragraph" in seen["task"]  # Justin's note reaches the implementer
+    assert seen["task"] == "# T\n\n## Goal\nx\n\nuse the last paragraph\n"  # brief + Justin's note, nothing else
+    assert seen["use_mcp"] is False and "SM_TOKEN" not in seen["env"]
     assert seen["cwd"] == repo  # the harness starts in the codeline and makes its own worktree
-    assert f"sm/{pid}" in git("ls-remote", "--heads", "origin", cwd=repo)
     p = core._packet(pid)
-    assert p["state"] == "pr_open" and p["pr_url"] == "https://gh/pr/1"
+    assert p["state"] == "pr_open" and p["pr_url"] == "https://gh/pr/1" and p["branch"] == "feature/done"
     assert p["worktree"] == str(plan_worktrees[-1])
     assert core.status(CHIEF)["runs"]["recent"][0]["cost_usd"] == 0.5
 
-    assert harvest_once(cfg, core.store, instance, cmd=gh) == []  # open, already recorded
+    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer) == []  # already recorded
     gh.prs[0]["state"] = "MERGED"
-    notes = harvest_once(cfg, core.store, instance, cmd=gh)
-    assert "merged 1 PR(s) (1 follow-ups" in notes[0]
+    notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert "merged 1 PR(s) (1 follow-ups banked)" in notes[0]
+    assert writer.calls == [(pid, ["https://gh/pr/1"])]
     assert core._packet(pid)["state"] == "merged"
-    followup = core.store.query_one("SELECT * FROM items WHERE text LIKE 'Consider%'")
-    assert followup["state"] == "open" and "https://gh/pr/1" in followup["refs"]
+    assert core.store.query_one("SELECT COUNT(*) FROM items WHERE text LIKE 'Consider%'")[0] == 0  # banked
+    banked, = core.followup_list(CHIEF)
+    assert banked["packet"] == pid and banked["handle"] and banked["prs"] == ["https://gh/pr/1"]
+    assert banked["follow_ups"] == ["Consider an explicit mark-as-read action"]
     delta = core.wiki_pending(Caller.for_role("compactor", "c"))["deltas"][0]
     assert delta["wiki_delta"] == [{"page": "roadmap.md", "change": "Finished readings are marked done."}]
     assert core.store.verify() == []
@@ -162,43 +171,62 @@ def test_handoff_without_pr_gets_fallback_pr_then_harvest(world, claude_style):
 def test_finds_its_worktree_among_others(world):
     cfg, core, instance, repo = world
     pid = approve(core)
-    msg = dispatch_once(cfg, core.store, instance, cmd=FakeGh(),
-                        run_agent=fake_implementer(lambda p: COMPLETION.format(pid=pid), extra_worktree=True))
+    gh = FakeGh()
+    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, extra_worktree=True))
     assert "PR opened" in msg
     assert core._packet(pid)["worktree"] == str(plan_worktrees[-1])
 
 
-def test_implementer_opens_its_own_prs(world):
+def test_stacked_prs_merge_as_one_completion(world):
     cfg, core, instance, repo = world
     pid = approve(core)
-    gh = FakeGh()
-
-    def open_two(plan):
-        for i in (1, 2):
-            gh(["gh", "pr", "create", "--base", "main", "--head", f"codex/part-{i}", "--title", f"part {i}", "--body-file", "-"],
-               stdin=COMPLETION.format(pid=pid))
-
+    gh, writer = FakeGh(), Writer()
     msg = dispatch_once(cfg, core.store, instance, cmd=gh,
-                        run_agent=fake_implementer(lambda p: COMPLETION.format(pid=pid), commit=False, open_pr=open_two))
-    assert "PR opened" in msg and len(gh.prs) == 2  # no fallback PR
+                        run_agent=fake_implementer(gh, branches=("stack/1", "stack/2")))
+    assert "PR opened" in msg and len(gh.prs) == 2
 
     gh.prs[0]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh)
-    assert core._packet(pid)["state"] == "pr_open"  # one still open
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert core._packet(pid)["state"] == "pr_open" and writer.calls == []  # one still open
     gh.prs[1]["state"] = "MERGED"
-    harvest_once(cfg, core.store, instance, cmd=gh)
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert core._packet(pid)["state"] == "merged"
-    assert core.store.query_one("SELECT COUNT(*) FROM items WHERE text LIKE 'Consider%'")[0] == 2
+    assert writer.calls == [(pid, ["https://gh/pr/1", "https://gh/pr/2"])]
 
 
-def test_failed_run_records_reason(world):
+def test_run_without_pr_needs_justin(world, monkeypatch):
     cfg, core, instance, _ = world
     pid = approve(core)
-    msg = dispatch_once(cfg, core.store, instance, cmd=FakeGh(),
-                        run_agent=fake_implementer(lambda p: "SM-FAILED: tests would not run", commit=False))
+    gh, sent = FakeGh(), []
+    monkeypatch.setattr(agents, "notify", lambda c, title, message: sent.append(message) or True)
+    text = "I traced the reader.\n\nShould the Library replace the Scrapbook entry, or sit beside it?"
+    msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, text, open_pr=False))
+    assert "needs you: Should the Library replace" in msg and gh.prs == []  # sm opens no PR itself
+    p = core._packet(pid)
+    assert p["state"] == "blocked" and p["question"] == text and p["worktree"] == str(plan_worktrees[-1])
+    assert sent and "Should the Library" in sent[0] and "I traced" not in sent[0]
+
+    # Justin continues in the worktree; the agent opens the PR; the harvester finds it by branch.
+    gh.open("feature/done")
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "pr_open"
+    assert core.store.verify() == []
+
+
+def test_crashed_run_fails(world):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    gh = FakeGh()
+    msg = dispatch_once(cfg, core.store, instance, cmd=gh,
+                        run_agent=fake_implementer(gh, "timed out", open_pr=False, exit_code=124))
     assert "run failed" in msg
     p = core._packet(pid)
-    assert p["failure"] == "SM-FAILED: tests would not run" and p["worktree"] == str(plan_worktrees[-1])
+    assert p["state"] == "failed" and p["failure"] == "exit 124: timed out"
+    assert p["worktree"] == str(plan_worktrees[-1])
+
+    gh.open("feature/done")  # rescued by hand: the harvester still follows it
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "pr_open"
 
 
 def test_attached_waits_for_justin_and_lanes_are_separate(world):
@@ -206,8 +234,9 @@ def test_attached_waits_for_justin_and_lanes_are_separate(world):
     attached = approve(core, execution="attached")
     handoff = approve(core)
     calls = []
-    run = fake_implementer(lambda p: (calls.append(p.subject), COMPLETION.format(pid=p.subject))[1])
     gh = FakeGh()
+    inner = fake_implementer(gh)
+    run = lambda c, p: (calls.append(p.subject), inner(c, p))[1]
 
     msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
     assert "ready for you" in msg and calls == []
@@ -219,23 +248,71 @@ def test_attached_waits_for_justin_and_lanes_are_separate(world):
     assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run) == "nothing to dispatch"
 
 
+def test_attached_work_started_before_sm_worktrees_falls_back_to_body_search(world):
+    cfg, core, instance, _ = world
+    pid = approve(core, execution="attached")
+    gh = FakeGh()
+    dispatch_once(cfg, core.store, instance, cmd=gh)
+    core.store.append("run_started", actor="human:work", subject=pid, payload={"run_id": "attached"})
+    gh.open("codex/capture", body=f"Trials.\n\n~~~sm-meta\npacket: {pid}\n~~~\n")
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "pr_open"
+
+
 def test_urgent_goes_first(world):
     cfg, core, instance, _ = world
     approve(core)
     urgent = approve(core, urgent=True)
     calls = []
-    dispatch_once(cfg, core.store, instance, cmd=FakeGh(),
-                  run_agent=fake_implementer(lambda p: (calls.append(p.subject), COMPLETION.format(pid=p.subject))[1]))
+    gh = FakeGh()
+    inner = fake_implementer(gh)
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=lambda c, p: (calls.append(p.subject), inner(c, p))[1])
     assert calls == [urgent]
 
 
-def test_parse_completion_handles_backtick_fences_and_none():
-    body = COMPLETION.format(pid="pkt_1").replace("~~~", "```")
-    c = parse_completion(body)
-    assert c["meta"] == {"packet": "pkt_1"} and c["follow_ups"] == ["Consider an explicit mark-as-read action"]
-    assert c["changes"] == ["scrapbook: done mark"] and c["summary"].startswith("Finished")
-    assert parse_completion("")["follow_ups"] == []
+def test_packet_bodies_may_not_cite_sm_records(world):
+    _, core, _, _ = world
+    item = core.intake_add(CHIEF, "idea")["id"]
+    with pytest.raises(HandleError, match="must not cite sm ids"):
+        core.packet_propose(SHAPER, "T", "S", f"## Context\nSee {item}.", [item], "r")
+    pid = core.packet_propose(SHAPER, "T", "S", "## Goal\nx", [item], f"from {item}")["id"]  # rationale may
+    core.packet_decide(CHIEF, pid, "discuss", note="tighten")
+    with pytest.raises(HandleError):
+        core.packet_revise(SHAPER, pid, f"## Goal\nx, unlike {pid}", "r")
 
+
+# -- completion records -----------------------------------------------------------
+
+
+def test_completion_task_and_cleaning():
+    packet = {"id": "pkt_1", "title": "Library", "body_md": "## Goal\nA library.", "decision_note": None}
+    prs = [{"url": "https://gh/pr/7", "title": "Add the Library", "body": "Adds it."}]
+    task = completion.task_text(packet, prs, {"https://gh/pr/7": "+library\n"}, ["index.md", "roadmap.md"])
+    assert "# Library" in task and "Adds it." in task and "+library" in task and "- roadmap.md" in task
+    assert "pkt_1" not in task
+
+    c = completion.clean({**COMPLETION, "follow_ups": ["  ", "Later"], "wiki_delta": [{"page": "x.md"}]})
+    assert c["follow_ups"] == ["Later"] and c["wiki_delta"] == []
+    with pytest.raises(ValueError):
+        completion.clean({"changes": []})
+    assert completion.fallback(prs, "run failed")["summary"] == "Add the Library (run failed)"
+
+
+def test_completion_writer_runs_claude_with_schema(world, monkeypatch):
+    cfg, core, instance, _ = world
+    runs = []
+
+    def fake_execute(c, run, timeout):
+        runs.append(run)
+        text, usage = agents.parse_claude_json(json.dumps({"result": "", "structured_output": COMPLETION}))
+        return agents.RunResult(run.run_id, 0, text, 1.0, usage)
+
+    monkeypatch.setattr(agents, "execute", fake_execute)
+    write = completion.writer(cfg, core.store, instance, lambda pr: "+x\n")
+    out = write({"id": "pkt_1", "title": "T", "body_md": "b"}, [{"url": "u", "title": "t", "body": ""}])
+    assert out["follow_ups"] == COMPLETION["follow_ups"]
+    assert "--json-schema" in runs[0].argv and runs[0].use_mcp is False and runs[0].role == "completion"
+    assert core.status(CHIEF)["runs"]["recent"][0]["role"] == "completion"
 
 
 # -- app-server threads (the default) ------------------------------------------------
@@ -254,43 +331,37 @@ def test_app_thread_runs_in_sm_worktree(world):
     seen = {}
 
     def run(c, plan):
-        seen.update(cwd=plan.cwd, name=plan.thread_name, instructions=plan.instructions, task=plan.task)
-        (plan.cwd / "done.txt").write_text("x\n")
-        return agents.RunResult(plan.run_id, 0, COMPLETION.format(pid=pid), 5.0, {"output_tokens": 3}, thread_id="thr_1")
+        seen.update(cwd=plan.cwd, name=plan.thread_name, task=plan.task)
+        work_on(plan.cwd, "codex/library")
+        gh.open("codex/library")
+        return agents.RunResult(plan.run_id, 0, "PR is up.", 5.0, {"output_tokens": 3}, thread_id="thr_1")
 
     msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
     assert "PR opened" in msg
     assert seen["cwd"] == instance / "worktrees" / pid / repo.name
-    assert seen["name"] == "sm: T" and seen["instructions"].startswith("# Implementer")
-    assert seen["task"].startswith("Implement packet")  # instructions travel separately
+    assert seen["name"] == "sm: T" and seen["task"].startswith("# T\n")
     p = core._packet(pid)
-    assert p["thread_id"] == "thr_1" and p["worktree"] == str(seen["cwd"])
+    assert p["thread_id"] == "thr_1" and p["worktree"] == str(seen["cwd"]) and p["branch"] == "codex/library"
 
 
-@pytest.mark.parametrize("how", ["line", "asked"])
-def test_blocked_run_hands_thread_to_justin(world, how, monkeypatch):
+def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     cfg, core, instance, repo = app_world(world)
     pid = approve(core)
     sent = []
     monkeypatch.setattr(agents, "notify", lambda c, title, message: sent.append((title, message)) or True)
-
-    def run(c, plan):
-        if how == "line":
-            return agents.RunResult(plan.run_id, 0, "SM-BLOCKED: Keep the context field optional?\nmore", 5.0, thread_id="thr_2")
-        return agents.RunResult(plan.run_id, 0, "stopping", 5.0, thread_id="thr_2", asked=["Keep the context field optional?"])
-
+    run = lambda c, plan: agents.RunResult(plan.run_id, 0, "stopping", 5.0, thread_id="thr_2",
+                                           asked=["Keep the context field optional?"])
     gh = FakeGh()
     msg = dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
-    assert "needs you: Keep the context field optional?" in msg and gh.prs == []  # no fallback PR
+    assert "needs you: Keep the context field optional?" in msg
     p = core._packet(pid)
     assert (p["state"], p["question"], p["thread_id"]) == ("blocked", "Keep the context field optional?", "thr_2")
     assert sent and "Keep the context field optional?" in sent[0][1] and "sm: T" in sent[0][1]
-    assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run) == "nothing to dispatch" or True
 
-    # Justin continues in the thread; the agent opens the PR; the harvester picks it up.
-    gh(["gh", "pr", "create", "--base", "main", "--head", "codex/x", "--title", "T", "--body-file", "-"],
-       stdin=COMPLETION.format(pid=pid))
-    harvest_once(cfg, core.store, instance, cmd=gh)
+    # Justin continues in the thread; the agent branches and opens the PR in sm's worktree.
+    work_on(Path(p["worktree"]), "codex/answered")
+    gh.open("codex/answered")
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
     assert core.store.verify() == []
 
@@ -299,11 +370,10 @@ def test_blocked_counts_as_in_flight(world):
     cfg, core, instance, repo = app_world(world)
     approve(core)
     second = approve(core)
-    run = lambda c, plan: agents.RunResult(plan.run_id, 0, "SM-BLOCKED: which?", 1.0, thread_id="t")
+    run = lambda c, plan: agents.RunResult(plan.run_id, 0, "Which one?", 1.0, thread_id="t")
     dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run)
     assert dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run) == "nothing to dispatch"
     assert core._packet(second)["state"] == "approved"
-
 
 
 def test_blocked_survives_gh_errors(world):
@@ -315,7 +385,8 @@ def test_blocked_survives_gh_errors(world):
             raise CommandError("no GitHub remote")
         return run_cmd(argv, cwd=cwd, stdin=stdin)
 
-    run = lambda c, plan: agents.RunResult(plan.run_id, 0, "SM-BLOCKED: murmur or whisper?", 1.0, thread_id="t")
+    run = lambda c, plan: (work_on(plan.cwd, "codex/x"),
+                           agents.RunResult(plan.run_id, 0, "murmur or whisper?", 1.0, thread_id="t"))[1]
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=broken_gh, run_agent=run)
     assert core._packet(pid)["state"] == "blocked"
 
@@ -323,17 +394,19 @@ def test_blocked_survives_gh_errors(world):
 def test_harvest_during_dispatch_cannot_reopen_or_duplicate_merge(world):
     cfg, core, instance, _ = world
     pid = approve(core)
-    gh = FakeGh()
-    def early_merge(plan):
-        gh(["gh", "pr", "create", "--head", "codex/one", "--title", "T", "--body-file", "-"],
-           stdin=COMPLETION.format(pid=pid))
+    gh, writer = FakeGh(), Writer()
+    inner = fake_implementer(gh)
+
+    def early_merge(c, plan):
+        result = inner(c, plan)
         gh.prs[0]["state"] = "MERGED"
-        assert harvest_once(cfg, core.store, instance, cmd=gh) == []
+        assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer) == []
+        return result
+
     with agents.locked(instance, "dispatcher"):
-        dispatch_once(cfg, core.store, instance, cmd=gh,
-                      run_agent=fake_implementer(lambda plan: "done", open_pr=early_merge))
-    harvest_once(cfg, core.store, instance, cmd=gh)
-    assert harvest_once(cfg, core.store, instance, cmd=gh) == []
+        dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=early_merge)
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer) == []
     assert len(core.store.events(kinds=["packet_merged"])) == 1
     assert core._packet(pid)["state"] == "merged"
 

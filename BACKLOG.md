@@ -18,8 +18,9 @@ this repo, so the backlog lives here rather than in a tracker. Move an item into
 - **Notifications beyond blocked runs.** `notify_command` fires for blocked runs only. Decide
   whether proposals awaiting a decision, failures and merges should notify too, and pick a default
   (for example ntfy).
-- **Attached work as app-server threads.** `sm work` still hands Justin a brief to start a session
-  himself. It could start a named Codex thread in a prepared worktree instead, like hand-off runs.
+- **Attached work as app-server threads.** `sm work` makes sm's worktree and hands Justin a brief
+  to start a session there himself. It could start a named Codex thread in it instead, like
+  hand-off runs.
 - **Shaper token budget.** Token usage per run is now recorded (`sm runs`, `status`). Next: watch
   how the shaper's cost grows with intake and wiki size, and decide whether it needs a budget or
   cheaper context (for example only new events plus summaries).

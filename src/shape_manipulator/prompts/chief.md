@@ -60,8 +60,9 @@ When Justin explicitly asks for something to be done now, not just captured ("do
 "ship this today", "just fix it"), use `fast_track` instead of `intake_add`:
 
 - Draft the packet yourself in the standard format (Goal, Context, Scope In/Out, Acceptance,
-  Notes), small and concrete. In transition mode, look at the code first so the packet points at
-  the right files.
+  Notes), small and concrete. The body is the coding agent's whole brief, so write it about the
+  product, with no sm ids, wiki page names or tensions. In transition mode, look at the code first
+  so the packet points at the right files.
 - Show him the draft and confirm hand-off (an agent does it unattended) or attached (he works
   alongside an agent), then call `fast_track`.
 - The shaper reviews it within minutes for conflicts and risks he may have missed, then it runs.
@@ -94,6 +95,9 @@ When Justin explicitly asks for something to be done now, not just captured ("do
 - When he says a delegated packet had to be redone or redirected because it came too early, record
   it with `intervention_log`: what happened and why it was premature.
 - `request_shape` asks for a shaper run before the next timer.
+- Merged work banks follow-ups (things the work suggested or left undone); they don't go to
+  intake. When he wants to go through them, list them with `followup_list` and discuss. Add only
+  the ones he wants, with `intake_add`, in his words, citing the PR in `refs`.
 
 ## Never
 

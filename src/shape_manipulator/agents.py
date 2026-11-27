@@ -47,7 +47,6 @@ class RunPlan:
     subject: str = ""
     env: dict[str, str] = field(default_factory=dict)
     last_message_path: Path | None = None
-    instructions: str = ""   # role prompt, for harnesses that take it separately (app-server)
     thread_name: str = ""
     use_mcp: bool = True
 
@@ -99,24 +98,19 @@ def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
     return RunPlan("shaper", run_id, cwd, argv, SHAPER_TASK, instance_dir / "runs" / f"{run_id}.log", mcp_path)
 
 
-def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path, base: str) -> RunPlan:
-    """The harness runs in the codeline and creates its own worktree (its worktree flag)."""
+def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path) -> RunPlan:
+    """The implementer gets the packet as a plain brief and nothing from the control plane:
+    no sm instructions, no MCP server, no token. The codeline's own guidance does the rest."""
     run_id = new_id("run")
-    prompt_text = prompt("implementer.md").replace("{project}", cfg.name)
-    mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"
     last_message = instance_dir / "runs" / f"{run_id}.last.txt"
-    template_has_prompt = any("{prompt_text}" in a for a in cfg.agents["implementer"]) or is_app_server(cfg)
+    mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"  # written empty: no servers
     argv = _fill(cfg, "implementer", {
-        "mcp_config": str(mcp_path), "prompt_text": prompt_text, "mcp_url": cfg.mcp_url,
-        "packet_id": packet["id"], "last_message": str(last_message),
+        "mcp_config": str(mcp_path), "packet_id": packet["id"], "last_message": str(last_message),
     })
-    task = packet_task(packet, base)
-    if not template_has_prompt:  # e.g. codex exec has no system-prompt flag: instructions lead the task
-        task = prompt_text + "\n\n---\n\n" + task
     return RunPlan(
-        "implementer", run_id, repo, argv, task, instance_dir / "runs" / f"{run_id}.log", mcp_path,
-        subject=packet["id"], env={"SM_TOKEN": cfg.tokens.get("implementer", "")},
-        last_message_path=last_message, instructions=prompt_text, thread_name=f"sm: {packet['title']}",
+        "implementer", run_id, repo, argv, packet_task(packet), instance_dir / "runs" / f"{run_id}.log",
+        mcp_path, subject=packet["id"], last_message_path=last_message,
+        thread_name=f"sm: {packet['title']}", use_mcp=False,
     )
 
 
@@ -131,14 +125,11 @@ def execute_app_thread(cfg: Config, plan: RunPlan, *, timeout: int = 3600) -> Ru
     from .codex_app import run_thread
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
-    config = {
-        "sandbox_workspace_write": {"network_access": True},
-        "mcp_servers": {"sm": {"url": cfg.mcp_url, "bearer_token_env_var": "SM_TOKEN"}},
-    }
+    config = {"sandbox_workspace_write": {"network_access": True}}
     with open(plan.log_path, "w", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
-                       instructions=plan.instructions, task=plan.task, config=config, log=log, timeout=timeout)
+                       task=plan.task, config=config, log=log, timeout=timeout)
         log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
         if r.usage:
             log.write(f"# usage: {json.dumps(r.usage)}\n")
@@ -146,14 +137,11 @@ def execute_app_thread(cfg: Config, plan: RunPlan, *, timeout: int = 3600) -> Ru
     return RunResult(plan.run_id, r.exit_code, r.text, r.duration_s, r.usage, thread_id=r.thread_id, asked=r.asked)
 
 
-def blocked_question(result: RunResult) -> str | None:
-    """The question a run stopped on: an SM-BLOCKED line, or what it asked via the app-server."""
-    for line in result.text.splitlines():
-        if line.strip().startswith("SM-BLOCKED:"):
-            return line.strip()[len("SM-BLOCKED:"):].strip() or "(no question given)"
+def stop_message(result: RunResult) -> str:
+    """What a run that ended without a PR left for Justin: its questions, else its last message."""
     if result.asked:
         return " | ".join(result.asked)
-    return None
+    return result.text.strip() or f"the run ended (exit {result.exit_code}) without a message"
 
 
 def notify(cfg: Config, title: str, message: str) -> bool:
@@ -169,17 +157,12 @@ def notify(cfg: Config, title: str, message: str) -> bool:
         return False
 
 
-def packet_task(packet: dict[str, Any], base: str) -> str:
-    note = packet.get("decision_note")
-    parts = [
-        f"Implement packet {packet['id']}: {packet['title']}",
-        f"Work in the fresh worktree created for this run; the base branch is {base}.",
-        "",
-        packet["body_md"],
-    ]
-    if note:
-        parts += ["", "## Justin's note on approving this packet", note]
-    return "\n".join(parts)
+def packet_task(packet: dict[str, Any]) -> str:
+    """The brief an agent gets: what to build, in product terms, plus Justin's note in his words."""
+    parts = [f"# {packet['title']}", "", packet["body_md"].strip()]
+    if packet.get("decision_note"):
+        parts += ["", packet["decision_note"].strip()]
+    return "\n".join(parts) + "\n"
 
 
 def parse_claude_json(stdout: str) -> tuple[str, dict[str, Any]]:

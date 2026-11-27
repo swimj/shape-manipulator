@@ -1,0 +1,112 @@
+"""Completion records, written by sm when a packet's PRs merge.
+
+The implementer is never asked for a completion packet. Once a packet's PRs have merged,
+the harvester runs a short headless Claude pass over the brief and the merged PRs (titles,
+descriptions, diffs) that returns the summary, changes, decisions, follow-ups and wiki
+delta as structured output. If that pass fails, the merge is still recorded, with the PR
+titles as its summary and no follow-ups or delta.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable
+
+from . import agents
+from .config import Config
+from .ids import new_id
+from .store import Store
+
+DIFF_LIMIT = 60_000  # characters of diff per PR in the task
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "changes": {"type": "array", "items": {"type": "string"}},
+        "decisions": {"type": "array", "items": {"type": "string"}},
+        "follow_ups": {"type": "array", "items": {"type": "string"}},
+        "wiki_delta": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"page": {"type": "string"}, "change": {"type": "string"}},
+                "required": ["page", "change"],
+            },
+        },
+    },
+    "required": ["summary", "changes", "decisions", "follow_ups", "wiki_delta"],
+}
+
+Write = Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any]]
+
+
+def fallback(prs: list[dict[str, Any]], why: str) -> dict[str, Any]:
+    return {"summary": "; ".join(str(pr.get("title") or pr.get("url")) for pr in prs) + f" ({why})",
+            "changes": [], "decisions": [], "follow_ups": [], "wiki_delta": []}
+
+
+def clean(data: Any) -> dict[str, Any]:
+    """Keep only well-formed fields; raise ValueError when the shape is wrong."""
+    if not isinstance(data, dict) or not isinstance(data.get("summary"), str):
+        raise ValueError("expected an object with a summary")
+
+    def strings(key: str) -> list[str]:
+        v = data.get(key) or []
+        if not isinstance(v, list):
+            raise ValueError(f"{key} must be a list")
+        return [s.strip() for s in v if isinstance(s, str) and s.strip()]
+
+    delta = [{"page": str(d["page"]).strip(), "change": str(d["change"]).strip()}
+             for d in data.get("wiki_delta") or [] if isinstance(d, dict) and d.get("page") and d.get("change")]
+    return {"summary": data["summary"].strip(), "changes": strings("changes"), "decisions": strings("decisions"),
+            "follow_ups": strings("follow_ups"), "wiki_delta": delta}
+
+
+def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> agents.RunPlan:
+    run_id = new_id("run")
+    prompt = agents.prompt("completion.md").replace("{project}", cfg.name)
+    mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"  # written empty: no servers
+    argv = agents._fill(cfg, "completion", {"mcp_config": str(mcp_path), "prompt_text": prompt})
+    if argv and Path(argv[0]).name == "claude":
+        argv += ["--json-schema", json.dumps(SCHEMA)]
+    return agents.RunPlan("completion", run_id, instance_dir, argv, task, instance_dir / "runs" / f"{run_id}.log",
+                          mcp_path, subject=packet["id"], use_mcp=False)
+
+
+def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str, str], wiki_pages: list[str]) -> str:
+    parts = ["## The brief the coding agent was given", "", agents.packet_task(packet), "## Merged pull requests"]
+    for pr in prs:
+        diff = diffs.get(pr["url"], "")
+        if len(diff) > DIFF_LIMIT:
+            diff = diff[:DIFF_LIMIT] + f"\n… (diff truncated; {len(diff) - DIFF_LIMIT} more characters)"
+        parts += ["", f"### {pr.get('title')} ({pr['url']})", "", (pr.get("body") or "(no description)").strip(),
+                  "", "```diff", diff or "(diff unavailable)", "```"]
+    parts += ["", "## Existing wiki pages", "", *(f"- {p}" for p in wiki_pages)]
+    return "\n".join(parts) + "\n"
+
+
+def writer(cfg: Config, store: Store, instance_dir: Path, diff_of: Callable[[dict[str, Any]], str],
+           *, timeout: int = 900) -> Write:
+    """The default completion writer: one recorded headless run per merged packet."""
+
+    def write(packet: dict[str, Any], prs: list[dict[str, Any]]) -> dict[str, Any]:
+        diffs = {}
+        for pr in prs:
+            try:
+                diffs[pr["url"]] = diff_of(pr)
+            except Exception:
+                diffs[pr["url"]] = ""
+        pages = [r[0] for r in store.query("SELECT path FROM wiki_pages ORDER BY path")]
+        run = plan(cfg, instance_dir, packet, task_text(packet, prs, diffs, pages))
+        result = agents.execute(cfg, run, timeout=timeout)
+        agents.record(store, run, result)
+        if result.exit_code:
+            return fallback(prs, f"completion run {run.run_id} failed")
+        try:
+            return clean(json.loads(result.text))
+        except (json.JSONDecodeError, ValueError) as exc:
+            return fallback(prs, f"completion run {run.run_id}: {exc}")
+
+    return write

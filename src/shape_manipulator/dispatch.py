@@ -1,20 +1,19 @@
-"""The dispatcher: approved packet -> implementer harness -> pull request(s).
+"""The dispatcher: approved packet -> implementer -> pull request(s).
 
 One hand-off packet and one attached packet may be in flight at a time. Fast-lane
-(urgent) packets go first. For a hand-off packet the dispatcher starts the
-implementer harness in the codeline with its own worktree option (Codex
-`--worktree`, Claude `-w`), so the harness sets the worktree up its usual way. The
-implementer follows the codeline's own rules, including how it delivers PRs; sm
-only needs each PR to carry the packet's sm-meta block. Afterwards the dispatcher
-finds the worktree the run created (by comparing `git worktree list`) and, only if
-the run left commits but no PR, pushes them and opens one itself. For an attached
-packet it only marks the packet ready: `sm work` hands Justin the brief.
+(urgent) packets go first. The implementer gets the packet as a plain brief and
+nothing from the control plane; the codeline's own guidance governs how it works
+and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
+other harnesses make their own, found by comparing `git worktree list`), and finds
+the packet's PRs from the branches made in it. A run that ends without a PR needs
+Justin: its last message is recorded as the question and he continues the thread.
+For an attached packet the dispatcher only marks it ready: `sm work` makes the
+worktree and hands Justin the brief.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,17 +63,13 @@ class Project:
 
 
 def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:
-    """For harnesses without their own worktree option (the app-server): a detached worktree
-    at the base branch; the agent names branches per the codeline's rules."""
+    """sm's worktree for a packet: detached at the base branch; the agent names branches per
+    the codeline's rules. Used for app-server threads and for attached work."""
     path = proj.worktree_root / packet_id / proj.repo.name
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         cmd(["git", "-C", str(proj.repo), "worktree", "add", "--detach", str(path), f"origin/{proj.base}"])
     return path
-
-
-def fallback_branch(packet_id: str) -> str:
-    return f"sm/{packet_id}"
 
 
 def lane_busy(store: Store, execution: str) -> bool:
@@ -127,41 +122,35 @@ def commits_ahead(proj: Project, path: Path, cmd: Cmd) -> int:
         return 0
 
 
-def find_prs(proj: Project, packet_id: str, cmd: Cmd) -> list[dict[str, Any]]:
-    """Every PR for a packet, oldest first: with its id in the body (each PR carries the
-    sm-meta block), or on the fallback branch the dispatcher pushes to."""
+def worktree_branches(proj: Project, path: Path, cmd: Cmd) -> list[str]:
+    """Branches made in a worktree: its current branch and every local branch whose tip is in
+    its history but not in the base branch (a stack built there)."""
+    if not path.exists():
+        return []
+    try:
+        current = cmd(["git", "-C", str(path), "branch", "--show-current"]).strip()
+        out = cmd(["git", "-C", str(path), "for-each-ref", "--format=%(refname:short)",
+                   "--merged", "HEAD", "--no-merged", f"origin/{proj.base}", "refs/heads"])
+    except CommandError:
+        return []
+    return list(dict.fromkeys([b for b in [current, *out.split()] if b and b != proj.base]))
+
+
+def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[str],
+             cmd: Cmd) -> list[dict[str, Any]]:
+    """Every PR for a packet, oldest first: on the branches made in its worktree, plus any
+    recorded before (the worktree may be gone). A packet with neither (attached work started
+    before sm made its worktrees) falls back to its id in a PR body."""
+    branches = list(dict.fromkeys([*known, *(worktree_branches(proj, Path(worktree), cmd) if worktree else [])]))
     repo_args = ["--repo", proj.github] if proj.github else []
-    fields = "number,url,state,body,title,headRefName"
+    queries = [["--head", b] for b in branches] or ([["--search", f"{packet_id} in:body"]] if not worktree else [])
     found: dict[int, dict[str, Any]] = {}
-    for query in (["--search", f"{packet_id} in:body"], ["--head", fallback_branch(packet_id)]):
-        out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all", "--json", fields], cwd=proj.repo)
+    for query in queries:
+        out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all",
+                   "--json", "number,url,state,body,title,headRefName"], cwd=proj.repo)
         for pr in json.loads(out or "[]"):
             found[pr.get("number", 0)] = pr
     return [found[n] for n in sorted(found)]
-
-
-def ensure_meta(completion: str, packet_id: str) -> str:
-    if re.search(r"(~~~|```)sm-meta", completion):
-        return completion
-    return completion.rstrip() + f"\n\n~~~sm-meta\npacket: {packet_id}\n~~~\n"
-
-
-def open_fallback_pr(proj: Project, packet: dict[str, Any], path: Path, completion: str, cmd: Cmd) -> str:
-    """Push the run's commits and open the PR when the implementer didn't."""
-    if cmd(["git", "-C", str(path), "status", "--porcelain"]).strip():
-        cmd(["git", "-C", str(path), "add", "-A"])
-        cmd(["git", "-C", str(path), "commit", "-m", f"{packet['title']}\n\nsm: uncommitted changes from {packet['id']}"])
-    if commits_ahead(proj, path, cmd) == 0:
-        raise CommandError("the run left no commits")
-    branch = fallback_branch(packet["id"])
-    cmd(["git", "-C", str(path), "push", "origin", f"HEAD:refs/heads/{branch}"])
-    repo_args = ["--repo", proj.github] if proj.github else []
-    out = cmd(
-        ["gh", "pr", "create", *repo_args, "--base", proj.base, "--head", branch,
-         "--title", packet["title"], "--body-file", "-"],
-        cwd=path, stdin=ensure_meta(completion, packet["id"]),
-    )
-    return out.strip().splitlines()[-1]
 
 
 def dispatch_once(
@@ -192,7 +181,7 @@ def dispatch_once(
     except CommandError as exc:
         store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
         return f"{packet['id']}: failed: {exc}"
-    plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, proj.base)
+    plan = agents.plan_implementer(cfg, instance_dir, packet, cwd)
     store.append("run_started", actor=actor, subject=packet["id"], payload={"run_id": plan.run_id})
     print(f"{packet['id']}: implementer started; watch: tail -f {plan.log_path}", flush=True)
     default_runner = agents.execute_app_thread if app_thread else agents.execute
@@ -200,39 +189,34 @@ def dispatch_once(
         result = (run_agent or (lambda c, p: default_runner(c, p, timeout=timeout)))(cfg, plan)
     agents.record(store, plan, result)
 
-    question = agents.blocked_question(result)
-    failed = result.exit_code != 0 or result.text.lstrip().startswith("SM-FAILED")
     worktree: str | None = str(cwd) if app_thread else None
     try:
         worktree = worktree or find_run_worktree(proj, before, packet["id"], cmd)
-        try:
-            prs = find_prs(proj, packet["id"], cmd)
-        except CommandError:
-            if not question:
-                raise
-            prs = []  # a stopped run needs Justin either way; don't let a gh error hide that
-        pr = prs[-1] if prs else None
-        if pr is None and not failed and not question and worktree:
-            pr = {"url": open_fallback_pr(proj, packet, Path(worktree), result.text, cmd), "state": "OPEN"}
-    except CommandError as exc:
-        store.append("run_failed", actor=actor, subject=packet["id"],
-                     payload={"reason": str(exc), "run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id})
-        return f"{packet['id']}: failed: {exc}"
-    if pr is None and question:
-        store.append("run_blocked", actor=actor, subject=packet["id"], payload={
-            "question": question, "run_id": plan.run_id, "thread_id": result.thread_id, "worktree": worktree,
-        })
-        where = f'the Codex thread "{plan.thread_name}"' if result.thread_id else f"the worktree {worktree}"
-        agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {question} (continue in {where})")
-        return f"{packet['id']}: needs you: {question} (continue in {where})"
-    if pr is None:
-        reason = result.text.strip().splitlines()[0][:300] if result.text.strip() else f"exit {result.exit_code}"
-        if not failed and not worktree:
-            reason = "no PR, and the run's worktree could not be identified: " + reason
-        store.append("run_failed", actor=actor, subject=packet["id"],
-                     payload={"reason": reason, "run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id})
+    except CommandError:
+        pass
+    try:
+        prs = find_prs(proj, packet["id"], worktree, [], cmd) if worktree else []
+    except CommandError:
+        prs = []  # a stopped run needs Justin either way; don't let a gh error hide that
+    where = {"run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id}
+    if prs:
+        pr = next((p for p in prs if (p.get("state") or "").upper() == "OPEN"), prs[-1])
+        store.append("pr_opened", actor=actor, subject=packet["id"],
+                     payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), **where})
+        return f"{packet['id']}: PR opened {pr['url']}"
+    if result.exit_code != 0 and not result.asked:
+        reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
+        store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": reason, **where})
         return f"{packet['id']}: run failed: {reason}"
-    store.append("pr_opened", actor=actor, subject=packet["id"],
-                 payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), "worktree": worktree,
-                          "thread_id": result.thread_id})
-    return f"{packet['id']}: PR opened {pr['url']}"
+    question = agents.stop_message(result)
+    store.append("run_blocked", actor=actor, subject=packet["id"], payload={"question": question, **where})
+    place = f'the Codex thread "{plan.thread_name}"' if result.thread_id else f"the worktree {worktree}"
+    agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {_brief(question)} (continue in {place})")
+    return f"{packet['id']}: needs you: {_brief(question)} (continue in {place})"
+
+
+def _brief(text: str, limit: int = 200) -> str:
+    """The last paragraph of an agent's message, shortened for a notification."""
+    paragraphs = [p.strip() for p in text.strip().split("\n\n") if p.strip()]
+    last = " ".join((paragraphs[-1] if paragraphs else text).split())
+    return last if len(last) <= limit else last[: limit - 1] + "…"

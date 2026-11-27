@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -104,6 +105,19 @@ def _require(cond: bool, message: str) -> None:
 def _nonempty(value: str | None, name: str) -> str:
     _require(isinstance(value, str) and value.strip() != "", f"{name} must be a non-empty string")
     return value  # type: ignore[return-value]
+
+
+SM_ID = re.compile(r"\b(?:itm|pkt|ten|run)_[0-9A-HJKMNP-TV-Z]{26}\b")
+
+
+def _brief_body(body_md: str | None) -> str:
+    """A packet body goes to a coding agent as its brief, so it may not mention sm's records."""
+    _nonempty(body_md, "body_md")
+    found = SM_ID.findall(body_md or "")
+    _require(not found, "body_md is the coding agent's brief and must not cite sm ids "
+             f"({', '.join(sorted(set(found)))}); describe the product instead, and keep provenance "
+             "in rationale, item_ids and wiki_refs")
+    return body_md  # type: ignore[return-value]
 
 
 def _placeholders(values: tuple | list) -> str:
@@ -396,6 +410,25 @@ class Core:
                 ev = self.store.append("shape_requested", actor=caller.actor, subject=id)
         return {"id": id, "state": "resolved", "follow_up_ids": item_ids, "seq": ev.seq}
 
+    @handle("chief")
+    def followup_list(self, caller: Caller, limit: int = 50) -> list[dict[str, Any]]:
+        """Follow-ups banked from merged work, newest first. They don't go to intake: Justin
+        reviews them with the chief, and any worth doing become intake in his words."""
+        _require(isinstance(limit, int) and limit > 0, "limit must be a positive integer")
+        out: list[dict[str, Any]] = []
+        for e in reversed(self.store.events(kinds=["packet_merged"])):
+            completion = e.payload.get("completion") if isinstance(e.payload.get("completion"), dict) else {}
+            follow_ups = [f for f in completion.get("follow_ups") or [] if isinstance(f, str)]
+            if not follow_ups:
+                continue
+            p = _row(self.store.query_one("SELECT handle, title FROM packets WHERE id = ?", (e.subject,))) or {}
+            out.append({"packet": e.subject, "handle": p.get("handle"), "title": p.get("title"),
+                        "merged_at": e.ts, "prs": completion.get("prs") or [e.payload.get("pr_url")],
+                        "follow_ups": follow_ups})
+            if len(out) >= limit:
+                break
+        return out
+
     @handle("chief", writes=True)
     def intervention_log(
         self, caller: Caller, packet_id: str, what_happened: str, why_premature: str
@@ -489,7 +522,7 @@ class Core:
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
-        _nonempty(body_md, "body_md")
+        _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
         self._check_items(item_ids, states=("open", "held"))
@@ -522,7 +555,7 @@ class Core:
 
     @handle("shaper", writes=True)
     def packet_revise(self, caller: Caller, id: str, body_md: str, rationale: str) -> dict[str, Any]:
-        _nonempty(body_md, "body_md")
+        _brief_body(body_md)
         _nonempty(rationale, "rationale")
         p = self._packet(id)
         id = p["id"]
@@ -596,7 +629,7 @@ class Core:
     ) -> dict[str, Any]:
         _nonempty(text, "text")
         _nonempty(title, "title")
-        _nonempty(body_md, "body_md")
+        _brief_body(body_md)
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         item_id, packet_id = new_id("itm"), new_id("pkt")
@@ -651,7 +684,7 @@ class Core:
     def _wiki_page(self, path: str) -> dict[str, Any] | None:
         return _row(self.store.query_one("SELECT * FROM wiki_pages WHERE path = ?", (path,)))
 
-    @handle("chief", "shaper", "compactor", "implementer")
+    @handle("chief", "shaper", "compactor")
     def wiki_read(self, caller: Caller, path: str | None = None) -> dict[str, Any]:
         path = path or "index.md"
         page = self._wiki_page(path)

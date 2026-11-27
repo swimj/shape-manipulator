@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS pending_deltas (
     seq        INTEGER PRIMARY KEY,      -- the packet_merged event
     packet_id  TEXT NOT NULL,
     pr_url     TEXT,
-    completion TEXT NOT NULL,            -- JSON: parsed completion packet
+    completion TEXT NOT NULL,            -- JSON: the completion record sm wrote at merge
     wiki_delta TEXT NOT NULL             -- JSON list of {page, change}
 );
 CREATE TABLE IF NOT EXISTS wiki_diffs (
@@ -372,6 +372,8 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(
         conn, e, state="running", run_id=_str(p.get("run_id")) or None, branch=_str(p.get("branch")) or None
     )
+    if p.get("worktree"):
+        _set_packet(conn, e, worktree=_str(p.get("worktree")))
 
 
 @_on("pr_opened")

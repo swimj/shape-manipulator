@@ -20,7 +20,7 @@ from shape_manipulator.core import HANDLES, Core
 from shape_manipulator.mcp_server import http_app
 from shape_manipulator.store import Store
 
-TOKENS = {"chief": "tok-chief", "shaper": "tok-shaper", "compactor": "tok-compactor", "implementer": "tok-impl"}
+TOKENS = {"chief": "tok-chief", "shaper": "tok-shaper", "compactor": "tok-compactor"}
 
 
 def free_port() -> int:
@@ -133,7 +133,12 @@ def test_handle_errors_surface_as_tool_errors(server):
     assert result.is_error and "no packet" in result.content[0].text
 
 
-def test_implementer_gets_wiki_read_only(server):
+def test_implementer_has_no_token(server):
     cfg, _ = server
-    assert payload(call(cfg, "implementer", "wiki_read", {}))["exists"] is False
-    assert call(cfg, "implementer", "intake_add", {"text": "x"}).is_error
+    assert "implementer" not in cfg.tokens  # the implementer never reaches the control plane
+
+
+def test_chief_lists_banked_followups(server):
+    cfg, _ = server
+    assert not call(cfg, "chief", "followup_list", {}).is_error
+    assert call(cfg, "shaper", "followup_list", {}).is_error
