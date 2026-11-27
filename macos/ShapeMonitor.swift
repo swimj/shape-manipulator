@@ -194,17 +194,19 @@ private struct SheetSection<Header: View, Content: View>: View {
     }
 }
 
-/// A row that expands in place. The whole label toggles it; expansion is keyed by a stable id.
+/// A row that expands in place. The set remembers rows toggled away from their default.
 private struct Row<Label: View, Detail: View>: View {
     let id: String
-    @Binding var expanded: Set<String>
+    @Binding var toggled: Set<String>
+    var startsExpanded = false
     @ViewBuilder let label: Label
     @ViewBuilder let detail: Detail
     var body: some View {
-        let open = expanded.contains(id)
+        let wasToggled = toggled.contains(id)
+        let open = startsExpanded != wasToggled
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                if open { expanded.remove(id) } else { expanded.insert(id) }
+                if wasToggled { toggled.remove(id) } else { toggled.insert(id) }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
@@ -237,7 +239,7 @@ struct WorkView: View {
                         sectionHeading(name, scheme: scheme)
                     } content: {
                         ForEach(packets) { packet in
-                            Row(id: packet.id, expanded: $expanded) {
+                            Row(id: packet.id, toggled: $expanded) {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                                     if let handle = packet.handle {
                                         Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
@@ -264,7 +266,7 @@ struct WorkView: View {
                     sectionHeading("Open questions", scheme: scheme)
                 } content: {
                     ForEach(snapshot.tensions) { tension in
-                        Row(id: tension.id, expanded: $expanded) { Markdown.inline(tension.title) } detail: { Markdown(tension.body) }
+                        Row(id: tension.id, toggled: $expanded) { Markdown.inline(tension.title) } detail: { Markdown(tension.body) }
                     }
                 }
             }
@@ -300,7 +302,7 @@ struct WorkView: View {
                             Divider()
                         }
                     }
-                    Row(id: "run-costs", expanded: $expanded) { Text("Run costs") } detail: {
+                    Row(id: "run-costs", toggled: $expanded) { Text("Run costs") } detail: {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(snapshot.runs) { run in
                                 LabeledContent(run.role, value: run.cost_usd.map { String(format: "$%.4f", $0) } ?? "Unreported")
@@ -316,23 +318,23 @@ struct WorkView: View {
 struct WikiView: View {
     let snapshot: Snapshot
     @Environment(\.colorScheme) private var scheme
-    @ViewState private var expanded: Set<String> = []
+    @ViewState private var toggled: Set<String> = []
     var body: some View {
         Sheet {
             SheetSection { sectionHeading("Pages", scheme: scheme) } content: {
                 if snapshot.wiki.isEmpty { Text("The wiki is empty.").foregroundStyle(.secondary).padding(.vertical, 5) }
                 ForEach(snapshot.wiki) { page in
-                    Row(id: "page:" + page.path, expanded: $expanded) { Text(page.path) } detail: { Markdown(page.content) }
+                    Row(id: "page:" + page.path, toggled: $toggled) { Text(page.path) } detail: { Markdown(page.content) }
                 }
             }
             if !snapshot.diffs.isEmpty {
                 SheetSection { sectionHeading("Recent compactions", scheme: scheme) } content: {
-                    ForEach(snapshot.diffs) { DiffView(diff: $0, expanded: $expanded) }
+                    ForEach(snapshot.diffs) { DiffView(diff: $0, toggled: $toggled) }
                 }
             }
             if let rebuild = snapshot.rebuild {
                 SheetSection { sectionHeading("Weekly comparison", scheme: scheme) } content: {
-                    DiffView(diff: rebuild, expanded: $expanded)
+                    DiffView(diff: rebuild, toggled: $toggled)
                 }
             }
         }
@@ -341,7 +343,7 @@ struct WikiView: View {
             guard url.scheme == nil, let page = snapshot.wiki.first(where: { $0.path == url.path }) else {
                 return .systemAction
             }
-            expanded.insert("page:" + page.path)
+            toggled.insert("page:" + page.path)
             return .handled
         })
     }
@@ -435,26 +437,60 @@ struct Markdown: View {
 
 struct DiffView: View {
     let diff: WikiDiff
-    @Binding var expanded: Set<String>
+    @Binding var toggled: Set<String>
     var body: some View {
-        Row(id: "diff:\(diff.seq)", expanded: $expanded) {
-            HStack {
-                let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-                if let date = try? format.parse(diff.ts) { Text(date.formatted(date: .abbreviated, time: .shortened)) }
-                else { Text(diff.ts) }
-                Spacer()
-                Text(diff.changes.count == 1 ? "1 page" : "\(diff.changes.count) pages").foregroundStyle(.secondary)
+        Row(id: "diff:\(diff.seq)", toggled: $toggled) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                    if let date = try? format.parse(diff.ts) { Text(date.formatted(date: .abbreviated, time: .shortened)) }
+                    else { Text(diff.ts) }
+                    Spacer()
+                    Text(diff.changes.count == 1 ? "1 page" : "\(diff.changes.count) pages").foregroundStyle(.secondary)
+                }
+                if let summary = diff.summary { Markdown.inline(summary).font(.callout) }
             }
         } detail: {
             VStack(alignment: .leading, spacing: 0) {
                 if diff.changes.isEmpty { Text("No pages changed.").foregroundStyle(.secondary) }
                 ForEach(diff.changes.keys.sorted(), id: \.self) { path in
-                    Row(id: "diff:\(diff.seq):" + path, expanded: $expanded) { Text(path) } detail: {
-                        Text(diff.changes[path] ?? "").font(.system(.callout, design: .monospaced))
-                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Row(id: "diff:\(diff.seq):" + path, toggled: $toggled, startsExpanded: true) { Text(path) } detail: {
+                        DiffText(patch: diff.changes[path] ?? "")
                     }
                 }
             }
         }
+    }
+}
+
+private struct DiffText: View {
+    let patch: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text(highlighted).font(.system(.callout, design: .monospaced))
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var highlighted: AttributedString {
+        var result = AttributedString()
+        var inHunk = false
+        patch.enumerateSubstrings(in: patch.startIndex..<patch.endIndex, options: [.byLines, .substringNotRequired]) {
+            _, _, range, _ in
+            let line = patch[range]  // The enclosing range includes the original line ending.
+            var span = AttributedString(line)
+            if line.hasPrefix("@@") {
+                inHunk = true
+                span.foregroundColor = .blue
+            } else if !inHunk || line.hasPrefix("\\") {
+                span.foregroundColor = .secondary
+            } else if line.hasPrefix("+") {
+                span.foregroundColor = scheme == .dark ? .green : Color(red: 0.09, green: 0.40, blue: 0.20)
+            } else if line.hasPrefix("-") {
+                span.foregroundColor = scheme == .dark ? .red : Color(red: 0.68, green: 0.14, blue: 0.16)
+            }
+            result.append(span)
+        }
+        return result
     }
 }

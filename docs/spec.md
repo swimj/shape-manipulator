@@ -166,7 +166,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `wiki_read(path?)` | chief, shaper, compactor | the index page with no path, else that page |
 | `wiki_pending()` | compactor | completion records and deltas not yet ingested |
 | `wiki_write(path, content, source_seqs)` | compactor | page_written |
-| `wiki_publish(through_seq, pages, seqs)` | compactor | atomically publishes a managed batch and its review diff |
+| `wiki_publish(through_seq, pages, seqs, summary)` | compactor | atomically publishes a managed batch with its summary and review diff |
 | `wiki_mark_ingested(seqs)` | compactor | deltas_ingested |
 
 
@@ -181,7 +181,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, with no instructions from sm (or by config `codex exec --worktree`, `claude -p -w`) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the codeline's own agent guidance | commits and one or more PRs, delivered the codeline's way. It knows nothing of sm |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened; packet_merged once none of its PRs is open and one merged, with a completion record written by sm's completion run; run_failed if all closed unmerged |
-| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with page replacements, acknowledged sources and the cursor |
+| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with a summary, page replacements, acknowledged sources and the cursor |
 
 Rules that keep runs safe:
 
@@ -268,7 +268,7 @@ Follow-ups are banked in the record, not added to intake, so they never reach th
 
 ### Wiki compaction and review
 
-A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages, and the open tensions and in-flight packets. It publishes all page replacements and acknowledges the batch with one `wiki_publish` call. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
+A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages, and the open tensions and in-flight packets. It publishes all page replacements, a brief summary of what changed in the wiki, and the source acknowledgements with one `wiki_publish` call. When no pages change, the summary explains why the wiki was already current. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
 
 The projector compares the complete wiki immediately before and after each publication. The starting sequence identifies the old snapshot and the publication sequence identifies the final snapshot. The latest five per-page unified diffs are kept in the derived index, including empty diffs for completed passes with no text changes. The page revisions in the append-only log allow replay without retaining a second permanent copy of every snapshot or patch.
 
@@ -276,7 +276,7 @@ A separate weekly job uses the harvest pipe to export regular tracked files at o
 
 ### Read-only native Mac client
 
-The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions, and the most recent independent comparison. Agent-written text (packet titles and bodies, questions, failures, tensions and wiki pages) renders as markdown; only diffs show raw text.
+The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions with their summaries when available, and the most recent independent comparison. Opening a compaction or comparison displays all its page diffs. Each page diff can be collapsed individually. Agent-written text renders as markdown. Diffs show raw text with additions in green, deletions in red, and hunk headers in blue.
 
 ## Operations
 

@@ -766,8 +766,9 @@ class Core:
         _require(not self._compaction_start(caller), "use wiki_publish to commit this run as one batch")
 
     @handle("compactor", writes=True)
-    def wiki_publish(self, caller: Caller, through_seq: int, pages: list[dict], seqs: list[int]) -> dict[str, Any]:
-        """Commit one run's page replacements, source acknowledgements, diff and cursor together."""
+    def wiki_publish(self, caller: Caller, through_seq: int, pages: list[dict], seqs: list[int],
+                     summary: str) -> dict[str, Any]:
+        """Publish one compaction with its summary and advance the cursor atomically."""
         with self.store.transaction():
             start = self._compaction_start(caller)
             _require(start is not None and start[0] == through_seq, "use this run's starting sequence")
@@ -775,6 +776,7 @@ class Core:
                                          (caller.actor,))
             if prior:
                 return {"seq": prior[0]}
+            _nonempty(summary, "summary")
             _require(not self.store.events(after=through_seq, kinds=["page_written", "wiki_compacted", "deltas_ingested"], limit=1),
                      "wiki changed during compaction; retry in a new run")
             _require(self.store.get_cursor("compactor") <= through_seq, "compactor cursor already passed this batch")
@@ -790,6 +792,7 @@ class Core:
                 _require(page["path"] not in paths, "supply each changed page once")
                 paths.add(page["path"])
             ev = self.store.append("wiki_compacted", actor=caller.actor, subject=caller.actor.removeprefix("compactor:"),
-                                   payload={"through_seq": through_seq, "pages": pages, "seqs": seqs})
+                                   payload={"through_seq": through_seq, "pages": pages, "seqs": seqs,
+                                            "summary": summary.strip()})
             self.store.set_cursor("compactor", through_seq)
             return {"seq": ev.seq}

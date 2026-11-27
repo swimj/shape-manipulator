@@ -72,11 +72,14 @@ def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bo
         context = work_context(store)
     run.task = f"Compact the wiki through starting sequence {start.seq}.\n" + json.dumps(context, ensure_ascii=False)
     result = agents.execute(cfg, run, timeout=timeout)
-    published = store.query_one("SELECT seq FROM wiki_diffs WHERE actor=?", (actor,))
+    published = store.query_one("SELECT seq,json_extract(payload,'$.summary') AS summary FROM events"
+                                " WHERE kind='wiki_compacted' AND actor=?", (actor,))
     if not published and not result.exit_code:
         result.exit_code = 1
     agents.record(store, run, result)
     print(f"compactor {run.run_id}: " + (f"published #{published[0]}" if published else "did not publish") + f"; {run.log_path}")
+    if published and published["summary"]:
+        print(published["summary"])
     return result.exit_code
 
 

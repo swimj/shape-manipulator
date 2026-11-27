@@ -61,17 +61,21 @@ def test_compactions_publish_once_replay_and_keep_the_last_five(tmp_path):
         caller = Caller.for_role("compactor", f"run_{n}")
         start = store.append("compaction_started", actor=caller.actor, subject="").seq
         page = {"path": "index.md", "content": f"fact {n}\n", "source_seqs": [gap]}
+        summary = f"The index now documents fact {n}."
         with pytest.raises(HandleError):
             core.wiki_write(caller, "index.md", "partial!", [])
         with pytest.raises(HandleError):
-            core.wiki_publish(caller, start, [page], [])
-        event = core.wiki_publish(caller, start, [page], [gap])
-        assert core.wiki_publish(caller, start, [page], [gap]) == event
+            core.wiki_publish(caller, start, [page], [], summary)
+        with pytest.raises(HandleError, match="summary"):
+            core.wiki_publish(caller, start, [page], [gap], "  ")
+        event = core.wiki_publish(caller, start, [page], [gap], summary)
+        assert core.wiki_publish(caller, start, [page], [gap], "Retry") == event
         assert core.run_complete(Caller.for_role("shaper"), "shaper", event["seq"])
         assert core.wiki_read(Caller.for_role("shaper"))["content"] == page["content"]
     before = store.max_seq(), store.get_cursor("chief:status")
     view = snapshot(cfg)
     assert len(view["diffs"]) == 5
+    assert [d["summary"] for d in view["diffs"]] == [f"The index now documents fact {n}." for n in range(6, 1, -1)]
     assert view["diffs"][0]["changes"]["index.md"].endswith("-fact 5\n+fact 6\n")
     assert (store.max_seq(), store.get_cursor("chief:status")) == before
     store.rebuild_index()
@@ -85,15 +89,35 @@ def test_conflict_and_late_arrivals_leave_pending_work():
     start = store.append("compaction_started", actor=caller.actor, subject="").seq
     seq = core.wiki_gap(Caller.for_role("chief"), "a fact", "source")["seq"]
     assert core.wiki_pending(caller, start)["gaps"] == []
-    core.wiki_publish(caller, start, [], [])
+    core.wiki_publish(caller, start, [], [], "No sources were pending at the start.")
     assert core.wiki_pending(caller)["gaps"][0]["seq"] == seq
     caller = Caller.for_role("compactor", "run_retry")
     start = store.append("compaction_started", actor=caller.actor, subject="").seq
     core.wiki_write(Caller.for_role("compactor"), "index.md", "manual update", [])
     with pytest.raises(HandleError, match="changed"):
-        core.wiki_publish(caller, start, [], [seq])
+        core.wiki_publish(caller, start, [], [seq], "The index already covers this fact.")
     assert core.wiki_pending(caller)["gaps"][0]["seq"] == seq
     assert core.wiki_read(caller)["content"] == "manual update"
+
+
+def test_compactor_reports_no_edits_alongside_legacy_diff(tmp_path, monkeypatch, capsys):
+    cfg, _ = config.init(tmp_path / "config.toml")
+    store = Store(cfg.db_path)
+    store.append("wiki_compacted", actor="compactor:legacy", subject="legacy", payload={})
+    summary = "The wiki already covers the current work."
+
+    def publish(cfg, run, timeout):
+        caller = Caller.for_role("compactor", run.run_id)
+        start = store.events(kinds=["compaction_started"])[-1].seq
+        Core(store).wiki_publish(caller, start, [], [], summary)
+        return agents.RunResult(run.run_id, 0, "done", 1)
+
+    monkeypatch.setattr(agents, "execute", publish)
+    assert wiki.compact(cfg, store, tmp_path, force=True, scheduled=False, dry_run=False, timeout=1) == 0
+    assert summary in capsys.readouterr().out
+    current, legacy = snapshot(cfg)["diffs"]
+    assert current["summary"] == summary and current["changes"] == {}
+    assert legacy["summary"] is None
 
 
 def test_compactor_schedule_request_threshold_and_elapsed_day():
