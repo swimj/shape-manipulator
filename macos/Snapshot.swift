@@ -7,10 +7,17 @@ struct Packet: Decodable, Identifiable {
     let question, pr_url, failure: String?
     let completion: Completion?
     var group: String {
-        if state == "merged" { return "Recently merged" }
-        if (state == "proposed" && go_on_clear == 0) || ["discuss", "blocked", "failed"].contains(state)
-            || (state == "queued" && execution == "attached") { return "Needs you" }
-        return "In progress"
+        switch state {
+        case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
+        case "discuss", "blocked", "failed": return "Needs you"
+        case "approved": return "Queued"
+        case "queued": return execution == "attached" ? "Needs you" : "Queued"
+        case "running", "pr_open": return "In progress"
+        case "merged": return "Recently merged"
+        default:
+            // Surface unfamiliar states from a newer snapshot for inspection.
+            return "Needs you"
+        }
     }
 }
 struct Completion: Decodable {
