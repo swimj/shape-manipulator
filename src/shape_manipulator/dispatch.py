@@ -217,11 +217,20 @@ def dispatch_once(
             return f"{packet['id']}: failed: {exc}"
 
     plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
-    if not amendment:
-        store.append("run_started", actor=actor, subject=packet["id"], payload={"run_id": plan.run_id})
+
+    def record_start(thread_id: str | None = None) -> None:
+        payload = {"run_id": plan.run_id}
+        if before is None:  # sm prepared this worktree; other harnesses create theirs during the run
+            payload["worktree"] = str(cwd)
+        if thread_id:
+            payload["thread_id"] = thread_id
+        store.append("run_started", actor=actor, subject=packet["id"], payload=payload)
+
     print(f"{packet['id']}: implementer started; watch: tail -f {plan.log_path}", flush=True)
     try:
         with agents.locked(instance_dir, "implementer") as lock:
+            if not amendment and (run_agent or before is not None):
+                record_start()
             if run_agent:
                 result = run_agent(cfg, plan)
             elif before is None:
@@ -231,7 +240,8 @@ def dispatch_once(
                 if not Path(worktree_dir).is_relative_to(common_dir):
                     raise CommandError(f"worktree Git directory {worktree_dir} is outside {common_dir}")
                 result = agents.execute_app_thread(plan, git_dirs=[common_dir, worktree_dir],
-                                                   timeout=timeout, pass_fds=(lock.f.fileno(),))
+                                                   timeout=timeout, pass_fds=(lock.f.fileno(),),
+                                                   on_thread_started=None if amendment else record_start)
             else:
                 result = agents.execute(cfg, plan, timeout=timeout)
     except AppServerDisconnected as exc:

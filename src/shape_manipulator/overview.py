@@ -3,6 +3,7 @@
 import json
 import sqlite3
 
+from .activity import recent_activity
 from .config import Config
 
 
@@ -46,8 +47,13 @@ def snapshot(cfg: Config) -> dict:
                 tensions_by_item.setdefault(item_id, []).append(tension)
         for item in backlog:
             item["tensions"] = tensions_by_item.get(item["id"], [])
-        packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,thread_id FROM packets"
+        packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,question,pr_url,failure,"
+                       "thread_id,run_id,run_started_at,worktree FROM packets"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
+        runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
+        for packet in packets:
+            if packet["state"] == "running" and packet["execution"] == "handoff":
+                packet["activity"] = recent_activity(runs_dir, packet["run_id"])
         completed = rows("""
             SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,
                    p.pr_url,p.failure,p.thread_id,e.payload,e.ts AS harvested_at,d.seq AS pending_seq

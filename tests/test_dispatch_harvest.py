@@ -487,7 +487,14 @@ def test_app_thread_lists_common_and_worktree_git_dirs_as_writable(world, monkey
             "network_access": True,
             "writable_roots": [str(repo.resolve() / ".git"), git("rev-parse", "--absolute-git-dir", cwd=cwd).strip()],
         }
-        return codex_app.ThreadResult(0, "Done", 1)
+        kwargs["on_thread_started"]("thread")
+        event, = core.store.events(kinds=["run_started"])
+        packet = core._packet(pid)
+        assert event.payload == {"run_id": packet["run_id"], "thread_id": "thread", "worktree": str(cwd)}
+        assert (packet["state"], packet["run_started_at"], packet["worktree"], packet["thread_id"]) == (
+            "running", event.ts, str(cwd), "thread",
+        )
+        return codex_app.ThreadResult(0, "Done", 1, thread_id="thread")
 
     monkeypatch.setattr(codex_app, "run_thread", run_thread)
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=gh)

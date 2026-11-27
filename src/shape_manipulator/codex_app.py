@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
+from .activity import RunActivity
+
 DEFER_ANSWER = (
     "I'm away right now and will reply in this thread later. Commit what you have, then end your "
     "turn with your question."
@@ -120,20 +122,6 @@ class AppServer:
             self.proc.wait()
 
 
-def _live(item: dict[str, Any]) -> str | None:
-    kind = item.get("type")
-    if kind in ("agentMessage", "agent_message"):
-        return "agent: " + str(item.get("text") or "").strip()
-    if kind in ("commandExecution", "command_execution"):
-        cmd = item.get("command")
-        cmd = " ".join(cmd) if isinstance(cmd, list) else cmd
-        return f"$ {cmd}  (exit {item.get('exitCode', item.get('exit_code'))})"
-    if kind in ("fileChange", "file_change"):
-        paths = [str(c.get("path")) for c in item.get("changes") or [] if isinstance(c, dict)]
-        return "edit: " + ", ".join(paths)
-    return None
-
-
 def _reply_turn(server: AppServer, reply: ReplyTurn) -> dict[str, Any] | None:
     """Recover the turn by its user-message receipt before considering another send."""
     turns = server.request("thread/turns/list", {"threadId": reply.thread_id, "itemsView": "full",
@@ -179,10 +167,13 @@ def run_thread(
     log: TextIO,
     timeout: float = 3600,
     reply: ReplyTurn | None = None,
+    activity_path: Path | None = None,
+    on_thread_started: Callable[[str], None] | None = None,
     server_factory: Callable[..., AppServer] = AppServer,
 ) -> ThreadResult:
     """Run the brief in a new thread, or deliver a reply to an existing thread once."""
     started = time.monotonic()
+    activity = RunActivity(log, activity_path, cwd)
     server = server_factory(argv, env=env, cwd=cwd)
     result = ThreadResult(exit_code=1, text="", duration_s=0.0)
     try:
@@ -201,6 +192,8 @@ def run_thread(
         else:
             thread = server.request("thread/start", options)["thread"]
         result.thread_id = thread["id"]
+        if on_thread_started:
+            on_thread_started(result.thread_id)
         log.write(f"# codex thread {result.thread_id}: \"{name}\" (open it in the Codex app)\n\n")
         log.flush()
         turn_params = {"threadId": result.thread_id, "input": [{"type": "text", "text": task}]}
@@ -241,14 +234,13 @@ def run_thread(
                 if reply and method == "thread/tokenUsage/updated":
                     previous_usage = _token_counts(params)
                 continue
-            if method == "item/completed":
+            if method in ("item/started", "item/completed"):
                 item = params.get("item") or {}
-                line = _live(item)
-                if line:
-                    log.write(line + "\n")
-                    log.flush()
-                if item.get("type") in ("agentMessage", "agent_message"):
+                activity.item(item, started=method == "item/started")
+                if method == "item/completed" and item.get("type") in ("agentMessage", "agent_message"):
                     result.text = str(item.get("text") or "")
+            elif method == "error":
+                activity.error(params.get("error"))
             elif method == "thread/tokenUsage/updated":
                 result.usage = {key: total - previous_usage.get(key, 0) for key, total in _token_counts(params).items()}
             elif method == "item/tool/requestUserInput" and "id" in msg:
@@ -266,15 +258,20 @@ def run_thread(
                 if turn.get("id", result.turn_id) != result.turn_id:
                     continue
                 _finish_turn(result, turn)
+                if result.exit_code:
+                    activity.error(turn.get("error") or f"Turn {turn['status']}")
                 break
         else:
             result.exit_code = 124
             result.text = result.text or "timed out"
+            activity.error("Timed out")
     except (AppServerDisconnected, BrokenPipeError) as exc:
+        activity.error(str(exc))
         if reply:
             raise AppServerDisconnected(str(exc)) from exc
         result.text = result.text or str(exc)
     except AppServerError as exc:
+        activity.error(str(exc))
         result.text = result.text or str(exc)
     finally:
         server.close()

@@ -5,8 +5,10 @@ from __future__ import annotations
 import io
 import json
 import queue
+from datetime import datetime
 from pathlib import Path
 
+from shape_manipulator.activity import recent_activity
 from shape_manipulator.codex_app import DEFER_ANSWER, ReplyTurn, run_thread
 
 
@@ -81,13 +83,25 @@ def run(script, *, turns=(), task="# T", **kw):
     return result, servers[0], log.getvalue()
 
 
-def test_completed_turn():
+def test_completed_turn(tmp_path):
+    threads = []
     result, server, log = run([
-        {"method": "item/completed", "params": {"item": {"type": "commandExecution", "command": "npm test", "exitCode": 0}}},
+        {"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "c1", "command": "npm test"}}},
+        {"method": "item/completed", "params": {"item": {"type": "commandExecution", "id": "c1", "command": "npm test", "exitCode": 0}}},
+        {"method": "item/completed", "params": {"item": {"type": "fileChange", "changes": [{"path": "/tmp/wt/x.py"}]}}},
         {"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "## Summary\ndone"}}},
+        {"method": "error", "params": {"error": {"message": "Retrying connection"}, "willRetry": True}},
         {"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"total": {"inputTokens": 100, "cachedInputTokens": 80, "outputTokens": 7}}}},
         {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
-    ])
+    ], on_thread_started=threads.append, activity_path=tmp_path / "r.activity.jsonl")
+    assert threads == ["thr_9"]
+    entries = recent_activity(tmp_path, "r")
+    assert [(e["kind"], e["text"]) for e in entries] == [
+        ("command", "npm test (exit 0)"), ("edit", "x.py"),
+        ("agent", "## Summary done"), ("error", "Retrying connection"),
+    ]
+    timestamps = [datetime.fromisoformat(e["ts"]) for e in entries]
+    assert timestamps == sorted(timestamps) and all(t.tzinfo for t in timestamps)
     assert (result.exit_code, result.thread_id, result.text) == (0, "thr_9", "## Summary\ndone")
     assert result.usage == {"input_tokens": 20, "cache_read_tokens": 80, "output_tokens": 7}
     start = next(m for m in server.sent if m.get("method") == "thread/start")["params"]

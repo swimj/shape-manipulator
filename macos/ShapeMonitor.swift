@@ -322,6 +322,7 @@ private struct Row<Label: View, Detail: View>: View {
     let id: String
     @Binding var toggled: Set<String>
     var startsExpanded = false
+    var showsDivider = true
     @ViewBuilder let label: Label
     @ViewBuilder let detail: Detail
     var body: some View {
@@ -341,7 +342,7 @@ private struct Row<Label: View, Detail: View>: View {
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             if open { detail.padding(.leading, 18).padding(.top, 2).padding(.bottom, 10) }
-            Divider()
+            if showsDivider { Divider() }
         }
     }
 }
@@ -359,6 +360,60 @@ private struct PacketTitle: View {
                 Text("PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
         }
+    }
+}
+
+private struct RunActivityRow: View {
+    let started: Date
+    let entries: [ActivityEntry]
+    @ViewState private var expanded = false
+
+    private func label(_ entry: ActivityEntry) -> Text {
+        switch entry.kind {
+        case "agent": return Markdown.inline(entry.text)
+        case "command": return Text(verbatim: "$ " + entry.text)
+        case "edit": return Text(verbatim: "edit: " + entry.text)
+        case "error": return Text(verbatim: "error: " + entry.text)
+        default: return Text(verbatim: entry.text)
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 5) {
+                if entries.isEmpty {
+                    Text("Waiting for activity").foregroundStyle(.secondary)
+                }
+                ForEach(entries.indices, id: \.self) { i in
+                    let entry = entries[i]
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(snapshotDate(entry.ts)?.formatted(date: .omitted, time: .standard) ?? entry.ts)
+                            .monospacedDigit().foregroundStyle(.secondary)
+                        label(entry).textSelection(.enabled)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 5)
+        } label: {
+            TimelineView(.periodic(from: started, by: 60)) { tick in
+                let minutes = max(0, Int(tick.date.timeIntervalSince(started) / 60))
+                HStack(spacing: 4) {
+                    Text("running for \(minutes) min").monospacedDigit().fixedSize()
+                    if let latest = entries.last {
+                        Text("·")
+                        label(latest).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { expanded.toggle() }
+            }
+        }
+        .font(.caption)
+        .padding(.leading, 18)
+        .padding(.bottom, 5)
+        Divider()
     }
 }
 
@@ -496,9 +551,7 @@ struct WorkView: View {
     private let groups = ["Needs you", "In progress", "Queued", "Recently merged"]
 
     private func activityTime(_ timestamp: String) -> String {
-        let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
-            ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
-        return date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? timestamp
+        snapshotDate(timestamp)?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? timestamp
     }
 
     var body: some View {
@@ -511,7 +564,11 @@ struct WorkView: View {
                             if packet.state == "merged" {
                                 MergedPacketRow(packet: packet)
                             } else {
-                                Row(id: packet.id, toggled: $expanded) { PacketTitle(packet: packet) } detail: {
+                                let started = packet.state == "running" && packet.execution == "handoff"
+                                    ? packet.run_started_at.flatMap(snapshotDate) : nil
+                                Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
+                                    PacketTitle(packet: packet)
+                                } detail: {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
                                             .font(.caption).foregroundStyle(.secondary)
@@ -521,6 +578,9 @@ struct WorkView: View {
                                             Link("Open pull request", destination: url)
                                         }
                                     }
+                                }
+                                if let started {
+                                    RunActivityRow(started: started, entries: packet.activity ?? []).id(packet.run_id)
                                 }
                             }
                         }

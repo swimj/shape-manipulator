@@ -5,6 +5,8 @@ struct Packet: Decodable, Identifiable {
     let handle: String?
     let go_on_clear: Int
     let question, pr_url, failure: String?
+    let run_id, run_started_at: String?
+    let activity: [ActivityEntry]?
     let completion: Completion?
     var group: String {
         switch state {
@@ -20,6 +22,15 @@ struct Packet: Decodable, Identifiable {
         }
     }
 }
+struct ActivityEntry: Decodable {
+    let ts, kind, text: String
+}
+
+func snapshotDate(_ timestamp: String) -> Date? {
+    (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
+        ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
+}
+
 struct Completion: Decodable {
     let summary, harvested_at: String
     let changes, decisions, follow_ups, prs: [String]

@@ -17,8 +17,9 @@ import time
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from .activity import RunActivity
 from .codex_app import ReplyTurn
 from .config import DEFAULT_AGENTS, Config
 from .core import blocked_without_tension
@@ -132,7 +133,7 @@ def is_app_server(cfg: Config) -> bool:
 
 
 def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 3600,
-                       pass_fds: tuple[int, ...] = ()) -> RunResult:
+                       pass_fds: tuple[int, ...] = (), on_thread_started: Callable[[str], None] | None = None) -> RunResult:
     """Run the implementer as a named Codex app-server thread, logging live."""
     from functools import partial
     from .codex_app import AppServer, run_thread
@@ -144,6 +145,7 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
                        task=plan.task, config=config, log=log, timeout=timeout, reply=plan.reply,
+                       activity_path=plan.log_path.with_suffix(".activity.jsonl"), on_thread_started=on_thread_started,
                        server_factory=partial(AppServer, pass_fds=pass_fds))
         log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
         if r.usage:
@@ -233,25 +235,20 @@ def parse_output(argv: list[str], stdout: str) -> tuple[str, dict[str, Any]]:
     return parse_claude_json(stdout)
 
 
-def live_line(line: str) -> str | None:
-    """A readable line for the live log from one line of harness output, or None to skip it."""
+def _log_harness_line(activity: RunActivity, line: str) -> None:
     try:
         e = json.loads(line)
     except json.JSONDecodeError:
-        return line.rstrip() or None
+        if line.rstrip():
+            activity.log.write(line.rstrip() + "\n")
+        return
     if not isinstance(e, dict):
-        return None
+        return
     item = e.get("item") if isinstance(e.get("item"), dict) else {}
-    if e.get("type") == "item.completed":
-        if item.get("type") == "agent_message":
-            return "agent: " + str(item.get("text") or "").strip()
-        if item.get("type") == "command_execution":
-            return f"$ {item.get('command')}  (exit {item.get('exit_code')})"
-        if item.get("type") == "file_change":
-            return "edit: " + ", ".join(str(c.get("path")) for c in item.get("changes") or [] if isinstance(c, dict))
-    if e.get("type") in ("turn.failed", "error"):
-        return "error: " + json.dumps(e)[:500]
-    return None  # e.g. claude's single JSON result: summarized at the end
+    if e.get("type") in ("item.started", "item.completed"):
+        activity.item(item, started=e["type"] == "item.started")
+    elif e.get("type") in ("turn.failed", "error"):
+        activity.error(e.get("error") or e.get("message"))
 
 
 def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, str] | None = None) -> RunResult:
@@ -268,6 +265,8 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
     out_lines: list[str] = []
     err_lines: list[str] = []
     log = open(plan.log_path, "w", buffering=1)
+    activity_path = plan.log_path.with_suffix(".activity.jsonl") if plan.role == "implementer" else None
+    activity = RunActivity(log, activity_path, plan.cwd)
     log.write(f"# {plan.role} run {plan.run_id}{' for ' + plan.subject if plan.subject else ''}\n# cwd: {plan.cwd}\n\n")
     try:
         proc = subprocess.Popen(
@@ -283,9 +282,7 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
         timer.start()
         for line in proc.stdout:
             out_lines.append(line)
-            shown = live_line(line)
-            if shown:
-                log.write(shown + "\n")
+            _log_harness_line(activity, line)
         code = proc.wait()
         timer.cancel()
         err_thread.join(timeout=5)
