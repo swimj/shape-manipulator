@@ -277,6 +277,7 @@ private func sectionHeading(_ name: String, scheme: ColorScheme) -> some View {
     switch name {
     case "Needs you": rgb = 0xeaa450
     case "In progress": rgb = 0x558f99
+    case "Queued": rgb = 0xe37963
     case "Recently merged": rgb = 0x93b9ad
     case "Open questions": rgb = 0xa983a2
     case "Recent activity": rgb = 0x395a76
@@ -354,6 +355,9 @@ private struct PacketTitle: View {
                 Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
             }
             Markdown.inline(packet.title)
+            if packet.state == "pr_open" {
+                Text("PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
         }
     }
 }
@@ -489,7 +493,7 @@ private struct WorkSection<Content: View>: View {
 struct WorkView: View {
     let snapshot: Snapshot
     @ViewState private var expanded: Set<String> = []
-    private let groups = ["Needs you", "In progress", "Recently merged"]
+    private let groups = ["Needs you", "In progress", "Queued", "Recently merged"]
 
     private func activityTime(_ timestamp: String) -> String {
         let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
