@@ -399,21 +399,50 @@ private struct CompletionDetails: View {
     }
 }
 
+private struct WorkSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage private var isExpanded: Bool
+
+    init(_ title: String, initiallyExpanded: Bool = true, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+        _isExpanded = AppStorage(wrappedValue: initiallyExpanded, "work.section.\(title).expanded")
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 0) {
+                Divider()
+                content
+            }
+        } label: {
+            sectionHeading(title, scheme: scheme)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { isExpanded.toggle() }
+        }
+    }
+}
+
 struct WorkView: View {
     let snapshot: Snapshot
-    @Environment(\.colorScheme) private var scheme
-    @ViewState private var activityExpanded = false
     @ViewState private var expanded: Set<String> = []
     private let groups = ["Needs you", "In progress", "Recently merged"]
+
+    private func activityTime(_ timestamp: String) -> String {
+        let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(timestamp))
+            ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
+        return date?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? timestamp
+    }
 
     var body: some View {
         Sheet {
             ForEach(groups, id: \.self) { name in
                 let packets = snapshot.packets.filter { $0.group == name }
                 if !packets.isEmpty {
-                    SheetSection {
-                        sectionHeading(name, scheme: scheme)
-                    } content: {
+                    WorkSection(name) {
                         ForEach(packets) { packet in
                             if packet.state == "merged" {
                                 MergedPacketRow(packet: packet)
@@ -435,9 +464,7 @@ struct WorkView: View {
                 }
             }
             if !snapshot.tensions.isEmpty {
-                SheetSection {
-                    sectionHeading("Open questions", scheme: scheme)
-                } content: {
+                WorkSection("Open questions") {
                     ForEach(snapshot.tensions) { tension in
                         Row(id: tension.id, toggled: $expanded) { Markdown.inline(tension.title) } detail: { Markdown(tension.body) }
                     }
@@ -446,40 +473,30 @@ struct WorkView: View {
             if snapshot.packets.isEmpty && snapshot.tensions.isEmpty {
                 Text("No packets or open questions.").foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Button { activityExpanded.toggle() } label: {
-                    HStack(spacing: 5) {
-                        sectionHeading("Recent activity", scheme: scheme)
-                        Image(systemName: activityExpanded ? "chevron.down" : "chevron.right")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(activityExpanded ? "Expanded" : "Collapsed")
-                if activityExpanded {
-                    Divider().padding(.top, 5)
-                    ForEach(snapshot.events) { event in
-                        VStack(spacing: 0) {
-                            LabeledContent {
+            WorkSection("Recent activity", initiallyExpanded: false) {
+                ForEach(snapshot.events) { event in
+                    VStack(spacing: 0) {
+                        LabeledContent {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(activityTime(event.ts)).font(.caption).foregroundStyle(.secondary)
                                 Text("#\(event.seq)")
-                            } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text(event.kind.replacingOccurrences(of: "_", with: " "))
-                                    if let handle = event.handle {
-                                        Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
-                                    }
+                            }
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(event.kind.replacingOccurrences(of: "_", with: " "))
+                                if let handle = event.handle {
+                                    Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
                                 }
                             }
-                            .padding(.vertical, 5).help(event.subject + " · " + event.ts)
-                            Divider()
                         }
+                        .padding(.vertical, 5).help(event.subject + " · " + event.ts)
+                        Divider()
                     }
-                    Row(id: "run-costs", toggled: $expanded) { Text("Run costs") } detail: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(snapshot.runs) { run in
-                                LabeledContent(run.role, value: run.cost_usd.map { String(format: "$%.4f", $0) } ?? "Unreported")
-                            }
+                }
+                Row(id: "run-costs", toggled: $expanded) { Text("Run costs") } detail: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(snapshot.runs) { run in
+                            LabeledContent(run.role, value: run.cost_usd.map { String(format: "$%.4f", $0) } ?? "Unreported")
                         }
                     }
                 }
