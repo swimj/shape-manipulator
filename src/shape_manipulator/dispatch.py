@@ -1,6 +1,6 @@
 """The dispatcher: approved packet -> implementer -> pull request(s).
 
-One hand-off packet and one attached packet may be in flight at a time. Fast-lane
+Each lane can dispatch its next packet once the current packet has a PR. Fast-lane
 (urgent) packets go first. The implementer gets the packet as a plain brief and
 nothing from the control plane; the codeline's own guidance governs how it works
 and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
@@ -25,8 +25,6 @@ from .config import Config
 from .core import _row, _rows
 from .ids import new_id
 from .store import Store
-
-IN_FLIGHT = ("queued", "running", "blocked", "pr_open")
 
 
 class CommandError(RuntimeError):
@@ -74,11 +72,10 @@ def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:
 
 
 def lane_busy(store: Store, execution: str) -> bool:
-    row = store.query_one(
-        f"SELECT COUNT(*) FROM packets WHERE execution = ? AND state IN ({','.join('?' * len(IN_FLIGHT))})",
-        (execution, *IN_FLIGHT),
-    )
-    return bool(row and row[0])
+    return store.query_one(
+        "SELECT 1 FROM packets WHERE execution = ? AND state IN ('queued', 'running', 'blocked') LIMIT 1",
+        (execution,),
+    ) is not None
 
 
 def next_packet(store: Store) -> dict[str, Any] | None:

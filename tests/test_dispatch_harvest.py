@@ -11,7 +11,7 @@ import pytest
 from shape_manipulator import agents, completion
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
-from shape_manipulator.dispatch import CommandError, dispatch_once, run_cmd
+from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet, run_cmd
 from shape_manipulator.harvest import harvest_once, link_pr
 from shape_manipulator.store import Store
 
@@ -300,15 +300,20 @@ def test_attached_waits_for_justin_and_lanes_are_separate(world):
     assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run) == "nothing to dispatch"
 
 
-def test_attached_work_started_before_sm_worktrees_falls_back_to_body_search(world):
+def test_legacy_attached_pr_found_by_body_releases_lane(world):
     cfg, core, instance, _ = world
     pid = approve(core, execution="attached")
+    second = approve(core, execution="attached")
     gh = FakeGh()
     dispatch_once(cfg, core.store, instance, cmd=gh)
+    assert dispatch_once(cfg, core.store, instance, cmd=gh) == "nothing to dispatch"
     core.store.append("run_started", actor="human:work", subject=pid, payload={"run_id": "attached"})
+    assert dispatch_once(cfg, core.store, instance, cmd=gh) == "nothing to dispatch"
     gh.open("codex/capture", body=f"Trials.\n\n~~~sm-meta\npacket: {pid}\n~~~\n")
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
+    dispatch_once(cfg, core.store, instance, cmd=gh)
+    assert core._packet(second)["state"] == "queued"
 
 
 def test_urgent_goes_first(world):
@@ -374,6 +379,27 @@ def app_world(world):
     cfg, core, instance, repo = world
     cfg.agents["implementer"] = ["codex", "app-server", "--listen", "stdio://"]
     return cfg, core, instance, repo
+
+
+def test_next_handoff_starts_from_base_while_first_pr_is_open(world):
+    cfg, core, instance, repo = app_world(world)
+    first, second = approve(core), approve(core)
+    base = git("rev-parse", "origin/main", cwd=repo)
+    gh = FakeGh()
+
+    def run(cfg, plan):
+        assert next_packet(core.store) is None  # the running hand-off holds the lane
+        assert git("rev-parse", "HEAD", cwd=plan.cwd) == base
+        branch = f"feature/{plan.subject}"
+        work_on(plan.cwd, branch, f"{plan.subject}.txt")
+        gh.open(branch)
+        return agents.RunResult(plan.run_id, 0, "PR is up.", 1.0)
+
+    for pid in (first, second):
+        dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+        packet = core._packet(pid)
+        assert (packet["state"], packet["branch"]) == ("pr_open", f"feature/{pid}")
+    assert core._packet(first)["state"] == "pr_open"
 
 
 def test_app_thread_runs_in_sm_worktree(world):

@@ -6,7 +6,7 @@ This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulat
 
 ## Scope and principles
 
-v1 runs entirely on one always-on Mac mini, serves one person, and does one approved packet at a time.
+v1 runs entirely on one always-on Mac mini, serves one person, and dispatches one approved packet at a time per execution mode.
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -215,7 +215,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
-- **One in flight.** The dispatcher starts no hand-off packet while another is queued, running, blocked or has an open PR. Attached work, an experiment described in AGENTS.md, has its own lane of one.
+- **One in flight per lane.** A queued, running or blocked packet holds its hand-off or attached slot. Once its PR is recorded, the harvester follows it to merge or closure. The dispatcher can start the next approved packet in that lane from the configured base branch while the earlier PR is still open.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **Run records.** Every agent run's stdout and stderr go to `~/.shape-manipulator/<project>/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
 
