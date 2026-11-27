@@ -410,6 +410,25 @@ class Core:
                 ev = self.store.append("shape_requested", actor=caller.actor, subject=id)
         return {"id": id, "state": "resolved", "follow_up_ids": item_ids, "seq": ev.seq}
 
+    @handle("chief")
+    def followup_list(self, caller: Caller, limit: int = 50) -> list[dict[str, Any]]:
+        """Follow-ups banked from merged work, newest first. They don't go to intake: Justin
+        reviews them with the chief, and any worth doing become intake in his words."""
+        _require(isinstance(limit, int) and limit > 0, "limit must be a positive integer")
+        out: list[dict[str, Any]] = []
+        for e in reversed(self.store.events(kinds=["packet_merged"])):
+            completion = e.payload.get("completion") if isinstance(e.payload.get("completion"), dict) else {}
+            follow_ups = [f for f in completion.get("follow_ups") or [] if isinstance(f, str)]
+            if not follow_ups:
+                continue
+            p = _row(self.store.query_one("SELECT handle, title FROM packets WHERE id = ?", (e.subject,))) or {}
+            out.append({"packet": e.subject, "handle": p.get("handle"), "title": p.get("title"),
+                        "merged_at": e.ts, "prs": completion.get("prs") or [e.payload.get("pr_url")],
+                        "follow_ups": follow_ups})
+            if len(out) >= limit:
+                break
+        return out
+
     @handle("chief", writes=True)
     def intervention_log(
         self, caller: Caller, packet_id: str, what_happened: str, why_premature: str

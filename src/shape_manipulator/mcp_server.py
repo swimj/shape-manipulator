@@ -204,6 +204,12 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         )
 
     @mcp.tool()
+    async def followup_list(ctx: Context, limit: int = 50) -> list[dict[str, Any]]:
+        """Follow-ups banked from merged work, newest first, by packet with its PRs. They are not
+        in intake; add the ones Justin wants with intake_add, in his words. [chief]"""
+        return await call(ctx, "followup_list", limit=limit)
+
+    @mcp.tool()
     async def request_shape(ctx: Context) -> dict[str, Any]:
         """Ask for a shaper run before the next timer. [chief]"""
         return await call(ctx, "request_shape")

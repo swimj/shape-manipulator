@@ -156,11 +156,13 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
     assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer) == []  # already recorded
     gh.prs[0]["state"] = "MERGED"
     notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
-    assert "merged 1 PR(s) (1 follow-ups" in notes[0]
+    assert "merged 1 PR(s) (1 follow-ups banked)" in notes[0]
     assert writer.calls == [(pid, ["https://gh/pr/1"])]
     assert core._packet(pid)["state"] == "merged"
-    followup = core.store.query_one("SELECT * FROM items WHERE text LIKE 'Consider%'")
-    assert followup["state"] == "open" and "https://gh/pr/1" in followup["refs"]
+    assert core.store.query_one("SELECT COUNT(*) FROM items WHERE text LIKE 'Consider%'")[0] == 0  # banked
+    banked, = core.followup_list(CHIEF)
+    assert banked["packet"] == pid and banked["handle"] and banked["prs"] == ["https://gh/pr/1"]
+    assert banked["follow_ups"] == ["Consider an explicit mark-as-read action"]
     delta = core.wiki_pending(Caller.for_role("compactor", "c"))["deltas"][0]
     assert delta["wiki_delta"] == [{"page": "roadmap.md", "change": "Finished readings are marked done."}]
     assert core.store.verify() == []

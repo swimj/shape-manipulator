@@ -5,8 +5,8 @@ Justin has started), it asks GitHub for PRs on the branches made in the packet's
 worktree; a packet may be delivered as several (a stack). While any is open the
 packet is pr_open. Once none is open and at least one merged, sm writes the
 completion record itself from the brief and the merged PRs (see completion.py),
-records packet_merged with it, and each follow-up becomes an intake item citing
-the PRs. If all closed without merging, it records run_failed.
+records packet_merged with it. Follow-ups stay banked in that record (the chief's
+`followup_list`); they don't go to intake. If all closed without merging, it records run_failed.
 """
 
 from __future__ import annotations
@@ -94,10 +94,7 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
                 store.append("packet_merged", actor=actor, subject=pid, payload={
                     "pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"],
                 })
-                for text in c["follow_ups"]:
-                    store.append("item_added", actor=actor, subject=new_id("itm"),
-                                 payload={"text": text, "refs": [pr["url"] for pr in merged]})
-            notes.append(f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups to intake)")
+            notes.append(f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups banked)")
         elif packet["state"] in ("pr_open", "blocked"):
             store.append("run_failed", actor=actor, subject=pid,
                          payload={"reason": "all PRs closed without merging: " + ", ".join(pr["url"] for pr in prs)})

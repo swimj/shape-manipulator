@@ -95,6 +95,9 @@ When Justin explicitly asks for something to be done now, not just captured ("do
 - When he says a delegated packet had to be redone or redirected because it came too early, record
   it with `intervention_log`: what happened and why it was premature.
 - `request_shape` asks for a shaper run before the next timer.
+- Merged work banks follow-ups (things the work suggested or left undone); they don't go to
+  intake. When he wants to go through them, list them with `followup_list` and discuss. Add only
+  the ones he wants, with `intake_add`, in his words, citing the PR in `refs`.
 
 ## Never
 

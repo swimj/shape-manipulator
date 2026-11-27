@@ -71,7 +71,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
-| intake | item_added | chief (including follow-ups from a resolved tension); harvester (PR follow-ups) |
+| intake | item_added | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, tension_opened, tension_resolved, item_held, item_subsumed | shaper (tension_resolved also chief) |
 | decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
 | dispatch | packet_queued, run_started, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher (pr_opened, run_failed also harvester) |
@@ -155,6 +155,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. From the chief, each follow-up is also an item_added whose refs name the tension, and a shape_requested follows, in one transaction |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | premature_delegation |
+| `followup_list(limit?)` | chief | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
 | `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, tensions resolved since its cursor with their follow-ups, the wiki index, recent interventions, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?)` | shaper | packet_proposed; the items move to in_packet. Refused past `max_pending_proposals`, or when `body_md` cites an sm id (provenance belongs in `rationale`, `item_ids` and `wiki_refs`) |
@@ -179,7 +180,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h), or immediately on a shape request (a fast-lane packet, a resolved tension, or `request_shape`) | `shaper_context` | proposals, revisions, tensions, holds, subsumes; then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | timer (every 5 min) | approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, with no instructions from sm (or by config `codex exec --worktree`, `claude -p -w`) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the codeline's own agent guidance | commits and one or more PRs, delivered the codeline's way. It knows nothing of sm |
-| Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened; packet_merged once none of its PRs is open and one merged, with a completion record written by sm's completion run; each follow-up as intake; run_failed if all closed unmerged |
+| Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened; packet_merged once none of its PRs is open and one merged, with a completion record written by sm's completion run; run_failed if all closed unmerged |
 | Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with page replacements, acknowledged sources and the cursor |
 
 Rules that keep runs safe:
@@ -255,7 +256,7 @@ The implementer is never asked for one. When a packet's PRs have merged, the har
 - `follow_ups`: work it suggests or leaves undone
 - `wiki_delta`: `{page, change}` facts for the compactor
 
-Each follow-up becomes an intake item with the PRs as its refs, so new thoughts from implementation flow back into shaping. If the pass fails, the merge is still recorded with the PR titles as the summary and no follow-ups or delta. Reading the diff rather than the agent's own account keeps the wiki tied to what changed, at the cost of one small run per merge.
+Follow-ups are banked in the record, not added to intake, so they never reach the shaper on their own (its bias to build would otherwise turn small ones into proposals). When Justin wants to, he reviews them with the chief (`followup_list`), and any worth doing become intake in his words. If the pass fails, the merge is still recorded with the PR titles as the summary and no follow-ups or delta. Reading the diff rather than the agent's own account keeps the wiki tied to what changed, at the cost of one small run per merge.
 
 ### Wiki layout
 

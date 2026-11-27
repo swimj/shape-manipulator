@@ -43,6 +43,7 @@ SPEC_ROLES = {
     "wiki_publish": {"compactor"},
     "wiki_gap": {"chief", "shaper"},
     "fast_track": {"chief"},
+    "followup_list": {"chief"},
     "packet_review": {"shaper"},
 }
 
@@ -50,6 +51,7 @@ SPEC_ROLES = {
 EXAMPLE_ARGS = {
     "intake_add": {"text": "x"},
     "status": {},
+    "followup_list": {},
     "packet_get": {"id": "pkt_x"},
     "packet_list": {},
     "packet_decide": {"id": "pkt_x", "decision": "go"},
