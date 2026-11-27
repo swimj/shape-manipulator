@@ -51,13 +51,17 @@ def world(tmp_path):
     return cfg, core, instance, repo
 
 
+def propose(core: Core, execution: str = "handoff") -> str:
+    item = core.intake_add(CHIEF, "idea")["id"]
+    return core.packet_propose(SHAPER, "T", "S", "## Goal\nx", [item], "r", execution=execution)["id"]
+
+
 def approve(core: Core, execution: str = "handoff", urgent: bool = False) -> str:
     if urgent:
         pid = core.fast_track(CHIEF, "now", "T", "S", "## Goal\nx", execution)["packet_id"]
         core.packet_review(SHAPER, pid, "clear", "fine")
         return pid
-    item = core.intake_add(CHIEF, "idea")["id"]
-    pid = core.packet_propose(SHAPER, "T", "S", "## Goal\nx", [item], "r", execution=execution)["id"]
+    pid = propose(core, execution)
     core.packet_decide(CHIEF, pid, "go", note="use the last paragraph")
     return pid
 
@@ -314,6 +318,21 @@ def test_legacy_attached_pr_found_by_body_releases_lane(world):
     assert core._packet(pid)["state"] == "pr_open"
     dispatch_once(cfg, core.store, instance, cmd=gh)
     assert core._packet(second)["state"] == "queued"
+
+
+def test_dispatch_starts_packets_in_go_order(world):
+    cfg, core, instance, _ = world
+    first = propose(core)
+    second = propose(core)
+    core.packet_decide(CHIEF, second, "go")
+    core.packet_decide(CHIEF, first, "go")
+
+    assert next_packet(core.store)["id"] == second
+    core.store.rebuild_index()
+    gh = FakeGh()
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh))
+    assert [e.subject for e in core.store.events(kinds=["run_started"])] == [second]
+    assert next_packet(core.store)["id"] == first
 
 
 def test_urgent_goes_first(world):

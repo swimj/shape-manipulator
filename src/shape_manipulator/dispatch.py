@@ -79,7 +79,11 @@ def lane_busy(store: Store, execution: str) -> bool:
 
 
 def next_packet(store: Store) -> dict[str, Any] | None:
-    for p in _rows(store.query("SELECT * FROM packets WHERE state = 'approved' ORDER BY urgent DESC, created_seq")):
+    approved = store.query(
+        "SELECT * FROM packets WHERE state = 'approved'"
+        " ORDER BY urgent DESC, COALESCE(approved_seq, created_seq), created_seq"
+    )
+    for p in _rows(approved):
         if not lane_busy(store, p["execution"]):
             return p
     return None

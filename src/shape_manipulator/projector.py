@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS packets (
     pr_url        TEXT,
     failure       TEXT,
     created_seq   INTEGER NOT NULL,
+    approved_seq  INTEGER,
     updated_seq   INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tensions (
@@ -134,7 +135,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 8
+INDEX_VERSION = 9
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -329,7 +330,7 @@ def _item_subsumed(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("packet_go")
 def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, state="approved", decision_note=_str(e.payload.get("note")) or None)
+    _set_packet(conn, e, state="approved", approved_seq=e.seq, decision_note=_str(e.payload.get("note")) or None)
     if e.payload.get("execution") in EXECUTIONS:
         _set_packet(conn, e, execution=e.payload["execution"])
 
@@ -338,10 +339,11 @@ def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_cleared(conn: sqlite3.Connection, e: Event) -> None:
     """The shaper cleared an urgent packet. Justin's conditional go now stands."""
     conn.execute(
-        "UPDATE packets SET state = CASE WHEN go_on_clear = 1 AND state = 'proposed'"
-        " THEN 'approved' ELSE state END, review_note = ?, updated_seq = ? WHERE id = ?",
-        (_str(e.payload.get("note")) or None, e.seq, e.subject),
+        "UPDATE packets SET state = 'approved', approved_seq = ?"
+        " WHERE id = ? AND go_on_clear = 1 AND state = 'proposed'",
+        (e.seq, e.subject),
     )
+    _set_packet(conn, e, review_note=_str(e.payload.get("note")) or None)
 
 
 @_on("packet_flagged")

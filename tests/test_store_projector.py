@@ -199,6 +199,28 @@ def test_projection_basics():
     assert store.query("SELECT * FROM pending_deltas") == []
 
 
+def test_replay_preserves_approval_event_sequences():
+    store = Store(":memory:")
+    fill(store, [
+        ("packet_proposed", "pkt_regular", {}),
+        ("packet_proposed", "pkt_fast", {"urgent": True, "go_on_clear": True}),
+        ("packet_proposed", "pkt_flagged", {"urgent": True, "go_on_clear": True}),
+    ])
+    cleared = store.append("packet_cleared", actor="shaper", subject="pkt_fast")
+    go = store.append("packet_go", actor="chief", subject="pkt_regular")
+    fill(store, [
+        ("packet_queued", "pkt_fast", {}),
+        ("packet_queued", "pkt_regular", {}),
+        ("packet_flagged", "pkt_flagged", {}),
+        ("packet_revised", "pkt_flagged", {}),
+        ("packet_cleared", "pkt_flagged", {}),
+    ])
+    store.rebuild_index()
+    assert dict(store.query("SELECT id, approved_seq FROM packets")) == {
+        "pkt_regular": go.seq, "pkt_fast": cleared.seq, "pkt_flagged": None,
+    }
+
+
 @pytest.mark.parametrize("stop", ["run_blocked", "run_failed"])
 def test_replay_abandonment_then_reproposal(stop):
     store = Store(":memory:")
