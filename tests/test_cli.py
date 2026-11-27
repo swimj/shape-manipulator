@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -233,19 +234,50 @@ def test_mcp_config_name(capsys):
 def test_chief_dry_run_wiki_only(sm_home, capsys):
     code, out, _ = run(capsys, "chief", "--dry-run")
     assert code == 0
-    assert out.splitlines()[0] == f"cd {sm_home}"  # outside any codebase
-    assert "--strict-mcp-config" in out and "Edit Write NotebookEdit Bash" in out
+    assert out.splitlines()[0] == f"cd {sm_home / 'chief-memory'}"
+    argv = shlex.split(out.splitlines()[1])
+    assert "--strict-mcp-config" in argv and "--add-dir" not in argv
+    assert set(argv[argv.index("--tools") + 1].split(",")) == {
+        "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion",
+    }
 
 
-def test_chief_transition_starts_in_repo(sm_home, tmp_path, capsys):
+def test_chief_transition_previews_its_copy_without_fetching(sm_home, tmp_path, capsys):
     from shape_manipulator import config
 
     cfg = config.load(sm_home / "config.toml")
     cfg.project = {"name": "demo", "transition": True, "repo_path": str(tmp_path)}
     (sm_home / "config.toml").write_text(config.render(cfg))
     code, out, _ = run(capsys, "chief", "--dry-run", "--allow-bash")
-    assert out.splitlines()[0] == f"cd {tmp_path}"
-    assert "Bash" not in out.split("--disallowedTools")[1].split("--append")[0]
+    assert code == 0 and out.splitlines()[0] == f"cd {sm_home / 'chief-code'}"
+    argv = shlex.split(out.splitlines()[1])
+    assert "Bash" in argv[argv.index("--tools") + 1].split(",")
+    assert argv[argv.index("--permission-mode") + 1] == "manual"
+    assert not (sm_home / "chief-code").exists()
+
+
+@pytest.mark.parametrize("transition", [True, False])
+def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path, transition):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    cfg.project.update(transition=transition, repo_path=str(tmp_path / "ordinary repo"))
+    for home in (sm_home, tmp_path / "second chief's instance"):
+        cwd, argv, _ = cli.chief_command(cfg, home)
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        memory = home / "chief-memory"
+        memory.mkdir(parents=True)
+        assert settings["autoMemoryEnabled"] and settings["autoMemoryDirectory"] == str(memory)
+        hook, = settings["hooks"]["PreToolUse"]
+        assert hook["matcher"] == "^(Edit|Write)$"
+        guard = shlex.split(hook["hooks"][0]["command"])
+        (memory / "elsewhere").symlink_to(tmp_path, target_is_directory=True)
+        for path, allowed in ((memory / "MEMORY.md", True), (memory / "elsewhere/file", False),
+                              (memory / "../config.toml", False), (home / "chief-code/current/README.md", False),
+                              (tmp_path / "ordinary repo/note", False), ("~/note.md", False)):
+            event = {"cwd": str(cwd), "tool_input": {"file_path": str(path)}}
+            result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
+            assert result.returncode == (0 if allowed else 2)
 
 
 def test_chief_prompt_renders(sm_home):

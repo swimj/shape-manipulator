@@ -11,7 +11,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches on
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
-- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. They meet only through two pipes: dispatch (packet out) and harvest (merged PR back).
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). In transition mode the chief also has a read-only view of the fetched base branch.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
@@ -184,6 +184,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
+| `chief_refresh()` | chief | Fetch the configured base for a transition chief and return the published path, ref, commit and UTC check time |
 | `intake_add(text, refs?)` | chief | item_added; returns the item id |
 | `status()` | chief, shaper | digest: proposals awaiting a decision, open tensions, held items with their reasons, in-flight packet, completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
@@ -396,7 +397,21 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 - At thread start and resume, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A crashed or timed-out harness records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
-- Interactive chief sessions register each instance under its own name, `sm-<project>`, with that instance's chief token.
+- `sm chief` connects to one instance with its chief token. In transition mode it starts in
+  `<instance>/chief-code/` and reads `current/`. sm fetches the configured `origin/<base_branch>`
+  on launch and gives the chief the commit and UTC check time. `sm upgrade`, the first harvest
+  and each newly harvested merge also refresh the copy. A failed fetch leaves the published
+  revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
+- Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
+  Git objects, then atomically points `current/` at it. Existing chief sessions use the same
+  path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty
+  or broken copy. The chief calls `chief_refresh` when a judgment needs the latest base.
+  Justin can run `sm -i <project> call chief_refresh` from a terminal.
+- Each instance supplies its own `<instance>/chief-memory/` as Claude Code's `autoMemoryDirectory`.
+  Both chief modes use it for Justin's durable working preferences. Wiki-only sessions start there.
+  An explicit built-in tool list permits code reading in transition mode, memory edits and
+  questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
+  the memory directory. Bash requires Justin's explicit `--allow-bash` at launch.
 
 ### Safety and durability
 

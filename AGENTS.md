@@ -31,7 +31,8 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - **Control plane vs data plane.** This repo and its store are the control plane. Codelines are
   the data plane. They meet only through two pipes: dispatch (approved packet out) and harvest
-  (merged PR back). Do not touch codeline repos from here except through those pipes.
+  (merged PR back). In transition mode the chief reads a published copy of the fetched base and
+  the shaper can read the configured checkout.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
@@ -66,6 +67,8 @@ src/shape_manipulator/
   agents.py              # headless role runs: plan, execute, record tokens and cost
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
   harvest.py             # harvester: PR state, merges, follow-ups
+  chief_copy.py          # fetch and publish the transition chief's base checkout
+  chief_memory.py        # Claude Code file-write guard for interactive chiefs
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
@@ -106,10 +109,15 @@ Tried first, written into `docs/spec.md` once they hold up:
   chief and shaper may read the codeline. Every fact they needed that the wiki lacked is
   reported with `wiki_gap` (roles chief, shaper); `wiki_pending` returns deltas and gaps for the
   compactor; `status` shows gap counts per day. Turn it off when gaps dry up.
-- **`sm -i <project> chief`**: launches the interactive chief. Strict MCP config with the chief
-  token, Edit/Write/NotebookEdit/Bash denied (`--allow-bash` re-enables Bash with prompts), and
-  `prompts/chief.md` appended to the system prompt, on Opus at medium effort. In transition mode it starts in the codeline;
-  otherwise in the instance folder, so it sees only the wiki.
+- **`sm -i <project> chief`** launches the interactive chief on Opus at medium effort with
+  `prompts/chief.md` and the instance's chief MCP token. A transition chief reads
+  `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
+  refresh it from `origin/<base_branch>`. The chief can call `chief_refresh` for the latest commit
+  and check time. A wiki-only chief starts in its memory directory.
+- **Chief memory** lives in `<instance>/chief-memory/` in both modes. Claude Code receives
+  this path as `autoMemoryDirectory`. A PreToolUse hook confines Edit and Write to the memory
+  directory. The built-in tool list includes Read, Grep, Glob and AskUserQuestion. The existing
+  `--allow-bash` option adds Bash with its usual permission checks.
 
 - **Fast lane.** When Justin asks for something now, the chief drafts the packet and calls
   `fast_track`: an urgent packet with his go conditional on review. The server immediately starts
@@ -176,6 +184,7 @@ sm -i <project> dispatch --once  # send the next approved packet out
 sm -i <project> config           # show the pinned Codex hand-off settings
 sm -i <project> config implementer.reasoning_effort high
 sm -i <project> harvest --once   # record PR state, merges and follow-ups
+sm -i <project> call chief_refresh  # fetch the transition chief's copy and report its commit
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs with tokens and cost
@@ -209,8 +218,11 @@ Claude Code `2.1.326`:
 - **Auth for headless runs:** from inside a Claude desktop session, a child `claude -p` reports
   "Not logged in" (even with a clean env). The headless roles need the standalone CLI logged in
   for the launchd user (e.g. `claude setup-token` or `/login` in a terminal). Settle this in milestone 4.
-- Interactive chief, one registration per instance (`sm chief` does this for you with its own config): `claude mcp add --transport http
-  sm-<project> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <chief token>" --scope user`.
+- The interactive chief uses `--strict-mcp-config` with one instance and loads its settings via
+  `--setting-sources "" --settings <json>`. Claude Code normally keys auto memory by the Git
+  repository across linked worktrees. On 2.1.332 a scratch session loaded the explicit memory
+  index, wrote and edited a topic file and refused writes outside memory.
+  [Claude Code auto memory](https://code.claude.com/docs/en/memory#storage-location)
 
 Codex app-server (the default implementer):
 

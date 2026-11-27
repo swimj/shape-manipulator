@@ -190,6 +190,128 @@ def test_finds_its_worktree_among_others(world):
     assert core._packet(pid)["worktree"] == str(plan_worktrees[-1])
 
 
+@pytest.mark.parametrize("offline_at_merge", [False, True])
+def test_harvest_publishes_remote_base_for_a_running_chief(world, offline_at_merge):
+    cfg, core, instance, repo = world
+    origin = repo.parent / "origin.git"
+    cfg.project.update(transition=True, base_branch="release")
+    git("push", "-q", "origin", "HEAD:refs/heads/release", cwd=repo)
+    gh, writer = FakeGh(), Writer()
+
+    def harvest():
+        return harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+
+    harvest()  # first tick, no packets
+    copy = instance / "chief-code/current"
+    old = git("rev-parse", "HEAD", cwd=copy)
+    contributor = repo.parent / "contributor"
+    git("clone", "-q", "-b", "release", str(origin), str(contributor), cwd=repo)
+    work_on(contributor, "feature/marker", "marker")
+    git("switch", "release", cwd=contributor)
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "--no-ff", "--no-edit",
+        "feature/marker", cwd=contributor)
+    git("push", "-q", "origin", "release", cwd=contributor)
+    new = git("rev-parse", "HEAD", cwd=contributor)
+    assert new != old
+    (repo / "README.md").write_text("Justin's uncommitted changes")
+    (repo / "untracked").touch()
+
+    def personal_checkout():
+        return [git(*args, cwd=repo) for args in (("rev-parse", "HEAD"), ("status", "--porcelain"),
+                ("show-ref", "--heads"), ("worktree", "list", "--porcelain"))]
+
+    before = personal_checkout()
+    pid = approve(core)
+    core.store.append("run_blocked", actor="dispatcher:test", subject=pid)
+    pr = gh.open("feature/marker")
+    link_pr(cfg, core.store, instance, pid, str(pr["number"]), cmd=gh)
+    pr["state"] = "MERGED"
+    if offline_at_merge:
+        offline = origin.rename(origin.with_suffix(".offline"))
+        assert any("will retry" in line for line in harvest())
+        assert core._packet(pid)["state"] == "merged"
+        assert git("rev-parse", "HEAD", cwd=copy) == old
+        offline.rename(origin)
+    assert any(new.strip() in line for line in harvest())
+    assert git("rev-parse", "HEAD", cwd=copy) == new == git("rev-parse", "origin/release", cwd=repo)
+    assert (copy / "marker").read_text() == "done\n"
+    assert not git("branch", "--show-current", cwd=copy).strip()
+    assert harvest() == [] and len(writer.calls) == 1
+    assert personal_checkout() == before
+    assert core.store.verify() == []
+
+
+def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys):
+    from shape_manipulator import upgrade
+
+    cfg, _, instance, repo = world
+    cfg.project["transition"] = True
+    (instance / "config.toml").write_text(config.render(cfg))
+    revision = git("rev-parse", "HEAD", cwd=repo).strip()
+    worktrees = git("worktree", "list", cwd=repo)
+    copy = instance / "chief-code/current"
+
+    assert upgrade.prepare_instances() == 0
+    assert (copy / "README.md").read_text() == "hi\n"
+    stable = copy.readlink()
+    assert cli.main(["call", "chief_refresh"]) == 0 and revision in capsys.readouterr().out
+    assert copy.readlink() == stable
+    (copy / "README.md").write_text("dirty")
+    (copy / "local-only").touch()
+    cmd = []
+    monkeypatch.chdir(repo)  # pytest restores the original cwd after sm changes it
+    monkeypatch.setattr(cli.os, "execvp", lambda _, argv: cmd.extend(argv))
+    assert cli.main(["chief"]) == 0
+    assert Path.cwd() == copy.parent and revision in cmd[-1] and revision in capsys.readouterr().out
+    assert not (copy / "local-only").exists() and (copy / "README.md").read_text() == "hi\n"
+
+    (copy / ".git/HEAD").unlink()
+    assert cli.main(["call", "chief_refresh"]) == 0
+    assert git("rev-parse", "HEAD", cwd=copy).strip() == revision
+    assert git("worktree", "list", cwd=repo) == worktrees
+
+
+def test_failed_chief_checkout_keeps_published_files_readable(world, monkeypatch):
+    from shape_manipulator import chief_copy
+
+    cfg, _, instance, repo = world
+    cfg.project["transition"] = True
+    first = chief_copy.refresh(cfg, instance)
+    copy = Path(first["path"])
+    (copy / "local-only").touch()  # request a replacement at the same commit
+    worktrees = git("worktree", "list", cwd=repo)
+
+    def fail_checkout(argv, **kwargs):
+        if "checkout" in argv:
+            assert (copy / "README.md").read_text() == "hi\n"
+            raise CommandError("checkout interrupted")
+        return run_cmd(argv, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(chief_copy, "run_cmd", fail_checkout)
+        with pytest.raises(CommandError, match="interrupted"):
+            chief_copy.refresh(cfg, instance)
+    assert (copy / "local-only").exists() and git("worktree", "list", cwd=repo) == worktrees
+    assert chief_copy.refresh(cfg, instance)["commit"] == first["commit"]
+    assert not (copy / "local-only").exists()
+
+
+def test_chief_refresh_reuses_clean_standby_checkout(world):
+    from shape_manipulator import chief_copy
+
+    cfg, _, instance, repo = world
+    cfg.project["transition"] = True
+    copy = Path(chief_copy.refresh(cfg, instance)["path"])
+    first_slot = copy.readlink()
+    original_file = (copy / "README.md").stat()
+    for name in ("one", "two"):
+        work_on(repo, "feature", name)
+        git("push", "origin", "HEAD:main", cwd=repo)
+        assert chief_copy.refresh(cfg, instance)["commit"] == git("rev-parse", "HEAD", cwd=repo).strip()
+    assert copy.readlink() == first_slot and (copy / "two").read_text() == "done\n"
+    assert (copy / "README.md").stat().st_mtime_ns == original_file.st_mtime_ns
+
+
 def test_stacked_prs_merge_as_one_completion(world):
     cfg, core, instance, repo = world
     pid = approve(core)

@@ -21,7 +21,7 @@ from pathlib import Path
 from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, packet_amendments
-from . import completion as completion_mod
+from . import chief_copy, completion as completion_mod
 from .dispatch import LANE_HOLDING_STATES, CommandError, Cmd, Project, find_prs, nudge_if_waiting, run_cmd
 from .ids import new_id
 from .store import Store
@@ -68,9 +68,7 @@ def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> 
     """Harvest a pinned base revision for a read-only rebuild, excluding local working files."""
     proj = Project.from_config(cfg, instance_dir)
     git = ["git", "-C", str(proj.repo)]
-    base_ref = f"refs/remotes/origin/{proj.base}"
-    run_cmd([*git, "fetch", "--no-tags", "--no-write-fetch-head", "origin", f"+refs/heads/{proj.base}:{base_ref}"])
-    revision = run_cmd([*git, "rev-parse", "--verify", base_ref + "^{commit}"]).strip()
+    revision = proj.fetch_base()
     with TemporaryFile() as archive:
         subprocess.run([*git, "archive", "--format=tar", revision], stdout=archive, check=True)
         archive.seek(0)
@@ -85,6 +83,16 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
                  write_completion: completion_mod.Write | None = None) -> list[str]:
     with locked(instance_dir, "harvester"):
         notes, released_lanes = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
+        if cfg.project.get("transition"):
+            # Retry on the next tick even if the merge was recorded before a crash or a failed fetch.
+            merged_seq = store.query_one("SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'packet_merged'")[0]
+            if merged_seq > store.get_cursor("chief-copy") or not chief_copy.current(instance_dir).is_dir():
+                try:
+                    result = chief_copy.refresh(cfg, instance_dir)
+                    store.set_cursor("chief-copy", merged_seq)
+                    notes.append(f"Chief copy at {result['commit']}")
+                except (OSError, ValueError, CommandError) as exc:
+                    notes.append(f"Could not refresh chief copy (will retry): {exc}")
     # A dispatcher delivering a pending reply will need the harvester lock.
     nudge_if_waiting(store, instance_dir, released_lanes)
     return notes

@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
 
-from . import agents, config, implementer, launchd
+from . import agents, chief_copy, config, implementer, launchd
 
 REPO = "https://github.com/swimj/shape-manipulator"
 ROLES = ["shaper", "compactor", "dispatcher", "harvester"]
@@ -38,7 +38,7 @@ def upgrade() -> int:
     tag = latest_tag()
     if _parse(tag) <= _parse(installed):
         print(f"sm {installed} is current (latest release {tag}).")
-        return pin_implementers()
+        return prepare_instances()
     print(f"Upgrading sm {installed} -> {tag}")
     subprocess.run(["uv", "tool", "install", "--reinstall", f"git+{REPO}@{tag}"], check=True)
     # The rest runs in the new code, so the LaunchAgents match the new release.
@@ -63,12 +63,24 @@ def _when_idle(home: Path, what: str, step, poll: float) -> None:
             time.sleep(poll)
 
 
-def pin_implementers() -> int:
+def prepare_instances() -> int:
     homes = [config.home()] if os.environ.get("SM_HOME") else [config.root() / name for name in config.instances()]
     failed = False
     for home in homes:
         try:
             cfg = config.load(home / "config.toml")
+        except (OSError, ValueError) as exc:
+            print(f"{home.name}: could not load configuration: {exc}", file=sys.stderr)
+            failed = True
+            continue
+        if cfg.project.get("transition"):
+            try:
+                result = chief_copy.refresh(cfg, home)
+                print(f"{home.name}: chief copy at {result['commit']}")
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"{home.name}: could not refresh chief copy: {exc}", file=sys.stderr)
+                failed = True
+        try:
             if agents.is_app_server(cfg):
                 implementer.settings(cfg, home)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -78,7 +90,7 @@ def pin_implementers() -> int:
 
 
 def finish(poll: float = 10.0) -> int:
-    result = pin_implementers()
+    result = prepare_instances()
     for home in managed_instances():
         cfg = config.load(home / "config.toml")
         label = next(label for label in launchd.definitions(cfg, home) if label.endswith(".serve"))

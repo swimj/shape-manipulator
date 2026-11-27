@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import sys
 import subprocess
@@ -21,11 +22,13 @@ def _store(cfg: config.Config) -> Store:
 
 
 def _core(cfg: config.Config) -> Core:
+    from . import chief_copy
     from .dispatch import nudge_if_waiting
 
     store = _store(cfg)
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     return Core(store, policy=cfg.policy, project=cfg.project,
+                refresh_chief_copy=lambda: chief_copy.refresh(cfg, instance_dir),
                 on_lane_freed=lambda lane: nudge_if_waiting(store, instance_dir, (lane,)))
 
 
@@ -222,37 +225,42 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-CHIEF_DENIED_TOOLS = ["Edit", "Write", "NotebookEdit", "Bash"]
-
-
-def _prompt(name: str) -> str:
-    from importlib.resources import files
-
-    return (files("shape_manipulator") / "prompts" / name).read_text()
-
-
-def chief_command(cfg: config.Config, instance_dir: "Path", allow_bash: bool = False) -> tuple["Path", list[str], "Path"]:
+def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = False,
+                  snapshot: dict[str, str] | None = None) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
-    from pathlib import Path
+    from . import agents, chief_copy, chief_memory
 
+    instance_dir = instance_dir.resolve()
+    memory = instance_dir / "chief-memory"
     transition = bool(cfg.project.get("transition"))
     if transition:
-        repo = cfg.project.get("repo_path")
-        if not repo:
-            raise SystemExit("transition = true needs [project] repo_path in config.toml")
-        cwd = Path(repo).expanduser()
-        mode = _prompt("chief-transition.md")
+        cwd = chief_copy.current(instance_dir).parent
+        mode = agents.prompt("chief-transition.md")
+        if snapshot:
+            mode += f"\nAt launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).\n"
     else:
-        cwd = instance_dir
-        mode = _prompt("chief-wiki-only.md")
-    prompt = _prompt("chief.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
+        cwd = memory
+        mode = agents.prompt("chief-wiki-only.md")
+    prompt = agents.prompt("chief.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
     mcp_path = instance_dir / "mcp-chief.json"
-    denied = [t for t in CHIEF_DENIED_TOOLS if not (allow_bash and t == "Bash")]
+    guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
+    settings = {
+        "autoMemoryEnabled": True,
+        "autoMemoryDirectory": str(memory),
+        "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
+        "hooks": {"PreToolUse": [{"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]}]},
+    }
+    tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion"]
+    if allow_bash:
+        tools.append("Bash")
     argv = [
         "claude",
-        "--strict-mcp-config", "--mcp-config", str(mcp_path),
+        "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
+        *(["--permission-mode", "manual"] if allow_bash else []),
+        "--settings", json.dumps(settings),
+        *(["--add-dir", str(memory)] if transition else []),
+        "--tools", ",".join(tools),
         "--allowedTools", "mcp__sm",
-        "--disallowedTools", *denied,
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", prompt,
     ]
@@ -260,14 +268,28 @@ def chief_command(cfg: config.Config, instance_dir: "Path", allow_bash: bool = F
 
 
 def cmd_chief(args: argparse.Namespace) -> int:
-    import os
+    from . import chief_copy
+    from .dispatch import CommandError
 
     cfg = config.load()
-    instance_dir = config.config_path().parent
-    cwd, argv, mcp_path = chief_command(cfg, instance_dir, allow_bash=args.allow_bash)
+    instance_dir = config.config_path().parent.resolve()
+    snapshot = None
+    if not args.dry_run:
+        try:
+            memory = instance_dir / "chief-memory"
+            if memory.is_symlink():
+                raise ValueError(f"Chief memory must be an instance-owned directory: {memory}")
+            if cfg.project.get("transition"):
+                snapshot = chief_copy.refresh(cfg, instance_dir)
+                print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
+            memory.mkdir(mode=0o700, exist_ok=True)
+        except (CommandError, OSError, ValueError) as exc:
+            print(f"Could not start chief: {exc}", file=sys.stderr)
+            return 1
+    cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot)
     if args.dry_run:
-        print(f"cd {cwd}")
-        print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in argv[:-1]) + " <chief prompt>")
+        print(f"cd {shlex.quote(str(cwd))}")
+        print(shlex.join(argv[:-1]) + " <chief prompt>")
         return 0
     fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
