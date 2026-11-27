@@ -4,7 +4,7 @@ An event-sourced control plane that shapes intake into work packets for coding a
 
 ## Releases
 
-Every new version is published to [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) with a `vX.Y.Z` tag, a Python wheel, and a Mac app ZIP. For the Mac client, follow the [update publishing guide](macos/UPDATES.md) to build the release ZIP and publish its signed feed on the mini. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance.
+Every new version is published to [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) with a `vX.Y.Z` tag, a Python wheel, and a Mac app ZIP; [AGENTS.md](AGENTS.md#releasing) says how. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance.
 
 ## On the mini
 

@@ -112,24 +112,37 @@ Tried first, written into `docs/spec.md` once they hold up:
 Justin keeps a light touch on this repo.
 
 - **Commit whenever it makes sense.** Don't wait to be asked.
-- **Merge straight to `main`** when the change clearly does what he asked and can't do serious
+- **Every change reaches `main` through a pull request.** Push your branch and open a PR. Merge
+  it yourself (`gh pr merge --merge`) when it clearly does what he asked and can't do serious
   harm, even if part of it is unverified and he will check it in use (say what is unverified).
-  Stop and check with him first only when you are unsure the result matches his intent.
-  From a worktree, do the merge yourself: if the main checkout is clean, run
-  `git -C <main checkout> merge --ff-only <your branch>` (rebase first if `main` moved).
+  Otherwise leave it for him. Never commit to, merge into or push `main` locally: a local `main`
+  only moves by `git pull --ff-only`.
 - **Releases need his explicit go**, because tagging, signing and publishing are heavyweight.
-  Merging to `main` doesn't mean releasing.
+  Merging a PR doesn't mean releasing.
+
+## Releasing
+
+Every release is a `vX.Y.Z` tag on GitHub with a GitHub Release holding the Python wheel and
+the Mac app ZIP, plus a signed update feed the mini serves to the laptop app. Once he says go:
+
+1. Bump `version` in `pyproject.toml` in a PR, and merge it.
+2. Tag the merge commit and push only the tag: `git tag -a vX.Y.Z -m vX.Y.Z <commit>`, then
+   `git push origin vX.Y.Z`.
+3. Build and publish as the `smrelease` account, which holds the Sparkle signing key and its own
+   `gh` login: `ssh smrelease@localhost 'cd ~/shape-manipulator && git fetch --tags &&
+   git checkout vX.Y.Z && macos/release-on-mini.sh vX.Y.Z'`. It builds the wheel and app,
+   creates the GitHub Release, then signs and publishes the feed. Never create the GitHub
+   Release from another account: the feed publisher checks the GitHub ZIP byte for byte against
+   this build, and builds aren't reproducible. Re-running it is safe. If `gh` fails to
+   authenticate, its fine-grained token has expired; ask Justin to renew it.
+4. Justin upgrades live installs and the laptop app himself.
+
+One-time setup of the release account and the feed is in [macos/UPDATES.md](macos/UPDATES.md).
 
 ## Live vs dev: don't step on running instances
 
 This repo is for working on the framework itself. **Live instances never run from this checkout.**
 
-- **Publish every new version to GitHub Releases.** Tag the tested commit with an annotated
-  `vX.Y.Z` tag matching `pyproject.toml`. Push the commit and tag, publish a GitHub Release
-  with the Python wheel and Mac app ZIP built from that commit, and verify both downloads.
-  Build the release ZIP with `macos/build.sh --updates` and publish the signed app feed
-  from that GitHub asset as described in [macos/UPDATES.md](macos/UPDATES.md).
-  Justin manages live upgrades and service restarts manually.
 - Live: install a pinned copy and run instances from it:
   `uv tool install git+https://github.com/swimj/shape-manipulator@<tag>` puts `sm` on PATH.
   Upgrading a live install is a deliberate step (`uv tool install --reinstall ...@<newer tag>`,
