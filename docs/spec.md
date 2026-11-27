@@ -24,13 +24,13 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches on
 
 ## Runtime on the Mac mini
 
-One long-lived MCP server fronts one SQLite store; every other piece is a short run started by you or a launchd timer.
+One long-lived MCP server fronts one SQLite store. You, the server or launchd start each of the other processes for a short run.
 
 ```mermaid
 flowchart TB
   subgraph CP["Control plane · Mac mini"]
     Chief["Chief<br/>interactive Claude · chief of staff"] --> MCP
-    Shaper["Shaper<br/>claude -p, every 3 h"] --> MCP
+    Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
     Compactor["Compactor<br/>claude -p, daily"] --> MCP
     MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
@@ -78,7 +78,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation | chief |
-| request | shape_requested, compact_requested | chief (shape_requested also on resolving a tension) |
+| request | shape_requested, compact_requested | chief, on explicit request |
 | run | run_recorded | runners: each headless run's exit, duration, tokens and cost |
 
 ### The derived index
@@ -139,13 +139,13 @@ The shaper asks you things only through tensions, and you answer them in convers
 stateDiagram-v2
   [*] --> open: shaper opens a tension on items
   open --> resolved: you answer through the chief
-  resolved --> [*]: shaper acts on the answer at once
+  resolved --> [*]: shaper acts when run spacing permits
 ```
 
 1. The shaper opens a tension with a question you can answer in a sentence or two, linked to the items behind it. The items stay open.
 2. The chief reads the tension in full, with its items and the wiki, and works through it with you for as long as it takes.
-3. When you have answered, the chief records it with `tension_resolve`: your answer in your words, plus any new ideas that came out of the discussion as follow-ups. Follow-ups become intake items whose refs name the tension. An item the answer drops or corrects is replaced by a follow-up that says so. The answer, the follow-ups and a shape request are written in one transaction.
-4. The shaper runs right away. It sees the answer and its follow-ups as `newly_resolved` and re-decides those items: propose, subsume the replaced ones, hold, or open a narrower follow-up tension.
+3. When you have answered, the chief records it with `tension_resolve`: your answer in your words, plus any new ideas that came out of the discussion as follow-ups. Follow-ups become intake items whose refs name the tension. An item the answer drops or corrects is replaced by a follow-up that says so. The answer and follow-ups are written in one transaction.
+4. The resolution wakes the shaper as soon as the minimum run spacing permits. It sees the answer and its follow-ups as `newly_resolved` and re-decides those items: propose, subsume the replaced ones, hold, or open a narrower follow-up tension.
 
 For a blocked hand-off with a Codex app-server thread, the next shaper pass opens one tension for
 that stop. It carries the agent's question and, when the wiki or a past decision suggests an
@@ -183,7 +183,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` / `packet_list(state?)` | chief, shaper, compactor | read packets by full id or handle. The detail view includes amendments in the order they were recorded |
 | `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
-| `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. From the chief, each follow-up is also an item_added whose refs name the tension, and a shape_requested follows, in one transaction |
+| `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | premature_delegation |
 | `followup_list(limit?)` | chief | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
@@ -210,8 +210,8 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
 | Chief | interactive Claude session on the mini, your chief of staff | you | all control state: status, intake, tensions, packets, wiki | intake, decisions, interventions, resolutions with follow-ups, requests |
-| Shaper | `claude -p` with `prompts/shaper.md` | timer (every 3 h), or immediately on a shape request (a fast-lane packet, a resolved tension, or `request_shape`) | `shaper_context` | proposals, revisions, abandonments, tensions, holds, subsumes, then `run_complete` |
-| Dispatcher | script `sm dispatch --once` | when harvest or abandonment frees a lane with approved work waiting, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
+| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, tensions, holds, subsumes, then `run_complete` |
+| Dispatcher | script `sm dispatch --once` | a go through the server, or a lane freed with approved work waiting, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened; packet_merged once none of its PRs is open and one merged, with a completion record written by sm's completion run; run_failed if all closed unmerged |
 | Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with a summary, page replacements, acknowledged sources and the cursor |
@@ -228,6 +228,17 @@ Rules that keep runs safe:
 ## Shaper policy v1
 
 The shaper turns new and open intake into a few concrete outcomes per run, guided by readiness signals and a bias to build.
+
+Every pass reads the full shaping context. The server evaluates a deterministic SQLite check after each successful write handle, and launchd evaluates it every minute. Setting `shape_on_request = false` disables the server-side wakes. The minute check, manual ticks and custodial job still run.
+
+| Pending work | When a pass is due |
+| --- | --- |
+| Explicit `shape_requested` after the shaper cursor, or a fast-track packet still awaiting review | Immediately, including during the spacing interval |
+| New `packet_discuss`, `tension_resolved` or `run_blocked` after the cursor, or a blocked hand-off still awaiting its first tension | Once `shaper_min_spacing_minutes` have elapsed since the last recorded shaper run finished (default 15) |
+| Ordinary intake after the cursor | After `shaper_quiet_minutes` without another ordinary intake item (default 60), subject to the same run spacing |
+| Daily custodial pass | Any new external event since the cursor, a due signal, or a blocked hand-off still awaiting its tension |
+
+Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
 
 Per item or group of items, one outcome:
 
@@ -347,14 +358,14 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 - `[server]`: host `127.0.0.1`, port, database path
 - `[roles]`: one bearer token per MCP role (chief, shaper, compactor), generated by `sm init <project>`, which also picks a free port
 - `[project]`: the one codeline: name, repo path on disk, GitHub `owner/repo`, base branch, worktree root
-- `[policy]`: `build_bias_hours`, `max_pending_proposals`, shaper and compactor intervals
+- `[policy]`: `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - `[agents]`: the command lines for the shaper, compactor, completion writer and implementer, so switching Claude and Codex is a config change
 
 ### Processes (launchd, in `ops/launchd/`)
 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
-- Timers (`StartInterval`): `sm tick shaper`, `sm dispatch --once`, `sm harvest --once`, `sm tick compactor`, one set per instance. Each exits fast if its lock is taken or it has nothing to do.
-- When harvest or abandonment releases a lane with an approved packet waiting in it, sm calls `launchctl kickstart` on the instance's dispatcher job. A running dispatcher keeps its lock and continues its current run. The five-minute timer remains the fallback.
+- Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and exits immediately. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. Harvest and the compactor check every ten minutes.
+- When the server records a go or clears a fast-track packet, or when harvest or abandonment releases a lane with an approved packet waiting in it, sm calls `launchctl kickstart` on the instance's dispatcher job. A running dispatcher keeps its lock and continues its current run. The five-minute timer remains the fallback.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script, which sets the install-time tool `PATH` and executes the installed Python with the job's arguments. The installer atomically replaces the script when either path changes. `--render-only <dir>` previews the plists without updating the launcher or calling launchctl.
 - `sm upgrade` installs the newest `vX.Y.Z` tag with `uv tool install --reinstall` when it is newer than the installed version. The new code refreshes each managed instance and restarts its server with `launchctl kickstart -k` while holding all four role locks. Timers pick up the new launcher on their next firing. A changed job definition is reloaded under its role locks. A loaded legacy plist that already specifies the right interpreter, tool path and job settings stays in place until it needs a reload.
 
