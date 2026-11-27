@@ -429,6 +429,8 @@ private struct PacketTitle: View {
             Markdown.inline(packet.title)
             if packet.state == "proposed", packet.revised_seq != nil {
                 Text("Revised").font(.caption).foregroundStyle(.secondary).fixedSize()
+            } else if packet.revision_kept_go == 1 {
+                Text("Revised after go").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             if packet.waitingOnShaper {
                 Text("Waiting on shaper").font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -455,6 +457,7 @@ private struct RunActivityRow: View {
         case "edit": return Text(verbatim: "edit: " + entry.text)
         case "error": return Text(verbatim: "error: " + entry.text)
         case "steer": return Text(verbatim: "Shaper steer · " + entry.text)
+        case "revision": return Text(verbatim: "Revised after go · " + entry.text)
         default: return Text(verbatim: entry.text)
         }
     }

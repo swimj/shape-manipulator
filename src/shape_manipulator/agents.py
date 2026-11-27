@@ -63,6 +63,7 @@ class RunPlan:
     reply: ReplyTurn | None = None
     defer_answer: str = DEFER_ANSWER
     app_server_config: dict[str, Any] = field(default_factory=dict)
+    revision_note: str | None = None
 
 
 @dataclass
@@ -199,6 +200,7 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
         mcp_path, subject=packet["id"], last_message_path=last_message,
         thread_name=f"sm: {packet['title']}", use_mcp=False, defer_answer=defer_answer,
         app_server_config=app_server_config,
+        revision_note=packet["rationale"] if not amendment and packet.get("revision_kept_go") else None,
         reply=ReplyTurn(packet["thread_id"], packet["blocked_turn_id"], run_id) if amendment else None,
     )
 
@@ -223,6 +225,8 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
               "sandbox_workspace_write": {"network_access": True, "writable_roots": git_dirs}}
     with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
+        if plan.revision_note:
+            RunActivity(log, plan.log_path.with_suffix(".activity.jsonl"), plan.cwd).record("revision", plan.revision_note)
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
                        task=plan.task, config=config, log=log, timeout=timeout, reply=plan.reply,
                        defer_answer=plan.defer_answer, steering=steering, settings=settings,
@@ -352,6 +356,8 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
     activity_path = plan.log_path.with_suffix(".activity.jsonl") if plan.role == "implementer" else None
     activity = RunActivity(log, activity_path, plan.cwd)
     log.write(f"# {plan.role} run {plan.run_id}{' for ' + plan.subject if plan.subject else ''}\n# cwd: {plan.cwd}\n\n")
+    if plan.revision_note:
+        activity.record("revision", plan.revision_note)
     try:
         proc = subprocess.Popen(
             plan.argv, cwd=plan.cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

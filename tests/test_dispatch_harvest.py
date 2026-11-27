@@ -5,8 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from functools import partial
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -15,6 +18,8 @@ from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.dispatch import CommandError, Project, dispatch_once, next_packet, prepare_worktree, run_cmd
 from shape_manipulator.harvest import harvest_once, link_pr
+from shape_manipulator.overview import snapshot
+from shape_manipulator.store import Store
 
 CHIEF = Caller.for_role("chief")
 SHAPER = Caller.for_role("shaper", "run_t")
@@ -516,19 +521,151 @@ def test_harvest_kicks_only_for_work_waiting_in_a_newly_free_lane(
     assert kicks == ([instance] if should_kick else [])
 
 
-def test_dispatch_starts_packets_in_go_order(world):
+def test_minor_revision_dispatches_new_brief_in_original_go_order(world):
     cfg, core, instance, _ = world
     first = propose(core)
     second = propose(core)
-    core.packet_decide(CHIEF, second, "go")
+    go = core.packet_decide(CHIEF, second, "go", note="Keep the default")
     core.packet_decide(CHIEF, first, "go")
+    late = core.intake_add(CHIEF, "Use ISO dates")["id"]
+    body = "Export notes using ISO dates."
+    revision = core.packet_revise(SHAPER, second, body, "Clarify dates", [late], minor=True)
+    assert revision["state"] == "approved"
+    assert core._packet(second)["approved_seq"] == go["seq"]
+    assert core.item_get(CHIEF, late)["packet_id"] == second
+    assert "revised by shaper after go" in cli.board(cfg, core.store, instance)
+    assert core.status(CHIEF)["in_flight"][1]["revision_kept_go"] == 1
 
     assert next_packet(core.store)["id"] == second
     core.store.rebuild_index()
-    gh = FakeGh()
-    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh))
+    assert core._packet(second)["approved_seq"] == go["seq"]
+    gh, seen = FakeGh(), {}
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
+    assert seen["task"] == f"# T\n\n{body}\n\nKeep the default\n"
     assert [e.subject for e in core.store.events(kinds=["run_started"])] == [second]
     assert next_packet(core.store)["id"] == first
+
+
+def test_changed_scope_requires_new_go_even_on_cleared_fast_track(world):
+    cfg, core, instance, _ = world
+    pid = approve(core, urgent=True)
+    body = "Export notes and import them again."
+    core.packet_revise(SHAPER, pid, body, "Adds import", minor=False)
+    core.store.rebuild_index()
+    packet, = core.status(CHIEF)["awaiting_decision"]
+    assert (packet["id"], packet["state"], packet["revision_kept_go"]) == (pid, "proposed", 0)
+    assert core._packet(pid)["approved_seq"] is None
+    assert core.shaper_context(SHAPER)["urgent_to_review"] == []
+    assert dispatch_once(cfg, core.store, instance) == "nothing to dispatch"
+    go = core.packet_decide(CHIEF, pid, "go")
+    assert next_packet(core.store)["approved_seq"] == go["seq"]
+    gh, seen = FakeGh(), {}
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
+    assert seen["task"] == f"# T\n\n{body}\n"
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("minor", [True, False])
+def test_revision_wins_while_dispatch_is_opening_attached_thread(world, monkeypatch, minor):
+    from unittest.mock import Mock
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core, execution="attached")
+    body, rationale = "Use the revised brief.", "Fold in late intake"
+    turns = []
+
+    def request(method, params):
+        if method == "thread/start":
+            packet = core._packet(pid)
+            assert packet["state"] == "queued"
+            if packet["body_md"] != body:
+                core.packet_revise(SHAPER, pid, body, rationale, minor=minor)
+            return {"thread": {"id": "thread"}}
+        if method == "thread/name/set":
+            return {}
+        assert method == "turn/start"
+        turns.append(params["input"][0]["text"])
+        packet, = snapshot(cfg)["packets"]
+        assert packet["revision_kept_go"] == 1
+        entry, = packet["activity"]
+        assert (entry["kind"], entry["text"]) == ("revision", rationale)
+        assert rationale not in turns[-1]
+        return {"turn": {"id": "turn"}}
+
+    server = Mock(spec=codex_app.AppServer)
+    server.request.side_effect = request
+    server.next_message.return_value = {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
+    dispatch_once(cfg, core.store, instance, cmd=FakeGh())
+    if minor:
+        assert len(turns) == 1 and body in turns[0]
+        assert core._packet(pid)["state"] == "blocked"
+    else:
+        assert turns == []
+        assert core._packet(pid)["state"] == "proposed"
+    assert len(core.store.events(kinds=["run_started", "run_recorded"])) == (2 if minor else 0)
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("failure", ["fetch", "thread"])
+def test_withdrawn_packet_ignores_failure_of_old_startup(world, monkeypatch, failure):
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core, execution="attached")
+
+    def withdraw():
+        core.packet_revise(SHAPER, pid, "Changed scope", "Needs a decision", minor=False)
+
+    def cmd(argv, **kwargs):
+        if failure == "fetch" and "fetch" in argv:
+            withdraw()
+            raise CommandError("fetch failed")
+        return run_cmd(argv, **kwargs)
+
+    def fail_thread(*args, **kwargs):
+        withdraw()
+        raise codex_app.AppServerError("thread startup failed")
+
+    monkeypatch.setattr(codex_app, "run_thread", fail_thread)
+    assert dispatch_once(cfg, core.store, instance, cmd=cmd) == "nothing to dispatch"
+    assert core._packet(pid)["state"] == "proposed"
+    assert not core.store.events(kinds=["run_failed", "run_started", "run_recorded"])
+
+
+def test_dispatch_start_wins_against_concurrent_revision(world, monkeypatch):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    starting, revising = Event(), Event()
+    append = core.store.append
+
+    def pause_at_start(kind, **kwargs):
+        if kind == "run_started":
+            starting.set()
+            assert revising.wait(timeout=5)
+        return append(kind, **kwargs)
+
+    monkeypatch.setattr(core.store, "append", pause_at_start)
+    with closing(Store(cfg.db_path)) as other, ThreadPoolExecutor(max_workers=1) as pool:
+        # Wait until the shaper is attempting BEGIN IMMEDIATE on its own connection.
+        other.conn.set_trace_callback(lambda sql: revising.set() if sql == "BEGIN IMMEDIATE" else None)
+
+        def revise():
+            assert starting.wait(timeout=5)
+            Core(other).packet_revise(SHAPER, pid, "New body", "Late edit", minor=True)
+
+        attempted = pool.submit(revise)
+
+        def run(cfg, plan):
+            with pytest.raises(HandleError, match="already started .*run_steer"):
+                attempted.result(timeout=5)
+            assert "New body" not in plan.task
+            return agents.RunResult(plan.run_id, 0, "Done", 1)
+
+        dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run)
+    assert not core.store.events(kinds=["packet_revised_after_go"])
+    assert core.store.verify() == []
 
 
 def test_urgent_goes_first(world):

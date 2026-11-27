@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS packets (
     pr_url        TEXT,
     failure       TEXT,
     created_seq   INTEGER NOT NULL,
-    revised_seq   INTEGER,               -- most recent packet_revised event
+    revised_seq   INTEGER,               -- most recent revision to the brief
+    revision_kept_go INTEGER NOT NULL DEFAULT 0,
     approved_seq  INTEGER,
     updated_seq   INTEGER NOT NULL
 );
@@ -167,7 +168,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 15
+INDEX_VERSION = 16
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -285,16 +286,21 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
         _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)
 
 
-@_on("packet_revised")
+@_on("packet_revised", "packet_revised_after_go", "packet_reproposed_after_go")
 def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
-    row = conn.execute("SELECT item_ids FROM packets WHERE id = ?", (e.subject,)).fetchone()
+    row = conn.execute("SELECT item_ids, approved_seq, go_on_clear FROM packets WHERE id = ?", (e.subject,)).fetchone()
     if row is None:
         return
+    items, approved_seq, go_on_clear = row
     added = [i for i in _list(p.get("added_item_ids")) if isinstance(i, str)]
+    kept_go = e.kind == "packet_revised_after_go"
     _set_packet(
-        conn, e, state="proposed", body_md=_str(p.get("body_md")), rationale=_str(p.get("rationale")),
-        item_ids=_json(json.loads(row[0]) + added), revised_seq=e.seq, go_on_clear=0, discussion_owner=None,
+        conn, e, state="approved" if kept_go else "proposed", revision_kept_go=int(kept_go),
+        body_md=_str(p.get("body_md")), rationale=_str(p.get("rationale")),
+        item_ids=_json(json.loads(items) + added), revised_seq=e.seq, discussion_owner=None,
+        approved_seq=None if e.kind == "packet_reproposed_after_go" else approved_seq,
+        go_on_clear=go_on_clear if kept_go else 0,
     )
     for item_id in added:
         _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)

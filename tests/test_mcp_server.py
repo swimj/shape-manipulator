@@ -168,6 +168,10 @@ def test_shaper_flow_records_run_id_as_actor(server, monkeypatch):
     decided = payload(call(cfg, "chief", "packet_decide", {"id": pkt, "decision": "go"}))
     assert decided["state"] == "approved"
     assert kicks == [cfg.instance_dir]
+    args = {"id": pkt, "body_md": "Use Settings in the breadcrumb.", "rationale": "Clarify the label", "minor": True}
+    assert call(cfg, "chief", "packet_revise", args).is_error
+    assert payload(call(cfg, "shaper", "packet_revise", args))["state"] == "approved"
+    assert payload(call(cfg, "chief", "packet_get", {"id": pkt}))["approved_seq"] == decided["seq"]
 
 
 def test_discuss_starts_shaper_and_request_during_pass_starts_another(tmp_path):

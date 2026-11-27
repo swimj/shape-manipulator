@@ -232,7 +232,7 @@ class Core:
     def _summary(p: dict[str, Any]) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
-            "decision_note", "review_note", "revised_seq", "failure", "worktree", "supersedes",
+            "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes",
             "model", "reasoning_effort", "service_tier",
         )
         return {k: p.get(k) for k in keys}
@@ -616,25 +616,37 @@ class Core:
 
     @handle("shaper", writes=True)
     def packet_revise(
-        self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None
+        self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
+        minor: bool | None = None,
     ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(item_ids is None or isinstance(item_ids, list), "item_ids must be a list")
         with self.store.transaction():
             p = self._packet(id)
-            _require(p["state"] in AWAITING_DECISION_STATES,
-                     f"packet {p['handle']} is {p['state']}. Only proposed or discuss packets can be revised")
             _require(not (p["state"] == "proposed" and p["go_on_clear"]),
                      f"fast-lane packet {p['handle']} awaits review. Use packet_review")
+            if p["state"] == "running" or p["run_started_at"] is not None:
+                raise HandleError(f"packet {p['handle']} has already started ({p['state']}). "
+                                  "Use run_steer for an active dispatcher-owned Codex hand-off")
+            if p["state"] in ("approved", "queued"):
+                _require(type(minor) is bool, "set minor to true if the change fits the approved goal "
+                         "and acceptance, or false to request a fresh decision")
+                kind = "packet_revised_after_go" if minor else "packet_reproposed_after_go"
+            else:
+                _require(p["state"] in AWAITING_DECISION_STATES, f"packet {p['handle']} is {p['state']}")
+                _require(minor is None, f"packet {p['handle']} is {p['state']}. Omit minor for a pending proposal")
+                kind = "packet_revised"
             added = [i for i in (item_ids or []) if i not in p["item_ids"]]
             if added:
                 self._check_items(added, states=("open", "held"))
             ev = self.store.append(
-                "packet_revised", actor=caller.actor, subject=p["id"],
+                kind, actor=caller.actor, subject=p["id"],
                 payload={"body_md": body_md, "rationale": rationale, "added_item_ids": added},
             )
-        return {"id": p["id"], "handle": p["handle"], "state": "proposed", "seq": ev.seq}
+        if p["state"] == "queued" and self.on_lane_freed:
+            self.on_lane_freed(p["execution"])
+        return {"id": p["id"], "handle": p["handle"], "state": "approved" if minor else "proposed", "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def tension_open(self, caller: Caller, title: str, body: str | None = None, item_ids: list[str] | None = None,

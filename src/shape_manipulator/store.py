@@ -25,6 +25,8 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
         {
             "packet_proposed",
             "packet_revised",
+            "packet_revised_after_go",
+            "packet_reproposed_after_go",
             "tension_opened",
             "tension_resolved",
             "item_held",

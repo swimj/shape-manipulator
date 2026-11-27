@@ -84,8 +84,9 @@ def snapshot(cfg: Config) -> dict:
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
         if index_version >= 15:
             run_fields += ",model,reasoning_effort,service_tier"
+        revision_flag = "revision_kept_go" if index_version >= 16 else "0 AS revision_kept_go"
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
-                       f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{run_fields}"
+                       f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
                        f" FROM {_packet_source(index_version)}"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
@@ -94,8 +95,8 @@ def snapshot(cfg: Config) -> dict:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
             if packet["state"] == "running" and not packet["joined"] and packet["run_id"] != "attached":
                 packet["activity"] = recent_activity(runs_dir, packet["run_id"])
-        completed = rows("""
-            SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,
+        completed = rows(f"""
+            SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,{revision_flag},
                    p.pr_url,p.failure,p.thread_id,e.payload,e.ts AS harvested_at,d.seq AS pending_seq
             FROM packets p JOIN events e ON e.seq = (
                 SELECT seq FROM events WHERE subject=p.id AND kind='packet_merged' ORDER BY seq DESC LIMIT 1

@@ -72,7 +72,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
 | intake | item_added | chief (including follow-ups from a resolved tension) |
-| shaping | packet_proposed, packet_revised, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
+| shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
 | decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened and run_failed), `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
@@ -86,7 +86,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), execution, run_id, harness, worktree, thread_id, joined, question, stop_reason, branch, pr_url, created_seq, revised_seq, approved_seq, updated_seq. `revised_seq` records the latest `packet_revised` event when present. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), execution, run_id, harness, worktree, thread_id, joined, question, stop_reason, branch, pr_url, created_seq, revised_seq, revision_kept_go, approved_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status.
@@ -110,6 +110,10 @@ stateDiagram-v2
   discuss --> proposed: revised
   proposed --> rejected: no-go
   approved --> queued: picked up
+  approved --> approved: minor revision
+  queued --> approved: minor revision before start
+  approved --> proposed: scope or acceptance changed
+  queued --> proposed: scope or acceptance changed before start
   queued --> running: started
   running --> pr_open: PR opened
   running --> failed: run fails
@@ -125,6 +129,8 @@ stateDiagram-v2
 ```
 
 Go, no-go and discuss are your decisions, recorded through the chief. The shaper can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` first. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
+
+After go, the shaper can revise an approved or queued packet up to the atomic `run_started` claim. A change within the existing goal and acceptance records `packet_revised_after_go`. The packet stays approved with its original approval sequence and decision note. A change to scope or acceptance records `packet_reproposed_after_go`, clears the approval sequence and returns the revised proposal to “Needs you” for a fresh decision. Either revision releases a queued claim. Dispatch selects again before sending a brief. If the run started first, the shaper follows the `run_steer` path for an active Codex hand-off.
 
 Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It runs `notify_command` and appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-offs.
 
@@ -198,7 +204,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, recent interventions, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?)` | shaper | packet_proposed moves the items to in_packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
-| `packet_revise(id, body_md, rationale, item_ids?)` | shaper | packet_revised records the full body, rationale and newly attached item IDs. Open or held items move to in_packet. IDs already on the packet are accepted. The same body rule applies as for packet_propose. |
+| `packet_revise(id, body_md, rationale, item_ids?, minor?)` | shaper | Supply the full brief and rationale. Open or held items can join the packet. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
 | `run_steer(packet_id, message)` | shaper | Queues a clarification or correction for the active hand-off turn. The message must fit the approved goal and acceptance. |
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
@@ -252,7 +258,7 @@ Each pass holds the shaper lock and completes only through the `through_seq` ret
 Per item or group of items, one outcome:
 
 - **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. A concrete proposal helps you decide.
-- **Revise a pending packet** when late intake fits its brief. The shaper judges fit from the items' text and refs.
+- **Revise a packet before its run starts** when late intake bears on its brief. The shaper judges fit from the items' text and refs. A proposed or discuss packet returns for a decision. After go, the approved goal and acceptance determine whether the revision keeps that go. During an active Codex hand-off the shaper can steer within the approved brief.
 - **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a valid result on its own, not a failure to shape.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
 - **Hold** when it is waiting on time or other work; record what would unblock it. Anything waiting on your input is a tension, not a hold.
@@ -270,7 +276,7 @@ The bias to build: an item sized S that has been open for at least `build_bias_h
 
 Guardrails (all in config):
 
-- at most `max_pending_proposals` (default 5) packets awaiting a decision. At the limit, the shaper can still revise a pending packet, open tensions, hold and subsume
+- the shaper can propose new packets while fewer than `max_pending_proposals` (default 5) await a decision. At the limit it can still revise existing packets, including returning an approved packet for a fresh decision, open tensions, hold and subsume
 - prefer small packets; an L packet must say why it can't be split
 - every proposal cites its item ids and the wiki pages it relied on
 
@@ -341,6 +347,8 @@ Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time 
 For running Codex hand-offs, `sm status` and the snapshot include the effective `model`, `reasoning_effort` and `service_tier` recorded on `run_started`. Work displays the model and effort under the packet title and adds the tier for speeds other than `default`. Older events and snapshots can omit these fields.
 
 The run log and activity feed show the shaper’s words and their delivery outcome. `sm status`, the snapshot and Work’s Recent activity list the latest 20 steers across runs, including stopped packets.
+
+When a minor revision keeps an existing go, `sm status` and the Work packet row mark the revised brief. Recent activity includes each revision event. The implementer's run log and activity feed include the latest revision rationale when the revised brief starts.
 
 sm does not push hand-offs into the Codex desktop sidebar or assign them to a desktop project. Justin has seen threads appear around PR time, initially outside any project, then move under the project when he opens them.
 

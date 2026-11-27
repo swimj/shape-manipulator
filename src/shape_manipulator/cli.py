@@ -85,12 +85,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2) FROM runs WHERE role IN ('shaper', 'compactor', 'chief')"
     )
 
-    def line(p: dict) -> str:
-        mode = "attached" if p["execution"] == "attached" else "hand-off"
+    def packet_title(p: dict) -> str:
         title = p["title"] if len(p["title"]) <= 72 else p["title"][:71] + "…"
         if p["state"] == "proposed" and p["revised_seq"] is not None:
             title += " (revised)"
-        return f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {title}"
+        elif p["revision_kept_go"]:
+            title += " (revised by shaper after go)"
+        return title
 
     groups = [
         ("proposed", lambda p: not p["go_on_clear"], "Waiting for your decision",
@@ -118,7 +119,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         shown = True
         out.append(f"{heading}" + (f"  ({hint})" if hint else ""))
         for p in rows:
-            out.append(line(p))
+            mode = "attached" if p["execution"] == "attached" else "hand-off"
+            out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
             if state == "running":
                 if p["execution"] == "handoff" and p["model"]:
                     settings = (p["model"], p["reasoning_effort"], p["service_tier"])
@@ -162,7 +164,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     if merged:
         out.append("Recently merged")
-        out += [f"  {p['handle']:<4}  {p['title'][:72]}  {p['pr_url'] or ''}" for p in merged]
+        out += [f"  {p['handle']:<4}  {packet_title(p)}  {p['pr_url'] or ''}" for p in merged]
         out.append("")
     if cost and cost[0]:
         out.append(f"sm overhead so far: {cost[0]} Claude runs, ${cost[1]}  (details: `sm -i {name} runs`)")
