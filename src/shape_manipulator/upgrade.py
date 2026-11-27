@@ -8,11 +8,12 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
-from . import agents, chief_copy, config, implementer, launchd
+from . import agents, chief_copy, config, implementer, launchd, upgrade_pending
 
 REPO = "https://github.com/swimj/shape-manipulator"
 ROLES = ["shaper", "compactor", "dispatcher", "harvester"]
@@ -40,68 +41,110 @@ def upgrade() -> int:
         print(f"sm {installed} is current (latest release {tag}).")
         return prepare_instances()
     print(f"Upgrading sm {installed} -> {tag}")
-    subprocess.run(["uv", "tool", "install", "--reinstall", f"git+{REPO}@{tag}"], check=True)
-    # The rest runs in the new code, so the LaunchAgents match the new release.
-    sm = shutil.which("sm") or sys.argv[0]
-    os.execv(sm, [sm, "upgrade", "--finish"])
+    with _pending_marks():
+        subprocess.run(["uv", "tool", "install", "--reinstall", f"git+{REPO}@{tag}"], check=True)
+        # exec keeps the marks active until the new release restarts each server.
+        sm = shutil.which("sm") or sys.argv[0]
+        os.execv(sm, [sm, "upgrade", "--finish"])
     return 1
 
 
 def managed_instances() -> list[Path]:
     agents_dir = Path.home() / "Library" / "LaunchAgents"
     homes = [config.root() / name for name in config.instances()]
-    return [h for h in homes if any((agents_dir / f"{label}.plist").exists()
-                                    for label in launchd.definitions(config.load(h / "config.toml"), h))]
+    return [h for h in homes if any(agents_dir.glob(f"{launchd.job_label(h, '*')}.plist"))]
 
 
-def _when_idle(home: Path, what: str, step, poll: float) -> None:
-    while True:
-        try:
-            return step()
-        except agents.LockBusy as busy:
-            print(f"{home.name}: waiting to {what} ({busy})")
-            time.sleep(poll)
+@contextmanager
+def _pending_marks() -> Iterator[dict[Path, Path]]:
+    with ExitStack() as cleanup:
+        marks = {}
+        for home in managed_instances():
+            mark = upgrade_pending.mark(home)
+            cleanup.callback(mark.unlink, missing_ok=True)
+            marks[home] = mark
+        yield marks
 
 
-def prepare_instances() -> int:
-    homes = [config.home()] if os.environ.get("SM_HOME") else [config.root() / name for name in config.instances()]
+def _configured_homes() -> list[Path]:
+    return [config.home()] if os.environ.get("SM_HOME") else [config.root() / name for name in config.instances()]
+
+
+def _prepare(home: Path, *, wait: bool) -> int:
+    try:
+        cfg = config.load(home / "config.toml")
+    except (OSError, ValueError) as exc:
+        print(f"{home.name}: could not load configuration: {exc}", file=sys.stderr)
+        return 1
     failed = False
-    for home in homes:
+    if cfg.project.get("transition"):
         try:
-            cfg = config.load(home / "config.toml")
-        except (OSError, ValueError) as exc:
-            print(f"{home.name}: could not load configuration: {exc}", file=sys.stderr)
+            result = chief_copy.refresh(cfg, home, wait=wait)
+            print(f"{home.name}: chief copy at {result['commit']}")
+        except agents.LockBusy:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"{home.name}: could not refresh chief copy: {exc}", file=sys.stderr)
             failed = True
-            continue
-        if cfg.project.get("transition"):
-            try:
-                result = chief_copy.refresh(cfg, home)
-                print(f"{home.name}: chief copy at {result['commit']}")
-            except (OSError, ValueError, RuntimeError) as exc:
-                print(f"{home.name}: could not refresh chief copy: {exc}", file=sys.stderr)
-                failed = True
+    if agents.is_app_server(cfg):
         try:
-            if agents.is_app_server(cfg):
-                implementer.settings(cfg, home)
+            implementer.settings(cfg, home, wait=wait)
+        except agents.LockBusy:
+            raise
         except (OSError, ValueError, RuntimeError) as exc:
             print(f"{home.name}: could not pin implementer settings: {exc}. Retry with sm config.", file=sys.stderr)
             failed = True
     return int(failed)
 
 
-def finish(poll: float = 10.0) -> int:
-    result = prepare_instances()
-    for home in managed_instances():
-        cfg = config.load(home / "config.toml")
-        label = next(label for label in launchd.definitions(cfg, home) if label.endswith(".serve"))
-
-        def restart() -> None:
-            with ExitStack() as locks:
-                for role in ROLES:
-                    locks.enter_context(agents.locked(home, role))
-                subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], check=True)
-
-        _when_idle(home, "refresh LaunchAgents", lambda: launchd.install(cfg, home), poll)
-        _when_idle(home, "restart the server", restart, poll)
-        print(f"{home.name}: server restarted on sm {version('shape-manipulator')}")
+def prepare_instances() -> int:
+    result = 0
+    for home in _configured_homes():
+        result |= _prepare(home, wait=True)
     return result
+
+
+def _restart(home: Path, prepare: bool) -> int:
+    with ExitStack() as locks:
+        for role in ROLES:
+            locks.enter_context(agents.locked(home, role))
+        result = _prepare(home, wait=False) if prepare else 0
+        label = launchd.job_label(home, "serve")
+        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], check=True)
+    return result
+
+
+def finish(poll: float = 10.0) -> int:
+    with _pending_marks() as marks:
+        configured = _configured_homes()
+        # A successful refresh only needs to run once, even if the restart has to wait.
+        pending = dict.fromkeys([*marks, *configured], False)
+        result = 0
+        while pending:
+            for home, agents_refreshed in list(pending.items()):
+                what = "prepare the instance"
+                try:
+                    if home in marks:
+                        if not agents_refreshed:
+                            what = "refresh LaunchAgents"
+                            launchd.install(config.load(home / "config.toml"), home)
+                            pending[home] = True
+                        what = "restart the server"
+                        result |= _restart(home, home in configured)
+                    else:
+                        result |= _prepare(home, wait=False)
+                except agents.LockBusy as busy:
+                    print(f"{home.name}: waiting to {what} ({busy})", flush=True)
+                    continue
+                except (ValueError, RuntimeError, subprocess.CalledProcessError, OSError) as exc:
+                    print(f"{home.name}: could not {what}: {exc}", file=sys.stderr)
+                    result = 1
+                else:
+                    if home in marks:
+                        marks[home].unlink()
+                        print(f"{home.name}: server restarted on sm {version('shape-manipulator')}", flush=True)
+                        launchd.kick_dispatcher(home)
+                del pending[home]
+            if pending:
+                time.sleep(poll)
+        return result

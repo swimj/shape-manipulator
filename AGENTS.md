@@ -171,6 +171,14 @@ the Mac app ZIP, plus a signed update feed the mini serves to the laptop app. On
    authenticate, its fine-grained token has expired; ask Justin to renew it.
 4. Justin upgrades live installs and the laptop app himself.
 
+`sm upgrade` marks every managed instance as upgrade pending before reinstalling. Each
+dispatcher finishes its current run and leaves new packets and blocked-run replies for the
+new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
+an instance's LaunchAgents are refreshed and all four role locks are free, it restarts the
+server under those locks, clears that instance's mark and kicks its dispatcher. `sm status`
+shows the pause. Dispatch ignores marks from exited upgrade processes and marks older than
+24 hours.
+
 One-time setup of the release account and the feed is in [macos/UPDATES.md](macos/UPDATES.md).
 
 ## Live vs dev: don't step on running instances

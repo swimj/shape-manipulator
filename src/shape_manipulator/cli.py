@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import config, upgrade_pending
 from .core import HANDLES, Caller, Core, HandleError, RoleError
 from .store import Store
 
@@ -74,6 +74,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     from .steering import RECENT_STEERS
 
     name = cfg.name
+    paused = upgrade_pending.is_pending(instance_dir)
     packets = _rows(store.query(
         "SELECT * FROM packets WHERE state NOT IN ('merged', 'rejected', 'abandoned') ORDER BY urgent DESC, created_seq"
     ))
@@ -99,7 +100,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("proposed", lambda p: p["go_on_clear"], "Fast lane, in shaper review", "runs as soon as the shaper clears it"),
         ("discuss", lambda p: p["discussion_owner"] == "human", "Flagged by the shaper for your input", None),
         ("discuss", lambda p: p["discussion_owner"] == "shaper", "Waiting on shaper", None),
-        ("approved", None, "Approved, not dispatched yet", f"start with `sm -i {name} dispatch --once`"),
+        ("approved", None, "Approved, not dispatched yet", None if paused else f"start with `sm -i {name} dispatch --once`"),
         ("queued", None, "Queued for startup", None),
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
         ("blocked", lambda p: p["stop_reason"] != "plan_ready", "Needs you: the agent stopped without a PR", None),
@@ -111,6 +112,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         return f"{count} {word}" + ("" if count == 1 else "s")
 
     out = [f"{name}: {n(items, 'idea')} in intake, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
+    if paused:
+        out.extend([upgrade_pending.PAUSED, ""])
     shown = False
     for state, pred, heading, hint in groups:
         rows = [p for p in packets if p["state"] == state and (pred is None or pred(p))]
@@ -172,10 +175,15 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    if args.json:
-        return _invoke(config.load(), "chief", "status", {})
     cfg = config.load()
-    print(board(cfg, _store(cfg), config.config_path().parent), end="")
+    home = config.config_path().parent
+    if args.json:
+        status = _core(cfg).status(Caller.for_role("chief", "cli"))
+        if upgrade_pending.is_pending(home):
+            status["upgrade_pending"] = True
+        _print(status)
+    else:
+        print(board(cfg, _store(cfg), home), end="")
     return 0
 
 
@@ -370,8 +378,12 @@ def _dispatch(cfg: config.Config, store: Store, instance_dir: Path) -> None:
 
 
 def cmd_dispatch(args: argparse.Namespace) -> int:
+    home = config.config_path().parent
+    if upgrade_pending.is_pending(home):
+        print(upgrade_pending.PAUSED)
+        return 0
     cfg = config.load()
-    _dispatch(cfg, _store(cfg), config.config_path().parent)
+    _dispatch(cfg, _store(cfg), home)
     return 0
 
 

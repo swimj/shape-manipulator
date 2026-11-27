@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 import tomlkit
 
 from . import codex_app
-from .agents import is_app_server
+from .agents import LockBusy, is_app_server
 from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config
 
 
@@ -20,12 +20,15 @@ def _validate(values: dict[str, str]) -> None:
 
 
 def settings(cfg: Config, instance_dir: Path, *, cwd: Path | None = None,
-             updates: dict[str, str] | None = None) -> dict[str, str]:
+             updates: dict[str, str] | None = None, wait: bool = True) -> dict[str, str]:
     """Read the latest pins, preserving concurrent CLI edits and unrelated TOML."""
     path = (instance_dir / "config.toml").resolve()
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LockBusy("implementer settings are being updated") from exc
         source = path.read_bytes()
         doc = tomlkit.parse(source.decode())
         table = doc.get("implementer", {})
