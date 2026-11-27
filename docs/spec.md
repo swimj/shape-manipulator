@@ -20,7 +20,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches on
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
-**Out of v1:** parallel implementation, a cloud deployment, notifications beyond the status digest, risk-tiered review, and a tracking UI beyond a read-only status view.
+**Out of v1:** parallel implementation, a cloud deployment, a push notification service, risk-tiered review, and a tracking UI beyond a read-only status view.
 
 ## Runtime on the Mac mini
 
@@ -315,6 +315,10 @@ Work shows elapsed time and the latest activity under each running hand-off. The
 Recently merged shows the packet title, up to three lines of its completion summary, and links to its merged PRs. Expanding a row reveals the full summary, notable changes, decisions, follow-ups and wiki delta. The wiki delta shows whether the compactor has ingested it.
 
 The laptop app runs the pinned mini installation's `sm -i <instance> snapshot` over the user's existing SSH configuration. This command opens SQLite read-only and reads the view in one transaction. It preserves role cursors. Work groups packets by who needs to act and shows open tensions, recent events and run costs. Wiki shows pages, the latest five compactions with their summaries when available, and the most recent independent comparison. Opening a compaction or comparison displays all its page diffs. Each page diff can be collapsed individually. Agent-written text renders as markdown. Diffs show raw text with additions in green, deletions in red, and hunk headers in blue.
+
+While the app runs, it also polls `sm -i <instance> heartbeat` over SSH about every 15 seconds. The command returns one JSON object with `seq` (latest event sequence, zero on an empty instance), `needs_you` (a fixed-size digest of the IDs and states of packets needing Justin), and `open_tensions` (count). Two indexed queries read these values in one read-only transaction. A sequence different from the displayed snapshot's `through_seq` triggers a full refresh. An idle heartbeat leaves the full-refresh countdown running. Both timers share the same SSH read slot.
+
+The first snapshot after launch or a host or project switch sets the notification baseline. Each later refresh compares packet IDs in Work's “Needs you” group with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, discussion, blocked or failed runs, and queued attached work. The app asks for alert permission on the first arrival. Clicking an alert brings the window forward. Polling and refresh continue if permission is denied.
 
 ## Operations
 

@@ -20,7 +20,12 @@ from .ids import is_handle, short_handle
 if TYPE_CHECKING:
     from .store import Event
 
-INDEX_SCHEMA = """
+# The partial index contains only packets in the Mac Work view's "Needs you" group.
+NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
+    OR state IN ('discuss', 'blocked', 'failed')
+    OR (state = 'queued' AND execution = 'attached')"""
+
+INDEX_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS items (
     id          TEXT PRIMARY KEY,
     text        TEXT NOT NULL,
@@ -63,6 +68,7 @@ CREATE TABLE IF NOT EXISTS packets (
     approved_seq  INTEGER,
     updated_seq   INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS packets_needing_you ON packets(id, state) WHERE {NEEDS_YOU};
 CREATE TABLE IF NOT EXISTS tensions (
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
@@ -76,6 +82,7 @@ CREATE TABLE IF NOT EXISTS tensions (
     created_seq INTEGER NOT NULL,
     updated_seq INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS tensions_by_state ON tensions(state);
 CREATE TABLE IF NOT EXISTS packet_amendments (
     seq         INTEGER PRIMARY KEY,
     packet_id   TEXT NOT NULL,
@@ -96,7 +103,7 @@ CREATE TABLE IF NOT EXISTS pending_deltas (
     packet_id  TEXT NOT NULL,
     pr_url     TEXT,
     completion TEXT NOT NULL,            -- JSON: the completion record sm wrote at merge
-    wiki_delta TEXT NOT NULL             -- JSON list of {page, change}
+    wiki_delta TEXT NOT NULL             -- JSON list of page/change pairs
 );
 CREATE TABLE IF NOT EXISTS wiki_diffs (
     seq         INTEGER PRIMARY KEY,

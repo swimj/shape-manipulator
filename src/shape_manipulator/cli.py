@@ -397,6 +397,13 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_heartbeat(args: argparse.Namespace) -> int:
+    from .overview import heartbeat
+
+    print(json.dumps(heartbeat(config.load()), separators=(",", ":")))
+    return 0
+
+
 def cmd_work(args: argparse.Namespace) -> int:
     """Attached packets: list them, or start working on one in a harness of Justin's choice."""
     import os
@@ -532,6 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=1800)
     p.set_defaults(func=cmd_wiki_rebuild)
     sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
+    sub.add_parser("heartbeat", help="latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
     p = sub.add_parser("dispatch", help="send the next approved packet out (one hand-off, one attached at a time)")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")

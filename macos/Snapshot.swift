@@ -21,6 +21,15 @@ struct Packet: Decodable, Identifiable {
             return "Needs you"
         }
     }
+
+    var attentionReason: String {
+        switch state {
+        case "proposed": return "awaiting your go"
+        case "discuss": return "needs discussion"
+        case "queued": return "ready to start"
+        default: return state
+        }
+    }
 }
 struct ActivityEntry: Decodable {
     let ts, kind, text: String
@@ -71,7 +80,7 @@ struct WikiDiff: Decodable, Identifiable {
     var id: Int { seq }
 }
 struct Snapshot: Decodable {
-    let version: Int
+    let version, through_seq: Int
     let project: String
     let packets: [Packet]
     let backlog: [BacklogItem]?
@@ -81,6 +90,12 @@ struct Snapshot: Decodable {
     let wiki: [Page]
     let diffs: [WikiDiff]
     let rebuild: WikiDiff?
+
+    func newlyNeedingYou(since previous: Snapshot?) -> [Packet] {
+        guard let previous else { return [] }
+        let existing = Set(previous.packets.lazy.filter { $0.group == "Needs you" }.map(\.id))
+        return packets.filter { $0.group == "Needs you" && !existing.contains($0.id) }
+    }
 }
 
 enum ConnectionError: LocalizedError {
@@ -94,12 +109,22 @@ struct Connection: Equatable {
     let host: String
     let instance: String
 
-    func read(sshConfig: URL? = nil) throws -> Snapshot {
+    private func readInstance(_ command: String, sshConfig: URL?) throws -> Data {
         guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ConnectionError.message("Choose a project instance.")
         }
         let quoted = "'" + instance.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let data = try run("-i " + quoted + " snapshot", sshConfig: sshConfig)
+        return try run("-i " + quoted + " " + command, sshConfig: sshConfig)
+    }
+
+    func heartbeat(sshConfig: URL? = nil) throws -> Int {
+        struct Heartbeat: Decodable { let seq: Int }
+        let data = try readInstance("heartbeat", sshConfig: sshConfig)
+        return try JSONDecoder().decode(Heartbeat.self, from: data).seq
+    }
+
+    func read(sshConfig: URL? = nil) throws -> Snapshot {
+        let data = try readInstance("snapshot", sshConfig: sshConfig)
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
         guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
         return snapshot

@@ -1,10 +1,28 @@
 """A consistent, read-only snapshot for the Mac app and SSH clients."""
 
+import hashlib
 import json
 import sqlite3
+from contextlib import closing
 
 from .activity import recent_activity
 from .config import Config
+from .projector import NEEDS_YOU
+
+
+def _reader(cfg: Config) -> sqlite3.Connection:
+    return sqlite3.connect(cfg.db_path.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def heartbeat(cfg: Config) -> dict:
+    with closing(_reader(cfg)) as db:
+        db.execute("BEGIN")
+        seq, tensions = db.execute("""
+            SELECT coalesce(max(seq), 0), (SELECT count(*) FROM tensions WHERE state = 'open') FROM events
+        """).fetchone()
+        packets = db.execute(f"SELECT id, state FROM packets WHERE {NEEDS_YOU} ORDER BY id").fetchall()
+        digest = hashlib.blake2s(json.dumps(packets).encode(), digest_size=12).hexdigest()
+        return {"seq": seq, "needs_you": digest, "open_tensions": tensions}
 
 
 def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
@@ -26,7 +44,7 @@ def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
 
 
 def snapshot(cfg: Config) -> dict:
-    db = sqlite3.connect(cfg.db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    db = _reader(cfg)
     db.row_factory = sqlite3.Row
 
     def rows(sql: str) -> list[dict]:
