@@ -231,6 +231,7 @@ class Core:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "failure", "worktree", "supersedes",
+            "model", "reasoning_effort", "service_tier",
         )
         return {k: p.get(k) for k in keys}
 

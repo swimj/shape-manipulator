@@ -173,6 +173,8 @@ This repo is for working on the framework itself. **Live instances never run fro
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send the next approved packet out
+sm -i <project> config           # show the pinned Codex hand-off settings
+sm -i <project> config implementer.reasoning_effort high
 sm -i <project> harvest --once   # record PR state, merges and follow-ups
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
@@ -212,6 +214,17 @@ Claude Code `2.1.326`:
 
 Codex app-server (the default implementer):
 
+- **Hand-off settings (0.167.2).** The instance's `[implementer]` table holds `model`,
+  `reasoning_effort` and `service_tier`. `sm upgrade`, `sm config` or the first app-server
+  hand-off pins missing values using an ephemeral `thread/start` in the project, without a
+  model turn. When `reasoningEffort` is null, `model/list` supplies the model's
+  `defaultReasoningEffort`. A null `serviceTier` uses standard speed, pinned as `default`.
+  Set a value with `sm -i <project> config implementer.<key> <value>`.
+- On `thread/start` and `thread/resume`, sm sends top-level `model` and `serviceTier` plus
+  `config.model_reasoning_effort`. The following `turn/start` inherits all three. A scratch
+  provider received the selected model, effort and tier on both paths. Codex normalizes the
+  `fast` tier to `priority` in its response. sm records the effective response values on
+  `run_started` under the three instance setting names. [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server)
 - `codex app-server --listen stdio://` speaks JSON-RPC (schema: `codex app-server
   generate-json-schema --out <dir>`; marked experimental). sm uses `initialize`, `thread/start` (cwd,
   `approvalPolicy: never`, `sandbox`, `config`; no developer instructions), `thread/name/set`,

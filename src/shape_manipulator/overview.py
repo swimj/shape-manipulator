@@ -82,6 +82,8 @@ def snapshot(cfg: Config) -> dict:
         index_version = db.execute("PRAGMA user_version").fetchone()[0]
         run_fields = ("stop_reason,joined,harness" if index_version >= 12
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
+        if index_version >= 15:
+            run_fields += ",model,reasoning_effort,service_tier"
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
                        f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{run_fields}"
                        f" FROM {_packet_source(index_version)}"

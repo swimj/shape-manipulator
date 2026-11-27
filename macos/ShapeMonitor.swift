@@ -646,6 +646,9 @@ struct WorkView: View {
                                 Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
                                     VStack(alignment: .leading, spacing: 4) {
                                         PacketTitle(packet: packet)
+                                        if let settings = packet.handoffSettings {
+                                            Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
+                                        }
                                         if packet.waitingOnShaper, let note = packet.decision_note {
                                             Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
                                                 .lineLimit(expanded.contains(packet.id) ? nil : 2)

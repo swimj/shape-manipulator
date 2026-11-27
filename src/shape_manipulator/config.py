@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 ROLES = ("chief", "shaper", "compactor")
+IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 
 DEFAULT_PORT = 8737
 
@@ -142,6 +143,7 @@ class Config:
     policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_POLICY))
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
     instance_dir: Path | None = None
+    implementer: dict[str, str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -191,6 +193,7 @@ def load(path: Path | None = None) -> Config:
         project=dict(data.get("project", {})),
         policy={**DEFAULT_POLICY, **policy},
         agents={**DEFAULT_AGENTS, **data.get("agents", {})},
+        implementer=dict(data.get("implementer", {})),
     )
 
 
@@ -228,6 +231,8 @@ def render(cfg: Config) -> str:
         ),
         "",
     ]
+    if cfg.implementer:
+        lines += ["[implementer]", *(f"{k} = {_toml_value(v)}" for k, v in cfg.implementer.items()), ""]
     if cfg.project:
         lines.append("[project]")
         lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items())

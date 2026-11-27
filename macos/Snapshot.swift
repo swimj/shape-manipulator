@@ -10,9 +10,16 @@ struct Packet: Decodable, Identifiable {
     let question, pr_url, failure: String?
     let stop_reason, attach_command: String?
     let run_id, run_started_at: String?
+    let model, reasoning_effort, service_tier: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
+
+    var handoffSettings: String? {
+        guard state == "running", execution == "handoff", let model else { return nil }
+        let tier = service_tier == "default" ? nil : service_tier
+        return [model, reasoning_effort, tier].compactMap { $0 }.joined(separator: " · ")
+    }
 
     var group: String {
         switch state {
