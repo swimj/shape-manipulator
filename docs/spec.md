@@ -86,7 +86,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
 - **items:** id, text, state (open, held, in_packet, subsumed), packet_id, created_seq, updated_seq.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), branch, pr_url, updated_seq.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), state (see lifecycle), branch, pr_url, created_seq, approved_seq, updated_seq. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
@@ -216,6 +216,7 @@ Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
 - **One in flight per lane.** A queued, running or blocked packet holds its hand-off or attached slot. Once its PR is recorded, the harvester follows it to merge or closure. The dispatcher can start the next approved packet in that lane from the configured base branch while the earlier PR is still open.
+- **Dispatch order.** Among approved packets whose lane is free, the dispatcher picks urgent packets first. Within each priority it starts the earliest approval first. The creation sequence substitutes for a missing approval sequence and breaks ties.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **Run records.** Every agent run's stdout and stderr go to `~/.shape-manipulator/<project>/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
 
