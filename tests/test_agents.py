@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from shape_manipulator import agents
+from shape_manipulator.activity import recent_activity
 from shape_manipulator.config import Config
 from shape_manipulator.store import Store
 
@@ -107,6 +108,7 @@ def test_live_log_streams_harness_output(tmp_path):
     result = agents.execute(c, plan)
     log = plan.log_path.read_text()
     assert "$ npm test  (exit 0)" in log and "agent: ## Summary" in log and "oops" in log
+    assert [e["kind"] for e in recent_activity(tmp_path, plan.run_id)] == ["command", "agent"]
     assert result.exit_code == 0 and not plan.mcp_path.exists()
 
 

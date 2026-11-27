@@ -1,10 +1,13 @@
 """Timer installation, wiki publication, audit, and read-only Mac snapshots."""
+import io
+import json
 import plistlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from shape_manipulator import agents, cli, config, launchd, wiki
+from shape_manipulator.activity import RunActivity, TEXT_LIMIT
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.overview import snapshot
 from shape_manipulator.store import Store
@@ -158,6 +161,37 @@ def test_snapshot_shows_packet_handles(tmp_path):
     assert [p["handle"] for p in view["packets"]] == [packet["handle"]]
     assert view["events"][0]["subject"] == packet["id"] and view["events"][0]["handle"] == packet["handle"]
     assert view["events"][1]["handle"] is None  # an intake event has no packet handle
+
+
+def test_snapshot_running_handoff_reads_only_current_run_activity(tmp_path):
+    cfg, _ = config.init(tmp_path / "instance" / "config.toml", project_name="demo")
+    cfg.db_path = tmp_path / "elsewhere" / "state.db"
+    store = Store(cfg.db_path)
+    for pid, execution in (("p", "handoff"), ("a", "attached")):
+        store.append("packet_proposed", actor="shaper", subject=pid, payload={"execution": execution})
+    started = store.append("run_started", actor="dispatcher", subject="p",
+                           payload={"run_id": "r1", "worktree": "/wt", "thread_id": "t"})
+    store.append("run_started", actor="human", subject="a", payload={"run_id": "attached"})
+    packet, attached = snapshot(cfg)["packets"]
+    assert packet["activity"] == [] and "activity" not in attached
+    assert (packet["run_started_at"], packet["worktree"], packet["thread_id"]) == (started.ts, "/wt", "t")
+
+    feed = cfg.instance_dir / "runs" / "r1.activity.jsonl"
+    activity = RunActivity(io.StringIO(), feed, tmp_path)
+    for i in range(100):
+        activity.record("agent", f"step {i}\n" + "📦" * 800)
+    # A short bad line and an unfinished write cannot displace the last complete entry.
+    with feed.open("ab") as f:
+        f.write(b'invalid\n{"text":')
+    entries = snapshot(cfg)["packets"][0]["activity"]
+    assert [e["text"].split()[:2] for e in entries] == [["step", str(i)] for i in range(80, 100)]
+    assert all(len(e["text"]) == TEXT_LIMIT and e["text"].endswith("…") for e in entries)
+    assert [e["ts"] for e in entries] == [json.loads(line)["ts"] for line in feed.read_bytes().splitlines()[80:100]]
+    store.append("run_blocked", actor="dispatcher", subject="p")
+    assert "activity" not in snapshot(cfg)["packets"][0]
+    resumed = store.append("run_resumed", actor="dispatcher", subject="p", payload={"run_id": "r2"})
+    packet = snapshot(cfg)["packets"][0]
+    assert (packet["run_started_at"], packet["activity"]) == (resumed.ts, [])
 
 
 def test_snapshot_backlog_shows_open_and_held_intake_newest_first(tmp_path):

@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS packets (
     reply_deferred TEXT,                 -- why the resolved question still needs Justin
     decision_note TEXT,
     run_id        TEXT,
+    run_started_at TEXT,
     branch        TEXT,
     pr_url        TEXT,
     failure       TEXT,
@@ -135,7 +136,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 9
+INDEX_VERSION = 10
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -302,7 +303,7 @@ def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("run_resumed")
 def _run_resumed(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), question=None)
+    _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), run_started_at=e.ts, question=None)
 
 
 @_on("run_reply_deferred")
@@ -422,10 +423,12 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
 def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     _set_packet(
-        conn, e, state="running", run_id=_str(p.get("run_id")) or None, branch=_str(p.get("branch")) or None
+        conn, e, state="running", run_id=_str(p.get("run_id")) or None, run_started_at=e.ts,
+        branch=_str(p.get("branch")) or None,
     )
-    if p.get("worktree"):
-        _set_packet(conn, e, worktree=_str(p.get("worktree")))
+    for col in ("thread_id", "worktree"):
+        if p.get(col):
+            _set_packet(conn, e, **{col: _str(p[col])})
 
 
 @_on("pr_opened")

@@ -55,7 +55,7 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "packet_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_no_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_discuss": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
-        "run_started": st.fixed_dictionaries({"run_id": text, "branch": text}),
+        "run_started": st.fixed_dictionaries({"run_id": text, "branch": text}, optional={"worktree": text, "thread_id": text}),
         "run_blocked": st.fixed_dictionaries({"question": text, "thread_id": text, "turn_id": text}),
         "run_resumed": st.fixed_dictionaries({"run_id": text}),
         "packet_amended": st.fixed_dictionaries({"blocked_seq": st.integers(1, 60), "tension_id": text,
@@ -107,7 +107,8 @@ event_strategy = st.sampled_from(sorted(KIND_TO_LEDGER)).flatmap(
 
 def fill(store: Store, events: list[tuple]) -> None:
     for kind, subject, payload in events:
-        store.append(kind, actor="test", subject=subject, payload=payload)
+        # The two stores in the replay tests receive the same events, including their timestamps.
+        store.append(kind, actor="test", subject=subject, payload=payload, ts="2026-11-27T00:00:00.000000Z")
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -219,6 +220,21 @@ def test_replay_preserves_approval_event_sequences():
     assert dict(store.query("SELECT id, approved_seq FROM packets")) == {
         "pkt_regular": go.seq, "pkt_fast": cleared.seq, "pkt_flagged": None,
     }
+
+
+def test_replay_preserves_running_thread_and_resumed_turn_start():
+    store = Store(":memory:")
+    store.append("packet_proposed", actor="shaper", subject="p")
+    started = store.append("run_started", actor="dispatcher", subject="p",
+                           payload={"run_id": "r1", "worktree": "/wt", "thread_id": "t"})
+    fields = "SELECT run_id, run_started_at, worktree, thread_id FROM packets"
+    store.rebuild_index()
+    assert tuple(store.query_one(fields)) == ("r1", started.ts, "/wt", "t")
+    store.append("run_blocked", actor="dispatcher", subject="p")
+    resumed = store.append("run_resumed", actor="dispatcher", subject="p", payload={"run_id": "r2"})
+    assert store.verify() == []
+    store.rebuild_index()
+    assert tuple(store.query_one(fields)) == ("r2", resumed.ts, "/wt", "t")
 
 
 @pytest.mark.parametrize("stop", ["run_blocked", "run_failed"])
