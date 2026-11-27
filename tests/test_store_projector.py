@@ -82,6 +82,8 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "page_written": st.fixed_dictionaries({"content": text, "source_seqs": seqs}),
         "deltas_ingested": st.fixed_dictionaries({"seqs": st.one_of(seqs, junk)}),
         "premature_delegation": st.fixed_dictionaries({"what_happened": text, "why_premature": text}),
+        "lesson_integrated": st.fixed_dictionaries({"lesson_id": st.integers(1, 60), "note": text}),
+        "lesson_dropped": st.fixed_dictionaries({"lesson_id": st.integers(1, 60), "note": text}),
         "gap_reported": st.fixed_dictionaries({"missing": text, "found_at": text}),
         "packet_cleared": st.fixed_dictionaries({"note": text}),
         "packet_flagged": st.fixed_dictionaries({"note": text}),
@@ -301,12 +303,18 @@ def test_old_index_version_rebuilds_on_open(tmp_path):
     store.append("packet_proposed", actor="t", subject="pkt_old", payload={"item_ids": ["itm_1"]})
     store.append("packet_discuss", actor="t", subject="pkt_old")
     revision = store.append("packet_revised", actor="t", subject="pkt_old", payload={"body_md": "legacy edit"})
+    intervention = store.append("premature_delegation", actor="human:chief", subject="pkt_old",
+                                payload={"what_happened": "redid packaging", "why_premature": "signing was unsettled"})
     store.conn.execute("PRAGMA user_version = 0")
     store.conn.execute("DROP TABLE items")
+    store.conn.execute("DROP TABLE interventions")
     store.close()
     reopened = Store(path)
     assert reopened.query_one("SELECT text FROM items WHERE id = 'itm_1'")[0] == "x"
     assert tuple(reopened.query_one("SELECT body_md, item_ids, revised_seq FROM packets")) == (
         "legacy edit", '["itm_1"]', revision.seq,
+    )
+    assert tuple(reopened.query_one("SELECT seq, packet_id, what_happened, why_premature, state FROM interventions")) == (
+        intervention.seq, "pkt_old", "redid packaging", "signing was unsettled", "active",
     )
     assert reopened.verify() == []

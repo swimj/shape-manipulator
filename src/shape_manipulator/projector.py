@@ -161,14 +161,17 @@ CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,
     what_happened TEXT NOT NULL,
-    why_premature TEXT NOT NULL
+    why_premature TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    note          TEXT,
+    closed_by     TEXT
 );
 """
 
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 16
+INDEX_VERSION = 17
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -638,9 +641,19 @@ def _gap_reported(conn: sqlite3.Connection, e: Event) -> None:
 def _premature_delegation(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     conn.execute(
-        "INSERT OR IGNORE INTO interventions (seq, packet_id, what_happened, why_premature)"
-        " VALUES (?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO interventions (seq, packet_id, what_happened, why_premature, state)"
+        " VALUES (?, ?, ?, ?, 'active')",
         (e.seq, e.subject, _str(p.get("what_happened")), _str(p.get("why_premature"))),
+    )
+
+
+@_on("lesson_integrated", "lesson_dropped")
+def _lesson_closed(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute(
+        "UPDATE interventions SET state = ?, note = ?, closed_by = ?"
+        " WHERE seq = ? AND packet_id = ? AND state = 'active'",
+        (e.kind.removeprefix("lesson_"), _str(e.payload.get("note")), e.actor,
+         _seq(e.payload.get("lesson_id")), e.subject),
     )
 
 

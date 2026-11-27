@@ -306,6 +306,9 @@ def test_work_and_status_show_the_board(capsys):
     approved = core.packet_propose(shaper, "Approved one", "M", "body", [b], "r", execution="attached")["id"]
     core.packet_decide(chief, approved, "go")
     core.tension_open(shaper, "Which shelf?", "body", [])
+    lesson = core.intervention_log(chief, waiting, "Redid the labels", "Copy was still in review")["id"]
+    dropped = core.intervention_log(chief, waiting, "Replaced old icons", "Artwork was changing")["id"]
+    core.lesson_close(chief, dropped, "dropped", "Artwork is final")
 
     for argv in (("work",), ("status",)):
         code, out, _ = run(capsys, *argv)
@@ -315,12 +318,19 @@ def test_work_and_status_show_the_board(capsys):
         assert "Waiting one (revised)" in out
         assert "Approved, not dispatched yet" in out and "dispatch --once" in out and "attached" in out
         assert "Which shelf?" in out
+        assert "Active lessons" in out and f"#{lesson}  packet {waiting_handle}" in out
+        assert "Redid the labels" in out and "Copy was still in review" in out and "Replaced old icons" not in out
     code, out, _ = run(capsys, "status", "--json")
-    proposal, = json.loads(out)["awaiting_decision"]
+    status = json.loads(out)
+    proposal, = status["awaiting_decision"]
+    active = status["active_lessons"]
+    assert [entry["id"] for entry in active] == [lesson]
     assert proposal["id"] == waiting and proposal["revised_seq"] == revision["seq"]
     code, out, _ = run(capsys, "snapshot")
     assert code == 0
-    packets = {p["id"]: p for p in json.loads(out)["packets"]}
+    snapshot = json.loads(out)
+    packets = {p["id"]: p for p in snapshot["packets"]}
+    assert snapshot["active_lessons"] == active
     assert packets[waiting]["revised_seq"] == revision["seq"] and packets[approved]["revised_seq"] is None
     code, _, err = run(capsys, "attach", waiting_handle.upper())
     assert code == 2 and "not started yet" in err

@@ -77,7 +77,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened and run_failed), `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
-| intervention | premature_delegation | chief |
+| intervention | premature_delegation, lesson_integrated, lesson_dropped | chief, on the human's word |
 | request | shape_requested, compact_requested | chief, on explicit request |
 | run | run_recorded | runners: each headless run's exit, duration, tokens and cost |
 
@@ -90,12 +90,24 @@ The projector applies each event to the index tables in the same transaction as 
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status.
+- **interventions** stores one lesson per `premature_delegation` event. The event sequence is its stable ID. The lesson keeps its packet ID, `what_happened`, `why_premature`, state, and the note and actor from its closure.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
 - **cursors:** role, last_seq. A role advances its cursor only after its run succeeds.
 
 The cursor table is the one mutable table outside the projection; losing it only means a role re-reads some events.
+
+### Intervention lessons
+
+When Justin redirects work that was delegated too early, the chief records the intervention against
+its packet. Each intervention begins an `active` trial in that instance, including interventions
+already in the log when the index is rebuilt. Every shaper pass sees every active lesson,
+regardless of age or cursor. The chief's `status`, `sm status` and `sm snapshot` also list them.
+
+Only the chief records Justin's explicit decision to close a lesson. For `integrated`, the note
+names where the lesson went in lasting project guidance or in sm itself. For `dropped`, it gives
+his reason. Either decision is final. Closed lessons remain available by state through `lesson_list`.
 
 ## Packet lifecycle
 
@@ -192,16 +204,18 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | --- | --- | --- |
 | `chief_refresh()` | chief | Fetch the configured base for a transition chief and return the published path, ref, commit and UTC check time |
 | `intake_add(text, refs?)` | chief | item_added; returns the item id |
-| `status()` | chief, shaper | digest: proposals awaiting a decision, open tensions, held items with their reasons, in-flight packet, completions since last look |
+| `status()` | chief, shaper | proposals awaiting a decision, open tensions, held items with their reasons, active lessons, in-flight packet, completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` / `packet_list(state?)` | chief, shaper, compactor | read packets by full id or handle. The detail view includes amendments in the order they were recorded |
 | `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
-| `intervention_log(packet_id, what_happened, why_premature)` | chief | premature_delegation |
+| `intervention_log(packet_id, what_happened, why_premature)` | chief | records premature_delegation and returns the active lesson's ID |
+| `lesson_close(id, outcome, note)` | chief | records lesson_integrated or lesson_dropped on Justin's decision |
+| `lesson_list(state?)` | chief, shaper | lists lessons in the requested state (active by default), with the closure note and actor when closed |
 | `followup_list(limit?)` | chief | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, recent interventions, policy settings |
+| `shaper_context()` | shaper | new events since its cursor, open items, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?)` | shaper | packet_proposed moves the items to in_packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?)` | shaper | Supply the full brief and rationale. Open or held items can join the packet. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
@@ -270,7 +284,7 @@ Readiness signals weigh on proposals; none is a hard gate:
 - stable: unchanged for a while, or confirmed by related intake
 - no conflict with the in-flight packet's area
 - serves the current priority, if the wiki records one
-- not like a past premature delegation in the intervention log
+- accounts for any conditions in `active_lessons` that made similar work premature
 
 The bias to build: an item sized S that has been open for at least `build_bias_hours` (default 4) with no open question is proposed, whatever its strategic timing.
 

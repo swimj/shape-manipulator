@@ -123,7 +123,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def status(ctx: Context) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, open tensions, in-flight and failed packets,
-        and completions since this role last looked. [chief, shaper]"""
+        active lessons, and completions since this role last looked. [chief, shaper]"""
         return await call(ctx, "status")
 
     @mcp.tool()
@@ -198,10 +198,21 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     async def intervention_log(
         ctx: Context, packet_id: str, what_happened: str, why_premature: str
     ) -> dict[str, Any]:
-        """Log a premature delegation: work Justin had to redo or redirect, and why it was too early. [chief]"""
+        """Record work Justin had to redo or redirect and why it was premature. Returns the active lesson's ID. [chief]"""
         return await call(
             ctx, "intervention_log", packet_id=packet_id, what_happened=what_happened, why_premature=why_premature
         )
+
+    @mcp.tool()
+    async def lesson_list(ctx: Context, state: str = "active") -> list[dict[str, Any]]:
+        """List active, integrated or dropped lessons, with the note and actor for closures. [chief, shaper]"""
+        return await call(ctx, "lesson_list", state=state)
+
+    @mcp.tool()
+    async def lesson_close(ctx: Context, id: int, outcome: str, note: str) -> dict[str, Any]:
+        """On Justin's explicit decision, close an active lesson by ID. For integrated, name where it went in
+        the project or sm. For dropped, give his reason. [chief]"""
+        return await call(ctx, "lesson_close", id=id, outcome=outcome, note=note)
 
     @mcp.tool()
     async def followup_list(ctx: Context, limit: int = 50) -> list[dict[str, Any]]:
@@ -224,7 +235,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def shaper_context(ctx: Context) -> dict[str, Any]:
         """Everything a shaper run needs: new events since its cursor, open and held items with ages,
-        active packets, open tensions, the wiki index, recent interventions, policy. [shaper]"""
+        active packets, open tensions, the wiki index, every active lesson, policy. [shaper]"""
         return await call(ctx, "shaper_context")
 
     @mcp.tool()

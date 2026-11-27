@@ -7,6 +7,7 @@ from contextlib import closing
 
 from .activity import recent_activity
 from .config import Config
+from .core import LESSONS_BY_STATE
 from .projector import NEEDS_YOU
 from .steering import RECENT_STEERS
 
@@ -60,8 +61,8 @@ def snapshot(cfg: Config) -> dict:
     db = _reader(cfg)
     db.row_factory = sqlite3.Row
 
-    def rows(sql: str) -> list[dict]:
-        return [dict(row) for row in db.execute(sql)]
+    def rows(sql: str, params: tuple = ()) -> list[dict]:
+        return [dict(row) for row in db.execute(sql, params)]
 
     try:
         db.execute("BEGIN")
@@ -80,6 +81,14 @@ def snapshot(cfg: Config) -> dict:
             item["tensions"] = tensions_by_item.get(item["id"], [])
         # Snapshot can be the first read after an upgrade, before a writer rebuilds the index.
         index_version = db.execute("PRAGMA user_version").fetchone()[0]
+        if index_version >= 17:
+            active_lessons = rows(LESSONS_BY_STATE, ("active",))
+        else:
+            active_lessons = rows("""
+                SELECT i.seq AS id, i.packet_id, p.handle, i.what_happened, i.why_premature,
+                       'active' AS state, NULL AS note, NULL AS closed_by
+                FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id ORDER BY i.seq
+            """)
         run_fields = ("stop_reason,joined,harness" if index_version >= 12
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
         if index_version >= 15:
@@ -124,6 +133,7 @@ def snapshot(cfg: Config) -> dict:
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
             "packets": packets + completed,
             "backlog": backlog, "tensions": tensions,
+            "active_lessons": active_lessons,
             "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],
             "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle FROM events e"
                            " LEFT JOIN packets p ON p.id=e.subject ORDER BY e.seq DESC LIMIT 40"),
