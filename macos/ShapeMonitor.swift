@@ -57,6 +57,7 @@ struct Overview: View {
             }
             if let snapshot {
                 if tab == "Work" { WorkView(snapshot: snapshot) }
+                else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
                 else { WikiView(snapshot: snapshot) }
             } else if loading {
                 ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -141,6 +142,7 @@ struct Overview: View {
         ToolbarItem(placement: .principal) {
             Picker("View", selection: $tab) {
                 Text("Work").tag("Work")
+                Text("Backlog").tag("Backlog")
                 Text("Wiki").tag("Wiki")
             }
             .labelsHidden()
@@ -482,6 +484,48 @@ struct WorkView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+struct BacklogView: View {
+    let items: [BacklogItem]?
+
+    var body: some View {
+        if let items, !items.isEmpty {
+            List(items) { item in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(item.text)
+                        Spacer()
+                        Text(Date(timeIntervalSinceNow: -item.age_hours * 3600).formatted(.relative(presentation: .named)))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if item.state == "held" {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("held").fontWeight(.semibold)
+                            if let reason = item.hold_reason { Markdown.inline(reason) }
+                        }.font(.callout)
+                    }
+                    ForEach(item.tensions) { tension in
+                        HStack(alignment: .firstTextBaseline) {
+                            Image(systemName: "questionmark.bubble").foregroundStyle(.secondary)
+                                .accessibilityLabel("Open question")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Markdown.inline(tension.title).fontWeight(.medium)
+                                Markdown(tension.body)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+                .textSelection(.enabled)
+            }
+            .listStyle(.plain)
+        } else {
+            Text(items == nil ? "Update sm on the mini to view the backlog." : "No open or held intake items.")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

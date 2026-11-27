@@ -305,7 +305,9 @@ A separate weekly job uses the harvest pipe to export regular tracked files at o
 
 ### Read-only native Mac client
 
-The laptop discovers projects on its configured SSH host with `sm instances`. Its title-bar project menu selects an instance for Work and Wiki and remembers the selection across launches. Refreshing discovers new instances and reloads the selected project's snapshot.
+The laptop discovers projects on its configured SSH host with `sm instances`. Its title-bar project menu selects an instance for Work, Backlog and Wiki and remembers the selection across launches. Refreshing discovers new instances and reloads the selected project's snapshot.
+
+Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
 Recently merged shows the packet title, up to three lines of its completion summary, and links to its merged PRs. Expanding a row reveals the full summary, notable changes, decisions, follow-ups and wiki delta. The wiki delta shows whether the compactor has ingested it.
 

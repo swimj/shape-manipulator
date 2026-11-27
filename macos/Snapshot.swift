@@ -23,6 +23,12 @@ struct WikiDelta: Decodable {
     let page, change: String
 }
 struct Tension: Decodable, Identifiable { let id, title, body: String }
+struct BacklogItem: Decodable, Identifiable {
+    let id, text, state: String
+    let age_hours: Double
+    let hold_reason: String?
+    let tensions: [Tension]
+}
 struct Event: Decodable, Identifiable {
     let seq: Int
     let ts, kind, subject: String
@@ -50,6 +56,7 @@ struct Snapshot: Decodable {
     let version: Int
     let project: String
     let packets: [Packet]
+    let backlog: [BacklogItem]?
     let tensions: [Tension]
     let events: [Event]
     let runs: [Run]
