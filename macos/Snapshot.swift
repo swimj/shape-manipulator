@@ -70,18 +70,42 @@ struct Connection: Equatable {
     let instance: String
 
     func read(sshConfig: URL? = nil) throws -> Snapshot {
-        guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
-              !host.contains(where: { $0.isWhitespace }), !instance.isEmpty,
-              instance.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw ConnectionError.message("Enter an SSH host and a project instance.")
+        guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw ConnectionError.message("Choose a project instance.")
         }
         let quoted = "'" + instance.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let data = try run("-i " + quoted + " snapshot", sshConfig: sshConfig)
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
+        return snapshot
+    }
+
+    func instances(sshConfig: URL? = nil) throws -> [String] {
+        let data = try run("instances", sshConfig: sshConfig)
+        let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+        if lines.count == 1, lines[0].hasPrefix("No instances under "), lines[0].hasSuffix("sm init <project>`.") {
+            return []
+        }
+        // Released versions print the instance directory name padded to 24 columns, then the MCP URL.
+        return try lines.map { line in
+            guard let urlColumn = line.range(of: " http://", options: .backwards) else {
+                throw ConnectionError.message("Couldn't read the project list from the mini.")
+            }
+            return line[..<urlColumn.lowerBound].trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    private func run(_ arguments: String, sshConfig: URL?) throws -> Data {
+        guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
+              !host.contains(where: { $0.isWhitespace }) else {
+            throw ConnectionError.message("Enter an SSH host.")
+        }
         let ssh = Process()
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         let options = sshConfig.map { ["-F", $0.path] } ?? []
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
-                         "--", host, "exec \"$HOME/.local/bin/sm\" -i " + quoted + " snapshot"]
+                         "--", host, "exec \"$HOME/.local/bin/sm\" " + arguments]
         ssh.standardInput = FileHandle.nullDevice
         let output = Pipe()
         ssh.standardOutput = output
@@ -102,8 +126,6 @@ struct Connection: Equatable {
             let message = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
             throw ConnectionError.message(message.isEmpty ? "SSH disconnected or timed out." : message)
         }
-        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
-        guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
-        return snapshot
+        return data
     }
 }
