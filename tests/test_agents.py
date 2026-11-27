@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from shape_manipulator import agents
 from shape_manipulator.activity import recent_activity
 from shape_manipulator.config import Config
+from shape_manipulator.core import Caller, Core
 from shape_manipulator.store import Store
 
 
@@ -41,6 +44,84 @@ def test_has_work_ignores_own_events():
     store.set_cursor("shaper", 1)
     store.append("tension_opened", actor="shaper:run_1", subject="ten_1", payload={})
     assert not agents.has_work(store, "shaper")
+
+
+@pytest.mark.parametrize("kind", ["packet_discuss", "tension_resolved", "run_blocked"])
+def test_strong_signals_wait_only_for_spacing(kind):
+    store = Store(":memory:")
+    policy = Config().policy
+    last = datetime(2026, 11, 27, tzinfo=UTC)
+    store.append("run_recorded", actor="shaper:r", subject="", ts=last.isoformat(), payload={"role": "shaper"})
+    five_later = last + timedelta(minutes=5)
+    event = store.append(kind, actor="human:chief", subject="subject", ts=five_later.isoformat())
+    assert not agents.should_shape(store, policy, now=five_later)
+    assert agents.should_shape(store, policy, now=last + timedelta(minutes=15))
+    assert agents.should_shape(store, {**policy, "shaper_min_spacing_minutes": 5}, now=five_later)
+    store.set_cursor("shaper", event.seq)
+    assert not agents.should_shape(store, policy, now=last + timedelta(hours=1))
+
+
+def test_only_explicit_requests_override_spacing():
+    store = Store(":memory:")
+    policy = Config().policy
+    store.append("run_recorded", actor="shaper:r", subject="", payload={"role": "shaper"})
+    core = Core(store)
+    chief = Caller.for_role("chief")
+    tension = core.tension_open(Caller.for_role("shaper"), "Format?", "CSV or JSON?", [])
+    core.tension_resolve(chief, tension["id"], "CSV")
+    # Upgraded logs can still contain a pending implicit request from the old handle.
+    store.append("shape_requested", actor=chief.actor, subject=tension["id"])
+    assert not agents.should_shape(store, policy)
+    request = core.request_shape(chief)
+    assert agents.should_shape(store, policy)
+    store.set_cursor("shaper", request["seq"])
+    assert not agents.should_shape(store, policy)
+
+
+def test_intake_quiet_period_restarts_on_new_intake():
+    store = Store(":memory:")
+    policy = Config().policy
+    start = datetime(2026, 11, 27, tzinfo=UTC)
+    def due(minutes):
+        return agents.should_shape(store, policy, now=start + timedelta(minutes=minutes))
+
+    assert not due(0)
+    store.append("item_added", actor="human:chief", subject="one", ts=start.isoformat())
+    assert not due(10) and due(61)
+    later = start + timedelta(minutes=51)
+    store.append("item_added", actor="human:chief", subject="two", ts=later.isoformat())
+    store.append("gap_reported", actor="human:chief", subject="", ts=(later + timedelta(minutes=35)).isoformat())
+    assert not due(61) and due(111)
+    assert agents.should_shape(store, {**policy, "shaper_quiet_minutes": 10}, now=later + timedelta(minutes=10))
+    store.set_cursor("shaper", store.max_seq())
+    assert not due(200)
+
+
+@pytest.mark.parametrize("already_seen", [False, True])
+def test_fast_track_review_ignores_cursor_and_spacing(already_seen):
+    store = Store(":memory:")
+    core = Core(store)
+    packet = core.fast_track(Caller.for_role("chief"), "fix typo", "Typo", "S", "Fix typo.")
+    store.append("run_recorded", actor="shaper:r", subject="", payload={"role": "shaper"})
+    if already_seen:
+        store.set_cursor("shaper", store.max_seq())
+    assert agents.should_shape(store, core.policy)
+    core.packet_review(Caller.for_role("shaper"), packet["packet_id"], "flag", "Wrong spelling")
+    assert not agents.should_shape(store, core.policy)
+    # A fast-track capture on its own never becomes a second, quiet-intake signal.
+    assert not agents.should_shape(store, {**core.policy, "shaper_quiet_minutes": 0, "shaper_min_spacing_minutes": 0})
+
+
+def test_blocked_handoff_remains_due_until_it_has_a_tension():
+    store = Store(":memory:")
+    core = Core(store)
+    p = store.append("packet_proposed", actor="shaper:r", subject="pkt_abc")
+    blocked = store.append("run_blocked", actor="dispatcher:r", subject=p.subject,
+                           payload={"thread_id": "t", "worktree": "/wt", "question": "Which format?"})
+    store.set_cursor("shaper", blocked.seq)
+    assert agents.should_shape(store, core.policy)
+    core.tension_open(Caller.for_role("shaper"), "Format?", packet_id=p.subject)
+    assert not agents.should_shape(store, core.policy)
 
 
 def test_lock_is_exclusive(tmp_path):

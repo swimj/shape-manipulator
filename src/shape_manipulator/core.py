@@ -103,14 +103,16 @@ def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
                              " WHERE packet_id = ? ORDER BY seq", (packet_id,)))
 
 
+BLOCKED_WITHOUT_TENSION = """
+    FROM packets p WHERE p.state = 'blocked' AND p.execution = 'handoff'
+    AND p.thread_id IS NOT NULL AND p.worktree IS NOT NULL AND p.question IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM tensions t WHERE t.blocked_seq = p.blocked_seq)
+"""
+
+
 def blocked_without_tension(store: Store) -> list[dict[str, Any]]:
-    return _rows(store.query(
-        "SELECT p.id, p.handle, p.title, p.question, p.item_ids FROM packets p"
-        " WHERE p.state = 'blocked' AND p.execution = 'handoff'"
-        " AND p.thread_id IS NOT NULL AND p.worktree IS NOT NULL AND p.question IS NOT NULL"
-        " AND NOT EXISTS (SELECT 1 FROM tensions t WHERE t.blocked_seq = p.blocked_seq)"
-        " ORDER BY p.blocked_seq"
-    ))
+    return _rows(store.query(f"SELECT p.id, p.handle, p.title, p.question, p.item_ids"
+                             f" {BLOCKED_WITHOUT_TENSION} ORDER BY p.blocked_seq"))
 
 
 def _require(cond: bool, message: str) -> None:
@@ -430,8 +432,6 @@ class Core:
             ev = self.store.append(
                 "tension_resolved", actor=caller.actor, subject=id, payload={"resolution": resolution}
             )
-            if caller.role == "chief":
-                ev = self.store.append("shape_requested", actor=caller.actor, subject=id)
         return {"id": id, "state": "resolved", "follow_up_ids": item_ids, "seq": ev.seq}
 
     @handle("chief")
@@ -742,9 +742,9 @@ class Core:
         with self.store.transaction():
             handle = self._new_handle(packet_id)
             self.store.append(
-                "item_added", actor=caller.actor, subject=item_id, payload={"text": text, "refs": []}
+                "item_added", actor=caller.actor, subject=item_id, payload={"text": text, "refs": [], "fast_track": True}
             )
-            self.store.append(
+            ev = self.store.append(
                 "packet_proposed",
                 actor=caller.actor,
                 subject=packet_id,
@@ -761,7 +761,6 @@ class Core:
                     "go_on_clear": True,
                 },
             )
-            ev = self.store.append("shape_requested", actor=caller.actor, subject="")
         return {"item_id": item_id, "packet_id": packet_id, "handle": handle, "seq": ev.seq, "state": "awaiting shaper review"}
 
     @handle("shaper", writes=True)

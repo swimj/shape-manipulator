@@ -19,9 +19,19 @@
 		<array>
 			<string>tick</string>
 			<string>shaper</string>
+			<string>--custodial</string>
 		</array>
 		<key>StartInterval</key>
-		<integer>10800</integer>
+		<integer>86400</integer>
+	</dict>
+	<key>shaper-check</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>check-shaper</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>60</integer>
 	</dict>
 	<key>dispatcher</key>
 	<dict>

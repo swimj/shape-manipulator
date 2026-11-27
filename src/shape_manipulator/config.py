@@ -31,11 +31,12 @@ DEFAULT_PORT = 8737
 DEFAULT_POLICY: dict[str, Any] = {
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
-    "shaper_interval_hours": 3,
-    "shape_request_check_minutes": 10,
+    "shaper_custodial_interval_hours": 24,
+    "shaper_quiet_minutes": 60,
+    "shaper_min_spacing_minutes": 15,
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
-    # Start a shaper run as soon as the chief asks (request_shape, fast_track).
+    # Check for a shaper wake after MCP writes. The minute timer checks independently.
     "shape_on_request": True,
     # A command run when something needs Justin (a blocked run), e.g. a phone push:
     #   notify_command = ["curl", "-s", "-H", "Title: {title}", "-d", "{message}", "https://ntfy.sh/<topic>"]
@@ -176,6 +177,11 @@ def load(path: Path | None = None) -> Config:
             "`chief =` and keep the same token, then run `sm -i <project> chief` again."
         )
     server = data.get("server", {})
+    policy = dict(data.get("policy", {}))
+    # init used to write the three-hour default into every instance's config.
+    old_interval = policy.pop("shaper_interval_hours", 3)
+    if old_interval != 3:
+        policy.setdefault("shaper_custodial_interval_hours", old_interval)
     return Config(
         instance_dir=path.resolve().parent,
         host=server.get("host", "127.0.0.1"),
@@ -183,7 +189,7 @@ def load(path: Path | None = None) -> Config:
         db_path=Path(server.get("db_path", path.parent / "state.db")).expanduser(),
         tokens={k: v for k, v in dict(data.get("roles", {})).items() if k in ROLES},  # old configs list "implementer"
         project=dict(data.get("project", {})),
-        policy={**DEFAULT_POLICY, **data.get("policy", {})},
+        policy={**DEFAULT_POLICY, **policy},
         agents={**DEFAULT_AGENTS, **data.get("agents", {})},
     )
 

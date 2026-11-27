@@ -40,6 +40,55 @@ def test_init_is_idempotent(sm_home, capsys):
     assert (sm_home / "config.toml").read_text() == before
 
 
+def test_shaper_manual_force_and_custodial_modes(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    def would_run(*flags):
+        code, out, _ = run(capsys, "tick", "shaper", "--dry-run", *flags)
+        assert code == 0
+        return "<prompt>" in out
+
+    assert not would_run() and not would_run("--custodial")
+    assert would_run("--force")
+    store = Store(config.load().db_path)
+    store.append("gap_reported", actor="human:chief", subject="")
+    assert not would_run() and would_run("--custodial")
+    store.set_cursor("shaper", store.max_seq())
+    store.append("run_recorded", actor="shaper:r", subject="", payload={"role": "shaper"})
+    assert not would_run("--custodial")
+
+
+def test_minute_check_uses_instance_policy_and_detaches_only_when_due(sm_home, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from shape_manipulator import agents, config
+    from shape_manipulator.store import Store
+
+    cfg = config.load()
+    cfg.policy.update(shape_on_request=False, shaper_quiet_minutes=5)
+    (sm_home / "config.toml").write_text(config.render(cfg))
+    ticks = []
+    monkeypatch.setattr(agents, "trigger_tick", lambda home, role: ticks.append((home, role)))
+    assert cli.main(["check-shaper"]) == 0 and not ticks
+    store = Store(cfg.db_path)
+    six_minutes_ago = datetime.now(UTC) - timedelta(minutes=6)
+    store.append("item_added", actor="human:chief", subject="idea", ts=six_minutes_ago.isoformat())
+    assert cli.main(["check-shaper"]) == 0 and ticks == [(sm_home, "shaper")]
+
+
+def test_incomplete_review_waits_for_next_wake(sm_home, monkeypatch):
+    from shape_manipulator import agents, config
+    from shape_manipulator.core import Caller, Core
+    from shape_manipulator.store import Store
+
+    Core(Store(config.load().db_path)).fast_track(Caller.for_role("chief"), "fix typo", "Typo", "S", "Fix typo.")
+    monkeypatch.setattr(agents, "execute", lambda cfg, plan, timeout: agents.RunResult(plan.run_id, 1, "", 0))
+    ticks = []
+    monkeypatch.setattr(agents, "trigger_tick", lambda home, role: ticks.append(role))
+    assert cli.main(["tick", "shaper"]) == 1 and not ticks
+    assert cli.main(["check-shaper"]) == 0 and ticks == ["shaper"]
+
+
 def test_add_status_call_events_verify(capsys):
     code, out, _ = run(capsys, "add", "dark", "mode")
     assert code == 0

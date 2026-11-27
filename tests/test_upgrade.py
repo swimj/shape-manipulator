@@ -90,9 +90,9 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
 
     select_install("old venv")
     before = render("before")
-    assert len(before) == 6 and not launcher.exists() and not actions
+    assert len(before) == 7 and not launcher.exists() and not actions
     assert cli.main(["-i", "demo", "install-launchd"]) == 0
-    assert [cmd[0] for cmd in actions] == ["bootstrap"] * 6
+    assert [cmd[0] for cmd in actions] == ["bootstrap"] * 7
     stats = {name: (agents_dir / name).stat() for name in before}
     old_launcher = launcher.read_bytes()
     actions.clear()
@@ -140,7 +140,7 @@ def test_upgrade_preserves_matching_legacy_jobs_and_migrates_stale_ones(tmp_path
     actions.clear()
     monkeypatch.setattr(sys, "executable", "/moved/bin/python")
     assert upgrade.finish() == 0
-    assert [cmd[0] for cmd in actions] == ["bootout", "bootstrap"] * 6 + ["kickstart"]
+    assert [cmd[0] for cmd in actions] == ["bootout", "bootstrap"] * 7 + ["kickstart"]
     for label, content in launchd.definitions(cfg, home).items():
         assert (directory / f"{label}.plist").read_bytes() == content
 
@@ -148,3 +148,33 @@ def test_upgrade_preserves_matching_legacy_jobs_and_migrates_stale_ones(tmp_path
     monkeypatch.setattr(sys, "executable", "/moved-again/bin/python")
     assert upgrade.finish() == 0
     assert [cmd[0] for cmd in actions] == ["kickstart"]
+
+
+@pytest.mark.parametrize(("old_hours", "expected"), [(3, 86400), (2, 7200)])
+def test_upgrade_replaces_old_shaper_timer(tmp_path, monkeypatch, launchctl, old_hours, expected):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home = config.root() / "demo"
+    path = home / "config.toml"
+    cfg, _ = config.init(path, project_name="demo")
+    path.write_text(path.read_text().replace("shaper_custodial_interval_hours = 24",
+                                             f"shaper_interval_hours = {old_hours}"))
+    directory = tmp_path / "Library" / "LaunchAgents"
+    directory.mkdir(parents=True)
+    loaded, _ = launchctl
+    for label, content in launchd.definitions(cfg, home).items():
+        if label.endswith(".shaper-check"):
+            continue
+        if label.endswith(".shaper"):
+            old_job = plistlib.loads(content)
+            old_job["StartInterval"] = old_hours * 3600
+            old_job["ProgramArguments"].remove("--custodial")
+            content = plistlib.dumps(old_job)
+        (directory / f"{label}.plist").write_bytes(content)
+        loaded.add(label)
+
+    assert cli.main(["upgrade", "--finish"]) == 0
+    installed = {p.stem.rsplit(".", 1)[-1]: plistlib.loads(p.read_bytes()) for p in directory.glob("*.plist")}
+    assert installed["shaper"]["ProgramArguments"][2:] == ["tick", "shaper", "--custodial"]
+    assert installed["shaper"]["StartInterval"] == expected
+    assert installed["shaper-check"]["StartInterval"] == 60
+    assert installed["shaper-check"]["Label"] in loaded

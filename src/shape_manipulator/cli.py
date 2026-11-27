@@ -265,6 +265,14 @@ def cmd_chief(args: argparse.Namespace) -> int:
     return 0  # not reached
 
 
+def cmd_check_shaper(args: argparse.Namespace) -> int:
+    from . import agents
+
+    cfg = config.load()
+    agents.wake_shaper(_store(cfg), cfg, config.home())
+    return 0
+
+
 def cmd_tick(args: argparse.Namespace) -> int:
     from . import agents, wiki
 
@@ -276,22 +284,30 @@ def cmd_tick(args: argparse.Namespace) -> int:
             if args.role == "compactor":
                 return wiki.compact(cfg, store, instance_dir, force=args.force, scheduled=args.scheduled,
                                     dry_run=args.dry_run, timeout=args.timeout)
-            if not args.force and not agents.has_work(store, args.role):
-                print(f"{args.role}: nothing new since the last run")
-                return 0
+            if not args.force:
+                due = agents.should_shape(store, cfg.policy) or (args.custodial and agents.has_work(store, "shaper"))
+                if not due:
+                    print("shaper: nothing due")
+                    return 0
             plan = agents.plan_shaper(cfg, instance_dir)
             if args.dry_run:
                 print(f"cd {plan.cwd}")
                 print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")
                 return 0
-            print(f"{args.role} run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
+            attempted_through = store.max_seq()
+            print(f"shaper run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
             result = agents.execute(cfg, plan, timeout=args.timeout)
             agents.record(store, plan, result)
     except agents.LockBusy as exc:
         print(str(exc))
         return 0
+
+    try:
+        agents.wake_shaper(store, cfg, instance_dir, attempted_through=attempted_through)
+    except OSError as exc:
+        print(f"shaper follow-up wake failed: {exc}", file=sys.stderr)
     cost = result.usage.get("cost_usd")
-    print(f"{args.role} run {plan.run_id} exited {result.exit_code} in {result.duration_s}s"
+    print(f"shaper run {plan.run_id} exited {result.exit_code} in {result.duration_s}s"
           + (f", ${cost:.4f}" if isinstance(cost, (int, float)) else ""))
     # Deliver a reply or a fast-lane go as soon as the shaper finishes.
     from .dispatch import pending_reply
@@ -562,9 +578,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
 
+    sub.add_parser("check-shaper", help="wake the shaper if a pass is due").set_defaults(func=cmd_check_shaper)
+
     p = sub.add_parser("tick", help="run one headless role pass if there is new work")
     p.add_argument("role", choices=["shaper", "compactor"])
     p.add_argument("--scheduled", action="store_true", help="apply the compactor interval and batch threshold")
+    p.add_argument("--custodial", action="store_true", help="shape any new external events on the daily pass")
     p.add_argument("--force", action="store_true", help="run even with nothing new")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")
