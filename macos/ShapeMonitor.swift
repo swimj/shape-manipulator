@@ -1,15 +1,52 @@
 import SwiftUI
 import UserNotifications
 #if SM_UPDATES
+import Combine
 import Sparkle
 
 @MainActor
-private final class AppUpdates: ObservableObject {
-    let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+private final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
+    private lazy var updater = SPUUpdater(
+        hostBundle: .main, applicationBundle: .main,
+        userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil), delegate: self
+    )
+    private var probeTimer: AnyCancellable?
     @Published private(set) var canCheck = false
+    @Published private(set) var updateAvailable = false
 
-    init() {
-        controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
+    override init() {
+        super.init()
+        do { try updater.start() } catch {
+            NSLog("Couldn't start Sparkle: %@", error.localizedDescription)
+            return
+        }
+        updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
+        probe()
+        probeTimer = Timer.publish(every: 4 * 60 * 60, tolerance: 60, on: .main, in: .common)
+            .autoconnect().sink { [weak self] _ in self?.probe() }
+    }
+
+    private func probe() {
+        guard !updater.sessionInProgress else { return }
+        updater.checkForUpdateInformation()
+    }
+
+    func checkForUpdates() {
+        updater.checkForUpdates()
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        updateAvailable = true
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        // Sparkle also reports an up-to-date app through this callback.
+        updateAvailable = false
+    }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice,
+                 forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        if choice == .skip { updateAvailable = false }
     }
 }
 #endif
@@ -92,22 +129,30 @@ struct ShapeMonitor: App {
     #endif
 
     var body: some Scene {
-        Window("Shape Manipulator", id: "overview") { Overview(refreshes: refreshes) }
-            .defaultSize(width: 740, height: 580)
-            .windowToolbarStyle(.unified(showsTitle: false))
-            #if SM_UPDATES
-            .commands {
-                CommandGroup(after: .appInfo) {
-                    Button("Check for Updates…") { updates.controller.checkForUpdates(nil) }
-                        .disabled(!updates.canCheck)
-                }
+        Window("Shape Manipulator", id: "overview") {
+            Overview(refreshes: refreshes)
+                #if SM_UPDATES
+                .environmentObject(updates)
+                #endif
+        }
+        .defaultSize(width: 740, height: 580)
+        .windowToolbarStyle(.unified(showsTitle: false))
+        #if SM_UPDATES
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…", action: updates.checkForUpdates)
+                    .disabled(!updates.canCheck)
             }
-            #endif
+        }
+        #endif
     }
 }
 
 private struct Overview: View {
     @ObservedObject var refreshes: SnapshotRefresh
+    #if SM_UPDATES
+    @EnvironmentObject private var updates: AppUpdates
+    #endif
     @AppStorage("sshHost") private var host = ""
     @AppStorage("smInstance") private var instance = ""
     @AppStorage("snapshotRefreshInterval") private var refreshInterval = RefreshInterval.fiveMinutes
@@ -195,6 +240,13 @@ private struct Overview: View {
 
     private var refreshControls: some View {
         HStack {
+            #if SM_UPDATES
+            if updates.updateAvailable {
+                Button("Update available", action: updates.checkForUpdates)
+                    .controlSize(.small)
+                    .disabled(!updates.canCheck)
+            }
+            #endif
             Spacer()
             Text("Auto-refresh")
             Slider(value: refreshStep, in: 0...Double(RefreshInterval.allCases.count - 1), step: 1) {

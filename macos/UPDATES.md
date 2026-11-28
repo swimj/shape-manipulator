@@ -1,6 +1,6 @@
 # Mac app updates: one-time setup
 
-The mini serves the Mac app ZIP and a signed Sparkle feed over private HTTPS (Tailscale Serve). The laptop app checks when Justin chooses **Shape Manipulator → Check for Updates…**; SSH still carries project snapshots. Publishing an app update is independent of installing a version of `sm` on the mini. Each release is cut as described in [AGENTS.md](../AGENTS.md#releasing); this page only sets that up. Everything below is already done on the current mini.
+The mini serves the Mac app ZIP and a signed Sparkle feed over private HTTPS (Tailscale Serve). SSH carries project snapshots. Publishing an app update is independent of installing a version of `sm` on the mini. The release procedure is in [AGENTS.md](../AGENTS.md#releasing). Everything below is already set up on the current mini.
 
 ## Signing key
 
@@ -30,8 +30,10 @@ sudo tailscale serve --bg --set-path /shape-manipulator "/Users/smrelease/Librar
 tailscale serve status
 ```
 
-With the sandboxed macOS Tailscale client, serve the directory with a loopback static web server and forward its port with Serve instead. See [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). The feed URL is the default in `macos/release-on-mini.sh`; changing it means existing apps must be reinstalled by hand.
+With the sandboxed macOS Tailscale client, serve the directory with a loopback static web server and forward its port with Serve instead. See [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). The feed URL is the default in `macos/release-on-mini.sh`; changing it means existing apps must be reinstalled by hand. From the laptop on the tailnet, `curl -fsS <feed url>` should return the signed XML.
 
 ## Laptop
 
-Install the first updater-enabled release by hand: download the ZIP from its GitHub Release, quit any older app, and move the extracted app to Applications. Later releases install through **Check for Updates…** while on the tailnet; `curl -fsS <feed url>` should return the signed XML.
+To install the first updater-enabled release, download the ZIP from its GitHub Release, quit any older app, and move the extracted app to Applications.
+
+At launch and every four hours, the running app quietly asks Sparkle to check the feed. A newer eligible release shows an **Update available** button beside the refresh controls. If the feed is unreachable or the app is current, the button stays hidden. Click the button to review the release and choose whether to download and install it. To check manually, choose **Shape Manipulator → Check for Updates…** while on the tailnet.

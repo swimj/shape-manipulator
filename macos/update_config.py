@@ -23,6 +23,7 @@ def configure(plist, version, feed_url, public_key):
         CFBundleShortVersionString=version,
         SUFeedURL=feed_url,
         SUPublicEDKey=public_key,
+        # AppUpdates schedules information-only probes. Sparkle's scheduler can present UI.
         SUEnableAutomaticChecks=False,
         SUAllowsAutomaticUpdates=False,
         SURequireSignedFeed=True,

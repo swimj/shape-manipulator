@@ -84,6 +84,10 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
+Release builds probe the signed Sparkle feed at launch and every four hours. The
+**Update available** button and **Check for Updates…** menu item open the standard
+Sparkle flow. Downloading and installing an update require Justin's go in that flow.
+
 Use the first rule that matches the diff.
 
 1. If any path under `macos/` changes, run `macos/build.sh`. Verify the bundle with
