@@ -24,6 +24,8 @@ from .store import Store
 ALL_ROLES = ROLES
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
+HOLDS_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
+    state IN ('queued', 'running', 'blocked', 'merge_blocked') OR (state = 'pr_open' AND merge_policy = 'auto'))"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 PACKET_SIZES = ("S", "M", "L")
@@ -105,6 +107,10 @@ def _rows(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
     return [_row(r) for r in rows]  # type: ignore[misc]
 
 
+def holds_handoff_lane(store: Store, packet_id: str) -> bool:
+    return store.query_one(f"SELECT 1 FROM packets WHERE id = ? AND {HOLDS_HANDOFF_LANE}", (packet_id,)) is not None
+
+
 def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
     return _rows(store.query("SELECT tension_id, answer, reply FROM packet_amendments"
                              " WHERE packet_id = ? ORDER BY seq", (packet_id,)))
@@ -166,7 +172,7 @@ class Core:
         policy: dict[str, Any] | None = None,
         project: dict[str, Any] | None = None,
         clock: Callable[[], datetime] | None = None,
-        on_lane_freed: Callable[[str], None] | None = None,
+        on_lane_freed: Callable[[], None] | None = None,
         refresh_chief_copy: Callable[[], dict[str, str]] | None = None,
     ):
         self.store = store
@@ -650,9 +656,10 @@ class Core:
             p = self._packet(id)
             _require(p["state"] in ("blocked", "failed"),
                      f"packet {p['handle']} is {p['state']}; only blocked or failed packets can be abandoned")
+            held_lane = holds_handoff_lane(self.store, p["id"])
             ev = self.store.append("packet_abandoned", actor=caller.actor, subject=p["id"], payload={"reason": reason})
-        if p["state"] == "blocked" and self.on_lane_freed:
-            self.on_lane_freed(p["execution"])
+        if held_lane and self.on_lane_freed:
+            self.on_lane_freed()
         return {"id": p["id"], "handle": p["handle"], "state": "abandoned", "seq": ev.seq}
 
     @handle("shaper", writes=True)
@@ -678,6 +685,7 @@ class Core:
                 _require(p["state"] in AWAITING_DECISION_STATES, f"packet {p['handle']} is {p['state']}")
                 _require(minor is None, f"packet {p['handle']} is {p['state']}. Omit minor for a pending proposal")
                 kind = "packet_revised"
+            held_lane = holds_handoff_lane(self.store, p["id"])
             added = [i for i in (item_ids or []) if i not in p["item_ids"]]
             if added:
                 self._check_items(added, states=("open", "held"))
@@ -685,8 +693,8 @@ class Core:
                 kind, actor=caller.actor, subject=p["id"],
                 payload={"body_md": body_md, "rationale": rationale, "added_item_ids": added},
             )
-        if p["state"] == "queued" and self.on_lane_freed:
-            self.on_lane_freed(p["execution"])
+        if held_lane and self.on_lane_freed:
+            self.on_lane_freed()
         return {"id": p["id"], "handle": p["handle"], "state": "approved" if minor else "proposed", "seq": ev.seq}
 
     @handle("shaper", writes=True)

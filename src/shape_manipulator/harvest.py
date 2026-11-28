@@ -18,22 +18,23 @@ from pathlib import Path
 
 from .config import Config
 from .agents import LockBusy, locked
-from .core import Core, _rows, packet_amendments
+from .core import HOLDS_HANDOFF_LANE, Core, _rows, packet_amendments
 from . import chief_copy, completion as completion_mod
-from .dispatch import (HOLDS_LANE, CommandError, Cmd, Project, find_prs, notify_merge_blocked,
+from .dispatch import (CommandError, Cmd, Project, find_prs, notify_merge_blocked,
                        nudge_if_waiting, open_pr_outcome, run_cmd)
 from .ids import new_id
 from .store import Store
 
 
-def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict) -> bool:
-    """The shaper can abandon a stopped packet while GitHub or the completion writer runs."""
+def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict) -> tuple[bool, bool]:
+    """Return whether we recorded the PR outcome and whether the packet held the lane at that point."""
     with store.transaction():
-        current = store.query_one("SELECT 1 FROM packets WHERE id = ? AND state = ?", (packet["id"], packet["state"]))
+        current = store.query_one(f"SELECT ({HOLDS_HANDOFF_LANE}) FROM packets WHERE id = ? AND state = ?",
+                                  (packet["id"], packet["state"]))
         if current is None:
-            return False
+            return False, False  # abandoned, joined or otherwise moved on during lookup
         store.append(kind, actor=actor, subject=packet["id"], payload=payload)
-        return True
+        return True, bool(current[0])
 
 
 def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_ref: str,
@@ -58,10 +59,12 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
             raise ValueError(f"GitHub returned no URL or head branch for PR {number}")
         if ref != number and ref.casefold() != url.casefold():
             raise ValueError(f"{pr_ref} does not match the project's PR {url}")
-        if not _record_pr_outcome(store, packet, "pr_opened", "human:link", {"pr_url": url, "branch": branch}):
+        recorded, held_lane = _record_pr_outcome(store, packet, "pr_opened", "human:link",
+                                                 {"pr_url": url, "branch": branch})
+        if not recorded:
             raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
-    if packet["state"] == "blocked":
-        nudge_if_waiting(store, instance_dir, (packet["execution"],))
+    if held_lane:
+        nudge_if_waiting(store, instance_dir)
     return f"{packet['handle']} linked to {url} ({branch})"
 
 
@@ -83,7 +86,7 @@ def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> 
 def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = run_cmd,
                  write_completion: completion_mod.Write | None = None) -> list[str]:
     with locked(instance_dir, "harvester"):
-        notes, released_lanes = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
+        notes, released_lane = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
         if cfg.project.get("transition"):
             # Retry on the next tick even if the merge was recorded before a crash or a failed fetch.
             merged_seq = store.query_one("SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'packet_merged'")[0]
@@ -95,28 +98,31 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
                 except (OSError, ValueError, CommandError) as exc:
                     notes.append(f"Could not refresh chief copy (will retry): {exc}")
     # A dispatcher delivering a pending reply will need the harvester lock.
-    nudge_if_waiting(store, instance_dir, released_lanes)
+    if released_lane:
+        nudge_if_waiting(store, instance_dir)
     return notes
 
 
 def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
-                    write_completion: completion_mod.Write | None) -> tuple[list[str], set[str]]:
+                    write_completion: completion_mod.Write | None) -> tuple[list[str], bool]:
     actor = f"harvester:{new_id('run')}"
     notes: list[str] = []
-    released_lanes: set[str] = set()
+    released_lane = False
     # A failed run Justin continues in its thread or worktree still delivers its PRs.
+    # An auto worker gets its full turn to merge, even if Justin joins during the turn.
     eligible = ("state IN ('blocked', 'pr_open', 'merge_blocked', 'failed') OR "
-                "(state='running' AND (joined=1 OR run_id='attached') AND merge_policy IS NOT 'auto')")
+                "(state='running' AND (joined=1 OR run_id='attached') AND (merge_policy IS NOT 'auto' OR "
+                "EXISTS (SELECT 1 FROM runs WHERE runs.run_id=packets.run_id)))")
     # Human sessions (including legacy attached work) can publish during another
     # dispatch. A dispatcher-owned turn normally records its own outcome.
-    select = f"SELECT *, ({HOLDS_LANE}) AS held_lane FROM packets WHERE {eligible}"
+    select = f"SELECT * FROM packets WHERE {eligible}"
     try:
         with locked(instance_dir, "dispatcher"):
             candidates = _rows(store.query(f"{select} OR state = 'running' ORDER BY created_seq"))
     except LockBusy:
         candidates = _rows(store.query(f"{select} ORDER BY created_seq"))
     if not candidates:
-        return notes, released_lanes
+        return notes, released_lane
     proj = Project.from_config(cfg, instance_dir)
     if write_completion is None:
         repo_args = ["--repo", proj.github] if proj.github else []
@@ -159,10 +165,11 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             note = f"{pid}: PRs closed without merging"
         else:
             continue
-        if _record_pr_outcome(store, packet, kind, actor, payload):
+        recorded, held_lane = _record_pr_outcome(store, packet, kind, actor, payload)
+        if recorded:
             notes.append(note)
             if kind == "pr_merge_blocked":
                 notify_merge_blocked(cfg, packet, payload)
-            elif packet["held_lane"]:
-                released_lanes.add(packet["execution"])
-    return notes, released_lanes
+            elif held_lane:
+                released_lane = True
+    return notes, released_lane

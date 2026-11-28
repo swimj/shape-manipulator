@@ -26,12 +26,12 @@ how much context each measured shaper run received.
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.
 
 - **`review` (default)** — The agent opens its PR against the configured base branch for human review and merge. Recording the PR frees the hand-off lane.
-- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Harvest records the merge and wakes the next waiting hand-off, which starts from the freshly fetched base branch.
+- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. An unjoined hand-off holds the lane until harvest records the merge or closure.
 
 If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
 configured notification command receives both. Justin can fix the PR or join the thread
-with `sm -i <project> attach <handle>`. Harvest continues tracking the PR. Closing it
-unmerged records a failure and releases the lane. On upgrade, sm sets `sm-dev` to `auto`
+with `sm -i <project> attach <handle>`. Joining releases the lane immediately. Harvest
+continues tracking the PR and records a failure if it closes unmerged. On upgrade, sm sets `sm-dev` to `auto`
 when that instance has no explicit policy.
 
 ## On the laptop
