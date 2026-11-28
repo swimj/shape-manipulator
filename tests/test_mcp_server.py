@@ -147,6 +147,8 @@ def test_shaper_flow_records_run_id_as_actor(server, monkeypatch):
     item = payload(call(cfg, "chief", "intake_add", {"text": "rename the settings page"}))["id"]
     ctx = payload(call(cfg, "shaper", "shaper_context", {}, run_id="run_abc"))
     assert any(i["id"] == item for i in ctx["open_items"])
+    measurement = core.store.events(kinds=["shaper_input_measured"])[-1]
+    assert measurement.subject == "run_abc" and measurement.payload["items"] == len(ctx["open_items"])
     pkt = payload(
         call(
             cfg, "shaper", "packet_propose",

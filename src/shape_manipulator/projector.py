@@ -669,7 +669,7 @@ def _lesson_closed(conn: sqlite3.Connection, e: Event) -> None:
 
 
 # Kinds that are recorded in the log but change no index table.
-for _kind in ("compaction_started", "rebuild_diffed", "shape_requested", "compact_requested"):
+for _kind in ("compaction_started", "rebuild_diffed", "shape_requested", "compact_requested", "shaper_input_measured"):
     _HANDLERS[_kind] = lambda conn, e: None
 
 

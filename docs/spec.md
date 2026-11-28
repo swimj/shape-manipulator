@@ -79,7 +79,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation, lesson_integrated, lesson_dropped | chief, on the human's word |
 | request | shape_requested, compact_requested | chief, on explicit request |
-| run | run_recorded | headless runners at exit and the hourly interactive chief usage recorder |
+| run | run_recorded, shaper_input_measured | headless runners at exit, the hourly chief usage recorder, and the server on a shaper run's context and wiki reads |
 
 ### The derived index
 
@@ -270,6 +270,13 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
 
+For a shaper with a run ID, each `shaper_context` call appends a `shaper_input_measured`
+event with that run as its subject. It counts entries in `open_items`, `packets`,
+`open_tensions` and `new_events`, plus the UTF-8 content bytes of the returned wiki index.
+Each `wiki_read` by that run records the content bytes it returned. Missing pages contribute
+zero bytes. The pass's event feed omits these measurements. Run totals count each delivery,
+including a second read of the same content.
+
 Per item or group of items, one outcome:
 
 - **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. A concrete proposal helps you decide.
@@ -382,6 +389,26 @@ The first snapshot after launch or a host or project switch sets the notificatio
 Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.shape-manipulator/<project>/`.
 
 The Mac client checks for app updates on user request. The mini serves a signed Sparkle feed and the versioned Mac ZIP from GitHub Releases over private HTTPS. Publishing the feed and upgrading an instance are independent operations.
+
+### Spend trends
+
+`sm -i <project> spend` shows 30 UTC calendar days through today. `--days N` sets the
+window and `--by week` groups it into Monday-start weeks clipped to that window. The
+command reads a consistent snapshot of the instance. Costs use the date of the run record
+and include shaper, compactor, completion and recorded chief usage. Implementer usage is
+outside the report. A missing price contributes to the count of unpriced runs.
+
+The period table and sparklines show recorded USD by role and in total. Cache hit rate is
+the sum of cache-read tokens divided by the sum of input, cache-read and cache-write tokens.
+Period efficiency divides recorded spend by that period's merged packet count. The S/M/L
+table groups packets by their merge date and attributes lifetime recorded costs from runs
+whose subject is that packet. Every merged packet counts, including those with zero
+attributed spend.
+
+The size table replays the log through each period end. It pairs spend with wiki content
+bytes, open and held intake, packets outside merged/rejected/abandoned, and open tensions.
+Ratios show USD per KiB or per entry. The shaper table pairs measured inputs with each
+run's cost. Runs predating measurement still contribute to the other views.
 
 ### Joining implementation work
 
