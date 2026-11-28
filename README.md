@@ -26,7 +26,12 @@ how much context each measured shaper run received.
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.
 
 - **`review` (default)** — The agent opens its PR for human review and merge. Recording the PR frees the hand-off lane.
-- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. An unjoined hand-off holds the lane until harvest records the merge or closure.
+- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Once its PR is recorded, an unjoined hand-off holds the lane until harvest records the merge or closure.
+
+Under either policy, a hand-off that stops for a question frees the lane. When the shaper
+queues Justin’s reply, the dispatcher resumes the existing thread as soon as the lane is free.
+Replies run in the order they were queued, ahead of fresh hand-offs including urgent ones.
+`sm status` and the Mac Work view show when an answered packet is waiting for the lane.
 
 If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
 configured notification command receives both. Justin can fix the PR or join the thread

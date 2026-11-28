@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 
 import pytest
 
@@ -432,12 +432,12 @@ def test_linked_pr_kicks_waiting_handoff_at_policy_release(world, monkeypatch, p
     pr = gh.open("feature/linked")
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
     link_pr(cfg, core.store, instance, pid, str(pr["number"]), cmd=gh)
-    assert kicks == ([instance] if policy == "review" else [])
+    assert not kicks  # blocking already released the lane
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == ("pr_open" if policy == "review" else "merge_blocked")
     pr["state"] = "MERGED"
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
-    assert kicks == [instance]
+    assert kicks == ([instance] if policy == "auto" else [])
 
 
 @pytest.mark.parametrize("legacy_queue", [False, True])
@@ -524,9 +524,10 @@ def test_legacy_attached_pr_found_by_body(world, monkeypatch):
 
 
 @pytest.mark.parametrize(("previous", "pr_state", "waiting_lane", "should_kick"), [
-    ("run_blocked", "MERGED", "handoff", True),
-    ("run_blocked", "CLOSED", "handoff", True),
+    ("run_blocked", "MERGED", "handoff", False),
+    ("run_blocked", "CLOSED", "handoff", False),
     ("run_blocked", "MERGED", "attached", False),
+    ("pr_merge_blocked", "MERGED", "handoff", True),
     ("pr_opened", "MERGED", "handoff", False),
 ])
 def test_harvest_kicks_only_for_work_waiting_in_a_newly_free_lane(
@@ -770,6 +771,144 @@ def app_world(world):
     cfg.agents["implementer"] = ["codex", "app-server", "--listen", "stdio://"]
     (instance / "config.toml").write_text(config.render(cfg))
     return cfg, core, instance, repo
+
+
+def queue_answer(core, pid):
+    tension = core.tension_open(SHAPER, "Which format?", packet_id=pid)["id"]
+    core.tension_resolve(CHIEF, tension, "CSV")
+    core.run_reply(SHAPER, tension)
+
+
+def ask_format(cfg, plan):
+    return agents.RunResult(plan.run_id, 0, "Which format?", 1, thread_id=plan.subject)
+
+
+def test_answer_on_free_lane_wakes_dispatch_and_resumes_in_place(world, monkeypatch):
+    cfg, core, instance, _ = app_world(world)
+    store, gh, pid = core.store, FakeGh(), approve(core)
+
+    dispatch_once(cfg, store, instance, cmd=gh, run_agent=ask_format)
+    original = core._packet(pid)
+
+    def resume(cfg, plan):
+        assert plan.subject == pid and plan.cwd == Path(original["worktree"])
+        assert plan.reply.thread_id == original["thread_id"] and plan.task == "CSV"
+        assert core._packet(pid)["state"] == "running"
+        return agents.RunResult(plan.run_id, 0, "Which delimiter?", 1, thread_id=original["thread_id"])
+
+    def kick(home):
+        assert home == instance
+        dispatch_once(cfg, store, instance, cmd=gh, run_agent=resume)
+
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
+    queue_answer(core, pid)
+    assert [e.subject for e in store.events(kinds=["run_resumed"])] == [pid]
+    assert core.status(CHIEF)["blocked"][0]["question"] == "Which delimiter?"
+    assert not core.status(CHIEF)["awaiting_resume"]
+
+
+@pytest.mark.parametrize("answer_during", ["startup", "turn"])
+def test_answer_waits_for_active_handoff_then_runs_before_urgent_go(world, answer_during):
+    from shape_manipulator.overview import heartbeat
+
+    cfg, core, instance, _ = app_world(world)
+    store, gh = core.store, FakeGh()
+    first = approve(core)
+    empty = heartbeat(cfg)["needs_you"]
+    dispatch_once(cfg, store, instance, cmd=gh, run_agent=ask_format)
+    second = approve(core)
+    handoff_turn, attached_started = Lock(), Event()
+    turns = []
+    urgent = attached = None
+
+    def answer():
+        nonlocal urgent, attached
+        urgent = approve(core, urgent=True)
+        queue_answer(core, first)
+        assert dispatch.pending_reply(store) is None
+        assert heartbeat(cfg)["needs_you"] == empty
+        board = cli.board(cfg, store, instance)
+        assert "Answered · waiting for the hand-off lane" in board and "answer the shaper" not in board
+        digest = core.status(CHIEF)
+        assert [p["id"] for p in digest["awaiting_resume"]] == [first] and not digest["blocked"]
+        assert next(p for p in snapshot(cfg)["packets"] if p["id"] == first)["reply_queued"] == 1
+        attached = propose(core, "attached")
+        core.packet_decide(CHIEF, attached, "go")
+
+    def cmd(argv, **kwargs):
+        if answer_during == "startup" and "fetch" in argv and core._packet(second)["state"] == "queued":
+            answer()
+        return gh(argv, **kwargs)
+
+    def run(cfg, plan):
+        if plan.subject == attached:
+            # Dispatch has polled again since the reply arrived and can launch attached work.
+            assert core._packet(first)["state"] == "blocked"
+            attached_started.set()
+            return agents.RunResult(plan.run_id, 0, "Plan ready", 1)
+        assert handoff_turn.acquire(blocking=False), "unjoined hand-off turns overlapped"
+        try:
+            turns.append(plan.subject)
+            if plan.subject == second:
+                if answer_during == "turn":
+                    answer()
+                assert attached_started.wait(10)
+            if plan.subject == first:
+                assert plan.reply and plan.task == "CSV" and core._packet(urgent)["state"] == "approved"
+            return agents.RunResult(plan.run_id, 0, "Question?", 1)
+        finally:
+            handoff_turn.release()
+
+    dispatch_once(cfg, store, instance, cmd=cmd, run_agent=run, drain=True)
+    assert turns == [second, first, urgent] and store.verify() == []
+
+
+def test_auto_merge_block_holds_answer_until_harvest_wakes_it(world, monkeypatch):
+    cfg, core, instance, _ = app_world(world)
+    cfg.project["merge_policy"] = "auto"
+    store, gh = core.store, FakeGh()
+    first, second = approve(core), approve(core)
+    dispatch_once(cfg, store, instance, cmd=gh, run_agent=ask_format)
+
+    def open_pr(cfg, plan):
+        assert plan.subject == second
+        work_on(plan.cwd, "feature/stuck")
+        gh.open("feature/stuck")
+        return agents.RunResult(plan.run_id, 1, "Merge refused", 1)
+
+    dispatch_once(cfg, store, instance, cmd=gh, run_agent=open_pr)
+    assert core._packet(second)["state"] == "merge_blocked"
+    kicks = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    queue_answer(core, first)
+    assert dispatch_once(cfg, store, instance, cmd=gh, run_agent=pytest.fail) == "nothing to dispatch"
+    assert not kicks
+    gh.prs[0]["state"] = "MERGED"
+    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert kicks == [instance]  # the only waiting work is a queued reply
+    assert dispatch.pending_reply(store)["packet_id"] == first
+
+
+def test_replies_keep_their_order_while_harvest_inspects_worktrees(world):
+    cfg, core, instance, _ = app_world(world)
+    store, gh = core.store, FakeGh()
+    first, second = approve(core), approve(core)
+    run = partial(dispatch_once, cfg, store, instance, cmd=gh, run_agent=ask_format)
+    run()
+    run()
+    urgent = approve(core, urgent=True)
+    queue_answer(core, second)
+    queue_answer(core, first)
+    store.rebuild_index()
+    with agents.locked(instance, "harvester"):
+        attached = approve(core, "attached")
+        run()
+        assert core._packet(attached)["stop_reason"] == "plan_ready"
+        assert run() == "nothing to dispatch"
+        assert core._packet(urgent)["state"] == "approved" and not store.events(kinds=["run_resumed"])
+    run(drain=True)
+    assert [e.subject for e in store.events(kinds=["run_resumed", "packet_queued"])][-3:] == [second, first, urgent]
+    assert store.verify() == []
 
 
 def test_dispatch_overlaps_attached_plans_and_handoff(world, monkeypatch):
@@ -1035,14 +1174,24 @@ os._exit(7)
     assert "PR opened" in dispatch_once(cfg, core.store, home, cmd=gh, run_agent=fake_implementer(gh))
 
 
-def test_unjoined_blocked_handoff_holds_lane_and_notifies_once(world, monkeypatch, capsys):
-    _, core, _, _ = world
-    first, second = approve(core), approve(core)
-    notifications = []
+@pytest.mark.parametrize("policy", ["review", "auto"])
+def test_blocking_wakes_next_handoff_but_its_child_still_waits(world, monkeypatch, capsys, policy):
+    cfg, core, instance, _ = app_world(world)
+    cfg.project["merge_policy"] = policy
+    (instance / "config.toml").write_text(config.render(cfg))
+    first = approve(core)
+    child = propose(core, builds_on=first)
+    core.packet_decide(CHIEF, child, "go")
+    second = approve(core)
+    notifications, kicks = [], []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
     monkeypatch.setattr(agents, "notify", lambda c, title, msg: notifications.append(msg))
     gh = FakeGh()
 
     def ask(cfg, plan):
+        if plan.subject == second:
+            assert core._packet(first)["state"] == "blocked"
+            return agents.RunResult(plan.run_id, 1, "Failed", 1)
         assert plan.subject == first
         assert cli.main(["dispatch"]) == 0  # a simultaneous wake-up
         return agents.RunResult(plan.run_id, 0, "Which format?", 1)
@@ -1054,7 +1203,8 @@ def test_unjoined_blocked_handoff_holds_lane_and_notifies_once(world, monkeypatc
     assert any("needs you: Which format?" in line for line in lines)
     assert len(notifications) == 1 and "Which format?" in notifications[0]
     assert core._packet(first)["state"] == "blocked"
-    assert core._packet(second)["state"] == "approved"
+    assert kicks == [instance]
+    assert core._packet(second)["state"] == "failed" and core._packet(child)["state"] == "approved"
 
 
 def test_dispatch_continues_after_attached_ready_and_handoff_failure(world, monkeypatch, capsys):
@@ -1277,7 +1427,8 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
     cfg.implementer = {"model": "test", "reasoning_effort": "low", "service_tier": "default"}
     cfg.project["merge_policy"] = policy
     (home / "config.toml").write_text(config.render(cfg))
-    first, following = approve(core), approve(core)
+    first = approve(core)
+    following = propose(core) if blocked else approve(core)
     gh, kicks, checked_pr = FakeGh(), [], Event()
 
     def kick(instance):
@@ -1286,7 +1437,6 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
         assert cli.main(["dispatch"]) == 0
 
     def join():
-        assert next_packet(core.store) is None
         assert cli.main(["attach", core._packet(first)["handle"]]) == 0
 
     def run_thread(argv, *, cwd, on_thread_started, **kwargs):
@@ -1316,15 +1466,18 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
     monkeypatch.setattr(cli.os, "execvp", lambda *args: None)
     assert cli.main(["dispatch"]) == 0
     if blocked:
-        assert core._packet(first)["state"] == "blocked" and core._packet(following)["state"] == "approved"
+        assert core._packet(first)["state"] == "blocked"
+        core.packet_decide(CHIEF, following, "go")
+        assert next_packet(core.store)["id"] == following
         join()
+        assert cli.main(["dispatch"]) == 0
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
-    assert kicks == [home] and core._packet(first)["state"] == "merged"
+    assert kicks == ([] if blocked else [home]) and core._packet(first)["state"] == "merged"
     assert [e.subject for e in core.store.events(kinds=["run_started"])] == [first, following]
     assert core.store.verify() == []
 
 
-def test_abandon_frees_blocked_lane_and_preserves_worktree(world, monkeypatch):
+def test_abandon_blocked_packet_preserves_worktree(world, monkeypatch):
     cfg, core, instance, repo = app_world(world)
     original = approve(core)
     second = approve(core)
@@ -1335,7 +1488,7 @@ def test_abandon_frees_blocked_lane_and_preserves_worktree(world, monkeypatch):
         return agents.RunResult(plan.run_id, 0, "Which format?", 1.0, thread_id="t")
 
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=ask)
-    assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=ask) == "nothing to dispatch"
+    assert next_packet(core.store)["id"] == second
     packet = core.packet_get(SHAPER, original)
     worktree = Path(packet["worktree"])
     commit = git("rev-parse", "HEAD", cwd=worktree)
@@ -1349,13 +1502,11 @@ def test_abandon_frees_blocked_lane_and_preserves_worktree(world, monkeypatch):
         gh.open("feature/next")
         return agents.RunResult(plan.run_id, 0, "Done", 1.0)
 
-    def kick(home):
-        assert home == instance and core._packet(original)["state"] == "abandoned"
-        assert cli.main(["dispatch"]) == 0
-
-    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh, run_agent=finish))
-    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=finish)
+    kicks = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
     assert cli.main(["call", "--role", "shaper", "packet_abandon", f"id={original}", f"reason={answer}"]) == 0
+    assert not kicks
     revised = core.packet_propose(SHAPER, "Export CSV", "S", answer, packet["item_ids"],
                                   "Justin changed the export format.", supersedes=original)["id"]
     assert core._packet(second)["state"] == "pr_open" and core._packet(revised)["state"] == "proposed"
@@ -1462,10 +1613,10 @@ def test_blocked_survives_gh_errors(world):
     assert core._packet(pid)["state"] == "blocked"
 
 
-def test_auto_merge_lookup_outage_holds_lane_until_pr_recovered(world):
+def test_auto_lookup_outage_frees_lane_until_harvest_finds_unmerged_pr(world):
     cfg, core, instance, _ = app_world(world)
     cfg.project["merge_policy"] = "auto"
-    pid, _ = approve(core), approve(core)
+    pid, following = approve(core), approve(core)
     gh = FakeGh()
 
     def run(cfg, plan):
@@ -1479,7 +1630,7 @@ def test_auto_merge_lookup_outage_holds_lane_until_pr_recovered(world):
         return gh(argv, **kwargs)
 
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=offline, run_agent=run)
-    assert next_packet(core.store) is None and "could not reach GitHub" in core._packet(pid)["question"]
+    assert next_packet(core.store)["id"] == following and "could not reach GitHub" in core._packet(pid)["question"]
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "merge_blocked" and next_packet(core.store) is None
 

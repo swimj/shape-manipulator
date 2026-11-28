@@ -496,6 +496,9 @@ private struct PacketTitle: View {
             if packet.state == "blocked", packet.stop_reason == "plan_ready" {
                 Text("Plan ready to join").font(.caption).foregroundStyle(.secondary)
             }
+            if packet.reply_queued == 1 {
+                Text("Answered · waiting for lane").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

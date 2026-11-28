@@ -1,7 +1,7 @@
 """The dispatcher: approved packet -> implementer -> pull request(s).
 
-Unjoined hand-offs hold the lane through PR open (review) or harvest (auto). Fast-lane
-(urgent) packets go first. The implementer gets the packet as a plain brief and
+Blocked hand-offs free the lane. Queued replies claim the next free lane before
+fresh hand-offs, including urgent ones. The implementer gets the packet as a plain brief and
 nothing from the control plane; the codeline's own guidance governs how it works
 and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
 other harnesses make their own, found by comparing `git worktree list`), and finds
@@ -15,10 +15,11 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from _thread import LockType
 from collections.abc import Collection
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
@@ -30,7 +31,7 @@ from . import agents, config, implementer, launchd, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config
-from .core import STARTED_HANDOFF_LANE, _row
+from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
 from .dependencies import PACKETS_WITH_PARENT
 from .ids import new_id
 from .steering import Steering
@@ -128,6 +129,8 @@ DISPATCHABLE = f"""state IN ('approved', 'queued') AND waiting_on IS NULL
 
 
 def dispatch_waiting(store: Store, *, lane_freed: bool, parent: str | None = None) -> bool:
+    if lane_freed and pending_reply(store):
+        return True
     return store.query_one(
         f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {DISPATCHABLE}"
         " AND ((? AND execution='handoff') OR builds_on=?) LIMIT 1", (lane_freed, parent)
@@ -139,7 +142,7 @@ def nudge_if_waiting(store: Store, instance_dir: Path) -> None:
         launchd.kick_dispatcher(instance_dir)
 
 
-def next_packet(store: Store, active: Collection[str] = ()) -> dict[str, Any] | None:
+def next_packet(store: Store, active: Collection[str] = (), *, attached_only: bool = False) -> dict[str, Any] | None:
     # A minor revision can return a hand-off to approved while its old startup unwinds.
     # Keep its place among eligible hand-offs during that window.
     ready = store.query(f"""
@@ -147,7 +150,8 @@ def next_packet(store: Store, active: Collection[str] = ()) -> dict[str, Any] | 
         ORDER BY state = 'queued' DESC, CASE WHEN state = 'queued' THEN created_seq END,
                  urgent DESC, COALESCE(approved_seq, created_seq), created_seq
         """)
-    handoff_seen = any(p["id"] in active and p["execution"] == "handoff" and p["state"] == "queued" for p in ready)
+    handoff_seen = attached_only or any(p["id"] in active and p["execution"] == "handoff" and p["state"] == "queued"
+                                        for p in ready)
     for packet in ready:
         if packet["execution"] == "handoff":
             if handoff_seen:
@@ -162,7 +166,8 @@ def pending_reply(store: Store, attempted: Collection[int] = ()) -> dict[str, An
     return _row(store.query_one(
         "SELECT a.* FROM packet_amendments a JOIN packets p ON p.id = a.packet_id AND p.blocked_seq = a.blocked_seq"
         " WHERE a.seq NOT IN (SELECT value FROM json_each(?))"
-        " AND (p.state = 'blocked' OR (p.state = 'running' AND p.run_id = a.run_id)) ORDER BY a.seq LIMIT 1",
+        f" AND ((p.state = 'blocked' AND NOT EXISTS (SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {HOLDS_HANDOFF_LANE}))"
+        " OR (p.state = 'running' AND p.run_id = a.run_id)) ORDER BY a.seq LIMIT 1",
         (json.dumps(list(attempted)),)
     ))
 
@@ -323,15 +328,18 @@ def _parent_pr_finished(store: Store, claim: DispatchClaim, actor: str, cmd: Cmd
 
 def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 active: Collection[str], attempted: Collection[int]) -> DispatchClaim | None:
-    amendment = pending_reply(store, attempted)
-    if amendment:
-        # Finish any harvest already checking this worktree before resuming the thread.
-        try:
-            with agents.locked(instance_dir, "harvester"), store.transaction():
-                if upgrade_pending.is_pending(instance_dir):
-                    raise _UpgradePending
-                if pending_reply(store, attempted) != amendment:
-                    raise _QueueClaimLost
+    with ExitStack() as locks, store.transaction():
+        if upgrade_pending.is_pending(instance_dir):
+            raise _UpgradePending
+        amendment = pending_reply(store, attempted)
+        if amendment:
+            # Keep harvest out through commit. If it's already inspecting the worktree,
+            # leave the lane for this reply while allowing attached work to start.
+            try:
+                locks.enter_context(agents.locked(instance_dir, "harvester"))
+            except agents.LockBusy:
+                pass
+            else:
                 packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (amendment["packet_id"],)))
                 assert packet is not None
                 proj = Project.from_config(cfg, instance_dir)
@@ -340,12 +348,7 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 if packet["state"] == "blocked":
                     store.append("run_resumed", actor=actor, subject=packet["id"], payload={"run_id": amendment["run_id"]})
                 return DispatchClaim(packet, proj, amendment)
-        except agents.LockBusy:
-            pass  # keep the reply pending while independent attached work starts
-    with store.transaction():
-        if upgrade_pending.is_pending(instance_dir):
-            raise _UpgradePending
-        packet = next_packet(store, active)
+        packet = next_packet(store, active, attached_only=amendment is not None)
         if packet is None:
             return None
         proj = Project.from_config(cfg, instance_dir)
@@ -399,6 +402,9 @@ def dispatch_once(
                     return upgrade_pending.PAUSED
 
             if not active:
+                if drain and pending_reply(store, attempted):
+                    time.sleep(1)  # harvest still owns the worktree
+                    continue
                 return "nothing to dispatch"
             # Approvals and joins can arrive while launchd's dispatcher is already running.
             done, _ = wait(active, timeout=1, return_when=FIRST_COMPLETED)
@@ -550,8 +556,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 return f"{packet['id']}: PR opened {pr['url']}"
         else:
             planning = packet["execution"] == "attached"
-            # An unsuccessful merge and a temporary gh outage can coincide. Keep the
-            # auto slot until harvest can determine whether the worker delivered a PR.
+            # Harvest can still discover an auto PR after a temporary gh outage.
             unverified = current["merge_policy"] == "auto" and lookup_error is not None
             if result.exit_code != 0 and (planning or not result.asked) and not unverified:
                 reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
@@ -566,9 +571,12 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 where["stop_reason"] = "plan_ready"
             store.append("run_blocked", actor=actor, subject=packet["id"],
                          payload={"question": question, "turn_id": result.turn_id, **where})
+            wake_dispatcher = not planning and dispatch_waiting(store, lane_freed=True)
     if prs:
         notify_merge_blocked(cfg, packet, payload)
         return f"{packet['id']}: needs you: {payload['reason']}"
+    if wake_dispatcher:
+        launchd.kick_dispatcher(instance_dir)
     if result.thread_id:
         join = cfg.attach_command(packet["handle"])
         next_step = f"attached plan ready, {join}" if planning else f"answer through the chief or run {join}"

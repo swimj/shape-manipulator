@@ -10,6 +10,7 @@ struct Packet: Decodable, Identifiable {
     let question, pr_url, pr_state, failure: String?
     let waiting_on, dependency_issue: String?
     let stop_reason, attach_command: String?
+    let reply_queued: Int?
     let run_id, run_started_at: String?
     let model, reasoning_effort, service_tier: String?
     let activity: [ActivityEntry]?
@@ -27,6 +28,7 @@ struct Packet: Decodable, Identifiable {
         switch state {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
         case "discuss": return waitingOnShaper ? "Queued" : "Needs you"
+        case "blocked" where reply_queued == 1: return "Queued"
         case "blocked", "merge_blocked", "failed": return "Needs you"
         case "approved", "queued": return "Queued"
         case "running", "pr_open": return "In progress"

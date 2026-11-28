@@ -193,7 +193,9 @@ abandoning. For a clarification that lets the blocked thread continue it calls
 `run_reply`. The server records an amendment containing the exact resolution and the full reply.
 The full reply starts with the resolution unchanged, followed by a blank line and any context.
 
-The dispatcher delivers this message in the existing worktree using `thread/resume` and
+The packet stays blocked until the dispatcher claims the lane for its reply. The status digest
+lists it under `awaiting_resume`, and the Mac Work view shows it as answered under Queued.
+The dispatcher delivers the message in the existing worktree using `thread/resume` and
 `turn/start`. On retry it checks the thread history for the amendment's stable client message
 id before starting a turn. It records the recovered turn's outcome if the reply already arrived.
 The packet can open a PR, fail, or block on a fresh question. Justin can still attach manually.
@@ -263,10 +265,10 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
-- **Hand-off lane.** One unjoined hand-off holds the lane during eligible startup and while running or blocked. Recording a PR releases a review hand-off. An unjoined auto hand-off also holds the lane in `pr_open` and `merge_blocked` until harvest records a merge or closure. Joining releases the lane immediately in either merge policy.
+- **Hand-off lane.** One unjoined hand-off holds the lane during eligible startup and while running. A stop for a question frees the lane under either merge policy. Recording a PR releases a review hand-off. An unjoined auto hand-off holds the lane in `pr_open` and `merge_blocked` until harvest records a merge or closure. Joining releases the lane immediately in either merge policy.
 - **Attached work.** Every eligible approved attached packet can start its own planning turn, including while other packets are starting, planning, waiting for Justin or running with him.
-- **Dispatch order.** Each pass first checks for a pending reply to a blocked run, then resumes queued work. Among eligible approved packets it picks urgent packets first, then the earliest approval. The creation sequence substitutes for a missing approval sequence and breaks ties.
-- **Dispatcher lock.** One dispatcher claims packets in order, fetches the selected branch for each new worktree and supervises the turns concurrently. It checks for new approvals and joins while turns are active. A blocked hand-off sends its notification and holds only the hand-off lane. Dispatch exits when its turns finish and it finds no eligible work.
+- **Dispatch order.** Dispatch recovers existing claims first. When the hand-off lane is free, the oldest queued reply claims it ahead of every approved hand-off. Among eligible approvals, dispatch picks urgent packets first, then the earliest approval. The creation sequence substitutes for a missing approval sequence and breaks ties.
+- **Dispatcher lock.** One dispatcher claims packets in order, fetches the selected branch for each new worktree and supervises the turns concurrently. It checks for replies, new approvals and joins while turns are active. Dispatch exits when its turns finish and it finds no eligible work.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
 
@@ -455,7 +457,7 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
 - Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and exits immediately. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. Harvest and the compactor check every ten minutes.
-- When the server records a go or clears a fast-track packet, or when a join, harvest, queued revision or abandonment frees the hand-off lane with another hand-off approved, sm calls `launchctl kickstart` on the instance's dispatcher job. A running dispatcher keeps its lock and continues its current run. The five-minute timer remains the fallback.
+- A go, fast-track clearance or reply ready to resume wakes the instance’s dispatcher with `launchctl kickstart`. When a hand-off blocks, Justin joins, harvest releases the lane or the shaper revises a queued claim, sm wakes dispatch if a reply or another hand-off can run. A running dispatcher keeps its lock and checks for eligible work. The five-minute timer remains the fallback.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script, which sets the install-time tool `PATH` and executes the installed Python with the job's arguments. The installer atomically replaces the script when either path changes. `--render-only <dir>` previews the plists without updating the launcher or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes its active run and releases its lock before starting another packet or delivering a pending reply. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
 - The new release runs `sm upgrade --finish`, which also sets the marks when invoked directly. Each poll round tries every unfinished instance. It refreshes the LaunchAgents once and retries a busy refresh or restart on the next round. When all four role locks are free, sm holds them through the server restart with `launchctl kickstart -k`. It then clears that instance's mark and kicks its dispatcher, so approved work can start while other instances are still waiting.

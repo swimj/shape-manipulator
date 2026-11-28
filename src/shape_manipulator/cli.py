@@ -28,9 +28,13 @@ def _core(cfg: config.Config) -> Core:
 
     store = _store(cfg)
     instance_dir = cfg.instance_dir or cfg.db_path.parent
+
+    def nudge_dispatcher() -> None:
+        nudge_if_waiting(store, instance_dir)
+
     return Core(store, policy=cfg.policy, project=cfg.project,
                 refresh_chief_copy=lambda: chief_copy.refresh(cfg, instance_dir),
-                on_lane_freed=lambda: nudge_if_waiting(store, instance_dir))
+                on_lane_freed=nudge_dispatcher, on_reply_queued=nudge_dispatcher)
 
 
 def _print(value: Any) -> None:
@@ -74,14 +78,15 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
-    from .core import LESSONS_BY_STATE, _rows
+    from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows
     from .dependencies import PACKETS_WITH_PARENT, pr_stacks
     from .steering import RECENT_STEERS
 
     name = cfg.name
     paused = upgrade_pending.is_pending(instance_dir)
     packets = _rows(store.query(
-        f"SELECT * FROM {PACKETS_WITH_PARENT} WHERE state NOT IN ('merged', 'rejected', 'abandoned')"
+        f"SELECT p.*, ({REPLY_QUEUED}) AS reply_queued FROM {PACKETS_WITH_PARENT} p"
+        " WHERE state NOT IN ('merged', 'rejected', 'abandoned')"
         " ORDER BY urgent DESC, created_seq"
     ))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
@@ -110,7 +115,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("approved", None, "Approved, not dispatched yet", None if paused else f"start with `sm -i {name} dispatch --once`"),
         ("queued", None, "Queued for startup", None),
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
-        ("blocked", lambda p: p["stop_reason"] != "plan_ready", "Needs you: the agent stopped without a PR", None),
+        ("blocked", lambda p: p["reply_queued"], "Answered · waiting for the hand-off lane", None),
+        ("blocked", lambda p: p["stop_reason"] != "plan_ready" and not p["reply_queued"],
+         "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
         ("merge_blocked", None, "Needs you · hand-off PR still open", None),
         ("pr_open", lambda p: p["merge_policy"] == "auto" or p["pr_state"] in ("CLOSED", "MERGED"), "PR waiting for harvest", None),
@@ -158,7 +165,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 elif p["run_id"]:
                     log = instance_dir / "runs" / f"{p['run_id']}.log"
                     out.append(f"      watch: tail -f {log}")
-            if state == "blocked":
+            if state == "blocked" and not p["reply_queued"]:
                 q = " ".join((p.get("question") or "").split())
                 out.append(f"      said: {q[:200] + ('…' if len(q) > 200 else '') if q else '(see the thread)'}")
                 if p.get("thread_id") and p["execution"] == "handoff":
@@ -679,7 +686,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("value", nargs="?")
     p.set_defaults(func=cmd_config)
 
-    status_help = "Show open PR stacks, waiting dependencies and work that needs you."
+    status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume and work that needs you."
     p = sub.add_parser("status", help=status_help, description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)
@@ -706,7 +713,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
     sub.add_parser("heartbeat", help="latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
-    dispatch_help = ("Dispatch eligible packets in go order, urgent first, with one unjoined hand-off at a time. "
+    dispatch_help = ("Run one unjoined hand-off at a time. A blocked hand-off frees the lane. "
+                     "Queued replies resume before new hand-offs, including urgent ones. "
+                     "Dispatch eligible approvals in go order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges.")
     p = sub.add_parser("dispatch", help=dispatch_help, description=dispatch_help)
     p.add_argument("--once", action="store_true", help="finish active runs and exit when no eligible work remains (default)")
