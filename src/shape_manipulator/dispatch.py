@@ -30,7 +30,7 @@ from typing import Any, Callable
 from . import agents, config, implementer, launchd, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
-from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config
+from .config import IMPLEMENTER_KEYS, Config
 from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
 from .dependencies import PACKETS_WITH_PARENT
 from .ids import new_id
@@ -278,7 +278,7 @@ def _recover_steers(cfg: Config, store: Store, instance_dir: Path, actor: str) -
         return
     # Reading stored turns does not resume the worker or start a turn. The receipt
     # is the client id, since a human or another steer could have used identical text.
-    argv = cfg.agents["implementer"] if agents.is_app_server(cfg) else DEFAULT_AGENTS["implementer"]
+    argv = implementer.app_server_argv(cfg)
     try:
         with closing(AppServer(argv, env={}, cwd=instance_dir)) as server:
             server.initialize()
@@ -548,31 +548,32 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         # A joined thread can be harvested before its original turn finishes.
         if current["state"] not in ("queued", "running"):
             return f"{packet['id']}: {current['state']}"
+        planning = packet["execution"] == "attached"
+        # Harvest can still discover an auto PR after a temporary gh outage.
+        unverified = current["merge_policy"] == "auto" and lookup_error is not None
         if prs:
             pr = next((p for p in prs if (p.get("state") or "").upper() == "OPEN"), prs[-1])
             kind, payload = open_pr_outcome(pr, current["merge_policy"], result.text)
-            store.append(kind, actor=actor, subject=packet["id"], payload={**payload, **where})
-            if kind == "pr_opened":
-                return f"{packet['id']}: PR opened {pr['url']}"
+        elif result.exit_code != 0 and (planning or not result.asked) and not unverified:
+            reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
+            kind, payload = "run_failed", {"reason": reason}
+        elif current["joined"]:
+            return f"{packet['id']}: continuing with you in the thread"
         else:
-            planning = packet["execution"] == "attached"
-            # Harvest can still discover an auto PR after a temporary gh outage.
-            unverified = current["merge_policy"] == "auto" and lookup_error is not None
-            if result.exit_code != 0 and (planning or not result.asked) and not unverified:
-                reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
-                store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": reason, **where})
-                return f"{packet['id']}: run failed: {reason}"
-            if current["joined"]:
-                return f"{packet['id']}: continuing with you in the thread"
             question = agents.stop_message(result, planning=planning)
             if unverified:
                 question = f"Could not verify the hand-off PR: {lookup_error}.\n\n{question}"
+            kind, payload = "run_blocked", {"question": question, "turn_id": result.turn_id}
             if planning:
                 where["stop_reason"] = "plan_ready"
-            store.append("run_blocked", actor=actor, subject=packet["id"],
-                         payload={"question": question, "turn_id": result.turn_id, **where})
-            wake_dispatcher = not planning and dispatch_waiting(store, lane_freed=True)
-    if prs:
+        store.append(kind, actor=actor, subject=packet["id"], payload={**payload, **where})
+        wake_dispatcher = kind == "run_blocked" and not planning and dispatch_waiting(store, lane_freed=True)
+    if kind != "run_blocked":
+        implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
+        if kind == "pr_opened":
+            return f"{packet['id']}: PR opened {payload['pr_url']}"
+        if kind == "run_failed":
+            return f"{packet['id']}: run failed: {payload['reason']}"
         notify_merge_blocked(cfg, packet, payload)
         return f"{packet['id']}: needs you: {payload['reason']}"
     if wake_dispatcher:

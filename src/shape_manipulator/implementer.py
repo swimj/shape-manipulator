@@ -1,12 +1,38 @@
-"""Pin each instance's Codex hand-off settings on upgrade or first use."""
+"""Codex hand-off settings and thread lifecycle."""
 
+import logging
 from pathlib import Path
 
 import tomlkit
 
 from . import codex_app
-from .agents import is_app_server
+from .agents import is_app_server, locked
 from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, edit_config
+from .store import Store
+
+
+def app_server_argv(cfg: Config) -> list[str]:
+    # A recorded thread can outlive a change to the configured implementer.
+    return cfg.agents["implementer"] if is_app_server(cfg) else DEFAULT_AGENTS["implementer"]
+
+
+def thread_lock(instance_dir: Path, packet_id: str) -> locked:
+    """Serialize archive and interactive join for this packet, outside SQLite."""
+    return locked(instance_dir, f"thread-{packet_id}", wait=True)
+
+
+def archive_finished_thread(cfg: Config, store: Store, instance_dir: Path, packet_id: str) -> None:
+    try:
+        with thread_lock(instance_dir, packet_id):
+            packet = store.query_one(
+                "SELECT thread_id FROM packets WHERE id=? AND execution='handoff' AND harness='codex'"
+                " AND joined=0 AND thread_id IS NOT NULL AND state IN ('pr_open','merge_blocked','merged','failed')",
+                (packet_id,),
+            )
+            if packet:
+                codex_app.set_thread_archived(app_server_argv(cfg), instance_dir, packet["thread_id"], archived=True)
+    except (OSError, codex_app.AppServerError) as exc:
+        logging.getLogger(__name__).warning("Could not archive Codex thread for %s: %s", packet_id, exc)
 
 
 def _validate(values: dict[str, str]) -> None:
@@ -26,7 +52,7 @@ def settings(cfg: Config, instance_dir: Path, *, cwd: Path | None = None,
         _validate({**values, **updates})
         bootstrap = any(k not in values for k in IMPLEMENTER_KEYS)
         if bootstrap:
-            argv = cfg.agents["implementer"] if is_app_server(cfg) else DEFAULT_AGENTS["implementer"]
+            argv = app_server_argv(cfg)
             project = cwd or Path(cfg.project.get("repo_path") or instance_dir).expanduser()
             # Resolve the previous model's defaults before applying a model change.
             # An explicit effort also works for custom models absent from the catalog.

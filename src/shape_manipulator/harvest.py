@@ -20,7 +20,7 @@ from tempfile import TemporaryFile
 from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, holds_handoff_lane, packet_amendments
-from . import chief_copy, completion as completion_mod, launchd
+from . import chief_copy, completion as completion_mod, implementer, launchd
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
@@ -66,6 +66,8 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
             raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
     if wake:
         launchd.kick_dispatcher(instance_dir)
+    if packet["state"] == "blocked":  # a failed run already had its archive attempt
+        implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
     return f"{packet['handle']} linked to {url} ({branch})"
 
 
@@ -87,7 +89,7 @@ def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> 
 def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = run_cmd,
                  write_completion: completion_mod.Write | None = None) -> list[str]:
     with locked(instance_dir, "harvester"):
-        notes, wake_dispatcher = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
+        notes, wake_dispatcher, finished = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
         if cfg.project.get("transition"):
             # Retry on the next tick even if the merge was recorded before a crash or a failed fetch.
             merged_seq = store.query_one("SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'packet_merged'")[0]
@@ -101,13 +103,16 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
     # A dispatcher delivering a pending reply will need the harvester lock.
     if wake_dispatcher:
         launchd.kick_dispatcher(instance_dir)
+    for packet_id in finished:
+        implementer.archive_finished_thread(cfg, store, instance_dir, packet_id)
     return notes
 
 
 def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
-                    write_completion: completion_mod.Write | None) -> tuple[list[str], bool]:
+                    write_completion: completion_mod.Write | None) -> tuple[list[str], bool, list[str]]:
     actor = f"harvester:{new_id('run')}"
     notes: list[str] = []
+    finished: list[str] = []
     wake_dispatcher = False
     # A failed run Justin continues in its thread or worktree still delivers its PRs.
     # An auto worker gets its full turn to merge, even if Justin joins during the turn.
@@ -123,7 +128,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
     except LockBusy:
         candidates = _rows(store.query(f"{select} ORDER BY created_seq"))
     if not candidates:
-        return notes, wake_dispatcher
+        return notes, wake_dispatcher, finished
     proj = Project.from_config(cfg, instance_dir)
     if write_completion is None:
         repo_args = ["--repo", proj.github] if proj.github else []
@@ -131,6 +136,14 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             cfg, store, instance_dir, lambda pr: cmd(["gh", "pr", "diff", str(pr["number"]), *repo_args], cwd=proj.repo))
     for packet in candidates:
         pid = packet["id"]
+        if (packet["execution"] == "handoff" and packet["state"] == "running"
+                and packet["thread_id"] and not packet["joined"]):
+            # A surviving app-server inherits this lock if its dispatcher exits.
+            try:
+                with locked(instance_dir, f"implementer-{pid}"):
+                    pass
+            except LockBusy:
+                continue
         if packet["state"] == "failed" and not packet.get("worktree"):
             continue
         try:
@@ -176,7 +189,9 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         recorded, wake = _record_pr_outcome(store, packet, kind, actor, payload)
         if recorded:
             notes.append(note)
+            if packet["state"] in ("blocked", "running"):
+                finished.append(pid)
             if kind == "pr_merge_blocked":
                 notify_merge_blocked(cfg, packet, payload)
             wake_dispatcher |= wake
-    return notes, wake_dispatcher
+    return notes, wake_dispatcher, finished

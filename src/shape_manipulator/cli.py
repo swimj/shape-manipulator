@@ -576,44 +576,52 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
 RESUME_COMMANDS = {"codex": ("codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true")}
 
 
-def _join_thread(store: Store, packet_ref: str) -> tuple[list[str], bool]:
+def _join_thread(cfg: config.Config, store: Store, packet_ref: str) -> tuple[list[str], bool]:
+    from contextlib import ExitStack
+    from . import codex_app, implementer
     from .core import holds_handoff_lane
 
-    with store.transaction():
-        packet = Core(store)._packet(packet_ref)
-        if not packet["thread_id"]:
-            if packet["state"] in ("proposed", "discuss", "approved", "queued", "rejected"):
-                raise ValueError(f"{packet['handle']} has no recorded thread. Its implementer has not started yet.")
-            reason = ("This legacy run or harness did not record a thread ID." if packet["run_id"]
-                      else "The run ended before a thread was recorded.")
-            raise ValueError(f"{packet['handle']} has no recorded thread. {reason}")
-        if not packet["worktree"]:
-            raise ValueError(f"{packet['handle']} has no recorded worktree for its thread")
-        command = RESUME_COMMANDS.get(packet["harness"])
-        if not command:
-            raise ValueError(f"no resume command for the recorded harness {packet['harness']!r}")
-        os.chdir(packet["worktree"])
-        if not shutil.which(command[0]):
-            raise ValueError(f"could not find the resume command {command[0]!r} on PATH")
-        argv = [*command, packet["thread_id"]]
-        held_lane = holds_handoff_lane(store, packet["id"])
-        store.append("run_joined", actor="human:attach", subject=packet["id"],
-                     payload={"thread_id": packet["thread_id"]})
-    return argv, held_lane
+    packet = Core(store)._packet(packet_ref)
+    if not packet["thread_id"]:
+        if packet["state"] in ("proposed", "discuss", "approved", "queued", "rejected"):
+            raise ValueError(f"{packet['handle']} has no recorded thread. Its implementer has not started yet.")
+        reason = ("This legacy run or harness did not record a thread ID." if packet["run_id"]
+                  else "The run ended before a thread was recorded.")
+        raise ValueError(f"{packet['handle']} has no recorded thread. {reason}")
+    if not packet["worktree"]:
+        raise ValueError(f"{packet['handle']} has no recorded worktree for its thread")
+    command = RESUME_COMMANDS.get(packet["harness"])
+    if not command:
+        raise ValueError(f"no resume command for the recorded harness {packet['harness']!r}")
+    instance_dir = cfg.instance_dir or cfg.db_path.parent
+    worktree = Path(packet["worktree"]).resolve()
+    os.chdir(worktree)
+    if not shutil.which(command[0]):
+        raise ValueError(f"could not find the resume command {command[0]!r} on PATH")
+    with ExitStack() as locks:
+        if packet["execution"] == "handoff":
+            locks.enter_context(implementer.thread_lock(instance_dir, packet["id"]))
+            codex_app.set_thread_archived(implementer.app_server_argv(cfg), worktree, packet["thread_id"], archived=False)
+        with store.transaction():
+            held_lane = holds_handoff_lane(store, packet["id"])
+            store.append("run_joined", actor="human:attach", subject=packet["id"],
+                         payload={"thread_id": packet["thread_id"]})
+    return [*command, packet["thread_id"]], held_lane
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
     from contextlib import closing
+    from .codex_app import AppServerError
     from .dispatch import nudge_if_waiting
 
     try:
         cfg = config.load()
         with closing(_store(cfg)) as store:
-            argv, held_lane = _join_thread(store, args.packet)
+            argv, held_lane = _join_thread(cfg, store, args.packet)
             if held_lane:
                 nudge_if_waiting(store, cfg.instance_dir or cfg.db_path.parent)
         os.execvp(argv[0], argv)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, AppServerError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0  # exec replaces this process
@@ -717,7 +725,8 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch_help = ("Run one unjoined hand-off at a time. A blocked hand-off frees the lane. "
                      "Queued replies resume before new hand-offs, including urgent ones. "
                      "Dispatch eligible approvals in go order, urgent first. "
-                     "A builds_on child can start on an open review PR branch or after its parent merges.")
+                     "A builds_on child can start on an open review PR branch or after its parent merges. "
+                     "Archive an unjoined Codex hand-off thread when its PR is recorded or its run fails.")
     p = sub.add_parser("dispatch", help=dispatch_help, description=dispatch_help)
     p.add_argument("--once", action="store_true", help="finish active runs and exit when no eligible work remains (default)")
     p.set_defaults(func=cmd_dispatch)
@@ -732,7 +741,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_link)
 
     sub.add_parser("work", help="overview of open work").set_defaults(func=cmd_status, json=False)
-    p = sub.add_parser("attach", help="join a packet's recorded thread in its worktree")
+    attach_help = "Join a packet's recorded thread in its worktree. Restore an archived Codex hand-off before resuming."
+    p = sub.add_parser("attach", help=attach_help, description=attach_help)
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_attach)
 

@@ -42,7 +42,7 @@ def git(*args: str, cwd: Path) -> str:
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, monkeypatch, archive_codex):
     """A bare 'origin', a clone as the codeline, and a scratch instance."""
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
@@ -374,10 +374,10 @@ def test_crashed_run_fails(world):
 
 
 @pytest.mark.parametrize(("event", "execution"), [("run_blocked", "handoff"), ("run_failed", "attached")])
-def test_link_recovers_a_packet_without_a_discoverable_branch(world, event, execution):
+def test_link_recovers_a_packet_without_a_discoverable_branch(world, archive_codex, event, execution):
     cfg, core, instance, _ = world
     pid = approve(core, execution=execution)
-    core.store.append(event, actor="dispatcher:test", subject=pid)
+    core.store.append(event, actor="dispatcher:test", subject=pid, payload={"thread_id": "rescued"})
     gh, writer = FakeGh(), Writer()
     pr = gh.open("feature/rescued")
     pr["url"] = "https://github.com/o/demo/pull/1"
@@ -400,6 +400,7 @@ def test_link_recovers_a_packet_without_a_discoverable_branch(world, event, exec
     merged, = core.store.events(kinds=["packet_merged"])
     assert merged.payload["completion"]["prs"] == [pr["url"]]
     assert writer.calls == [(pid, [pr["url"]])]
+    assert (archive_codex / "calls").read_text().splitlines() == (["thread/archive rescued"] if execution == "handoff" else [])
     assert core.store.verify() == []
 
 
@@ -1057,16 +1058,20 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     assert heartbeat(cfg)["needs_you"] == empty and store.verify() == []
 
 
-def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeypatch):
-    cfg, core, instance, _ = world
+def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeypatch, archive_codex):
+    cfg, core, instance, _ = app_world(world)
     pid = approve(core)
-    core.store.append("run_started", actor="dispatcher:stopped", subject=pid, payload={"merge_policy": "auto"})
+    core.store.append("run_started", actor="dispatcher:stopped", subject=pid,
+                      payload={"merge_policy": "auto", "thread_id": "orphan"})
     gh = FakeGh()
     gh.open("feature/recovered", body=pid)["mergeStateStatus"] = "BLOCKED"
     notifications = []
     monkeypatch.setattr(agents, "notify", lambda cfg, title, message: notifications.append(message))
     with agents.locked(instance, "dispatcher"):
         assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
+    with agents.locked(instance, f"implementer-{pid}"):
+        assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
+        assert core._packet(pid)["state"] == "running" and not (archive_codex / "calls").read_text()
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "merge_blocked" and "requirements are unmet" in notifications[0]
     assert not harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
@@ -1074,6 +1079,7 @@ def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeyp
     gh.prs[0]["state"] = "CLOSED"
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "failed"
+    assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive orphan"]
 
 
 def test_upgrade_pauses_dispatch_loop_and_kicks_next_packet_after_restart(world, launchctl, monkeypatch, capsys):
@@ -1231,13 +1237,14 @@ def test_dispatch_continues_after_attached_ready_and_handoff_failure(world, monk
     assert core.store.max_seq() == before
 
 
-def test_app_thread_runs_in_sm_worktree(world, codex_config):
+def test_app_thread_runs_in_sm_worktree(world, codex_config, archive_codex):
     cfg, core, instance, repo = app_world(world)
     pid = approve(core)
     gh = FakeGh()
     seen = {}
 
     def run(c, plan):
+        assert core._packet(pid)["state"] == "running" and not (archive_codex / "calls").read_text()
         assert tomllib.loads(codex_config.read_text())["projects"] == {str(plan.cwd): {"trust_level": "trusted"}}
         seen.update(cwd=plan.cwd, name=plan.thread_name, task=plan.task)
         work_on(plan.cwd, "codex/library")
@@ -1250,6 +1257,44 @@ def test_app_thread_runs_in_sm_worktree(world, codex_config):
     assert seen["name"] == "sm: T" and seen["task"].startswith("# T\n")
     p = core._packet(pid)
     assert p["thread_id"] == "thr_1" and p["worktree"] == str(seen["cwd"]) and p["branch"] == "codex/library"
+    gh.prs[0]["state"] = "MERGED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive thr_1"]
+
+
+@pytest.mark.parametrize(("execution", "joined"), [("handoff", False), ("attached", False), ("handoff", True)])
+def test_failed_thread_archive(world, archive_codex, execution, joined):
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core, execution)
+
+    def fail(c, plan):
+        if joined:
+            core.store.append("run_joined", actor="human:attach", subject=pid, payload={"thread_id": "failed-thread"})
+        return agents.RunResult(plan.run_id, 1, "turn failed", 1, thread_id="failed-thread")
+
+    dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=fail)
+    assert core._packet(pid)["state"] == "failed"
+    expected = ["thread/archive failed-thread"] if execution == "handoff" and not joined else []
+    assert (archive_codex / "calls").read_text().splitlines() == expected
+
+
+def test_archive_error_preserves_pr_and_harvest(world, archive_codex, caplog):
+    cfg, core, instance, _ = app_world(world)
+    pid, gh = approve(core), FakeGh()
+    (archive_codex / "error").touch()
+
+    def run(c, plan):
+        work_on(plan.cwd, "feature/done")
+        gh.open("feature/done")
+        return agents.RunResult(plan.run_id, 0, "PR open", 1, thread_id="finished")
+
+    assert "PR opened" in dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+    assert core._packet(pid)["state"] == "pr_open" and not core.store.events(kinds=["run_failed"])
+    assert pid in caplog.text and "archive unavailable" in caplog.text
+    gh.prs[0]["state"] = "MERGED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "merged" and core.store.verify() == []
+    assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive finished"]
 
 
 def test_prepare_retries_trust_after_config_is_fixed(world, codex_config):
@@ -1350,7 +1395,7 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(w
     assert store.verify() == []
 
 
-def test_asked_question_hands_thread_to_justin(world, monkeypatch):
+def test_asked_question_hands_thread_to_justin(world, monkeypatch, archive_codex):
     cfg, core, instance, repo = app_world(world)
     pid = approve(core)
     sent = []
@@ -1362,6 +1407,7 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     assert "needs you: Keep the context field optional?" in msg
     p = core._packet(pid)
     assert (p["state"], p["question"], p["thread_id"]) == ("blocked", "Keep the context field optional?", "thr_2")
+    assert not (archive_codex / "calls").read_text()
     assert sent and "Keep the context field optional?" in sent[0][1] and f"attach {p['handle']}" in sent[0][1]
 
     # Justin continues in the thread; the agent branches and opens the PR in sm's worktree.
@@ -1369,6 +1415,7 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch):
     gh.open("codex/answered")
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
+    assert (archive_codex / "calls").read_text().splitlines() == ["thread/archive thr_2"]
     assert core.store.verify() == []
 
 
@@ -1392,7 +1439,7 @@ def test_first_handoff_with_unresolved_defaults_releases_lane(world, monkeypatch
 
 
 @pytest.mark.parametrize("opens_pr", [False, True])
-def test_join_while_dispatch_owns_the_turn(world, monkeypatch, opens_pr):
+def test_join_while_dispatch_owns_the_turn(world, monkeypatch, archive_codex, opens_pr):
     from shape_manipulator import codex_app
 
     cfg, core, instance, _ = app_world(world)
@@ -1416,6 +1463,7 @@ def test_join_while_dispatch_owns_the_turn(world, monkeypatch, opens_pr):
     assert core._packet(pid)["state"] == ("pr_open" if opens_pr else "running")
     assert len(core.store.events(kinds=["pr_opened"])) == int(opens_pr)
     assert not core.store.events(kinds=["run_blocked"])
+    assert not (archive_codex / "calls").read_text()
 
 
 @pytest.mark.parametrize("blocked", [True, False])

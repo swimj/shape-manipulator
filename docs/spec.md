@@ -394,7 +394,7 @@ The run log and activity feed show the shaper’s words and their delivery outco
 
 When a minor revision keeps an existing go, `sm status` and the Work packet row mark the revised brief. Recent activity includes each revision event. The implementer's run log and activity feed include the latest revision rationale when the revised brief starts.
 
-sm does not push hand-offs into the Codex desktop sidebar or assign them to a desktop project. Justin has seen threads appear around PR time, initially outside any project, then move under the project when he opens them.
+sm and the desktop share a Codex home. When sm first records a PR or failure for an unjoined Codex hand-off, it asks the app-server to archive the thread. This also applies when harvest discovers the PR or Justin records it with `sm link`. Archive runs after the packet outcome commits. An archive error is logged and harvest proceeds. Codex omits archived threads from its active thread list and keeps their history readable, including steer receipts. Running and blocked hand-offs, threads Justin has joined, and attached packets keep their existing archive status.
 
 Recently merged shows the packet title, up to three lines of its completion summary, and links to its merged PRs. Expanding a row reveals the full summary, notable changes, decisions, follow-ups and wiki delta. The wiki delta shows whether the compactor has ingested it.
 
@@ -444,7 +444,7 @@ run's cost. Runs predating measurement still contribute to the other views.
 
 `sm work` prints the board. Run `sm -i <project> attach <handle-or-id>` in a terminal on the mini to join a packet with a recorded thread and worktree. This works during a run, after a planned stop or question, and when revisiting a PR. The command changes into the recorded worktree and replaces itself with the resume command for the harness in `run_started`. Older runs default to Codex. A packet that has never started and an older run without a thread report why joining is unavailable.
 
-For Codex, attach runs `codex resume --no-daemon -c sandbox_workspace_write.network_access=true <thread-id>`. Use the same Codex home as dispatch. The resumed turn retains the worktree and Git writable roots. The network override preserves access for PR delivery. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
+For a Codex hand-off, attach restores the thread with `thread/unarchive` if archived, then records the join. Archiving and joining take the same per-packet lock. If the join wins, sm skips the archive. If the archive wins, attach restores it before resuming. For Codex, attach runs `codex resume --no-daemon -c sandbox_workspace_write.network_access=true <thread-id>` in the same Codex home as dispatch. The resumed turn retains the worktree and Git writable roots. The network override preserves access for PR delivery. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
 
 The `run_joined` event records actor `human:attach`. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds the lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
 

@@ -1,6 +1,8 @@
 """Every test uses throwaway sm instances and Codex settings."""
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,53 @@ def codex_config(tmp_path, monkeypatch):
     home = tmp_path / "codex-home"
     monkeypatch.setenv("CODEX_HOME", str(home))
     return home / "config.toml"
+
+
+@pytest.fixture
+def archive_codex(tmp_path, monkeypatch):
+    """A stdio app-server and resume CLI sharing one fake archive."""
+    directory = tmp_path / "fake-codex"
+    (directory / "archived").mkdir(parents=True)
+    codex = directory / "codex"
+    codex.write_text(f"#!{sys.executable}\n" + r'''
+import json, os, sys
+from pathlib import Path
+
+root = Path(__file__).parent
+archived = root / "archived"
+if sys.argv[1] == "resume":
+    assert not (archived / sys.argv[-1]).exists(), "resume requires an active thread"
+    print(os.getcwd(), *sys.argv[1:], sep="\n")
+    sys.exit(0)
+
+assert sys.argv[1] == "app-server"
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    reply = {"id": req["id"], "result": {}}
+    if req["method"] == "thread/list":
+        assert req["params"]["archived"] and req["params"]["cwd"] == os.getcwd()
+        reply["result"] = {"data": [{"id": p.name} for p in archived.iterdir()], "nextCursor": None}
+    elif req["method"] != "initialize":
+        method, thread = req["method"], req["params"]["threadId"]
+        with (root / "calls").open("a") as calls:
+            print(method, thread, file=calls)
+        path = archived / thread
+        if (root / "error").exists():
+            reply = {"id": req["id"], "error": {"code": -32600, "message": "archive unavailable"}}
+        elif method == "thread/archive":
+            path.touch(exist_ok=False)
+        else:
+            assert method == "thread/unarchive"
+            path.unlink()
+            reply["result"] = {"thread": {"id": thread}}
+    print(json.dumps(reply), flush=True)
+''')
+    codex.chmod(0o755)
+    (directory / "calls").touch()
+    monkeypatch.setenv("PATH", str(directory) + os.pathsep + os.environ["PATH"])
+    return directory
 
 
 @pytest.fixture
