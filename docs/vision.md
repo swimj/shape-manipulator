@@ -103,7 +103,7 @@ This is the pattern Karpathy calls an LLM Wiki: raw sources the agent reads but 
 | Wiki part | In this workflow |
 | --- | --- |
 | Raw sources | Merged PRs, completion packets, the repo |
-| Maintained wiki | The state view: architecture map, active decisions, open questions, work in flight |
+| Maintained wiki | Current architecture and behavior, decision rationale, open questions |
 | Schema | The packet and completion-packet formats, plus the wiki's own structure |
 
 How it stays cheap and correct:

@@ -352,19 +352,24 @@ Follow-ups are banked in the record, not added to intake, so they never reach th
 
 ### Wiki layout
 
-- `index.md`: what the project is, its current priority, and one line per page. The only page every role reads.
+- `index.md`: what the project is, its current priority, and one line per maintained page. The only page every role reads.
 - `architecture/<area>.md`: how each area works now.
-- `decisions.md`: dated decisions with links, newest first.
-- `open-questions.md`: mirrors open tensions for context.
-- `in-flight.md`: written by the compactor from the index: the current packet and what it touches.
+- `decisions.md` explains current choices and why alternatives were rejected.
+- `open-questions.md` describes open tensions and known unverified points.
+
+Each page describes the current product, with file paths for readers who need detail.
+Historical context belongs with decision rationale, open questions and unverified points.
+An optional short “Recently changed” note can cover the last one or two PRs. The next
+compaction folds it into the description or drops it. Agents read live packet state
+from sm and merge history from the event log or git.
 
 ### Wiki compaction and review
 
-A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages, and the open tensions and in-flight packets. It publishes all page replacements, a brief summary of what changed in the wiki, and the source acknowledgements with one `wiki_publish` call. When no pages change, the summary explains why the wiki was already current. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
+A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages and the open tensions. It folds successive deltas on a topic into one description in place. Each page keeps its event provenance in `source_seqs`. The compactor publishes all page replacements, a brief summary of what changed in the wiki, and the source acknowledgements with one `wiki_publish` call. When no pages change, the summary explains why the wiki was already current. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
 
 The projector compares the complete wiki immediately before and after each publication. The starting sequence identifies the old snapshot and the publication sequence identifies the final snapshot. The latest five per-page unified diffs are kept in the derived index, including empty diffs for completed passes with no text changes. The page revisions in the append-only log allow replay without retaining a second permanent copy of every snapshot or patch.
 
-A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. The compactor rebuilds a candidate from those sources, the decision log, and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. Publishing a correction goes through normal compaction.
+A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. The compactor rebuilds a candidate from those sources, the decision log, open tensions and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. The diff shows PR-by-PR prose replaced by current behavior and any stored `in-flight.md` or `log.md` pages as proposed removals. The comparison leaves the stored pages intact.
 
 ### Read-only native Mac client
 

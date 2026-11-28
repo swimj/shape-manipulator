@@ -20,8 +20,9 @@ project codebases ("codelines") and manages the work that flows into them:
   records his go/no-go on shaped packets. It writes only his ideas, answers and decisions.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
-- **Wiki** (compaction 2): completion deltas are compacted into a living project wiki that the
-  shaper reads instead of re-reading the repo.
+- **Wiki** (compaction 2): the compactor rewrites affected sections in place so the chief and
+  shaper can read how the product works now. Pages point to source files and keep event
+  provenance in `source_seqs`. sm supplies live packet state and merge history.
 
 It is modeled on an LSM tree; see `docs/vision.md`.
 

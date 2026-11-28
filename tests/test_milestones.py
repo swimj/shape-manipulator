@@ -144,6 +144,34 @@ def test_compactor_reports_no_edits_alongside_legacy_diff(tmp_path, monkeypatch,
     assert legacy["summary"] is None
 
 
+def test_compactor_runs_for_open_questions_and_revisits_recent_notes(tmp_path, monkeypatch):
+    cfg, _ = config.init(tmp_path / "config.toml")
+    store = Store(cfg.db_path)
+    core = Core(store)
+    writer = Caller.for_role("compactor")
+    core.wiki_write(writer, "index.md", "See architecture.md.", [])
+    core.wiki_write(writer, "architecture.md", "## Recently changed\nReads use a snapshot.", [])
+    store.append("run_started", actor="dispatcher:r", subject="p")
+    assert not wiki.due(store, cfg, scheduled=True)
+    question = store.append("tension_opened", actor="shaper:r", subject="t", payload={"title": "Which snapshot?"})
+
+    def publish(cfg, run, timeout):
+        context = json.loads(run.task.split("\n", 1)[1])
+        assert context["recent_note_pages"] == ["architecture.md"]
+        assert [t["id"] for t in context["open_tensions"]] == [question.subject]
+        assert "in_flight" not in context
+        start, = store.events(kinds=["compaction_started"])
+        core.wiki_publish(Caller.for_role("compactor", run.run_id), start.seq, [
+            {"path": "architecture.md", "content": "Reads use a snapshot.", "source_seqs": []},
+            {"path": "open-questions.md", "content": "Which snapshot?", "source_seqs": [question.seq]},
+        ], [], "The wiki describes snapshot reads and the outstanding question.")
+        return agents.RunResult(run.run_id, 0, "done", 1)
+
+    monkeypatch.setattr(agents, "execute", publish)
+    assert wiki.compact(cfg, store, tmp_path, force=False, scheduled=True, dry_run=False, timeout=1) == 0
+    assert core.wiki_read(writer, "architecture.md")["content"] == "Reads use a snapshot."
+
+
 def test_compactor_schedule_request_threshold_and_elapsed_day():
     store = Store(":memory:")
     cfg = config.Config()
