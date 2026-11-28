@@ -388,7 +388,9 @@ The first snapshot after launch or a host or project switch sets the notificatio
 
 Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.shape-manipulator/<project>/`.
 
-The Mac client checks for app updates on user request. The mini serves a signed Sparkle feed and the versioned Mac ZIP from GitHub Releases over private HTTPS. Publishing the feed and upgrading an instance are independent operations.
+Every `vX.Y.Z` release publishes a Python wheel. The release also publishes a Mac ZIP and updates the signed Sparkle feed for the first app, or when `macos/` or the snapshot and heartbeat producers (`overview.py` and the snapshot's activity reader in `activity.py`) differ from the tag currently offered by the feed. A wheel-only release leaves that app available. Set `SM_FORCE_APP=1` on the release command to publish an app for a change outside those paths. The mini serves the feed and ZIP over private HTTPS. The laptop checks for updates on user request.
+
+App and server release numbers advance independently. An app that accepts snapshot version N works with any server emitting N, provided changes to the snapshot and heartbeat only add optional fields. The app currently accepts version 1. For a breaking change to either response, bump the snapshot version and publish the matching app before upgrading any server to emit the new version.
 
 ### Spend trends
 

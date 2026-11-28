@@ -160,21 +160,31 @@ Justin keeps a light touch on this repo.
 
 ## Releasing
 
-Every release is a `vX.Y.Z` tag on GitHub with a GitHub Release holding the Python wheel and
-the Mac app ZIP, plus a signed update feed the mini serves to the laptop app. Once he says go:
+Every `vX.Y.Z` GitHub Release includes the Python wheel. Publish the first Mac app, then a
+new ZIP and signed Sparkle feed when `macos/`, `src/shape_manipulator/overview.py` (snapshot
+and heartbeat) or `src/shape_manipulator/activity.py` (snapshot activity) differ from the
+tag in the mini's served feed. Wheel-only releases leave the feed offering the previous app.
+
+App and server release numbers advance independently. Any app that accepts snapshot version N
+works with any server emitting N while snapshot and heartbeat changes only add optional fields.
+A breaking change to either response requires a snapshot version bump. Publish the matching
+app first, then upgrade the server.
+
+Cut a release once Justin gives the go.
 
 1. Bump `version` in `pyproject.toml` in a PR and squash-merge it into `main`.
 2. Tag the squash commit the version-bump PR created on `main`. Run `git fetch origin main`
    and get the commit SHA with `gh pr view <PR-number> --json mergeCommit --jq '.mergeCommit.oid'`.
    Create the tag with `git tag -a vX.Y.Z -m vX.Y.Z <SHA>` and push only the tag with
    `git push origin vX.Y.Z`.
-3. Build and publish as the `smrelease` account, which holds the Sparkle signing key and its own
-   `gh` login: `ssh smrelease@localhost 'cd ~/shape-manipulator && git fetch --tags &&
-   git checkout vX.Y.Z && macos/release-on-mini.sh vX.Y.Z'`. It builds the wheel and app,
-   creates the GitHub Release, then signs and publishes the feed. Never create the GitHub
-   Release from another account: the feed publisher checks the GitHub ZIP byte for byte against
-   this build, and builds aren't reproducible. Re-running it is safe. If `gh` fails to
-   authenticate, its fine-grained token has expired; ask Justin to renew it.
+3. Build and publish from the `smrelease` account with its Sparkle signing key and `gh` login.
+   Run `ssh smrelease@localhost 'cd ~/shape-manipulator && git fetch --tags &&
+   git checkout vX.Y.Z && macos/release-on-mini.sh vX.Y.Z'`. The script prints its app decision.
+   For a change outside the watched paths that needs a new app, run
+   `SM_FORCE_APP=1 macos/release-on-mini.sh vX.Y.Z` inside that SSH command.
+   Use the release account for every release. The feed publisher checks the GitHub ZIP byte for
+   byte against its cached build, and builds aren't reproducible. Re-running the script is safe.
+   If the `gh` token expires, ask Justin to renew it.
 4. Justin upgrades live installs and the laptop app himself.
 
 `sm upgrade` marks every managed instance as upgrade pending before reinstalling. Each
