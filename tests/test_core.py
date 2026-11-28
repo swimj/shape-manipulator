@@ -688,7 +688,7 @@ def test_run_stats(core):
     })
     runs = core.status(CHIEF)["runs"]
     assert runs["recent"][0]["run_id"] == "run_1"
-    assert runs["totals_by_role"] == [{"role": "shaper", "runs": 1, "cost_usd": 0.12, "input_tokens": 150, "output_tokens": 20}]
+    assert runs["totals_by_role"] == [{"role": "shaper", "runs": 1, "cost_usd": 0.12, "input_tokens": 150, "output_tokens": 20, "code_reads": None}]
 
 
 # -- packet handles ----------------------------------------------------------------

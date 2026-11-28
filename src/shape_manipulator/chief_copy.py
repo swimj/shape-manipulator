@@ -10,6 +10,8 @@ from .agents import locked
 from .config import Config
 from .dispatch import CommandError, Project, run_cmd
 
+CHECKOUT_SLOTS = (Path(".checkout-a"), Path(".checkout-b"))
+
 
 def current(home: Path) -> Path:
     return home.resolve() / "chief-code" / "current"
@@ -74,10 +76,9 @@ def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
         if root.is_symlink() or (root.exists() and not root.is_dir()):
             _remove(root)
         root.mkdir(mode=0o700, exist_ok=True)
-        slots = (Path(".checkout-a"), Path(".checkout-b"))
         active = link.readlink() if link.is_symlink() else None
-        if active not in slots or not _clean_checkout(root / active, revision):
-            slot = slots[1] if active == slots[0] else slots[0]
+        if active not in CHECKOUT_SLOTS or not _clean_checkout(root / active, revision):
+            slot = CHECKOUT_SLOTS[1] if active == CHECKOUT_SLOTS[0] else CHECKOUT_SLOTS[0]
             checkout = root / slot
             pending = root / ".publishing"
             _remove(pending)

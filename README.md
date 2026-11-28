@@ -10,7 +10,7 @@ Every new version is published to [GitHub Releases](https://github.com/swimj/sha
 
 To install a release on the mini, pin its tag explicitly. For example, `uv tool install git+https://github.com/swimj/shape-manipulator@v0.8.0` installs 0.8.0. To upgrade, run `sm upgrade`. It installs the newest release tag only if it is newer than the installed one. Then it refreshes every instance's LaunchAgents and restarts each server once its role runs are idle.
 
-The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
+The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
 `sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. Page updates, source acknowledgements, and the review diff commit together. `sm -i <project> wiki-rebuild` compares an independent reading of the merged base branch and decision history against the current wiki. The comparison is available for review in the Mac app.
 

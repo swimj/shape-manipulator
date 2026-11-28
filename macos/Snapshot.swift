@@ -83,7 +83,7 @@ struct Event: Decodable, Identifiable {
 }
 struct Run: Decodable, Identifiable {
     let run_id, role: String
-    let exit_code: Int?
+    let exit_code, code_reads: Int?
     let cost_usd, duration_s: Double?
     var id: String { run_id }
 }

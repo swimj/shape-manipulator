@@ -73,6 +73,7 @@ src/shape_manipulator/
   harvest.py             # harvester: PR state, merges, follow-ups
   chief_copy.py          # fetch and publish the transition chief's base checkout
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
+  chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
@@ -209,7 +210,8 @@ sm -i <project> harvest --once   # record PR state, merges and follow-ups
 sm -i <project> call chief_refresh  # fetch the transition chief's copy and report its commit
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
-sm -i <project> runs             # headless runs with tokens and cost
+sm -i <project> runs             # headless runs and hourly chief usage, including code reads
+sm -i <project> record-chief     # collect new chief transcript usage now
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
 sm -i <project> serve            # that instance's MCP server at http://127.0.0.1:<port>/mcp

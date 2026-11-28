@@ -732,7 +732,12 @@ struct WorkView: View {
                 Row(id: "run-costs", toggled: $expanded) { Text("Run costs") } detail: {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(snapshot.runs) { run in
-                            LabeledContent(run.role, value: run.cost_usd.map { String(format: "$%.4f", $0) } ?? "Unreported")
+                            LabeledContent(run.role) {
+                                if let reads = run.code_reads {
+                                    Text("\(reads) code \(reads == 1 ? "read" : "reads")")
+                                }
+                                Text(run.cost_usd.map { String(format: "$%.4f", $0) } ?? "Unreported")
+                            }
                         }
                     }
                 }

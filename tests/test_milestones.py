@@ -31,17 +31,23 @@ def test_kick_dispatcher_uses_only_the_installed_job_label(tmp_path, monkeypatch
 
 def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypatch):
     home = tmp_path / "two words"
+    claude_dir = tmp_path / "claude config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
     cfg, _ = config.init(home / "config.toml", project_name="same-name")
     rendered = launchd.definitions(cfg, home)
     assert not set(rendered) & set(launchd.definitions(cfg, tmp_path / "another" / home.name))
     jobs = {name.split(".")[-1]: plistlib.loads(plist) for name, plist in rendered.items()}
     assert jobs["serve"]["KeepAlive"] and jobs["serve"]["RunAtLoad"]
     assert {name: job["StartInterval"] for name, job in jobs.items() if name != "serve"} == {
-        "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800}
+        "chief-usage": 3600, "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800}
+    assert jobs["chief-usage"]["ProgramArguments"][2:] == ["record-chief"]
     assert jobs["shaper"]["ProgramArguments"][2:] == ["tick", "shaper", "--custodial"]
     assert jobs["shaper-check"]["ProgramArguments"][2:] == ["check-shaper"]
     for name, job in jobs.items():
-        assert job["EnvironmentVariables"] == {"SM_HOME": str(home.resolve())}
+        env = {"SM_HOME": str(home.resolve())}
+        if name == "chief-usage":
+            env["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        assert job["EnvironmentVariables"] == env
         assert job["ProgramArguments"][:2] == ["/bin/sh", str(home.resolve() / "launchd-sm")]
         cli.build_parser().parse_args(job["ProgramArguments"][2:])
         assert not any(token.encode() in rendered[job["Label"]] for token in cfg.tokens.values())
@@ -60,7 +66,7 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     monkeypatch.setattr(launchd.subprocess, "run", launchctl)
     launchd.install(cfg, home)
     launchd.install(cfg, home)
-    assert calls == ["bootstrap"] * 7
+    assert calls == ["bootstrap"] * len(jobs)
     cfg.policy["shaper_custodial_interval_hours"] = 1
     with agents.locked(home, "shaper"), pytest.raises(agents.LockBusy):
         launchd.install(cfg, home)

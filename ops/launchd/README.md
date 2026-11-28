@@ -15,6 +15,8 @@ A go wakes dispatch immediately, with a five-minute timer as fallback. Harvest r
 
 The compactor checks every ten minutes for a request, the batch threshold, or pending work due for the daily pass. A separate job runs the independent wiki comparison weekly. The instance's `runs/launchd-*.log` files hold job output.
 
+The `chief-usage` job runs `sm record-chief` hourly. It picks up open and resumed chief sessions. If you keep Claude Code history in a custom `CLAUDE_CONFIG_DIR`, install the jobs with that variable set. Run `sm -i <project> runs` to see each interval's tokens, estimated cost and code reads.
+
 Reinstall after changing a schedule, executable location, or tool PATH. A schedule change reloads the affected job. A path change takes effect the next time a job starts through the launcher. `sm upgrade` also restarts each server after active role runs finish.
 
 macOS can announce new LaunchAgents at first install. Older plists with Python in `ProgramArguments` stay registered while they still match the installation. Each switches to the launcher the next time it needs reloading, which macOS may announce. Subsequent interpreter or PATH changes only update the instance script.
