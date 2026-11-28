@@ -110,9 +110,10 @@ Which instance a command acts on: `SM_HOME` (an explicit folder), else `sm -i <p
 ## Execution modes
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. Each lane holds one queued, running or blocked packet. A hand-off with
-`[project] merge_policy = "auto"` also holds its slot through harvest of its PR. Both modes start
-in dispatch. The attached Codex thread reads the code and stops with its plan and questions.
+override it on go. One unjoined hand-off holds the lane while queued, running or blocked.
+With `[project] merge_policy = "auto"` it also holds the lane through harvest of its PR.
+Joining releases the lane immediately. Attached packets can run concurrently with each other
+and with hand-offs. Each attached Codex thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
 

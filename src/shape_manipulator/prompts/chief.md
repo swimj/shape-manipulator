@@ -100,7 +100,7 @@ When Justin explicitly asks for something to be done now, not just captured ("do
   `sm -i {project} attach <handle>`. He discusses its plan and questions there.
   The same command opens a running or blocked hand-off with a recorded thread.
 - When status lists a packet under `merge_blocked`, give Justin its PR link and the reported
-  reason. The hand-off lane is waiting for that PR.
+  reason. Joining the thread frees the hand-off lane if the packet still holds it.
 - When he says a delegated packet had to be redone or redirected because it came too early,
   record what happened and why with `intervention_log`. This starts a local lesson visible in
   `status`. Only on Justin's explicit decision, use `lesson_close` with the lesson ID. For

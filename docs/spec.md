@@ -6,7 +6,7 @@ This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulat
 
 ## Scope and principles
 
-v1 runs entirely on one always-on Mac mini, serves one person, and dispatches one approved packet at a time per execution mode.
+v1 runs entirely on one always-on Mac mini, serves one person, and dispatches any number of attached packets alongside one unjoined hand-off per instance.
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -20,7 +20,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches on
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
-**Out of v1:** parallel implementation, a cloud deployment, a push notification service, risk-tiered review, and a tracking UI beyond a read-only status view.
+**Out of v1:** parallel unjoined hand-offs within an instance, a cloud deployment, a push notification service, risk-tiered review, and a tracking UI beyond a read-only status view.
 
 ## Runtime on the Mac mini
 
@@ -35,7 +35,7 @@ flowchart TB
     MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
-    Dispatcher["Dispatcher<br/>script · one packet at a time"] -->|launches| Impl["Implementer<br/>Codex thread in a worktree"]
+    Dispatcher["Dispatcher<br/>script · launches eligible packets"] -->|launches| Impl["Implementer<br/>Codex thread in a worktree"]
     Impl -->|opens PRs| GH["Codeline on GitHub<br/>the packet's branches and PRs"]
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
@@ -151,9 +151,9 @@ After go, the shaper can revise an approved or queued packet up to the atomic `r
 
 Both execution modes start on dispatch after go. With the Codex app-server implementer, sm prepares the worktree, starts a named thread and sends the brief. A hand-off implements it and opens a PR. An attached thread reads the code and returns its plan and questions, then waits for you before making changes. This planned stop records `run_blocked` with `stop_reason = "plan_ready"`, the full plan in `question`, and the worktree, thread and turn IDs. It runs `notify_command` and appears under “Needs you” as an attached plan ready to join. You answer in that thread. The shaper's blocked-run question flow applies only to hand-offs.
 
-At hand-off kickoff, sm names the configured base branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed turns and harvest follow that choice. Runs with no recorded policy release their lane at PR open.
+At hand-off kickoff, sm names the configured base branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed turns and harvest follow that choice. For an unjoined hand-off with no recorded policy, PR open releases the lane.
 
-If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with its URL, head branch and reason. The reason includes GitHub's known merge impediment and an excerpt from the agent's final message when available. Harvest can record the same outcome if it discovers the PR after dispatch exits. The packet holds its hand-off lane and appears in the status digest, Work’s “Needs you” group and the configured notification command. Repeated harvests leave the alert in place. Justin can fix or merge the PR, or close it unmerged. Harvest records the terminal outcome and wakes a waiting hand-off.
+If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with its URL, head branch and reason. The reason includes GitHub's known merge impediment and an excerpt from the agent's final message when available. Harvest can record the same outcome if it discovers the PR after dispatch exits. The packet appears in the status digest, Work’s “Needs you” group and the configured notification command. It holds the hand-off lane until Justin joins or harvest records a merge or closure. Repeated harvests leave the alert in place. Justin can fix or merge the PR, or close it unmerged. Harvest records the terminal outcome and wakes a waiting hand-off if this releases the lane.
 
 A hand-off that ends without a PR also blocks. Its last message or explicit question goes to you. You can answer through the chief or join the thread yourself. The harvester follows the worktree's branches after you join, including work you recover from a failed run.
 
@@ -257,9 +257,10 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 Rules that keep runs safe:
 
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
-- **One in flight per lane.** A queued, running or blocked packet holds its hand-off or attached slot. Recording a PR releases an attached or review hand-off slot. An auto hand-off also holds its slot in `pr_open` and `merge_blocked` until harvest records a merge or closure. The dispatcher fetches the configured base before starting the next packet.
-- **Dispatch order.** Each pass first checks for a pending reply to a blocked run. Among approved packets whose lane is free, the dispatcher picks urgent packets first. Within each priority it starts the earliest approval first. The creation sequence substitutes for a missing approval sequence and breaks ties.
-- **Dispatch continues under one lock.** After recording a PR, a failure, or an attached packet ready for Justin, the dispatcher immediately checks for more eligible work. A ready attached packet still holds its attached slot. A hand-off that stops for a question sends its notification and ends the invocation. An empty queue, busy lanes, or a pass that makes no progress also ends it.
+- **Hand-off lane.** One unjoined hand-off holds the lane while queued, running or blocked. Recording a PR releases a review hand-off. An unjoined auto hand-off also holds the lane in `pr_open` and `merge_blocked` until harvest records a merge or closure. Joining releases the lane immediately in either merge policy.
+- **Attached work.** Every approved attached packet can start its own planning turn, including while other packets are starting, planning, waiting for Justin or running with him.
+- **Dispatch order.** Each pass first checks for a pending reply to a blocked run, then resumes queued work. Among eligible approved packets it picks urgent packets first, then the earliest approval. The creation sequence substitutes for a missing approval sequence and breaks ties.
+- **Dispatcher lock.** One dispatcher claims packets in order, fetches the configured base for each new worktree and supervises the turns concurrently. It checks for new approvals and joins while turns are active. A blocked hand-off sends its notification and holds only the hand-off lane. Dispatch exits when its turns finish and it finds no eligible work.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
 
@@ -431,7 +432,7 @@ run's cost. Runs predating measurement still contribute to the other views.
 
 For Codex, attach runs `codex resume --no-daemon -c sandbox_workspace_write.network_access=true <thread-id>`. Use the same Codex home as dispatch. The resumed turn retains the worktree and Git writable roots. The network override preserves access for PR delivery. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
 
-The `run_joined` event records actor `human:attach`. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. A waiting or joined attached packet holds the attached lane through its planned stop and subsequent work until a PR or other lane-releasing outcome is recorded.
+The `run_joined` event records actor `human:attach`. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds the lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 
@@ -446,7 +447,7 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
 - Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and exits immediately. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. Harvest and the compactor check every ten minutes.
-- When the server records a go or clears a fast-track packet, or when harvest or abandonment releases a lane with an approved packet waiting in it, sm calls `launchctl kickstart` on the instance's dispatcher job. A running dispatcher keeps its lock and continues its current run. The five-minute timer remains the fallback.
+- When the server records a go or clears a fast-track packet, or when a join, harvest, queued revision or abandonment frees the hand-off lane with another hand-off approved, sm calls `launchctl kickstart` on the instance's dispatcher job. A running dispatcher keeps its lock and continues its current run. The five-minute timer remains the fallback.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script, which sets the install-time tool `PATH` and executes the installed Python with the job's arguments. The installer atomically replaces the script when either path changes. `--render-only <dir>` previews the plists without updating the launcher or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes its active run and releases its lock before starting another packet or delivering a pending reply. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
 - The new release runs `sm upgrade --finish`, which also sets the marks when invoked directly. Each poll round tries every unfinished instance. It refreshes the LaunchAgents once and retries a busy refresh or restart on the next round. When all four role locks are free, sm holds them through the server restart with `launchctl kickstart -k`. It then clears that instance's mark and kicks its dispatcher, so approved work can start while other instances are still waiting.

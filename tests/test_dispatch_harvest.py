@@ -449,8 +449,8 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     handle = core._packet(pid)["handle"]
     if legacy_queue:
         core.store.append("packet_queued", actor="dispatcher:old", subject=pid, payload={"execution": "attached"})
-    second = approve(core, execution="attached")
     handoff = approve(core)
+    second = approve(core, execution="attached")
     gh = FakeGh()
     notifications = []
     monkeypatch.setattr(agents, "notify", lambda c, title, message: notifications.append(message))
@@ -489,9 +489,14 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     assert "answer the shaper" not in board
     assert next_packet(core.store)["id"] == handoff
 
+    def handoff_run(cfg, run):
+        assert run.subject == handoff and core._packet(pid)["stop_reason"] == "plan_ready"
+        return agents.RunResult(run.run_id, 0, "Which default?", 1)
+
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=handoff_run)
     core.store.append("run_joined", actor="human:attach", subject=pid, payload={"thread_id": "thread"})
     assert core._packet(pid)["state"] == "running" and not core.status(CHIEF)["ready_for_you"]
-    assert next_packet(core.store)["id"] == handoff
+    assert next_packet(core.store)["id"] == second
     work_on(wt, "feature/planned")
     gh.open("feature/planned")
     monkeypatch.setattr(launchd, "kick_dispatcher", lambda _: None)
@@ -501,27 +506,20 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     assert core.store.verify() == []
 
 
-def test_legacy_attached_pr_found_by_body_releases_lane(world, monkeypatch):
+def test_legacy_attached_pr_found_by_body(world, monkeypatch):
     cfg, core, instance, _ = world
     pid = approve(core, execution="attached")
     second = approve(core, execution="attached")
     gh = FakeGh()
     core.store.append("packet_queued", actor="dispatcher:old", subject=pid, payload={"execution": "attached"})
     core.store.append("run_started", actor="human:work", subject=pid, payload={"run_id": "attached"})
-    assert dispatch_once(cfg, core.store, instance, cmd=gh) == "nothing to dispatch"
+    assert next_packet(core.store)["id"] == second
     gh.open("codex/capture", body=f"Trials.\n\n~~~sm-meta\npacket: {pid}\n~~~\n")
-
-    def kick(home):
-        with agents.locked(home, "harvester"):
-            assert next_packet(core.store)["id"] == second
-            kicks.append(home)
-
     kicks = []
-
-    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["state"] == "pr_open"
-    assert kicks == [instance]
+    assert not kicks
 
 
 @pytest.mark.parametrize(("previous", "pr_state", "waiting_lane", "should_kick"), [
@@ -542,6 +540,22 @@ def test_harvest_kicks_only_for_work_waiting_in_a_newly_free_lane(
     monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
     assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
     assert kicks == ([instance] if should_kick else [])
+
+
+def test_queued_handoff_resumes_first_and_minor_revision_keeps_its_place(world):
+    _, core, _, _ = world
+    first = approve(core)
+    core.store.append("packet_queued", actor="dispatcher:test", subject=first, payload={"execution": "handoff"})
+    urgent = approve(core, urgent=True)
+    approve(core)
+    attached = approve(core, execution="attached")
+    assert next_packet(core.store)["id"] == first
+    core.packet_revise(SHAPER, first, "Revised brief", "Clarify the default", minor=True)
+    assert next_packet(core.store)["id"] == urgent
+    core.store.append("run_failed", actor="dispatcher:test", subject=urgent)
+    # The stale startup is still using the first packet's worktree.
+    assert next_packet(core.store, active={first})["id"] == attached
+    assert next_packet(core.store)["id"] == first
 
 
 def test_minor_revision_dispatches_new_brief_in_original_go_order(world):
@@ -755,6 +769,41 @@ def app_world(world):
     cfg.agents["implementer"] = ["codex", "app-server", "--listen", "stdio://"]
     (instance / "config.toml").write_text(config.render(cfg))
     return cfg, core, instance, repo
+
+
+def test_dispatch_overlaps_attached_plans_and_handoff(world, monkeypatch):
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, _ = app_world(world)
+    cfg.implementer = {"model": "test", "reasoning_effort": "low", "service_tier": "default"}
+    (instance / "config.toml").write_text(config.render(cfg))
+    first, second = approve(core, "attached"), approve(core, "attached")
+    handoff = approve(core)
+    planning, handoff_started, first_started = Event(), Event(), Event()
+
+    def run_thread(argv, *, cwd, on_thread_started, **kwargs):
+        pid = cwd.parent.name
+        if pid == first:
+            # Still opening this app-server thread when the other two turns start.
+            assert handoff_started.wait(10)
+        on_thread_started(pid, {})
+        if pid == first:
+            first_started.set()
+        if pid == second:
+            planning.set()
+            assert first_started.wait(10)  # both attached threads start before the second plan returns
+        if pid == handoff:
+            assert planning.wait(10)
+            assert [core._packet(p)["state"] for p in (first, second)] == ["queued", "running"]
+            handoff_started.set()
+        return codex_app.ThreadResult(0, "What default?", 1, thread_id=pid, turn_id="turn")
+
+    monkeypatch.setattr(codex_app, "run_thread", run_thread)
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=FakeGh()))
+    assert cli.main(["dispatch", "--once"]) == 0
+    assert [e.subject for e in core.store.events(kinds=["packet_queued"])] == [first, second, handoff]
+    assert [core._packet(p)["stop_reason"] for p in (first, second)] == ["plan_ready", "plan_ready"]
+    assert core._packet(handoff)["state"] == "blocked"
 
 
 def test_dispatch_starts_next_handoff_from_base_while_first_pr_is_open(world, monkeypatch, capsys):
@@ -985,9 +1034,9 @@ os._exit(7)
     assert "PR opened" in dispatch_once(cfg, core.store, home, cmd=gh, run_agent=fake_implementer(gh))
 
 
-def test_dispatch_stops_on_block_and_notifies_once(world, monkeypatch, capsys):
+def test_unjoined_blocked_handoff_holds_lane_and_notifies_once(world, monkeypatch, capsys):
     _, core, _, _ = world
-    first, second = approve(core), approve(core, execution="attached")
+    first, second = approve(core), approve(core)
     notifications = []
     monkeypatch.setattr(agents, "notify", lambda c, title, msg: notifications.append(msg))
     gh = FakeGh()
@@ -1001,7 +1050,7 @@ def test_dispatch_stops_on_block_and_notifies_once(world, monkeypatch, capsys):
     assert cli.main(["dispatch"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "dispatcher is already running for this instance" in lines
-    assert "needs you: Which format?" in lines[-1]
+    assert any("needs you: Which format?" in line for line in lines)
     assert len(notifications) == 1 and "Which format?" in notifications[0]
     assert core._packet(first)["state"] == "blocked"
     assert core._packet(second)["state"] == "approved"
@@ -1216,6 +1265,62 @@ def test_join_while_dispatch_owns_the_turn(world, monkeypatch, opens_pr):
     assert core._packet(pid)["state"] == ("pr_open" if opens_pr else "running")
     assert len(core.store.events(kinds=["pr_opened"])) == int(opens_pr)
     assert not core.store.events(kinds=["run_blocked"])
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+@pytest.mark.parametrize("policy", ["review", "auto"])
+def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, blocked, policy):
+    from shape_manipulator import codex_app
+
+    cfg, core, home, _ = app_world(world)
+    cfg.implementer = {"model": "test", "reasoning_effort": "low", "service_tier": "default"}
+    cfg.project["merge_policy"] = policy
+    (home / "config.toml").write_text(config.render(cfg))
+    first, following = approve(core), approve(core)
+    gh, kicks, checked_pr = FakeGh(), [], Event()
+
+    def kick(instance):
+        assert core._packet(first)["joined"] and instance == home  # join committed before the wake
+        kicks.append(instance)
+        assert cli.main(["dispatch"]) == 0
+
+    def join():
+        assert next_packet(core.store) is None
+        assert cli.main(["attach", core._packet(first)["handle"]]) == 0
+
+    def run_thread(argv, *, cwd, on_thread_started, **kwargs):
+        pid = cwd.parent.name
+        on_thread_started(pid, {})
+        if pid == first and not blocked:
+            join()
+            assert checked_pr.wait(10)  # the next turn runs while this one is still live
+        if pid == following:
+            assert core._packet(first)["state"] == "running" and core._packet(first)["joined"]
+            work_on(Path(core._packet(first)["worktree"]), "feature/joined")
+            pr = gh.open("feature/joined")
+            harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+            if policy == "review":
+                assert core._packet(first)["state"] == "pr_open"
+            else:
+                assert core._packet(first)["state"] == ("merge_blocked" if blocked else "running")
+            pr["state"] = "MERGED"
+            checked_pr.set()
+        return codex_app.ThreadResult(0, "Which format?", 1, thread_id=pid, turn_id="turn")
+
+    monkeypatch.setattr(codex_app, "run_thread", run_thread)
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch_once, cmd=gh))
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: name)
+    monkeypatch.setattr(cli.os, "chdir", lambda path: None)
+    monkeypatch.setattr(cli.os, "execvp", lambda *args: None)
+    assert cli.main(["dispatch"]) == 0
+    if blocked:
+        assert core._packet(first)["state"] == "blocked" and core._packet(following)["state"] == "approved"
+        join()
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    assert kicks == [home] and core._packet(first)["state"] == "merged"
+    assert [e.subject for e in core.store.events(kinds=["run_started"])] == [first, following]
+    assert core.store.verify() == []
 
 
 def test_abandon_frees_blocked_lane_and_preserves_worktree(world, monkeypatch):
