@@ -343,11 +343,13 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
 
     @mcp.tool()
     async def wiki_publish(ctx: Context, through_seq: int, pages: list[dict[str, Any]], seqs: list[int],
-                           summary: str) -> dict[str, Any]:
+                           summary: str, delete_paths: list[str] | None = None) -> dict[str, Any]:
         """Publish this compaction. Each changed page has path, complete content and source_seqs.
         Include a brief summary of what changed in the wiki, the starting sequence and all processed
-        delta/gap sequence numbers. [compactor]"""
-        return await call(ctx, "wiki_publish", through_seq=through_seq, pages=pages, seqs=seqs, summary=summary)
+        delta/gap sequence numbers. Use delete_paths for obsolete pages and remove their links
+        from index.md. The index itself must be kept. [compactor]"""
+        return await call(ctx, "wiki_publish", through_seq=through_seq, pages=pages, seqs=seqs,
+                          summary=summary, delete_paths=delete_paths)
 
     @mcp.tool()
     async def wiki_write(ctx: Context, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:

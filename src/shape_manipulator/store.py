@@ -44,7 +44,8 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
          "packet_abandoned", "run_steering_opened", "run_steering_closed", "run_steer_sending", "run_steer_result"}
     ),
     "completion": frozenset({"packet_merged"}),
-    "wiki": frozenset({"page_written", "deltas_ingested", "compaction_started", "wiki_compacted", "rebuild_diffed", "gap_reported"}),
+    "wiki": frozenset({"page_written", "page_deleted", "deltas_ingested", "compaction_started",
+                       "wiki_compacted", "rebuild_diffed", "gap_reported"}),
     "intervention": frozenset({"premature_delegation", "lesson_integrated", "lesson_dropped"}),
     "request": frozenset({"shape_requested", "compact_requested"}),
     "run": frozenset({"run_recorded", "shaper_input_measured"}),

@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 20
+INDEX_VERSION = 21
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -607,6 +607,11 @@ def _page_written(conn: sqlite3.Connection, e: Event) -> None:
     )
 
 
+@_on("page_deleted")
+def _page_deleted(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("DELETE FROM wiki_pages WHERE path = ? AND path != 'index.md'", (e.subject,))
+
+
 def wiki_changes(before: dict[str, str], after: dict[str, str]) -> dict[str, str]:
     """Unified patches by page. Preserve final-newline changes and empty page creation."""
     patches = {}
@@ -633,7 +638,12 @@ def _wiki_compacted(conn: sqlite3.Connection, e: Event) -> None:
         if isinstance(page, dict) and isinstance(page.get("path"), str):
             _page_written(conn, replace(e, subject=page["path"], payload=page))
     _deltas_ingested(conn, e)
-    changes = wiki_changes(before, snapshot_pages())
+    # The page_deleted events follow this publication in the same transaction.
+    after = snapshot_pages()
+    for path in _list(e.payload.get("delete_paths")):
+        if isinstance(path, str) and path != "index.md":
+            after.pop(path, None)
+    changes = wiki_changes(before, after)
     conn.execute("INSERT INTO wiki_diffs VALUES (?, ?, ?, ?)",
                  (e.seq, e.actor, e.payload.get("through_seq", 0), _json(changes)))
     conn.execute("DELETE FROM wiki_diffs WHERE seq NOT IN (SELECT seq FROM wiki_diffs ORDER BY seq DESC LIMIT 5)")

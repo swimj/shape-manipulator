@@ -1704,8 +1704,6 @@ def test_harvest_during_dispatch_cannot_reopen_or_duplicate_merge(world):
 
 
 def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, monkeypatch):
-    from shape_manipulator import wiki
-
     cfg, core, instance, repo = world
     writer = Caller.for_role("compactor")
     core.wiki_write(writer, "index.md", "Since PR #35, reads use a snapshot.\n", [])
@@ -1722,7 +1720,7 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
         text, usage = agents.parse_claude_json(envelope)
         return agents.RunResult(run.run_id, 0, text, 1, usage)
     monkeypatch.setattr(agents, "execute", rebuild_agent)
-    assert wiki.rebuild(cfg, core.store, instance, timeout=1) == 0
+    assert cli.main(["wiki-rebuild", "--timeout", "1"]) == 0
     event, = core.store.events(kinds=["rebuild_diffed"])
     assert event.payload["revision"] == git("rev-parse", "origin/main", cwd=repo).strip()
     assert event.payload["changes"]["index.md"].endswith("-Since PR #35, reads use a snapshot.\n+Reads use a snapshot.\n")
@@ -1731,6 +1729,97 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
         assert f"--- a/{path}\n+++ /dev/null\n" in event.payload["changes"][path]
         assert core.wiki_read(CHIEF, path)["content"] == "legacy entry\n"
     assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("flags", [[], ["--yes"]], ids=["confirmed", "explicit-yes"])
+def test_apply_rebuild_replaces_all_pages_and_acknowledges_its_snapshot(world, monkeypatch, capsys, flags):
+    cfg, core, instance, _ = world
+    store = core.store
+    writer = Caller.for_role("compactor")
+    candidate = {"index.md": "See search.md\n", "search.md": "Search includes archives.\n", "kept.md": "Same\n"}
+    for path, content in {"index.md": "Old index\n", "log.md": "Obsolete\n", "in-flight.md": "", "kept.md": "Same\n"}.items():
+        core.wiki_write(writer, path, content, [])
+    merge = store.append("packet_merged", actor="harvester", subject="p", payload={"wiki_delta": COMPLETION["wiki_delta"]})
+    gap = core.wiki_gap(CHIEF, "missing detail", "README.md")["seq"]
+
+    def rebuild_agent(cfg, run, timeout):
+        pending = json.loads(run.task.split("\n", 1)[1])["pending_sources"]
+        assert [r["seq"] for r in pending["deltas"]] == [merge.seq]
+        assert [r["seq"] for r in pending["gaps"]] == [gap]
+        store.append("packet_merged", actor="harvester", subject="late merge")
+        core.wiki_gap(CHIEF, "late gap", "README.md")
+        return agents.RunResult(run.run_id, 0, json.dumps(candidate), 1)
+
+    def confirm(prompt):
+        assert not flags
+        output = capsys.readouterr().out
+        assert "--- a/index.md\n+++ b/index.md" in output and "+See search.md" in output
+        assert "--- /dev/null\n+++ b/search.md" in output and "+Search includes archives." in output
+        assert "--- a/log.md\n+++ /dev/null" in output and "-Obsolete" in output
+        assert "--- a/in-flight.md\n+++ /dev/null" in output and "kept.md" not in output
+        assert not store.events(kinds=["wiki_compacted", "page_deleted"])
+        with pytest.raises(agents.LockBusy), agents.locked(instance, "compactor"):
+            pass
+        return "yes"
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: not flags)
+    monkeypatch.setattr("builtins.input", confirm)
+    monkeypatch.setattr(agents, "execute", rebuild_agent)
+    assert cli.main(["wiki-rebuild", "--apply", *flags]) == 0
+    audit, = store.events(kinds=["rebuild_diffed"])
+    publication, = store.events(kinds=["wiki_compacted"])
+    assert audit.actor == publication.actor and audit.subject in publication.payload["summary"]
+    assert [e.subject for e in store.events(kinds=["page_deleted"])] == ["in-flight.md", "log.md"]
+    assert store.get_cursor("compactor") == publication.payload["through_seq"] == gap
+    assert publication.payload["seqs"] == [merge.seq, gap]
+    assert snapshot(cfg)["diffs"][0]["changes"] == audit.payload["changes"]
+    store.rebuild_index()
+    assert dict(store.query("SELECT path, content FROM wiki_pages")) == candidate
+    for path in candidate:
+        page = core.wiki_read(writer, path)
+        assert page["updated_seq"] == publication.seq and page["source_seqs"] == [audit.seq]
+    pending = core.wiki_pending(writer)
+    assert [r["packet_id"] for r in pending["deltas"]] == ["late merge"]
+    assert [r["missing"] for r in pending["gaps"]] == ["late gap"]
+    assert cli.main(["verify"]) == 0
+
+
+@pytest.mark.parametrize("tty,answer,exit_code", [(True, "n", 0), (True, "", 0), (False, "yes", 1)])
+def test_apply_rebuild_requires_confirmation(world, monkeypatch, capsys, tty, answer, exit_code):
+    _, core, _, _ = world
+    writer = Caller.for_role("compactor")
+    core.wiki_write(writer, "index.md", "Original", [])
+    core.wiki_gap(CHIEF, "Missing fact", "README.md")
+    before = core.wiki_pending(writer)
+    first_seq = core.store.max_seq()
+    monkeypatch.setattr(agents, "execute", lambda c, r, timeout: agents.RunResult(r.run_id, 0, '{"index.md":"New"}', 1))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty)
+    def confirm(prompt):
+        assert tty, "piped input must never confirm a replacement"
+        return answer
+    monkeypatch.setattr("builtins.input", confirm)
+    assert cli.main(["wiki-rebuild", "--apply"]) == exit_code
+    assert "+New" in capsys.readouterr().out
+    assert [e.kind for e in core.store.events(after=first_seq)] == ["rebuild_diffed", "run_recorded"]
+    assert core.wiki_read(writer)["content"] == "Original" and core.wiki_pending(writer) == before
+    assert core.store.get_cursor("compactor") == 0
+
+
+def test_apply_rebuild_preserves_a_manual_edit_during_review(world, monkeypatch, capsys):
+    _, core, _, _ = world
+    writer = Caller.for_role("compactor")
+    core.wiki_write(writer, "index.md", "Original", [])
+    core.wiki_gap(CHIEF, "Missing fact", "README.md")
+    def confirm(prompt):
+        core.wiki_write(writer, "new.md", "Manual edit", [])
+        return "y"
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", confirm)
+    monkeypatch.setattr(agents, "execute", lambda c, r, timeout: agents.RunResult(r.run_id, 0, '{"index.md":"New"}', 1))
+    assert cli.main(["wiki-rebuild", "--apply"]) == 1
+    assert "wiki changed" in capsys.readouterr().err
+    assert dict(core.store.query("SELECT path, content FROM wiki_pages")) == {"index.md": "Original", "new.md": "Manual edit"}
+    assert core.store.get_cursor("compactor") == 0 and len(core.wiki_pending(writer)["gaps"]) == 1
 
 
 def test_dispatch_recovers_steer_receipts_without_resending(world, monkeypatch):

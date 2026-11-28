@@ -102,7 +102,7 @@ def subject_for(kind: str) -> st.SearchStrategy[str]:
         return st.sampled_from(ITEMS)
     if kind.startswith("tension"):
         return st.sampled_from(TENSIONS)
-    if kind in ("page_written", "gap_reported"):
+    if kind in ("page_written", "page_deleted", "gap_reported"):
         return st.sampled_from(PAGES)
     if kind in ("shape_requested", "compact_requested", "deltas_ingested", "rebuild_diffed"):
         return st.sampled_from(["", "alpha"])
@@ -159,6 +159,17 @@ def test_events_are_append_only(tmp_path):
         store.conn.execute("UPDATE events SET kind = 'x'")
     with pytest.raises(sqlite3.IntegrityError):
         store.conn.execute("DELETE FROM events")
+
+
+def test_page_deleted_removes_only_its_subject_on_replay():
+    store = Store(":memory:")
+    fill(store, [("page_written", "index.md", {"content": "Topics"}),
+                 ("page_written", "log.md", {"content": "Obsolete"}),
+                 ("page_deleted", "log.md", {}), ("page_deleted", "log.md", {})])
+    assert dict(store.query("SELECT path, content FROM wiki_pages")) == {"index.md": "Topics"}
+    assert store.verify() == []
+    store.rebuild_index()
+    assert dict(store.query("SELECT path, content FROM wiki_pages")) == {"index.md": "Topics"}
 
 
 def test_wal_mode_on_file_db(tmp_path):

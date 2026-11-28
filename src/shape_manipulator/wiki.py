@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import agents
 from .config import Config
+from .core import Caller, Core, publish_wiki_batch
 from .harvest import export_merged_source
 from .ids import new_id
 from .projector import wiki_changes
@@ -83,38 +85,79 @@ def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bo
     return result.exit_code
 
 
-def rebuild(cfg: Config, store: Store, home: Path, timeout: int) -> int:
+def _candidate_pages(text: str) -> dict[str, str]:
+    raw = text.strip()
+    fence = re.search(r"^```(?:json)?[ \t]*\n(.*?)^```[ \t]*$", raw, re.M | re.S)
+    if fence:
+        raw = fence.group(1)
+    candidate = json.loads(raw)
+    if not isinstance(candidate, dict) or not candidate.get("index.md") or not all(
+        k.endswith(".md") and not Path(k).is_absolute() and ".." not in Path(k).parts and isinstance(v, str)
+        for k, v in candidate.items()
+    ):
+        raise ValueError("expected a wiki page map including index.md")
+    return candidate
+
+
+def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool = False, yes: bool = False) -> int:
     run = plan(cfg, home, rebuild=True)
+    if apply:
+        run.subject = "wiki rebuild --apply"
+    caller = Caller.for_role("compactor", run.run_id)
+    with store.transaction():
+        through = store.max_seq()
+        pages = dict(store.query("SELECT path,content FROM wiki_pages"))
+        context = {
+            "page_outline": sorted(pages),
+            "decisions": [dict(r) for r in store.query(
+                "SELECT seq,kind,subject,payload FROM events WHERE ledger='decision'"
+            )],
+            "open_tensions": open_tensions(store),
+        }
+        if apply:
+            pending = Core(store).wiki_pending(caller, through)
+            context["pending_sources"] = pending
+            seqs = sorted(row["seq"] for rows in pending.values() for row in rows)
     with TemporaryDirectory(prefix="wiki-rebuild-") as tmp:
         run.cwd = Path(tmp)
         revision = export_merged_source(cfg, home, run.cwd)
-        with store.transaction():
-            through = store.max_seq()
-            pages = dict(store.query("SELECT path,content FROM wiki_pages"))
-            tensions = open_tensions(store)
-            decisions = [dict(r) for r in store.query("SELECT seq,kind,subject,payload FROM events WHERE ledger='decision'")]
-        run.task = (f"Rebuild from the merged source in your working directory at {revision}.\n" +
-                    json.dumps({"page_outline": sorted(pages), "decisions": decisions, "open_tensions": tensions},
-                               ensure_ascii=False))
+        run.task = (f"Rebuild from the merged source in your working directory at {revision}.\n"
+                    + json.dumps(context, ensure_ascii=False))
         result = agents.execute(cfg, run, timeout=timeout)
-    if not result.exit_code:
-        try:
-            raw = result.text.strip()
-            fence = re.search(r"^```(?:json)?[ \t]*\n(.*?)^```[ \t]*$", raw, re.M | re.S)
-            if fence:
-                raw = fence.group(1)
-            candidate = json.loads(raw)
-            if not isinstance(candidate, dict) or not candidate.get("index.md") or not all(
-                k.endswith(".md") and not Path(k).is_absolute() and ".." not in Path(k).parts and isinstance(v, str)
-                for k, v in candidate.items()
-            ):
-                raise ValueError("expected a wiki page map including index.md")
-            changes = wiki_changes(pages, candidate)
-            store.append("rebuild_diffed", actor=f"compactor:{run.run_id}", subject=revision,
+    if result.exit_code:
+        agents.record(store, run, result)
+        return result.exit_code
+    try:
+        candidate = _candidate_pages(result.text)
+    except ValueError as exc:
+        print(f"Invalid rebuild result: {exc}")
+        result.exit_code = 1
+        agents.record(store, run, result)
+        return result.exit_code
+
+    changes = wiki_changes(pages, candidate)
+    audit = store.append("rebuild_diffed", actor=caller.actor, subject=revision,
                          payload={"through_seq": through, "revision": revision, "changes": changes})
-            print(f"Wiki rebuild at {revision}: {len(changes)} changed pages")
-        except ValueError as exc:
-            print(f"Invalid rebuild result: {exc}")
-            result.exit_code = 1
     agents.record(store, run, result)
-    return result.exit_code
+    print(f"Wiki rebuild at {revision}: {len(changes)} changed pages")
+    if not apply:
+        return 0
+    print("".join(changes.values()), end="", flush=True)
+    if not yes:
+        if not sys.stdin.isatty():
+            print("Wiki not applied. Use --apply --yes to confirm without a terminal.", file=sys.stderr)
+            return 1
+        try:
+            answer = input(f"Replace the wiki for {cfg.name} with these {len(candidate)} pages? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Wiki not applied.")
+            return 0
+    replacements = [{"path": path, "content": content, "source_seqs": [audit.seq]}
+                    for path, content in candidate.items()]
+    removed = sorted(pages.keys() - candidate.keys())
+    publish_wiki_batch(store, caller, through, replacements, removed, seqs,
+                       f"Applied the independent wiki rebuild at {revision}.")
+    print(f"Wiki applied to {cfg.name}. Wrote {len(candidate)} pages and removed {len(removed)}.")
+    return 0
