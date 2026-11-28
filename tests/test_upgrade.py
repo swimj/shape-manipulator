@@ -100,6 +100,7 @@ def test_upgrade_installs_only_a_newer_release(monkeypatch):
 
 @pytest.mark.parametrize(("lock", "step"), [
     ("dispatcher", "restart the server"),
+    ("reviewer", "restart the server"),
     ("install-launchd", "refresh LaunchAgents"),
     ("settings", "restart the server"),
 ])
@@ -164,7 +165,7 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
 
     select_install("old venv")
     before = render("before")
-    assert len(before) == 8 and not launcher.exists() and not actions
+    assert len(before) == 9 and not launcher.exists() and not actions
     assert cli.main(["-i", "demo", "install-launchd"]) == 0
     assert [cmd[0] for cmd in actions] == ["bootstrap"] * len(before)
     stats = {name: (agents_dir / name).stat() for name in before}
@@ -253,3 +254,28 @@ def test_upgrade_replaces_old_shaper_timer(tmp_path, monkeypatch, launchctl, old
     assert installed["shaper"]["StartInterval"] == expected
     assert installed["shaper-check"]["StartInterval"] == 60
     assert installed["shaper-check"]["Label"] in loaded
+
+
+def test_upgrade_provisions_legacy_reviewer_job_and_private_token(launchctl):
+    home = config.root() / "demo"
+    path = home / "config.toml"
+    cfg, _ = config.init(path, project_name="demo")
+    original = {r: t for r, t in cfg.tokens.items() if r != "reviewer"}
+    with config.edit_config(path) as doc:
+        del doc["roles"]["reviewer"]
+    loaded, actions = launchctl
+    directory = home.parents[1] / "Library" / "LaunchAgents"
+    directory.mkdir(parents=True)
+    for label, content in launchd.definitions(cfg, home).items():
+        if not label.endswith(".reviewer"):
+            (directory / f"{label}.plist").write_bytes(content)
+            loaded.add(label)
+    assert cli.main(["upgrade", "--finish"]) == 0
+    tokens = config.load(path).tokens
+    assert tokens == {**original, "reviewer": tokens["reviewer"]}
+    assert tokens["reviewer"] and tokens["reviewer"] not in original.values()
+    assert path.stat().st_mode & 0o777 == 0o600
+    job = directory / (launchd.job_label(home, "reviewer") + ".plist")
+    assert ["bootstrap", f"gui/{os.getuid()}", str(job)] in actions
+    assert cli.main(["upgrade", "--finish"]) == 0
+    assert config.load(path).tokens == tokens

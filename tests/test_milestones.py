@@ -39,7 +39,8 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     jobs = {name.split(".")[-1]: plistlib.loads(plist) for name, plist in rendered.items()}
     assert jobs["serve"]["KeepAlive"] and jobs["serve"]["RunAtLoad"]
     assert {name: job["StartInterval"] for name, job in jobs.items() if name != "serve"} == {
-        "chief-usage": 3600, "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800}
+        "chief-usage": 3600, "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800, "reviewer": 604800}
+    assert jobs["reviewer"]["ProgramArguments"][2:] == ["tick", "reviewer"]
     assert jobs["chief-usage"]["ProgramArguments"][2:] == ["record-chief"]
     assert jobs["shaper"]["ProgramArguments"][2:] == ["tick", "shaper", "--custodial"]
     assert jobs["shaper-check"]["ProgramArguments"][2:] == ["check-shaper"]

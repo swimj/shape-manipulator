@@ -172,6 +172,15 @@ def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
     return RunPlan("shaper", run_id, cwd, argv, SHAPER_TASK, instance_dir / "runs" / f"{run_id}.log", mcp_path)
 
 
+def plan_reviewer(cfg: Config, instance_dir: Path) -> RunPlan:
+    run_id = new_id("run")
+    mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"
+    argv = _fill(cfg, "reviewer", {"mcp_config": str(mcp_path), "mcp_url": cfg.mcp_url,
+                                   "prompt_text": prompt("reviewer.md").replace("{project}", cfg.name)})
+    return RunPlan("reviewer", run_id, instance_dir, argv, "Review the eligible lessons in review_context.",
+                   instance_dir / "runs" / f"{run_id}.log", mcp_path)
+
+
 def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path,
                      amendment: dict[str, Any] | None = None) -> RunPlan:
     """Build the kickoff brief or deliver Justin's reply verbatim to its existing thread."""

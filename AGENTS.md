@@ -20,6 +20,9 @@ project codebases ("codelines") and manages the work that flows into them:
   records his go/no-go on shaped packets. It writes only his ideas, answers and decisions.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
+- **The lesson reviewer** considers local intervention lessons weekly. It drafts an
+  upstream sm issue, a project intake item or a reason to drop a lesson. Only the chief
+  records Justin's decision. Project lessons keep guiding the shaper until harvest sees the merge.
 - **Wiki** (compaction 2): the compactor rewrites affected sections in place so the chief and
   shaper can read how the product works now. Pages point to source files and keep event
   provenance in `source_seqs`. A publish can delete an obsolete page along with its index
@@ -31,7 +34,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
   always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
-- **Codex is the default implementer.** Claude fills the chief, shaper and wiki-compactor roles.
+- **Codex is the default implementer.** Claude fills the chief, shaper, lesson reviewer and wiki-compactor roles.
 
 ## Principles (from `docs/spec.md`, "Scope and principles")
 
@@ -70,6 +73,7 @@ src/shape_manipulator/
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
   agents.py              # headless role runs: plan, execute, record tokens and cost
+  lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
   harvest.py             # harvester: PR state, merges, follow-ups
@@ -208,7 +212,7 @@ Cut a release once Justin gives the go.
 `sm upgrade` marks every managed instance as upgrade pending before reinstalling. Each
 dispatcher finishes its current run and leaves new packets and blocked-run replies for the
 new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
-an instance's LaunchAgents are refreshed and all four role locks are free, it restarts the
+an instance's LaunchAgents are refreshed and all five role locks are free, it restarts the
 server under those locks, clears that instance's mark and kicks its dispatcher. `sm status`
 shows the pause. Dispatch ignores marks from exited upgrade processes and marks older than
 24 hours.
@@ -242,6 +246,7 @@ sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
+sm -i <project> tick reviewer    # review lessons eligible for a proposal
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
 sm -i <project> wiki-rebuild --apply  # review the diff and confirm replacing the entire wiki
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
@@ -260,7 +265,7 @@ sm -i <project> events --payload # tail the event log
 
 Claude Code `2.1.326`:
 
-- Headless shaper/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
+- Headless shaper/reviewer/compactor: `claude -p --restricted --strict-mcp-config --mcp-config <file.json>
   --tools "" --allowedTools "mcp__sm"`. `--restricted` removes Bash/code-running tools and
   WebFetch and ignores user/project settings; `--tools ""` removes all built-in tools;
   `--strict-mcp-config` ignores every MCP server except the ones in `--mcp-config`.

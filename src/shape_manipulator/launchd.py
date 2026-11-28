@@ -16,10 +16,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from . import agents
-from .config import Config
+from .config import Config, ensure_reviewer_token
 
 
 _LAUNCHER = "launchd-sm"
+SERVER_LOCKS = ("shaper", "compactor", "reviewer", "dispatcher", "harvester")
 
 
 def _replace_file(path: Path, content: bytes) -> None:
@@ -103,6 +104,7 @@ def install(cfg: Config, home: Path, render_only: Path | None = None) -> None:
     domain = f"gui/{os.getuid()}"
     with agents.locked(home, "install-launchd"):
         if render_only is None:
+            ensure_reviewer_token(cfg, home, wait=False)
             _install_launcher(home)
         for label, content in jobs.items():
             path = directory / f"{label}.plist"
@@ -118,7 +120,7 @@ def install(cfg: Config, home: Path, render_only: Path | None = None) -> None:
                     if changed and loaded:
                         role = label.rsplit(".", 1)[1]
                         # A shaper tick may still be delivering work under the dispatcher lock.
-                        roles = {"serve": ["shaper", "compactor", "dispatcher", "harvester"],
+                        roles = {"serve": SERVER_LOCKS,
                                  "shaper": ["shaper", "dispatcher"], "wiki-rebuild": ["compactor"]}.get(role, [role])
                         for lock in roles:
                             locks.enter_context(agents.locked(home, lock))

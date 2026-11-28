@@ -177,12 +177,26 @@ CREATE TABLE IF NOT EXISTS interventions (
     note          TEXT,
     closed_by     TEXT
 );
+CREATE TABLE IF NOT EXISTS lesson_proposals (
+    seq           INTEGER PRIMARY KEY,
+    lesson_id     INTEGER NOT NULL,
+    outcome       TEXT NOT NULL,
+    rationale     TEXT NOT NULL,
+    draft         TEXT NOT NULL,
+    issue_title   TEXT,
+    state         TEXT NOT NULL,
+    decision_note TEXT,
+    item_id       TEXT,
+    issue_repo    TEXT,
+    error         TEXT
+);
+CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, state);
 """
 
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 21
+INDEX_VERSION = 22
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -197,6 +211,7 @@ INDEX_TABLES: dict[str, str] = {
     "runs": "run_id",
     "chief_usage_receipts": "id",
     "interventions": "seq",
+    "lesson_proposals": "seq",
 }
 
 
@@ -676,6 +691,33 @@ def _premature_delegation(conn: sqlite3.Connection, e: Event) -> None:
         " VALUES (?, ?, ?, ?, 'active')",
         (e.seq, e.subject, _str(p.get("what_happened")), _str(p.get("why_premature"))),
     )
+
+
+@_on("lesson_proposed")
+def _lesson_proposed(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute(
+        "INSERT INTO lesson_proposals (seq, lesson_id, outcome, rationale, draft, issue_title, state)"
+        " SELECT ?, seq, ?, ?, ?, ?, 'pending' FROM interventions WHERE seq = ? AND packet_id = ?",
+        (e.seq, _str(p.get("outcome")), _str(p.get("rationale")), _str(p.get("draft")),
+         _str(p.get("issue_title")) or None, _seq(p.get("lesson_id")), e.subject),
+    )
+
+
+@_on("lesson_proposal_decided")
+def _lesson_proposal_decided(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute(
+        "UPDATE lesson_proposals SET state = ?, decision_note = ?, item_id = ?, issue_repo = ? WHERE seq = ?",
+        ("approved" if p.get("decision") == "approve" else "declined", _str(p.get("note")) or None,
+         _str(p.get("item_id")) or None, _str(p.get("issue_repo")) or None, _seq(p.get("proposal_id"))),
+    )
+
+
+@_on("lesson_issue_failed")
+def _lesson_issue_failed(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE lesson_proposals SET error = ? WHERE seq = ?",
+                 (_str(e.payload.get("error")), _seq(e.payload.get("proposal_id"))))
 
 
 @_on("lesson_integrated", "lesson_dropped")

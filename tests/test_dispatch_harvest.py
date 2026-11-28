@@ -2119,3 +2119,33 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     assert core._packet(child)["state"] == "failed"
     assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
     assert core._packet(child)["state"] == "failed"
+
+
+def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world):
+    cfg, core, instance, _ = world
+    reviewer = Caller.for_role("reviewer")
+    source = propose(core)
+    lesson = core.intervention_log(CHIEF, source, "Had to redo packaging", "The project workflow was unclear")["id"]
+    proposed = core.lesson_propose(reviewer, lesson, "integrate-into-project", "A project rule covers it.",
+                                   "Document when to package a release in AGENTS.md.")["proposal_id"]
+    item = core.lesson_decide(CHIEF, proposed, "approve")["item_id"]
+    assert core.lesson_decide(CHIEF, proposed, "approve")["item_id"] == item
+    assert core.item_get(CHIEF, item)["refs"] == [f"lesson:{lesson}"]
+    assert core.review_context(reviewer)["lessons"] == []
+    assert core.lesson_proposal_list(CHIEF) == []
+    assert core.shaper_context(SHAPER)["active_lessons"][0]["id"] == lesson
+    unrelated = core.intake_add(CHIEF, "Publish release notes", refs=[f"lesson:{lesson}"])["id"]
+    for index, item_id in enumerate([unrelated, item]):
+        pid = core.packet_propose(SHAPER, "Release guidance", "S", "Document it.", [item_id], "Release")["id"]
+        core.packet_decide(CHIEF, pid, "go")
+        gh = FakeGh()
+        dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, branches=(f"fix/{index}",)))
+        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        assert core.lesson_list(CHIEF)[0]["id"] == lesson
+        gh.prs[0]["state"] = "MERGED"
+        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core.lesson_list(CHIEF) == []
+    closed, = core.lesson_list(CHIEF, "integrated")
+    assert closed["id"] == lesson and closed["note"] == gh.prs[0]["url"]
+    assert closed["closed_by"].startswith("harvester:")
+    assert core.store.verify() == []
