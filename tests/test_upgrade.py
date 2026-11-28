@@ -38,9 +38,35 @@ def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_
     capsys.readouterr()
     assert cli.main(["config"]) == 0
     assert capsys.readouterr().out.splitlines() == [
+        "project.merge_policy = review",
         "implementer.model = next-model", "implementer.reasoning_effort = low", "implementer.service_tier = default",
     ]
     assert config.load(path).tokens == cfg.tokens
+
+
+def test_merge_policy_default_and_sm_dev_upgrade(monkeypatch, capsys):
+    dev = config.root() / "sm-dev" / "config.toml"
+    other = config.root() / "other" / "config.toml"
+    for path in (dev, other):
+        config.init(path)
+        assert config.load(path).merge_policy == "review"
+        assert '# merge_policy = "review"' in path.read_text()
+    monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
+    assert cli.main(["upgrade", "--finish"]) == 0
+    assert config.load(dev).project["merge_policy"] == "auto"
+    assert "merge_policy" not in config.load(other).project
+
+    monkeypatch.setattr(codex_app, "discover_settings", lambda *a: pytest.fail("policy needs no Codex probe"))
+    assert cli.main(["-i", "sm-dev", "config", "project.merge_policy", "review"]) == 0
+    assert cli.main(["-i", "other", "config", "merge_policy", "auto"]) == 0
+    original = other.read_bytes()
+    assert cli.main(["-i", "other", "config", "project.merge_policy", "automatic"]) == 1
+    assert other.read_bytes() == original
+    assert cli.main(["upgrade", "--finish"]) == 0
+    assert config.load(dev).merge_policy == "review" and config.load(other).merge_policy == "auto"
+    capsys.readouterr()
+    assert cli.main(["-i", "other", "config", "project.merge_policy"]) == 0
+    assert capsys.readouterr().out.strip() == "project.merge_policy = auto"
 
 
 def test_upgrade_installs_only_a_newer_release(monkeypatch):

@@ -46,10 +46,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   its context from the store, does one job and exits.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **The implementer gets a brief, not a process.** The coding agent receives the packet's title,
-  body and Justin's note, as if he had prompted it directly. It gets no sm instructions, ids,
-  wiki pages, markers or MCP access. sm does the bookkeeping on its own side: PRs are found from
-  the run's worktree, a run that ends without a PR needs Justin, and the completion record is
-  written by sm at merge (`completion.py`).
+  body and Justin's note. The hand-off kickoff names the base branch and who merges its PR.
+  It gets no sm ids, wiki pages, markers or MCP access. sm finds PRs from
+  the run's worktree and writes the completion record at merge (`completion.py`).
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
 
@@ -110,7 +109,8 @@ Which instance a command acts on: `SM_HOME` (an explicit folder), else `sm -i <p
 ## Execution modes
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. Each lane holds one queued, running or blocked packet. Both modes start
+override it on go. Each lane holds one queued, running or blocked packet. A hand-off with
+`[project] merge_policy = "auto"` also holds its slot through harvest of its PR. Both modes start
 in dispatch. The attached Codex thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
@@ -150,11 +150,12 @@ Tried first, written into `docs/spec.md` once they hold up:
 Justin keeps a light touch on this repo.
 
 - **Commit whenever it makes sense.** Don't wait to be asked.
-- **Every change reaches `main` through a pull request.** Push your branch and open a PR. Merge
-  it yourself (`gh pr merge --squash`) when it clearly does what he asked and can't do serious
-  harm, even if part of it is unverified and he will check it in use (say what is unverified).
-  Otherwise leave it for him. Never commit to, merge into or push `main` locally: a local `main`
-  only moves by `git pull --ff-only`.
+- **Every change reaches `main` through a pull request.** Push your branch and open a PR.
+  Follow the kickoff's merge instruction. Use `gh pr merge --squash` for merges. When the
+  kickoff leaves the choice to you, merge it yourself when it clearly does what Justin asked and
+  can't do serious harm, even if part of it is unverified and he will check it in use (say what
+  is unverified). Otherwise leave it for him. Never commit to, merge into or push `main` locally:
+  a local `main` only moves by `git pull --ff-only`.
 - **Releases need his explicit go**, because tagging, signing and publishing are heavyweight.
   Merging a PR doesn't mean releasing.
 

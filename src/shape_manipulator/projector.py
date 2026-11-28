@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 # The partial index contains only packets in the Mac Work view's "Needs you" group.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR (state = 'discuss' AND discussion_owner = 'human')
-    OR state IN ('blocked', 'failed')"""
+    OR state IN ('blocked', 'merge_blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS items (
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS packets (
     supersedes    TEXT,                  -- id of the abandoned packet this proposal replaces
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
     execution     TEXT NOT NULL,         -- handoff | attached
+    merge_policy  TEXT,                  -- policy delivered at hand-off kickoff
     urgent        INTEGER NOT NULL,      -- fast lane: 1 if Justin asked for it now
     go_on_clear   INTEGER NOT NULL,      -- fast lane: Justin's go, pending the shaper's review
     review_note   TEXT,                  -- the shaper's review of an urgent packet
@@ -176,7 +177,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 18
+INDEX_VERSION = 19
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -521,6 +522,7 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
         return
     _set_packet(
         conn, e, state="running", run_id=_str(p.get("run_id")) or None, run_started_at=e.ts,
+        merge_policy=_str(p.get("merge_policy")) or None,
         branch=_str(p.get("branch")) or None, harness=_str(p.get("harness")) or "codex", joined=0, **settings,
     )
     for col in ("thread_id", "worktree"):
@@ -528,16 +530,16 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
             _set_packet(conn, e, **{col: _str(p[col])})
 
 
-@_on("pr_opened")
+@_on("pr_opened", "pr_merge_blocked")
 def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
-    _set_packet(conn, e, state="pr_open", pr_url=_str(p.get("pr_url")) or None)
-    if p.get("branch"):
-        _set_packet(conn, e, branch=_str(p.get("branch")))
-    if p.get("worktree"):
-        _set_packet(conn, e, worktree=_str(p.get("worktree")))
-    if p.get("thread_id"):
-        _set_packet(conn, e, thread_id=_str(p.get("thread_id")))
+    fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None}
+    if e.kind == "pr_merge_blocked":
+        fields.update(state="merge_blocked", failure=_str(p.get("reason")), question=None)
+    for col in ("branch", "worktree", "thread_id"):
+        if p.get(col):
+            fields[col] = _str(p[col])
+    _set_packet(conn, e, **fields)
 
 
 @_on("run_failed")

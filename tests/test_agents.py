@@ -13,6 +13,9 @@ from shape_manipulator.core import Caller, Core
 from shape_manipulator.store import Store
 
 
+REVIEW_INSTRUCTION = "Open your PR against `main` and leave it for a human to review and merge.\n"
+
+
 def cfg(**project) -> Config:
     return Config(tokens={"shaper": "t"}, project={"name": "demo", **project})
 
@@ -133,7 +136,7 @@ def test_lock_is_exclusive(tmp_path):
         pass
 
 
-def test_implementer_codex_exec_gets_only_the_brief(tmp_path):
+def test_implementer_codex_exec_gets_brief_and_merge_instruction(tmp_path):
     c = Config(project={"name": "demo"})
     c.agents["implementer"] = [
         "codex", "exec", "--worktree", "-s", "workspace-write",
@@ -144,7 +147,7 @@ def test_implementer_codex_exec_gets_only_the_brief(tmp_path):
     assert plan.argv[:3] == ["codex", "exec", "--worktree"]
     assert "sandbox_workspace_write.network_access=true" in plan.argv
     assert plan.cwd == tmp_path / "repo" and plan.env == {} and plan.use_mcp is False
-    assert plan.task == "# T\n\n## Goal\nx\n\none commit\n"
+    assert plan.task == "# T\n\n## Goal\nx\n\none commit\n\n" + REVIEW_INSTRUCTION
     assert str(plan.last_message_path) in plan.argv
 
 
@@ -153,7 +156,8 @@ def test_implementer_claude_alternative(tmp_path):
     c.agents["implementer"] = ["claude", "-p", "-w", "sm-{packet_id}", "--mcp-config", "{mcp_config}"]
     plan = agents.plan_implementer(c, tmp_path, {"id": "pkt_1", "title": "T", "body_md": "b"}, tmp_path)
     assert plan.argv[3] == "sm-pkt_1" and plan.argv[-1] == str(plan.mcp_path)
-    assert plan.task == "# T\n\nb\n" and not plan.use_mcp
+    assert plan.task == "# T\n\nb\n\n" + REVIEW_INSTRUCTION
+    assert not plan.use_mcp
 
 
 def test_parse_codex_jsonl():

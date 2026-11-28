@@ -73,6 +73,9 @@ def _configured_homes() -> list[Path]:
 def _prepare(home: Path, *, wait: bool) -> int:
     try:
         cfg = config.load(home / "config.toml")
+        if home.name == "sm-dev" and "merge_policy" not in cfg.project:
+            with config.edit_config(home / "config.toml", wait=wait) as doc:
+                doc.setdefault("project", {}).setdefault("merge_policy", "auto")
     except (OSError, ValueError) as exc:
         print(f"{home.name}: could not load configuration: {exc}", file=sys.stderr)
         return 1

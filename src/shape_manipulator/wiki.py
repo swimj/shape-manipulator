@@ -25,7 +25,7 @@ def due(store: Store, cfg: Config, *, scheduled: bool) -> bool:
         return True
     if not (deltas or store.query_one("SELECT 1 FROM wiki_gaps LIMIT 1") or
             store.events(after=cursor, kinds=["tension_opened", "tension_resolved", "packet_go", "packet_cleared", "run_started", "run_blocked",
-                                              "pr_opened", "run_failed", "packet_queued", "packet_abandoned"], limit=1)):
+                                              "pr_opened", "pr_merge_blocked", "run_failed", "packet_queued", "packet_abandoned"], limit=1)):
         return False
     last = store.query_one("SELECT ts FROM events WHERE kind='wiki_compacted' ORDER BY seq DESC LIMIT 1")
     return (not scheduled or not last or datetime.fromisoformat(last[0]) +
@@ -36,7 +36,7 @@ def work_context(store: Store) -> dict:
     return {
         "open_tensions": [dict(r) for r in store.query("SELECT id,title,body,updated_seq FROM tensions WHERE state='open'")],
         "in_flight": [dict(r) for r in store.query("SELECT id,title,state,updated_seq FROM packets WHERE state IN "
-                                                   "('approved','queued','running','blocked','pr_open')")],
+                                                   "('approved','queued','running','blocked','merge_blocked','pr_open')")],
     }
 
 

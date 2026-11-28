@@ -26,6 +26,8 @@ from shape_manipulator.store import Store
 CHIEF = Caller.for_role("chief")
 SHAPER = Caller.for_role("shaper", "run_t")
 
+REVIEW_INSTRUCTION = "Open your PR against `main` and leave it for a human to review and merge.\n"
+
 COMPLETION = {
     "summary": "Finished readings show a done mark.",
     "changes": ["scrapbook: done mark"],
@@ -165,7 +167,7 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
     msg = dispatch_once(cfg, core.store, instance, cmd=gh,
                         run_agent=fake_implementer(gh, claude_style=claude_style, seen=seen))
     assert "PR opened https://gh/pr/1" in msg
-    assert seen["task"] == "# T\n\n## Goal\nx\n\nuse the last paragraph\n"  # brief + Justin's note, nothing else
+    assert seen["task"] == "# T\n\n## Goal\nx\n\nuse the last paragraph\n\n" + REVIEW_INSTRUCTION
     assert seen["use_mcp"] is False and "SM_TOKEN" not in seen["env"]
     assert seen["cwd"] == repo  # the harness starts in the codeline and makes its own worktree
     p = core._packet(pid)
@@ -418,6 +420,25 @@ def test_link_refusals_leave_packet_alone(world):
     assert not core.store.events(kinds=["pr_opened"])
 
 
+@pytest.mark.parametrize("policy", ["review", "auto"])
+def test_linked_pr_kicks_waiting_handoff_at_policy_release(world, monkeypatch, policy):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    core.store.append("run_started", actor="dispatcher:test", subject=pid, payload={"merge_policy": policy})
+    core.store.append("run_blocked", actor="dispatcher:test", subject=pid)
+    approve(core)
+    gh, kicks = FakeGh(), []
+    pr = gh.open("feature/linked")
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    link_pr(cfg, core.store, instance, pid, str(pr["number"]), cmd=gh)
+    assert kicks == ([instance] if policy == "review" else [])
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == ("pr_open" if policy == "review" else "merge_blocked")
+    pr["state"] = "MERGED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert kicks == [instance]
+
+
 @pytest.mark.parametrize("legacy_queue", [False, True])
 def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, legacy_queue):
     from shape_manipulator import codex_app
@@ -438,7 +459,7 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     def run_thread(argv, *, cwd, task, on_thread_started, defer_answer, **kwargs):
         assert cwd == instance / "worktrees" / pid / repo.name
         assert "read-only" in task and "Wait for Justin" in task and "use the last paragraph" in task
-        assert agents.HANDOFF_INSTRUCTION not in task
+        assert agents.HANDOFF_INSTRUCTION not in task and "Open your PR against" not in task
         assert "features.default_mode_request_user_input" not in kwargs["config"]
         assert "plan and questions" in defer_answer
         assert kwargs["settings"] is None
@@ -543,7 +564,7 @@ def test_minor_revision_dispatches_new_brief_in_original_go_order(world):
     assert core._packet(second)["approved_seq"] == go["seq"]
     gh, seen = FakeGh(), {}
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
-    assert seen["task"] == f"# T\n\n{body}\n\nKeep the default\n"
+    assert seen["task"] == f"# T\n\n{body}\n\nKeep the default\n\n" + REVIEW_INSTRUCTION
     assert [e.subject for e in core.store.events(kinds=["run_started"])] == [second]
     assert next_packet(core.store)["id"] == first
 
@@ -563,7 +584,7 @@ def test_changed_scope_requires_new_go_even_on_cleared_fast_track(world):
     assert next_packet(core.store)["approved_seq"] == go["seq"]
     gh, seen = FakeGh(), {}
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
-    assert seen["task"] == f"# T\n\n{body}\n"
+    assert seen["task"] == f"# T\n\n{body}\n\n" + REVIEW_INSTRUCTION
     assert core.store.verify() == []
 
 
@@ -759,6 +780,111 @@ def test_dispatch_starts_next_handoff_from_base_while_first_pr_is_open(world, mo
     for pid in (first, second):
         packet = core._packet(pid)
         assert (packet["state"], packet["branch"]) == ("pr_open", f"feature/{pid}")
+
+
+@pytest.mark.parametrize("harness_worktree", [False, True])
+def test_auto_handoff_waits_for_harvest_then_starts_at_merged_staging_tip(world, monkeypatch, harness_worktree):
+    cfg, core, instance, repo = world if harness_worktree else app_world(world)
+    cfg.project.update(merge_policy="auto", base_branch="staging")
+    first, second = approve(core), approve(core)
+    store, gh, kicks = core.store, FakeGh(), []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    original = git("rev-parse", "HEAD", cwd=repo).strip()
+    git("push", "origin", "HEAD:refs/heads/staging", cwd=repo)
+    origin = repo.parent / "origin.git"
+    starts = []
+
+    def run(c, plan):
+        wt = plan.cwd
+        if harness_worktree:
+            wt = repo.parent / plan.run_id
+            git("worktree", "add", "--detach", str(wt), cwd=plan.cwd)
+        starts.append(git("rev-parse", "HEAD", cwd=wt).strip())
+        branch = f"feature/{plan.subject}"
+        work_on(wt, branch, f"{plan.subject}.txt")
+        if plan.subject == first:
+            # A paused attempt to start the second packet left an unused checkout.
+            prepare_worktree(Project.from_config(c, instance), second, run_cmd)
+        git("push", "origin", branch, cwd=wt)
+        git("update-ref", "refs/heads/staging", f"refs/heads/{branch}", cwd=origin)
+        gh.open(branch)["state"] = "MERGED"
+        return agents.RunResult(plan.run_id, 0, "Merged.", 1)
+
+    assert "PR opened" in dispatch_once(cfg, store, instance, cmd=gh, run_agent=run)
+    assert core._packet(first)["state"] == "pr_open"
+    assert dispatch_once(cfg, store, instance, cmd=gh, run_agent=run) == "nothing to dispatch"
+    assert starts == [original] and not kicks
+    merged = git("rev-parse", "staging", cwd=origin).strip()
+    assert original != merged and git("rev-parse", "origin/staging", cwd=repo).strip() == original
+    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(first)["state"] == "merged" and kicks == [instance]
+    dispatch_once(cfg, store, instance, cmd=gh, run_agent=run)
+    assert starts == [original, merged] and git("rev-parse", "HEAD", cwd=repo).strip() == original
+    assert store.verify() == []
+
+
+@pytest.mark.parametrize(("gh_status", "report", "reason"), [
+    ("DIRTY", "", "merge conflicts"),
+    ("UNSTABLE", "CI failed in lint.", "CI failed in lint."),
+    ("UNKNOWN", "GitHub refused the merge.", "GitHub refused the merge."),
+])
+def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_status, report, reason):
+    from shape_manipulator.overview import heartbeat
+
+    cfg, core, instance, _ = app_world(world)
+    cfg.project["merge_policy"] = "auto"
+    store, gh = core.store, FakeGh()
+    first, second = approve(core), approve(core)
+    empty = heartbeat(cfg)["needs_you"]
+    notifications, kicks = [], []
+    monkeypatch.setattr(agents, "notify", lambda cfg, title, message: notifications.append(message))
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+
+    def run(cfg, plan):
+        work_on(plan.cwd, "feature/stuck")
+        gh.open("feature/stuck")["mergeStateStatus"] = gh_status
+        return agents.RunResult(plan.run_id, 1, report, 1, thread_id="thread")
+
+    assert "needs you" in dispatch_once(cfg, store, instance, cmd=gh, run_agent=run)
+    cfg.project["merge_policy"] = "review"  # the instruction already sent still governs this packet
+    event, = store.events(kinds=["pr_merge_blocked"])
+    assert event.subject == first and reason in event.payload["reason"]
+    assert len(notifications) == 1 and gh.prs[0]["url"] in notifications[0] and reason in notifications[0]
+    store.rebuild_index()
+    packet, = core.status(CHIEF)["merge_blocked"]
+    assert packet["id"] == first and reason in packet["failure"]
+    assert core.shaper_context(SHAPER)["newly_blocked"] == []
+    assert reason in cli.board(cfg, store, instance)
+    view = next(p for p in snapshot(cfg)["packets"] if p["id"] == first)
+    assert view["state"] == "merge_blocked" and reason in view["failure"]
+    assert heartbeat(cfg)["needs_you"] != empty
+    assert not harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert len(notifications) == 1 and not kicks
+    assert dispatch_once(cfg, store, instance, cmd=gh) == "nothing to dispatch"
+
+    gh.prs[0]["state"] = "MERGED"
+    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert kicks == [instance] and next_packet(store)["id"] == second
+    assert heartbeat(cfg)["needs_you"] == empty and store.verify() == []
+
+
+def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeypatch):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    core.store.append("run_started", actor="dispatcher:stopped", subject=pid, payload={"merge_policy": "auto"})
+    gh = FakeGh()
+    gh.open("feature/recovered", body=pid)["mergeStateStatus"] = "BLOCKED"
+    notifications = []
+    monkeypatch.setattr(agents, "notify", lambda cfg, title, message: notifications.append(message))
+    with agents.locked(instance, "dispatcher"):
+        assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "merge_blocked" and "requirements are unmet" in notifications[0]
+    assert not harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert len(notifications) == 1
+    gh.prs[0]["state"] = "CLOSED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "failed"
 
 
 def test_upgrade_pauses_dispatch_loop_and_kicks_next_packet_after_restart(world, launchctl, monkeypatch, capsys):
@@ -1228,6 +1354,28 @@ def test_blocked_survives_gh_errors(world):
                            agents.RunResult(plan.run_id, 0, "murmur or whisper?", 1.0, thread_id="t"))[1]
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=broken_gh, run_agent=run)
     assert core._packet(pid)["state"] == "blocked"
+
+
+def test_auto_merge_lookup_outage_holds_lane_until_pr_recovered(world):
+    cfg, core, instance, _ = app_world(world)
+    cfg.project["merge_policy"] = "auto"
+    pid, _ = approve(core), approve(core)
+    gh = FakeGh()
+
+    def run(cfg, plan):
+        work_on(plan.cwd, "feature/retry")
+        gh.open("feature/retry")
+        return agents.RunResult(plan.run_id, 1, "Merge refused.", 1)
+
+    def offline(argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "list"]:
+            raise CommandError("could not reach GitHub")
+        return gh(argv, **kwargs)
+
+    assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=offline, run_agent=run)
+    assert next_packet(core.store) is None and "could not reach GitHub" in core._packet(pid)["question"]
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(pid)["state"] == "merge_blocked" and next_packet(core.store) is None
 
 
 def test_harvest_during_dispatch_cannot_reopen_or_duplicate_merge(world):

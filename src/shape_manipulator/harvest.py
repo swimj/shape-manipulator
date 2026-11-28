@@ -1,9 +1,7 @@
 """The harvester: pull request state -> completion records.
 
-For each packet whose PRs may exist (running, blocked, pr_open, and attached work
-Justin has started), it asks GitHub for PRs on the branches made in the packet's
-worktree; a packet may be delivered as several (a stack). While any is open the
-packet is pr_open. Once none is open and at least one merged, sm writes the
+Harvest asks GitHub for PRs on the branches made in the packet's worktree.
+An open auto hand-off PR needs Justin after the worker stops. Once none is open and at least one merged, sm writes the
 completion record itself from the brief and the merged PRs (see completion.py),
 records packet_merged with it. Follow-ups stay banked in that record (the chief's
 `followup_list`); they don't go to intake. If all closed without merging, it records run_failed.
@@ -22,7 +20,8 @@ from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, packet_amendments
 from . import chief_copy, completion as completion_mod
-from .dispatch import LANE_HOLDING_STATES, CommandError, Cmd, Project, find_prs, nudge_if_waiting, run_cmd
+from .dispatch import (HOLDS_LANE, CommandError, Cmd, Project, find_prs, notify_merge_blocked,
+                       nudge_if_waiting, open_pr_outcome, run_cmd)
 from .ids import new_id
 from .store import Store
 
@@ -61,7 +60,9 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
             raise ValueError(f"{pr_ref} does not match the project's PR {url}")
         if not _record_pr_outcome(store, packet, "pr_opened", "human:link", {"pr_url": url, "branch": branch}):
             raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
-        return f"{packet['handle']} linked to {url} ({branch})"
+    if packet["state"] == "blocked":
+        nudge_if_waiting(store, instance_dir, (packet["execution"],))
+    return f"{packet['handle']} linked to {url} ({branch})"
 
 
 def export_merged_source(cfg: Config, instance_dir: Path, destination: Path) -> str:
@@ -104,15 +105,16 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
     notes: list[str] = []
     released_lanes: set[str] = set()
     # A failed run Justin continues in its thread or worktree still delivers its PRs.
-    eligible = ("state IN ('blocked', 'pr_open', 'failed') OR "
-                "(state='running' AND (joined=1 OR run_id='attached'))")
+    eligible = ("state IN ('blocked', 'pr_open', 'merge_blocked', 'failed') OR "
+                "(state='running' AND (joined=1 OR run_id='attached') AND merge_policy IS NOT 'auto')")
     # Human sessions (including legacy attached work) can publish during another
     # dispatch. A dispatcher-owned turn normally records its own outcome.
+    select = f"SELECT *, ({HOLDS_LANE}) AS held_lane FROM packets WHERE {eligible}"
     try:
         with locked(instance_dir, "dispatcher"):
-            candidates = _rows(store.query(f"SELECT * FROM packets WHERE {eligible} OR state = 'running' ORDER BY created_seq"))
+            candidates = _rows(store.query(f"{select} OR state = 'running' ORDER BY created_seq"))
     except LockBusy:
-        candidates = _rows(store.query(f"SELECT * FROM packets WHERE {eligible} ORDER BY created_seq"))
+        candidates = _rows(store.query(f"{select} ORDER BY created_seq"))
     if not candidates:
         return notes, released_lanes
     proj = Project.from_config(cfg, instance_dir)
@@ -134,12 +136,11 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         states = [(pr.get("state") or "").upper() for pr in prs]
         merged = [pr for pr, st in zip(prs, states) if st == "MERGED"]
         if "OPEN" in states:
-            if packet["state"] == "pr_open":
+            if packet["state"] == "merge_blocked" or (packet["state"] == "pr_open" and packet["merge_policy"] != "auto"):
                 continue
             first = prs[states.index("OPEN")]
-            kind = "pr_opened"
-            payload = {"pr_url": first["url"], "branch": first.get("headRefName")}
-            note = f"{pid}: PR open {first['url']}"
+            kind, payload = open_pr_outcome(first, packet["merge_policy"])
+            note = f"{pid}: {payload.get('reason', 'PR open')} {first['url']}"
         elif merged:
             packet["amendments"] = packet_amendments(store, pid)
             c = write_completion(packet, merged)
@@ -152,7 +153,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             kind = "packet_merged"
             payload = {"pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"]}
             note = f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups banked)"
-        elif packet["state"] in ("pr_open", "blocked"):
+        elif packet["state"] in ("pr_open", "blocked", "merge_blocked"):
             kind = "run_failed"
             payload = {"reason": "all PRs closed without merging: " + ", ".join(pr["url"] for pr in prs)}
             note = f"{pid}: PRs closed without merging"
@@ -160,6 +161,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             continue
         if _record_pr_outcome(store, packet, kind, actor, payload):
             notes.append(note)
-            if packet["state"] in LANE_HOLDING_STATES:
+            if kind == "pr_merge_blocked":
+                notify_merge_blocked(cfg, packet, payload)
+            elif packet["held_lane"]:
                 released_lanes.add(packet["execution"])
     return notes, released_lanes

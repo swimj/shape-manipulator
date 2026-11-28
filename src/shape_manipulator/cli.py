@@ -106,7 +106,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
         ("blocked", lambda p: p["stop_reason"] != "plan_ready", "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
-        ("pr_open", None, "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
+        ("merge_blocked", None, "Needs you · hand-off PR still open", None),
+        ("pr_open", lambda p: p["merge_policy"] == "auto", "PR waiting for harvest", None),
+        ("pr_open", lambda p: p["merge_policy"] != "auto", "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
         ("failed", None, "Failed", None),
     ]
     def n(count: int, word: str) -> str:
@@ -144,13 +146,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                         out.append(f"      answer the shaper's question in `sm -i {name} chief`")
                 elif not p.get("thread_id") and p.get("worktree"):
                     out.append(f"      worktree: {p['worktree']}")
-            if p.get("thread_id") and p.get("worktree") and state in ("running", "blocked", "failed"):
+            if p.get("thread_id") and p.get("worktree") and state in ("running", "blocked", "merge_blocked", "failed"):
                 out.append(f"      join with `{cfg.attach_command(p['handle'])}`")
             if p.get("pr_url"):
                 out.append(f"      {p['pr_url']}")
-            if p.get("worktree") and state in ("pr_open", "failed"):
+            if p.get("worktree") and state in ("pr_open", "merge_blocked", "failed"):
                 out.append(f"      worktree: {p['worktree']}")
-            if state == "failed" and p.get("failure"):
+            if state in ("merge_blocked", "failed") and p.get("failure"):
                 out.append(f"      {p['failure'][:200]}")
         out.append("")
     if not shown:
@@ -368,17 +370,18 @@ def cmd_tick(args: argparse.Namespace) -> int:
 
     urgent = store.query_one("SELECT COUNT(*) FROM packets WHERE state = 'approved' AND urgent = 1")
     if (urgent and urgent[0]) or pending_reply(store):
-        _dispatch(cfg, store, instance_dir)
+        _dispatch(store, instance_dir)
     return result.exit_code
 
 
-def _dispatch(cfg: config.Config, store: Store, instance_dir: Path) -> None:
+def _dispatch(store: Store, instance_dir: Path) -> None:
     from . import agents
     from .dispatch import dispatch_can_continue, dispatch_once
 
     try:
         with agents.locked(instance_dir, "dispatcher"):
             while True:
+                cfg = config.load(instance_dir / "config.toml")
                 before = store.max_seq()
                 print(dispatch_once(cfg, store, instance_dir), flush=True)
                 if not dispatch_can_continue(store, before):
@@ -393,7 +396,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         print(upgrade_pending.PAUSED)
         return 0
     cfg = config.load()
-    _dispatch(cfg, _store(cfg), home)
+    _dispatch(_store(cfg), home)
     return 0
 
 
@@ -489,12 +492,22 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
-    key = args.key.removeprefix("implementer.") if args.key else None
-    updates = {key: args.value} if args.value is not None else {}
     try:
+        if args.key in (None, "project.merge_policy", "merge_policy"):
+            if args.value is not None:
+                policy = config.validate_merge_policy(args.value)
+                with config.edit_config(config.config_path()) as doc:
+                    doc.setdefault("project", {})["merge_policy"] = policy
+            else:
+                policy = config.load().merge_policy
+            print(f"project.merge_policy = {policy}")
+            if args.key:
+                return 0
+        key = args.key.removeprefix("implementer.") if args.key else None
+        updates = {key: args.value} if args.value is not None else {}
         values = implementer.settings(config.load(), config.home(), updates=updates)
     except (ValueError, OSError, RuntimeError) as exc:
-        print(f"implementer settings: {exc}", file=sys.stderr)
+        print(f"instance settings: {exc}", file=sys.stderr)
         return 1
     for name in (key,) if key else config.IMPLEMENTER_KEYS:
         print(f"implementer.{name} = {values[name]}")
@@ -628,8 +641,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
-    p = sub.add_parser("config", help="show or set this instance's Codex hand-off settings")
-    p.add_argument("key", nargs="?", choices=[f"implementer.{key}" for key in config.IMPLEMENTER_KEYS])
+    p = sub.add_parser("config", help="show or set this instance's hand-off settings")
+    p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy",
+                                              *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
     p.add_argument("value", nargs="?")
     p.set_defaults(func=cmd_config)
 
@@ -730,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     config.select(args.instance)
     try:
         return args.func(args)
-    except (config.InstanceError, FileNotFoundError) as exc:
+    except (config.InstanceError, FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
