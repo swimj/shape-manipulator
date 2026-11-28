@@ -160,13 +160,34 @@ def _placeholders(values: tuple | list) -> str:
     return ",".join("?" * len(values))
 
 
-def _validate_page(path: str, content: str, source_seqs: list[int]) -> None:
+def _validate_page_path(path: str) -> None:
     _nonempty(path, "path")
     _require(path.endswith(".md") and not path.startswith("/") and ".." not in path.split("/"),
              "path must be a relative .md path with no '..'")
+
+
+def _validate_page(path: str, content: str, source_seqs: list[int]) -> None:
+    _validate_page_path(path)
     _require(isinstance(content, str), "content must be a string")
     _require(isinstance(source_seqs, list) and all(type(s) is int for s in source_seqs),
              "source_seqs must be a list of event seqs")
+
+
+def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: list[dict],
+                       delete_paths: list[str], seqs: list[int], summary: str) -> int:
+    """Commit validated page operations and acknowledgements against their original snapshot."""
+    with store.transaction():
+        mutations = ["page_written", "page_deleted", "wiki_compacted", "deltas_ingested"]
+        _require(not store.events(after=through_seq, kinds=mutations, limit=1),
+                 "wiki changed during compaction; retry in a new run")
+        _require(store.get_cursor("compactor") <= through_seq, "compactor cursor already passed this batch")
+        ev = store.append("wiki_compacted", actor=caller.actor, subject=caller.actor.removeprefix("compactor:"),
+                          payload={"through_seq": through_seq, "pages": pages, "seqs": seqs,
+                                   "summary": summary, "delete_paths": delete_paths})
+        for path in delete_paths:
+            store.append("page_deleted", actor=caller.actor, subject=path)
+        store.set_cursor("compactor", through_seq)
+        return ev.seq
 
 
 class Core:
@@ -994,7 +1015,7 @@ class Core:
 
     @handle("compactor", writes=True)
     def wiki_publish(self, caller: Caller, through_seq: int, pages: list[dict], seqs: list[int],
-                     summary: str) -> dict[str, Any]:
+                     summary: str, delete_paths: list[str] | None = None) -> dict[str, Any]:
         """Publish one compaction with its summary and advance the cursor atomically."""
         with self.store.transaction():
             start = self._compaction_start(caller)
@@ -1004,9 +1025,6 @@ class Core:
             if prior:
                 return {"seq": prior[0]}
             _nonempty(summary, "summary")
-            _require(not self.store.events(after=through_seq, kinds=["page_written", "wiki_compacted", "deltas_ingested"], limit=1),
-                     "wiki changed during compaction; retry in a new run")
-            _require(self.store.get_cursor("compactor") <= through_seq, "compactor cursor already passed this batch")
             pending = self.wiki_pending(caller, through_seq)
             expected = {r["seq"] for rows in pending.values() for r in rows}
             _require(isinstance(seqs, list) and all(type(s) is int for s in seqs) and set(seqs) == expected,
@@ -1018,8 +1036,13 @@ class Core:
                 _require(all(0 < s <= through_seq for s in page["source_seqs"]), "source is outside the snapshot")
                 _require(page["path"] not in paths, "supply each changed page once")
                 paths.add(page["path"])
-            ev = self.store.append("wiki_compacted", actor=caller.actor, subject=caller.actor.removeprefix("compactor:"),
-                                   payload={"through_seq": through_seq, "pages": pages, "seqs": seqs,
-                                            "summary": summary.strip()})
-            self.store.set_cursor("compactor", through_seq)
-            return {"seq": ev.seq}
+            if delete_paths is None:
+                delete_paths = []
+            _require(isinstance(delete_paths, list), "delete_paths must be a list of paths")
+            for path in delete_paths:
+                _validate_page_path(path)
+                _require(path != "index.md", "index.md cannot be deleted")
+                _require(path not in paths, "supply each path only once across writes and deletions")
+                paths.add(path)
+            seq = publish_wiki_batch(self.store, caller, through_seq, pages, delete_paths, seqs, summary.strip())
+            return {"seq": seq}

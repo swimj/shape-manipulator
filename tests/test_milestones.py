@@ -124,6 +124,32 @@ def test_conflict_and_late_arrivals_leave_pending_work():
     assert core.wiki_read(caller)["content"] == "manual update"
 
 
+def test_failed_deletion_rolls_back_the_entire_publication(monkeypatch):
+    store = Store(":memory:")
+    core = Core(store)
+    writer = Caller.for_role("compactor")
+    core.wiki_write(writer, "index.md", "See log.md", [])
+    core.wiki_write(writer, "log.md", "Old log", [])
+    gap = core.wiki_gap(Caller.for_role("chief"), "detail", "source")["seq"]
+    caller = Caller.for_role("compactor", "run_delete")
+    start = store.append("compaction_started", actor=caller.actor, subject="").seq
+    append = store.append
+
+    def fail_deletion(kind, **kwargs):
+        if kind == "page_deleted":
+            raise OSError("write failed")
+        return append(kind, **kwargs)
+
+    monkeypatch.setattr(store, "append", fail_deletion)
+    with pytest.raises(OSError, match="write failed"):
+        core.wiki_publish(caller, start, [{"path": "index.md", "content": "New index", "source_seqs": [gap]}],
+                          [gap], "Removed the log.", delete_paths=["log.md"])
+    assert store.max_seq() == start and store.get_cursor("compactor") == 0
+    assert dict(store.query("SELECT path, content FROM wiki_pages")) == {"index.md": "See log.md", "log.md": "Old log"}
+    assert [r["seq"] for r in core.wiki_pending(caller)["gaps"]] == [gap]
+    assert store.verify() == []
+
+
 def test_compactor_reports_no_edits_alongside_legacy_diff(tmp_path, monkeypatch, capsys):
     cfg, _ = config.init(tmp_path / "config.toml")
     store = Store(cfg.db_path)

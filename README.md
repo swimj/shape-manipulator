@@ -12,7 +12,9 @@ To install a release on the mini, pin its tag explicitly. For example, `uv tool 
 
 The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. Page updates, source acknowledgements, and the review diff commit together. `sm -i <project> wiki-rebuild` compares an independent reading of the merged base branch and decision history against the current wiki. The comparison is available for review in the Mac app.
+`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent.
+
+`sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. To replace the wiki, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes writes every candidate page, deletes every omitted page, and acknowledges the pending sources included in the rebuild. Later arrivals wait for the next compaction. For noninteractive use, pass both `--apply` and `--yes`.
 
 `sm -i <project> spend` shows 30 days of Claude spend by role, cache-hit rates and cost per
 merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The report also

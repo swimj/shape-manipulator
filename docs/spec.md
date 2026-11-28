@@ -76,7 +76,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked and run_failed), `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
-| wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
+| wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_integrated, lesson_dropped | chief, on the human's word |
 | request | shape_requested, compact_requested | chief, on explicit request |
 | run | run_recorded, shaper_input_measured | headless runners at exit, the hourly chief usage recorder, and the server on a shaper run's context and wiki reads |
@@ -245,7 +245,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `wiki_read(path?)` | chief, shaper, compactor | the index page with no path, else that page |
 | `wiki_pending()` | compactor | completion records and deltas not yet ingested |
 | `wiki_write(path, content, source_seqs)` | compactor | page_written |
-| `wiki_publish(through_seq, pages, seqs, summary)` | compactor | atomically publishes a managed batch with its summary and review diff |
+| `wiki_publish(through_seq, pages, seqs, summary, delete_paths=[])` | compactor | atomically writes changed pages, deletes obsolete paths and acknowledges sources with a summary and review diff |
 | `wiki_mark_ingested(seqs)` | compactor | deltas_ingested |
 
 
@@ -260,7 +260,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 | Dispatcher | script `sm dispatch --once` | an approval, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 10 min) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked; packet_merged once none of its PRs is open and one merged, with a completion record written by sm's completion run; run_failed if all closed unmerged |
-| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with a summary, page replacements, acknowledged sources and the cursor |
+| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with page writes and deletions, a summary, acknowledged sources and the cursor |
 
 Rules that keep runs safe:
 
@@ -361,7 +361,7 @@ Follow-ups are banked in the record, not added to intake, so they never reach th
 
 ### Wiki layout
 
-- `index.md`: what the project is, its current priority, and one line per maintained page. The only page every role reads.
+- `index.md` describes the project and its current priority, with one line per maintained page. Every role reads it. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
 - `architecture/<area>.md`: how each area works now.
 - `decisions.md` explains current choices and why alternatives were rejected.
 - `open-questions.md` describes open tensions and known unverified points.
@@ -374,11 +374,13 @@ from sm and merge history from the event log or git.
 
 ### Wiki compaction and review
 
-A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages and the open tensions. It folds successive deltas on a topic into one description in place. Each page keeps its event provenance in `source_seqs`. The compactor publishes all page replacements, a brief summary of what changed in the wiki, and the source acknowledgements with one `wiki_publish` call. When no pages change, the summary explains why the wiki was already current. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
+A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages and the open tensions. It folds successive deltas on a topic into one description in place. Each page keeps its event provenance in `source_seqs`. One `wiki_publish` call commits the page replacements, any `page_deleted` events, a brief summary, the source acknowledgements and the cursor. A deletion names the page in the event subject. Deleting a missing path is a no-op. When no pages change, the summary explains why the wiki was already current. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
 
-The projector compares the complete wiki immediately before and after each publication. The starting sequence identifies the old snapshot and the publication sequence identifies the final snapshot. The latest five per-page unified diffs are kept in the derived index, including empty diffs for completed passes with no text changes. The page revisions in the append-only log allow replay without retaining a second permanent copy of every snapshot or patch.
+The per-page unified diff covers all writes and deletions in a publication. The starting sequence identifies the snapshot used for comparison and the `wiki_compacted` sequence identifies the batch. The derived index keeps the five latest diffs, including empty diffs for completed passes with no text changes. The page revisions in the append-only log allow replay without retaining a second permanent copy of every snapshot or patch.
 
 A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. The compactor rebuilds a candidate from those sources, the decision log, open tensions and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. The diff shows PR-by-PR prose replaced by current behavior and any stored `in-flight.md` or `log.md` pages as proposed removals. The comparison leaves the stored pages intact.
+
+`sm wiki-rebuild` runs the weekly comparison on demand. With `--apply`, the candidate also receives the pending deltas and gaps from the starting snapshot. The command prints the unified diff, then asks for confirmation. Declining keeps the comparison and run record. Noninteractive application requires `--apply --yes`. A confirmed rebuild publishes every candidate page and deletes all omitted paths in one transaction. Each page cites the rebuild comparison sequence, which identifies its source revision. The batch acknowledges the supplied sources and advances the compactor cursor through the starting snapshot. Later arrivals remain pending. The rebuild holds the compactor lock through confirmation and checks for intervening manual wiki edits before committing.
 
 ### Read-only native Mac client
 

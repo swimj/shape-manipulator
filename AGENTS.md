@@ -22,7 +22,8 @@ project codebases ("codelines") and manages the work that flows into them:
   back as completion records.
 - **Wiki** (compaction 2): the compactor rewrites affected sections in place so the chief and
   shaper can read how the product works now. Pages point to source files and keep event
-  provenance in `source_seqs`. sm supplies live packet state and merge history.
+  provenance in `source_seqs`. A publish can delete an obsolete page along with its index
+  line. The index page is permanent. sm supplies live packet state and merge history.
 
 It is modeled on an LSM tree; see `docs/vision.md`.
 
@@ -241,6 +242,8 @@ sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
+sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
+sm -i <project> wiki-rebuild --apply  # review the diff and confirm replacing the entire wiki
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
 sm -i <project> serve            # that instance's MCP server at http://127.0.0.1:<port>/mcp

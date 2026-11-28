@@ -543,13 +543,15 @@ def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
     from . import agents, wiki
     from .dispatch import CommandError
 
+    if args.yes and not args.apply:
+        raise ValueError("--yes requires --apply")
     cfg = config.load()
     try:
         with agents.locked(config.home(), "compactor"):
-            return wiki.rebuild(cfg, _store(cfg), config.home(), args.timeout)
+            return wiki.rebuild(cfg, _store(cfg), config.home(), args.timeout, apply=args.apply, yes=args.yes)
     except agents.LockBusy as exc:
         print(exc)
-        return 0
+        return 1 if args.apply else 0
     except (CommandError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Wiki rebuild failed: {exc}", file=sys.stderr)
         return 1
@@ -716,7 +718,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("upgrade", help="install the newest release if newer, then refresh LaunchAgents and restart servers")
     p.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_upgrade)
-    p = sub.add_parser("wiki-rebuild", help="independently rebuild the wiki and record the comparison")
+    p = sub.add_parser("wiki-rebuild", help="compare a fresh wiki rebuild or apply it after review",
+                       description="Build a candidate wiki and record the comparison. By default the command only compares.")
+    p.add_argument("--apply", action="store_true", help="show the full diff and confirm replacement, including page removals")
+    p.add_argument("--yes", action="store_true", help="confirm --apply without a prompt (required for noninteractive use)")
     p.add_argument("--timeout", type=int, default=1800)
     p.set_defaults(func=cmd_wiki_rebuild)
     sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)

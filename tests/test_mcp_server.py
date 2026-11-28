@@ -101,13 +101,27 @@ def test_lists_every_handle(server):
 def test_compactor_publishes_summary_over_mcp(server):
     cfg, core = server
     run_id = "run_summary"
+    core.store.append("page_written", actor="compactor:manual", subject="log.md", payload={"content": "Legacy log\n"})
     start = core.store.append("compaction_started", actor=f"compactor:{run_id}", subject=run_id)
     summary = "The wiki now explains how to review a compaction."
     args = {"through_seq": start.seq, "seqs": [], "summary": summary,
             "pages": [{"path": "index.md", "content": "Open each compaction to review its pages.", "source_seqs": []}]}
+    before = core.store.max_seq()
+    invalid = call(cfg, "compactor", "wiki_publish", {**args, "delete_paths": ["log.md", "index.md"]}, run_id=run_id)
+    assert invalid.is_error and "index.md cannot be deleted" in invalid.content[0].text
+    assert core.store.max_seq() == before
+
+    args["delete_paths"] = ["log.md"]
     published = payload(call(cfg, "compactor", "wiki_publish", args, run_id=run_id))
+    assert payload(call(cfg, "compactor", "wiki_publish", args, run_id=run_id)) == published
     event = core.store.events(kinds=["wiki_compacted"])[-1]
     assert event.seq == published["seq"] and event.payload["summary"] == summary
+    deletion, = core.store.events(kinds=["page_deleted"])
+    assert (deletion.subject, deletion.actor) == ("log.md", event.actor)
+    assert dict(core.store.query("SELECT path, content FROM wiki_pages")) == {"index.md": args["pages"][0]["content"]}
+    changes = json.loads(core.store.query_one("SELECT changes FROM wiki_diffs WHERE seq = ?", (event.seq,))[0])
+    assert set(changes) == {"index.md", "log.md"} and changes["log.md"].endswith("-Legacy log\n")
+    assert core.store.verify() == []
 
 
 def test_chief_can_add_intake_and_read_status(server):
