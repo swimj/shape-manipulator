@@ -47,7 +47,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
     "wiki": frozenset({"page_written", "deltas_ingested", "compaction_started", "wiki_compacted", "rebuild_diffed", "gap_reported"}),
     "intervention": frozenset({"premature_delegation", "lesson_integrated", "lesson_dropped"}),
     "request": frozenset({"shape_requested", "compact_requested"}),
-    "run": frozenset({"run_recorded"}),
+    "run": frozenset({"run_recorded", "shaper_input_measured"}),
 }
 
 KIND_TO_LEDGER: dict[str, str] = {k: led for led, kinds in LEDGER_KINDS.items() for k in kinds}
@@ -121,6 +121,10 @@ class Event:
 
 def now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def open_reader(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
 def dumps(value: Any) -> str:

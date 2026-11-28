@@ -522,6 +522,12 @@ class Core:
     def _awaiting_count(self) -> int:
         return len(self._packets(AWAITING_DECISION_STATES))
 
+    def _measure_shaper_input(self, caller: Caller, page: dict | None, **counts: int) -> None:
+        if caller.role == "shaper" and caller.actor not in ("shaper:manual", "shaper:cli"):
+            content = page["content"] if page else ""
+            self.store.append("shaper_input_measured", actor=caller.actor, subject=caller.actor.removeprefix("shaper:"),
+                              payload={**counts, "wiki_bytes": len(content.encode("utf-8"))})
+
     @handle("shaper")
     def shaper_context(self, caller: Caller) -> dict[str, Any]:
         cursor = self.store.get_cursor("shaper")
@@ -533,6 +539,8 @@ class Core:
         awaiting = self._awaiting_count()
         events = []
         for event in self.store.events(after=cursor, through=through):
+            if event.kind == "shaper_input_measured":
+                continue
             entry = event.as_dict()
             if event.kind == "premature_delegation":
                 entry["payload"] = {"lesson_id": event.seq}  # The full text lives in active_lessons.
@@ -543,7 +551,7 @@ class Core:
             elif event.kind == "run_recorded":
                 entry["payload"] = {k: v for k, v in event.payload.items() if k != "receipts"}
             events.append(entry)
-        return {
+        context = {
             "cursor": cursor,
             "through_seq": through,
             "new_events": events,
@@ -579,6 +587,9 @@ class Core:
                 "may_propose": awaiting < self.policy["max_pending_proposals"],
             },
         }
+        self._measure_shaper_input(caller, context["wiki_index"], items=len(items), events=len(events),
+                                   packets=len(context["packets"]), tensions=len(context["open_tensions"]))
+        return context
 
     @handle("shaper", writes=True)
     def packet_propose(
@@ -868,6 +879,7 @@ class Core:
     def wiki_read(self, caller: Caller, path: str | None = None) -> dict[str, Any]:
         path = path or "index.md"
         page = self._wiki_page(path)
+        self._measure_shaper_input(caller, page)
         if page is None:
             pages = [r[0] for r in self.store.query("SELECT path FROM wiki_pages ORDER BY path")]
             return {"path": path, "content": None, "exists": False, "pages": pages}

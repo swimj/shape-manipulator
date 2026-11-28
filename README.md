@@ -14,6 +14,11 @@ The pinned `sm` installation runs one instance per project. Install the server a
 
 `sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. Page updates, source acknowledgements, and the review diff commit together. `sm -i <project> wiki-rebuild` compares an independent reading of the merged base branch and decision history against the current wiki. The comparison is available for review in the Mac app.
 
+`sm -i <project> spend` shows 30 days of Claude spend by role, cache-hit rates and cost per
+merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The report also
+compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
+how much context each measured shaper run received.
+
 ## On the laptop
 
 Download the Mac app ZIP from the same GitHub Release, unzip it on the laptop, and move **Shape Manipulator.app** to Applications. After the first updater-enabled release, use **Shape Manipulator → Check for Updates…** while connected to the tailnet. It supports Intel and Apple silicon on macOS 14 or later. This personal build is ad-hoc signed. A downloaded copy that macOS asks you to approve can be opened through Privacy & Security after the first launch attempt. For development builds, run `macos/build.sh` on a Mac with the Xcode Command Line Tools.

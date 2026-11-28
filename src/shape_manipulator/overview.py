@@ -10,10 +10,7 @@ from .config import Config
 from .core import LESSONS_BY_STATE
 from .projector import NEEDS_YOU
 from .steering import RECENT_STEERS
-
-
-def _reader(cfg: Config) -> sqlite3.Connection:
-    return sqlite3.connect(cfg.db_path.resolve().as_uri() + "?mode=ro", uri=True)
+from .store import open_reader
 
 
 def _packet_source(index_version: int) -> str:
@@ -28,7 +25,7 @@ def _packet_source(index_version: int) -> str:
 
 
 def heartbeat(cfg: Config) -> dict:
-    with closing(_reader(cfg)) as db:
+    with closing(open_reader(cfg.db_path)) as db:
         db.execute("BEGIN")
         seq, tensions = db.execute("""
             SELECT coalesce(max(seq), 0), (SELECT count(*) FROM tensions WHERE state = 'open') FROM events
@@ -58,7 +55,7 @@ def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
 
 
 def snapshot(cfg: Config) -> dict:
-    db = _reader(cfg)
+    db = open_reader(cfg.db_path)
     db.row_factory = sqlite3.Row
 
     def rows(sql: str, params: tuple = ()) -> list[dict]:

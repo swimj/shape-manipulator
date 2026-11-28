@@ -443,6 +443,16 @@ def cmd_runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_spend(args: argparse.Namespace) -> int:
+    from .spend import report
+
+    if args.days < 1:
+        print("error: --days must be positive", file=sys.stderr)
+        return 2
+    print(report(config.load().db_path, args.days, args.by))
+    return 0
+
+
 def cmd_record_chief(args: argparse.Namespace) -> int:
     from . import agents, chief_usage
 
@@ -672,6 +682,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("runs", help="recent runs with tokens, cost and chief code reads")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
+
+    p = sub.add_parser("spend", help="Claude spend trends, cost per merge, cache hits and shaper context",
+                       description="Show recorded Claude spend by role, merge efficiency, cache hits and context size.")
+    p.add_argument("--days", type=int, default=30, metavar="N", help="UTC calendar days including today (default 30)")
+    p.add_argument("--by", choices=("day", "week"), default="day", help="group by day (default) or Monday-start week")
+    p.set_defaults(func=cmd_spend)
 
     sub.add_parser("check-shaper", help="wake the shaper if a pass is due").set_defaults(func=cmd_check_shaper)
 
