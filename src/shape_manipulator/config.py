@@ -16,16 +16,24 @@ must never be copied into the repo.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import secrets
 import shlex
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
+
+import tomlkit
 
 ROLES = ("chief", "shaper", "compactor")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
+
+DEFAULT_MERGE_POLICY = "review"
 
 DEFAULT_PORT = 8737
 
@@ -75,6 +83,16 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
     #    "--permission-mode", "auto", "--output-format", "json"]
     "implementer": ["codex", "app-server", "--listen", "stdio://"],
 }
+
+
+class LockBusy(RuntimeError):
+    pass
+
+
+def validate_merge_policy(value: str) -> str:
+    if value not in ("review", "auto"):
+        raise ValueError('project.merge_policy must be "auto" or "review"')
+    return value
 
 
 class InstanceError(RuntimeError):
@@ -151,6 +169,14 @@ class Config:
         return str(self.project.get("name") or "default")
 
     @property
+    def merge_policy(self) -> str:
+        return validate_merge_policy(self.project.get("merge_policy", DEFAULT_MERGE_POLICY))
+
+    @property
+    def base_branch(self) -> str:
+        return str(self.project.get("base_branch") or "main")
+
+    @property
     def mcp_url(self) -> str:
         return f"http://{self.host}:{self.port}/mcp"
 
@@ -168,6 +194,35 @@ def config_path() -> Path:
     return home() / "config.toml"
 
 
+@contextmanager
+def edit_config(path: Path, *, wait: bool = True) -> Iterator[tomlkit.TOMLDocument]:
+    """Serialize config edits and atomically replace the private file, preserving comments."""
+    path = path.resolve()
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LockBusy("instance settings are being updated") from exc
+        source = path.read_bytes()
+        doc = tomlkit.parse(source.decode())
+        yield doc
+        updated = doc.as_string().encode()
+        if updated != source:
+            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                try:
+                    tmp.write(updated)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                    if path.read_bytes() != source:
+                        raise ValueError(f"{path} changed while updating settings. Retry the command.")
+                    os.replace(tmp.name, path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+    finally:
+        os.close(directory)
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.exists():
@@ -179,6 +234,8 @@ def load(path: Path | None = None) -> Config:
             "`chief =` and keep the same token, then run `sm -i <project> chief` again."
         )
     server = data.get("server", {})
+    project = dict(data.get("project", {}))
+    validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     # init used to write the three-hour default into every instance's config.
     old_interval = policy.pop("shaper_interval_hours", 3)
@@ -190,7 +247,7 @@ def load(path: Path | None = None) -> Config:
         port=int(server.get("port", DEFAULT_PORT)),
         db_path=Path(server.get("db_path", path.parent / "state.db")).expanduser(),
         tokens={k: v for k, v in dict(data.get("roles", {})).items() if k in ROLES},  # old configs list "implementer"
-        project=dict(data.get("project", {})),
+        project=project,
         policy={**DEFAULT_POLICY, **policy},
         agents={**DEFAULT_AGENTS, **data.get("agents", {})},
         implementer=dict(data.get("implementer", {})),
@@ -236,6 +293,8 @@ def render(cfg: Config) -> str:
     if cfg.project:
         lines.append("[project]")
         lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items())
+        if "merge_policy" not in cfg.project:
+            lines.append('# merge_policy = "review"  # auto lets the hand-off agent merge after checks pass')
         lines.append("")
     else:
         lines += [
@@ -245,6 +304,7 @@ def render(cfg: Config) -> str:
             '# repo_path = "~/dev/myapp"',
             '# github = "owner/myapp"',
             '# base_branch = "main"',
+            '# merge_policy = "review"  # auto lets the hand-off agent merge after checks pass',
             "",
         ]
     return "\n".join(lines)

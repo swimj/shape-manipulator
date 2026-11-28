@@ -19,6 +19,21 @@ merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The re
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 how much context each measured shaper run received.
 
+### Hand-off merges
+
+`sm -i <project> config project.merge_policy` shows who merges hand-off PRs. Set it with
+`sm -i <project> config project.merge_policy auto` or `review`. The setting lives under
+`[project]` in `config.toml` and takes effect at the next hand-off kickoff.
+
+- **`review` (default)** — The agent opens its PR against the configured base branch for human review and merge. Recording the PR frees the hand-off lane.
+- **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Harvest records the merge and wakes the next waiting hand-off, which starts from the freshly fetched base branch.
+
+If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
+configured notification command receives both. Justin can fix the PR or join the thread
+with `sm -i <project> attach <handle>`. Harvest continues tracking the PR. Closing it
+unmerged records a failure and releases the lane. On upgrade, sm sets `sm-dev` to `auto`
+when that instance has no explicit policy.
+
 ## On the laptop
 
 Download the Mac app ZIP from the most recent GitHub Release that includes it, unzip it on the laptop, and move **Shape Manipulator.app** to Applications. The app and server can have different release numbers. For subsequent app updates, use **Shape Manipulator → Check for Updates…** while connected to the tailnet. It supports Intel and Apple silicon on macOS 14 or later. This personal build is ad-hoc signed. A downloaded copy that macOS asks you to approve can be opened through Privacy & Security after the first launch attempt. For development builds, run `macos/build.sh` on a Mac with the Xcode Command Line Tools.

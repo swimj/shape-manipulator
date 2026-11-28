@@ -8,6 +8,8 @@ import queue
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from shape_manipulator import agents, codex_app
 from shape_manipulator.activity import recent_activity
 from shape_manipulator.codex_app import DEFER_ANSWER, AppServer, ReplyTurn, run_thread
@@ -68,8 +70,12 @@ def run(script, *, turns=(), task="# T", **kw):
     return result, servers[0], log.getvalue()
 
 
-def test_handoff_starts_with_input_tool_and_unattended_notice(tmp_path, monkeypatch):
-    cfg = Config(project={"name": "demo"})
+@pytest.mark.parametrize(("policy", "instruction"), [
+    ("auto", "Open your PR against `staging` and merge it using the repository's merge method once checks pass."),
+    ("review", "Open your PR against `staging` and leave it for a human to review and merge."),
+])
+def test_handoff_kickoff_sends_merge_policy_and_unattended_notice(tmp_path, monkeypatch, policy, instruction):
+    cfg = Config(project={"name": "demo", "merge_policy": policy, "base_branch": "staging"})
     assert agents.is_app_server(cfg)
     packet = {"id": "pkt_1", "title": "Do X", "body_md": "b"}
     plan = agents.plan_implementer(cfg, tmp_path, packet, tmp_path)
@@ -82,7 +88,8 @@ def test_handoff_starts_with_input_tool_and_unattended_notice(tmp_path, monkeypa
     assert params["thread/start"]["config"]["features.default_mode_request_user_input"] is True
     assert params["turn/start"]["input"] == [{"type": "text", "text": (
         "# Do X\n\nb\n\nNobody is watching this run live. If you need human input, use request_user_input "
-        "or end your turn with the question. Don't ask in a progress update and keep working.\n"
+        "or end your turn with the question. Don't ask in a progress update and keep working.\n\n"
+        f"{instruction}\n"
     )}]
 
 

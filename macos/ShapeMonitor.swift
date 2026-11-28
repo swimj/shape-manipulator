@@ -438,6 +438,9 @@ private struct PacketTitle: View {
             if packet.state == "pr_open" {
                 Text("PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
+            if packet.state == "merge_blocked" {
+                Text("PR needs merge").font(.caption).foregroundStyle(.secondary)
+            }
             if packet.state == "blocked", packet.stop_reason == "plan_ready" {
                 Text("Plan ready to join").font(.caption).foregroundStyle(.secondary)
             }

@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
-from .config import DEFAULT_AGENTS, Config
+from .config import DEFAULT_AGENTS, Config, LockBusy
 from .core import BLOCKED_WITHOUT_TENSION
 from .ids import new_id
 from .steering import Steering
@@ -174,8 +174,7 @@ def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
 
 def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path,
                      amendment: dict[str, Any] | None = None) -> RunPlan:
-    """The implementer gets the packet as a plain brief and nothing from the control plane:
-    no sm instructions, no MCP server, no token. The codeline's own guidance does the rest."""
+    """Build the kickoff brief or deliver Justin's reply verbatim to its existing thread."""
     run_id = amendment["run_id"] if amendment else new_id("run")
     last_message = instance_dir / "runs" / f"{run_id}.last.txt"
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"  # written empty: no servers
@@ -190,10 +189,17 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     if packet.get("execution") == "attached":
         task = prompt("implementer-attached.md").replace("{packet}", task.rstrip())
         defer_answer = "Justin will join this thread. End this turn with your plan and questions. Leave the worktree untouched."
-    elif amendment or is_app_server(cfg):
-        app_server_config["features.default_mode_request_user_input"] = True
+    else:
+        if amendment or is_app_server(cfg):
+            app_server_config["features.default_mode_request_user_input"] = True
+            if not amendment:
+                task += f"\n{HANDOFF_INSTRUCTION}\n"
         if not amendment:
-            task += f"\n{HANDOFF_INSTRUCTION}\n"
+            task += f"\nOpen your PR against `{cfg.base_branch}`"
+            if cfg.merge_policy == "auto":
+                task += " and merge it using the repository's merge method once checks pass.\n"
+            else:
+                task += " and leave it for a human to review and merge.\n"
     return RunPlan(
         "implementer", run_id, repo, argv, task,
         instance_dir / "runs" / f"{run_id}.log",
@@ -409,10 +415,6 @@ def record(store: Store, plan: RunPlan, result: RunResult) -> None:
             **{k: v for k, v in result.usage.items() if k != "is_error"},
         },
     )
-
-
-class LockBusy(RuntimeError):
-    pass
 
 
 class locked:

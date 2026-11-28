@@ -305,6 +305,7 @@ class Core:
                 for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
             ],
             "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
+            "merge_blocked": [self._summary(p) for p in self._packets(("merge_blocked",))],
             "failed": [self._summary(p) for p in self._packets(("failed",))],
             "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
                         for p in blocked if p["stop_reason"] != "plan_ready"],
@@ -556,7 +557,7 @@ class Core:
             "through_seq": through,
             "new_events": events,
             "open_items": items,
-            "packets": [p for p in self._packets((*ACTIVE_PACKET_STATES, "blocked"))
+            "packets": [p for p in self._packets((*ACTIVE_PACKET_STATES, "blocked", "merge_blocked"))
                         if p["state"] != "blocked" or p["stop_reason"] == "plan_ready"],
             "open_tensions": self._open_tensions(),
             "newly_blocked": blocked_without_tension(self.store),

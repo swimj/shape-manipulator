@@ -1,6 +1,6 @@
 """The dispatcher: approved packet -> implementer -> pull request(s).
 
-Each lane can dispatch its next packet once the current packet has a PR. Fast-lane
+An auto hand-off holds its lane through merge. Other packets release it at PR open. Fast-lane
 (urgent) packets go first. The implementer gets the packet as a plain brief and
 nothing from the control plane; the codeline's own guidance governs how it works
 and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
@@ -67,20 +67,21 @@ class Project:
             raise ValueError("configure [project] repo_path in config.toml")
         return cls(
             repo=Path(p["repo_path"]).expanduser(),
-            base=str(p.get("base_branch") or "main"),
+            base=cfg.base_branch,
             github=p.get("github"),
             worktree_root=Path(p.get("worktree_root") or instance_dir / "worktrees").expanduser(),
         )
 
-    def fetch_base(self) -> str:
+    def fetch_base(self, cmd: Cmd = run_cmd) -> str:
         """Fetch the configured branch without changing local branches or FETCH_HEAD."""
         ref = f"refs/remotes/origin/{self.base}"
-        run_cmd(["git", "fetch", "--no-tags", "--no-write-fetch-head", "origin",
-                 f"+refs/heads/{self.base}:{ref}"], cwd=self.repo)
-        return run_cmd(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=self.repo).strip()
+        cmd(["git", "fetch", "--no-tags", "--no-write-fetch-head", "origin",
+             f"+refs/heads/{self.base}:{ref}"], cwd=self.repo)
+        return cmd(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=self.repo).strip()
 
 
-def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:
+def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd, *, revision: str | None = None,
+                     trust: bool = True) -> Path:
     """sm's worktree for a packet: detached at the base branch; the agent names branches per
     the codeline's rules. Used for app-server threads and for attached work."""
     root = proj.worktree_root.resolve()
@@ -90,23 +91,30 @@ def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd) -> Path:
     if path.exists():
         if str(path) not in worktrees(proj.repo, cmd):
             raise CommandError(f"{path} is not a registered worktree of {proj.repo}")
+        if revision and cmd(["git", "rev-parse", "HEAD"], cwd=path).strip() != revision:
+            # A paused or revised queue claim can leave an unused checkout on an older base.
+            if cmd(["git", "branch", "--show-current"], cwd=path).strip() or cmd(["git", "status", "--porcelain"], cwd=path):
+                raise CommandError(f"could not advance occupied worktree {path} to {revision}")
+            cmd(["git", "merge-base", "--is-ancestor", "HEAD", revision], cwd=path)
+            cmd(["git", "checkout", "--detach", revision], cwd=path)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
-        cmd(["git", "-C", str(proj.repo), "worktree", "add", "--detach", str(path), f"origin/{proj.base}"])
-    try:
-        trust_worktree(path)
-    except (OSError, ValueError) as exc:
-        raise CommandError(f"could not trust worktree in Codex: {exc}") from exc
+        cmd(["git", "-C", str(proj.repo), "worktree", "add", "--detach", str(path), revision or f"origin/{proj.base}"])
+    if trust:
+        try:
+            trust_worktree(path)
+        except (OSError, ValueError) as exc:
+            raise CommandError(f"could not trust worktree in Codex: {exc}") from exc
     return path
 
 
-LANE_HOLDING_STATES = ("queued", "running", "blocked")
+HOLDS_LANE = """state IN ('queued', 'running', 'blocked', 'merge_blocked')
+                OR (state = 'pr_open' AND execution = 'handoff' AND merge_policy = 'auto')"""
 
 
 def lane_busy(store: Store, execution: str) -> bool:
     return store.query_one(
-        "SELECT 1 FROM packets WHERE execution = ? AND state IN (?, ?, ?) LIMIT 1",
-        (execution, *LANE_HOLDING_STATES),
+        f"SELECT 1 FROM packets WHERE execution = ? AND ({HOLDS_LANE}) LIMIT 1", (execution,),
     ) is not None
 
 
@@ -122,7 +130,7 @@ def nudge_if_waiting(store: Store, instance_dir: Path, released_lanes: Iterable[
 def dispatch_can_continue(store: Store, after: int) -> bool:
     # Harvest can append PR outcomes during a long run. Only this lock holder's
     # completed work (or newly ready attached packet) warrants another pass.
-    outcomes = store.events(after=after, kinds=["pr_opened", "run_failed", "run_blocked"])
+    outcomes = store.events(after=after, kinds=["pr_opened", "pr_merge_blocked", "run_failed", "run_blocked"])
     return any(
         event.kind != "run_blocked" or event.payload.get("stop_reason") == "plan_ready"
         for event in outcomes if event.actor.startswith("dispatcher:")
@@ -214,10 +222,34 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     found: dict[int, dict[str, Any]] = {}
     for query in queries:
         out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all",
-                   "--json", "number,url,state,body,title,headRefName"], cwd=proj.repo)
+                   "--json", "number,url,state,body,title,headRefName,mergeStateStatus"], cwd=proj.repo)
         for pr in json.loads(out or "[]"):
             found[pr.get("number", 0)] = pr
     return [found[n] for n in sorted(found)]
+
+
+def open_pr_outcome(pr: dict, merge_policy: str | None, last_message: str = "") -> tuple[str, dict]:
+    """Classify the PR found after a hand-off, including a merge already awaiting harvest."""
+    payload = {"pr_url": pr["url"], "branch": pr.get("headRefName")}
+    if merge_policy != "auto" or pr["state"].upper() != "OPEN":
+        return "pr_opened", payload
+    status = {
+        "DIRTY": "GitHub reports merge conflicts.",
+        "BLOCKED": "GitHub reports that merge requirements are unmet.",
+        "BEHIND": "The PR branch is behind its base.",
+        "DRAFT": "The PR is a draft.",
+        "UNSTABLE": "GitHub reports checks that have not passed.",
+    }.get(pr.get("mergeStateStatus"), "")
+    reason = f"PR #{pr['number']} is still open after the hand-off."
+    if status:
+        reason += f" {status}"
+    if last_message.strip():
+        reason += f" Agent reported: {_brief(last_message)}"
+    return "pr_merge_blocked", {**payload, "reason": reason}
+
+
+def notify_merge_blocked(cfg: Config, packet: dict, payload: dict) -> None:
+    agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {payload['reason']} {payload['pr_url']}")
 
 
 def _recover_steers(cfg: Config, store: Store, instance_dir: Path, actor: str) -> None:
@@ -316,11 +348,15 @@ def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cm
         try:
             if packet["execution"] == "attached" and not agents.is_app_server(cfg):
                 raise CommandError("attached planning requires a resumable implementer (codex app-server)")
-            cmd(["git", "-C", str(proj.repo), "fetch", "origin", proj.base])
-            if agents.is_app_server(cfg):
-                cwd = prepare_worktree(proj, packet["id"], cmd)
+            revision = proj.fetch_base(cmd)
+            app_server = agents.is_app_server(cfg)
+            auto = packet["execution"] == "handoff" and cfg.merge_policy == "auto"
+            if app_server or auto:
+                cwd = prepare_worktree(proj, packet["id"], cmd, revision=revision if auto else None, trust=app_server)
             else:
                 cwd = proj.repo
+            if not app_server:
+                # A harness making its own worktree inherits the launch checkout's base.
                 before = worktrees(proj.repo, cmd)
         except CommandError as exc:
             with store.transaction():
@@ -338,6 +374,8 @@ def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cm
             if effective and packet["run_id"] == plan.run_id and all(packet[k] == v for k, v in effective.items()):
                 return
             payload["resumed"] = True
+        elif packet["execution"] == "handoff":
+            payload["merge_policy"] = cfg.merge_policy
         if before is None:  # sm prepared this worktree; other harnesses create theirs during the run
             payload["worktree"] = str(cwd)
         if thread_id:
@@ -387,35 +425,47 @@ def _dispatch_next(cfg: Config, store: Store, instance_dir: Path, actor: str, cm
             worktree = find_run_worktree(proj, before, packet["id"], cmd)
     except CommandError:
         pass
+    lookup_error = None
     try:
         prs = find_prs(proj, packet["id"], worktree, [], cmd) if worktree else []
-    except CommandError:
-        prs = []  # a stopped run needs Justin either way; don't let a gh error hide that
+    except CommandError as exc:
+        lookup_error = str(exc)
+        prs = []
     where = {"run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id}
     with store.transaction():
         check_queue_claim()  # the harness may have failed before opening its thread
         agents.record(store, plan, result)
-        current = store.query_one("SELECT state, joined FROM packets WHERE id=?", (packet["id"],))
+        current = store.query_one("SELECT state, joined, merge_policy FROM packets WHERE id=?", (packet["id"],))
         # A joined thread can be harvested before its original turn finishes.
         if current["state"] not in ("queued", "running"):
             return f"{packet['id']}: {current['state']}"
         if prs:
             pr = next((p for p in prs if (p.get("state") or "").upper() == "OPEN"), prs[-1])
-            store.append("pr_opened", actor=actor, subject=packet["id"],
-                         payload={"pr_url": pr["url"], "branch": pr.get("headRefName"), **where})
-            return f"{packet['id']}: PR opened {pr['url']}"
-        planning = packet["execution"] == "attached"
-        if result.exit_code != 0 and (planning or not result.asked):
-            reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
-            store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": reason, **where})
-            return f"{packet['id']}: run failed: {reason}"
-        if current["joined"]:
-            return f"{packet['id']}: continuing with you in the thread"
-        question = agents.stop_message(result, planning=planning)
-        if planning:
-            where["stop_reason"] = "plan_ready"
-        store.append("run_blocked", actor=actor, subject=packet["id"],
-                     payload={"question": question, "turn_id": result.turn_id, **where})
+            kind, payload = open_pr_outcome(pr, current["merge_policy"], result.text)
+            store.append(kind, actor=actor, subject=packet["id"], payload={**payload, **where})
+            if kind == "pr_opened":
+                return f"{packet['id']}: PR opened {pr['url']}"
+        else:
+            planning = packet["execution"] == "attached"
+            # An unsuccessful merge and a temporary gh outage can coincide. Keep the
+            # auto slot until harvest can determine whether the worker delivered a PR.
+            unverified = current["merge_policy"] == "auto" and lookup_error is not None
+            if result.exit_code != 0 and (planning or not result.asked) and not unverified:
+                reason = f"exit {result.exit_code}: " + (result.text.strip().splitlines() or [""])[0][:300]
+                store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": reason, **where})
+                return f"{packet['id']}: run failed: {reason}"
+            if current["joined"]:
+                return f"{packet['id']}: continuing with you in the thread"
+            question = agents.stop_message(result, planning=planning)
+            if unverified:
+                question = f"Could not verify the hand-off PR: {lookup_error}.\n\n{question}"
+            if planning:
+                where["stop_reason"] = "plan_ready"
+            store.append("run_blocked", actor=actor, subject=packet["id"],
+                         payload={"question": question, "turn_id": result.turn_id, **where})
+    if prs:
+        notify_merge_blocked(cfg, packet, payload)
+        return f"{packet['id']}: needs you: {payload['reason']}"
     if result.thread_id:
         join = cfg.attach_command(packet["handle"])
         next_step = f"attached plan ready, {join}" if planning else f"answer through the chief or run {join}"
