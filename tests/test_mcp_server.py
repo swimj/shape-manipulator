@@ -263,3 +263,30 @@ def test_chief_lists_banked_followups(server):
     cfg, _ = server
     assert not call(cfg, "chief", "followup_list", {}).is_error
     assert call(cfg, "shaper", "followup_list", {}).is_error
+
+
+def test_shaper_sets_and_revises_acyclic_parent_by_handle_or_id(server):
+    cfg, core = server
+
+    def propose(title, **kwargs):
+        item = payload(call(cfg, "chief", "intake_add", {"text": title}))["id"]
+        return call(cfg, "shaper", "packet_propose", {"title": title, "size": "S", "body_md": title,
+                                                      "rationale": title, "item_ids": [item], **kwargs})
+
+    def revise(packet, **kwargs):
+        return call(cfg, "shaper", "packet_revise", {"id": packet["handle"], "body_md": "Updated",
+                                                     "rationale": "Clarify", **kwargs})
+
+    parent = payload(propose("Define the format"))
+    child = payload(propose("Write the format", builds_on=parent["handle"]))
+    leaf = payload(propose("Read it back", builds_on=child["id"]))
+    invalid = propose("Unknown parent", builds_on="missing")
+    assert invalid.is_error and "no packet" in invalid.content[0].text
+    before = core.store.max_seq()
+    for ref in (parent["handle"], leaf["id"], "missing"):
+        assert revise(parent, builds_on=ref).is_error
+    assert core.store.max_seq() == before
+    payload(revise(leaf, builds_on=parent["id"]))
+    payload(revise(leaf))
+    assert payload(call(cfg, "chief", "packet_get", {"id": leaf["id"]}))["builds_on"] == parent["id"]
+    assert core.store.verify() == []

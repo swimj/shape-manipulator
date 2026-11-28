@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, Callable
 
 from .config import DEFAULT_POLICY, ROLES
+from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import new_id, short_handle
 from .projector import EXECUTIONS
 from .steering import RECENT_STEERS
@@ -24,8 +25,10 @@ from .store import Store
 ALL_ROLES = ROLES
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
-HOLDS_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
-    state IN ('queued', 'running', 'blocked', 'merge_blocked') OR (state = 'pr_open' AND merge_policy = 'auto'))"""
+STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
+    state IN ('running', 'blocked', 'merge_blocked') OR (state = 'pr_open' AND merge_policy = 'auto'))"""
+HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
+    (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 PACKET_SIZES = ("S", "M", "L")
@@ -108,7 +111,7 @@ def _rows(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
 
 
 def holds_handoff_lane(store: Store, packet_id: str) -> bool:
-    return store.query_one(f"SELECT 1 FROM packets WHERE id = ? AND {HOLDS_HANDOFF_LANE}", (packet_id,)) is not None
+    return store.query_one(f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE id = ? AND {HOLDS_HANDOFF_LANE}", (packet_id,)) is not None
 
 
 def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
@@ -197,6 +200,16 @@ class Core:
         _require(p is not None, f"no packet with id or handle {ref!r}")
         return p  # type: ignore[return-value]
 
+    def _parent_id(self, ref: str, packet_id: str) -> str:
+        parent = self._packet(ref)
+        ancestors = self.store.query_one("""
+            WITH RECURSIVE ancestors(id) AS (
+                SELECT ? UNION SELECT p.builds_on FROM packets p JOIN ancestors ON p.id = ancestors.id
+            ) SELECT 1 FROM ancestors WHERE id = ?
+        """, (parent["id"], packet_id))
+        _require(ancestors is None, "builds_on cannot refer to this packet or form a cycle")
+        return parent["id"]
+
     def _new_handle(self, packet_id: str) -> str:
         return short_handle(packet_id, {r[0] for r in self.store.query("SELECT handle FROM packets")})
 
@@ -244,7 +257,7 @@ class Core:
     def _summary(p: dict[str, Any]) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
-            "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes",
+            "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
             "model", "reasoning_effort", "service_tier",
         )
         return {k: p.get(k) for k in keys}
@@ -294,7 +307,13 @@ class Core:
 
         blocked = self._packets(("blocked",))
         discussions = self._packets(("discuss",))
+        dependencies = _rows(self.store.query(
+            f"SELECT id, handle, title, state, builds_on, waiting_on, dependency_issue FROM {PACKETS_WITH_PARENT}"
+            " WHERE waiting_on IS NOT NULL ORDER BY created_seq"
+        ))
         return {
+            "waiting_on_parent": dependencies,
+            "pr_stacks": pr_stacks(self._packets(("pr_open", "merge_blocked"))),
             "awaiting_decision": [
                 self._summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
             ],
@@ -610,6 +629,7 @@ class Core:
         wiki_refs: list[str] | None = None,
         execution: str = "handoff",
         supersedes: str | None = None,
+        builds_on: str | None = None,
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
@@ -645,6 +665,7 @@ class Core:
                     "wiki_refs": wiki_refs or [],
                     "execution": execution,
                     "supersedes": supersedes,
+                    "builds_on": self._parent_id(builds_on, packet_id) if builds_on is not None else None,
                 },
             )
         return {"id": packet_id, "handle": handle, "seq": ev.seq}
@@ -665,7 +686,7 @@ class Core:
     @handle("shaper", writes=True)
     def packet_revise(
         self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None,
+        minor: bool | None = None, builds_on: str | None = None,
     ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
@@ -689,10 +710,10 @@ class Core:
             added = [i for i in (item_ids or []) if i not in p["item_ids"]]
             if added:
                 self._check_items(added, states=("open", "held"))
-            ev = self.store.append(
-                kind, actor=caller.actor, subject=p["id"],
-                payload={"body_md": body_md, "rationale": rationale, "added_item_ids": added},
-            )
+            payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
+            if builds_on is not None:
+                payload["builds_on"] = None if builds_on == "" else self._parent_id(builds_on, p["id"])
+            ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
         if held_lane and self.on_lane_freed:
             self.on_lane_freed()
         return {"id": p["id"], "handle": p["handle"], "state": "approved" if minor else "proposed", "seq": ev.seq}

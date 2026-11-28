@@ -151,6 +151,9 @@ open question gets proposed, whatever its strategic timing.
 - If `policy.may_propose` is false, the queue is full. You can still revise existing packets before startup,
   handle blocked runs, open tensions, hold and subsume.
 - Prefer small packets. Split rather than bundle. An L packet's rationale must say why it can't be split.
+- When a packet needs code from another packet, pass its handle or id in `builds_on` on
+  `packet_propose` or `packet_revise`. Independent edits can overlap and rebase. Leave
+  `builds_on` unset for those. A revision keeps an omitted parent and clears it with an empty string.
 - Every proposal cites its item ids and, in `wiki_refs`, the wiki pages it relied on.
 - `rationale` (for Justin, not the coder): why this grouping, why now, what you weighed.
 - **Execution:** propose with `execution="attached"` when Justin wants to stay involved or in the

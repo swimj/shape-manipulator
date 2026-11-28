@@ -20,7 +20,7 @@ from .ids import is_handle, short_handle
 if TYPE_CHECKING:
     from .store import Event
 
-# The partial index contains only packets in the Mac Work view's "Needs you" group.
+# Index a packet's own reasons for appearing in Needs you. Dependency reasons use packets_parent.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR (state = 'discuss' AND discussion_owner = 'human')
     OR state IN ('blocked', 'merge_blocked', 'failed')"""
@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS packets (
     wiki_refs     TEXT NOT NULL,         -- JSON list
     rationale     TEXT NOT NULL,
     supersedes    TEXT,                  -- id of the abandoned packet this proposal replaces
+    builds_on     TEXT,                  -- parent packet id
+    base_branch   TEXT,                  -- PR target selected at kickoff
+    base_commit   TEXT,                  -- inherited history of a stacked checkout
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
     execution     TEXT NOT NULL,         -- handoff | attached
     merge_policy  TEXT,                  -- policy delivered at hand-off kickoff
@@ -72,6 +75,7 @@ CREATE TABLE IF NOT EXISTS packets (
     service_tier  TEXT,
     branch        TEXT,
     pr_url        TEXT,
+    pr_state      TEXT,                  -- observed GitHub state while awaiting harvest
     failure       TEXT,
     created_seq   INTEGER NOT NULL,
     revised_seq   INTEGER,               -- most recent revision to the brief
@@ -80,6 +84,7 @@ CREATE TABLE IF NOT EXISTS packets (
     updated_seq   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS packets_needing_you ON packets(id, state) WHERE {NEEDS_YOU};
+CREATE INDEX IF NOT EXISTS packets_parent ON packets(builds_on) WHERE builds_on IS NOT NULL;
 CREATE INDEX IF NOT EXISTS packets_state_review ON packets(state, go_on_clear);
 CREATE TABLE IF NOT EXISTS run_steers (
     seq         INTEGER PRIMARY KEY,
@@ -177,7 +182,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 19
+INDEX_VERSION = 20
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -273,8 +278,8 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
         handle = short_handle(e.subject, taken)
     conn.execute(
         "INSERT INTO packets (id, handle, title, size, body_md, item_ids, wiki_refs,"
-        " rationale, supersedes, state, execution, urgent, go_on_clear, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)",
+        " rationale, supersedes, builds_on, state, execution, urgent, go_on_clear, created_seq, updated_seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?)",
         (
             e.subject,
             handle,
@@ -285,6 +290,7 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
             _json(_list(p.get("wiki_refs"))),
             _str(p.get("rationale")),
             _str(p.get("supersedes")) or None,
+            _str(p.get("builds_on")) or None,
             _execution(p.get("execution")),
             1 if p.get("urgent") is True else 0,
             1 if p.get("go_on_clear") is True else 0,
@@ -311,6 +317,7 @@ def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
         item_ids=_json(json.loads(items) + added), revised_seq=e.seq, discussion_owner=None,
         approved_seq=None if e.kind == "packet_reproposed_after_go" else approved_seq,
         go_on_clear=go_on_clear if kept_go else 0,
+        **({"builds_on": _str(p["builds_on"]) or None} if "builds_on" in p else {}),
     )
     for item_id in added:
         _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)
@@ -523,6 +530,7 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(
         conn, e, state="running", run_id=_str(p.get("run_id")) or None, run_started_at=e.ts,
         merge_policy=_str(p.get("merge_policy")) or None,
+        base_branch=_str(p.get("base_branch")) or None, base_commit=_str(p.get("base_commit")) or None,
         branch=_str(p.get("branch")) or None, harness=_str(p.get("harness")) or "codex", joined=0, **settings,
     )
     for col in ("thread_id", "worktree"):
@@ -533,7 +541,8 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
 @_on("pr_opened", "pr_merge_blocked")
 def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
-    fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None}
+    fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None,
+              "pr_state": _str(p.get("pr_state")) or None}
     if e.kind == "pr_merge_blocked":
         fields.update(state="merge_blocked", failure=_str(p.get("reason")), question=None)
     for col in ("branch", "worktree", "thread_id"):
@@ -545,10 +554,9 @@ def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
 @_on("run_failed")
 def _run_failed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="failed", failure=_str(e.payload.get("reason")) or None)
-    if e.payload.get("worktree"):
-        _set_packet(conn, e, worktree=_str(e.payload.get("worktree")))
-    if e.payload.get("thread_id"):
-        _set_packet(conn, e, thread_id=_str(e.payload.get("thread_id")))
+    for col in ("worktree", "thread_id", "base_branch", "base_commit"):
+        if e.payload.get(col):
+            _set_packet(conn, e, **{col: _str(e.payload[col])})
 
 
 @_on("run_blocked")

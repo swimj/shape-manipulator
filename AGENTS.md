@@ -47,7 +47,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   its context from the store, does one job and exits.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **The implementer gets a brief, not a process.** The coding agent receives the packet's title,
-  body and Justin's note. The hand-off kickoff names the base branch and who merges its PR.
+  body and Justin's note. The hand-off kickoff names the selected PR target and who merges its PR.
   It gets no sm ids, wiki pages, markers or MCP access. sm finds PRs from
   the run's worktree and writes the completion record at merge (`completion.py`).
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
@@ -120,6 +120,12 @@ Joining releases the lane immediately. Attached packets can run concurrently wit
 and with hand-offs. Each attached Codex thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
+
+The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
+Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR
+target. An auto parent must merge first. Once the parent merges, the child uses the fetched project
+base. A failed, rejected or abandoned parent surfaces the child under Needs you. Work and `sm status`
+group open PR stacks in parent-first order.
 
 ## Experiments (not in the spec yet)
 
@@ -221,7 +227,7 @@ This repo is for working on the framework itself. **Live instances never run fro
 ```bash
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
-sm -i <project> dispatch --once  # send the next approved packet out
+sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show the pinned Codex hand-off settings
 sm -i <project> config implementer.reasoning_effort high
 sm -i <project> harvest --once   # record PR state, merges and follow-ups

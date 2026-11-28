@@ -14,6 +14,7 @@ from typing import Any
 
 from . import config, upgrade_pending
 from .core import HANDLES, Caller, Core, HandleError, RoleError
+from .ids import is_handle
 from .store import Store
 
 
@@ -43,6 +44,9 @@ def _parse_kv(pairs: list[str]) -> dict[str, Any]:
         key, sep, raw = pair.partition("=")
         if not sep:
             raise SystemExit(f"expected key=value, got {pair!r}")
+        if key == "builds_on" and is_handle(raw.lower()):
+            out[key] = raw
+            continue
         try:
             out[key] = json.loads(raw)
         except json.JSONDecodeError:
@@ -71,12 +75,14 @@ def cmd_add(args: argparse.Namespace) -> int:
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
     from .core import LESSONS_BY_STATE, _rows
+    from .dependencies import PACKETS_WITH_PARENT, pr_stacks
     from .steering import RECENT_STEERS
 
     name = cfg.name
     paused = upgrade_pending.is_pending(instance_dir)
     packets = _rows(store.query(
-        "SELECT * FROM packets WHERE state NOT IN ('merged', 'rejected', 'abandoned') ORDER BY urgent DESC, created_seq"
+        f"SELECT * FROM {PACKETS_WITH_PARENT} WHERE state NOT IN ('merged', 'rejected', 'abandoned')"
+        " ORDER BY urgent DESC, created_seq"
     ))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
     merged = _rows(store.query("SELECT * FROM packets WHERE state = 'merged' ORDER BY updated_seq DESC LIMIT 5"))
@@ -107,8 +113,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("blocked", lambda p: p["stop_reason"] != "plan_ready", "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
         ("merge_blocked", None, "Needs you · hand-off PR still open", None),
-        ("pr_open", lambda p: p["merge_policy"] == "auto", "PR waiting for harvest", None),
-        ("pr_open", lambda p: p["merge_policy"] != "auto", "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
+        ("pr_open", lambda p: p["merge_policy"] == "auto" or p["pr_state"] in ("CLOSED", "MERGED"), "PR waiting for harvest", None),
+        ("pr_open", lambda p: p["merge_policy"] != "auto" and p["pr_state"] in (None, "OPEN"), "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
         ("failed", None, "Failed", None),
     ]
     def n(count: int, word: str) -> str:
@@ -117,16 +123,32 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     out = [f"{name}: {n(items, 'idea')} in intake, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
     if paused:
         out.extend([upgrade_pending.PAUSED, ""])
-    shown = False
+    stacks = pr_stacks(packets)
+    by_id = {p["id"]: p for p in packets}
+    stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
+    stopped = [p for p in packets if p["dependency_issue"]]
+    waiting = [p for p in packets if p["state"] in ("approved", "queued") and p["waiting_on"] and not p["dependency_issue"]]
+    grouped = stacked.union(p["id"] for p in stopped + waiting)
+    single = [p for p in packets if p["id"] not in grouped]
+    sections = [("Needs you · dependency stopped", None, stopped), ("Waiting for parent", None, waiting)]
     for state, pred, heading, hint in groups:
-        rows = [p for p in packets if p["state"] == state and (pred is None or pred(p))]
+        rows = [p for p in single if p["state"] == state and (pred is None or pred(p))]
+        sections.append((heading, hint, rows))
+    for stack in stacks:
+        sections.append((f"Open PR stack · {stack['label']}", None, [by_id[pid] for pid in stack["packet_ids"]]))
+    for heading, hint, rows in sections:
         if not rows:
             continue
-        shown = True
         out.append(f"{heading}" + (f"  ({hint})" if hint else ""))
         for p in rows:
+            state = p["state"]
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
+            if p["waiting_on"]:
+                reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
+                out.append(f"      waiting on {p['waiting_on']}{reason}")
+            if state == "merge_blocked" and p["id"] in stacked:
+                out.append("      Needs you · hand-off PR still open")
             if state == "running":
                 if p["execution"] == "handoff" and p["model"]:
                     settings = (p["model"], p["reasoning_effort"], p["service_tier"])
@@ -155,7 +177,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if state in ("merge_blocked", "failed") and p.get("failure"):
                 out.append(f"      {p['failure'][:200]}")
         out.append("")
-    if not shown:
+    if not packets:
         out += ["No packets in progress.", ""]
     lessons = store.query(LESSONS_BY_STATE, ("active",))
     if lessons:
@@ -641,7 +663,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("call", help="call any handle as a role, e.g. sm call packet_list state=proposed")
     p.add_argument("handle", choices=sorted(HANDLES))
-    p.add_argument("args", nargs="*", help="key=value arguments (values parsed as JSON if possible)")
+    p.add_argument("args", nargs="*", help="key=value arguments. Use builds_on=<parent handle or id> with "
+                                          "packet_propose or packet_revise. Values are parsed as JSON if possible.")
     p.add_argument("--role", default="chief", choices=config.ROLES)
     p.add_argument("--json", help="arguments as one JSON object instead of key=value pairs")
     p.set_defaults(func=cmd_call)
@@ -656,7 +679,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("value", nargs="?")
     p.set_defaults(func=cmd_config)
 
-    p = sub.add_parser("status", help="overview of open work and what needs you")
+    status_help = "Show open PR stacks, waiting dependencies and work that needs you."
+    p = sub.add_parser("status", help=status_help, description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)
 
@@ -682,8 +706,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
     sub.add_parser("heartbeat", help="latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
-    dispatch_help = "dispatch attached packets freely and one unjoined hand-off at a time"
-    p = sub.add_parser("dispatch", help=dispatch_help, description=dispatch_help.capitalize())
+    dispatch_help = ("Dispatch eligible packets in go order, urgent first, with one unjoined hand-off at a time. "
+                     "A builds_on child can start on an open review PR branch or after its parent merges.")
+    p = sub.add_parser("dispatch", help=dispatch_help, description=dispatch_help)
     p.add_argument("--once", action="store_true", help="finish active runs and exit when no eligible work remains (default)")
     p.set_defaults(func=cmd_dispatch)
 

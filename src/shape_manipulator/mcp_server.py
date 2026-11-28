@@ -87,7 +87,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         if not HANDLES[name].writes:
             return result
         try:
-            if name in ("packet_decide", "packet_review") and result["state"] == "approved":
+            changes_parent = name == "packet_revise" and kwargs.get("builds_on") is not None
+            if (name in ("packet_decide", "packet_review") or changes_parent) and result["state"] == "approved":
                 launchd.kick_dispatcher(instance_dir)
             if name == "request_compact":
                 agents.trigger_tick(instance_dir, "compactor")
@@ -249,14 +250,16 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         wiki_refs: list[str] | None = None,
         execution: str = "handoff",
         supersedes: str | None = None,
+        builds_on: str | None = None,
     ) -> dict[str, Any]:
         """Propose a work packet (size S, M or L) built from open or held items. Cite the wiki pages
         relied on in wiki_refs. An L packet's rationale must say why it can't be split. Suggest
         execution "attached" when Justin wants to work alongside it, else "handoff".
+        Set builds_on to the handle or id of a packet whose code this one needs.
         For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
-            rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes,
+            rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes, builds_on=builds_on,
         )
 
     @mcp.tool()
@@ -274,15 +277,16 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def packet_revise(
         ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None,
+        minor: bool | None = None, builds_on: str | None = None,
     ) -> dict[str, Any]:
         """Supply the full revised body and rationale, optionally adding open or held items.
+        Set builds_on to a parent handle or id, omit to keep it, or pass an empty string to clear it.
         Omit minor on proposed/discuss packets. On approved/queued packets before run start,
         minor=true keeps Justin's go for changes within the goal and acceptance. Set minor=false
         for changes to scope or acceptance that need a fresh go. Use packet_review for pending
         fast-lane review and run_steer for an active Codex hand-off. [shaper]"""
         return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale,
-                          item_ids=item_ids, minor=minor)
+                          item_ids=item_ids, minor=minor, builds_on=builds_on)
 
     @mcp.tool()
     async def tension_open(ctx: Context, title: str, body: str | None = None, item_ids: list[str] | None = None,

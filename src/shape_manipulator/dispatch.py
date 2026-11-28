@@ -19,7 +19,7 @@ from _thread import LockType
 from collections.abc import Collection
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
 from pathlib import Path
@@ -30,7 +30,8 @@ from . import agents, config, implementer, launchd, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config
-from .core import HOLDS_HANDOFF_LANE, _row
+from .core import STARTED_HANDOFF_LANE, _row
+from .dependencies import PACKETS_WITH_PARENT
 from .ids import new_id
 from .steering import Steering
 from .store import Store
@@ -96,15 +97,22 @@ def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd, *, revision: str |
     if path.exists():
         if str(path) not in worktrees(proj.repo, cmd):
             raise CommandError(f"{path} is not a registered worktree of {proj.repo}")
-        if revision and cmd(["git", "rev-parse", "HEAD"], cwd=path).strip() != revision:
+        head = cmd(["git", "rev-parse", "HEAD"], cwd=path).strip() if revision else None
+        if revision and head != revision:
             # A paused or revised queue claim can leave an unused checkout on an older base.
             if cmd(["git", "branch", "--show-current"], cwd=path).strip() or cmd(["git", "status", "--porcelain"], cwd=path):
                 raise CommandError(f"could not advance occupied worktree {path} to {revision}")
-            cmd(["git", "merge-base", "--is-ancestor", "HEAD", revision], cwd=path)
+            # A squash-merged parent and the fresh base can have divergent histories.
+            # Only move a divergent HEAD if it is exactly where sm left this worktree.
+            prepared = cmd(["git", "for-each-ref", "--format=%(objectname)", "refs/worktree/sm-prepared"], cwd=path)
+            if prepared.strip() != head:
+                cmd(["git", "merge-base", "--is-ancestor", "HEAD", revision], cwd=path)
             cmd(["git", "checkout", "--detach", revision], cwd=path)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         cmd(["git", "-C", str(proj.repo), "worktree", "add", "--detach", str(path), revision or f"origin/{proj.base}"])
+    if revision:
+        cmd(["git", "update-ref", "refs/worktree/sm-prepared", revision], cwd=path)
     if trust:
         try:
             trust_worktree(path)
@@ -113,22 +121,33 @@ def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd, *, revision: str |
     return path
 
 
+# Queued startups take priority among eligible hand-offs. A queued child can lose
+# eligibility while the dispatcher is down, so only a started run reserves the lane here.
+DISPATCHABLE = f"""state IN ('approved', 'queued') AND waiting_on IS NULL
+    AND (execution = 'attached' OR NOT EXISTS (SELECT 1 FROM packets WHERE {STARTED_HANDOFF_LANE}))"""
+
+
+def dispatch_waiting(store: Store, *, lane_freed: bool, parent: str | None = None) -> bool:
+    return store.query_one(
+        f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {DISPATCHABLE}"
+        " AND ((? AND execution='handoff') OR builds_on=?) LIMIT 1", (lane_freed, parent)
+    ) is not None
+
+
 def nudge_if_waiting(store: Store, instance_dir: Path) -> None:
-    if store.query_one("SELECT 1 FROM packets WHERE execution = 'handoff' AND state = 'approved'"
-                       f" AND NOT EXISTS (SELECT 1 FROM packets WHERE {HOLDS_HANDOFF_LANE}) LIMIT 1"):
+    if dispatch_waiting(store, lane_freed=True):
         launchd.kick_dispatcher(instance_dir)
 
 
 def next_packet(store: Store, active: Collection[str] = ()) -> dict[str, Any] | None:
-    # A queued claim resumes first. A minor revision can return a hand-off to approved
-    # while its old startup unwinds. Keep its place among hand-offs during that window.
+    # A minor revision can return a hand-off to approved while its old startup unwinds.
+    # Keep its place among eligible hand-offs during that window.
     ready = store.query(f"""
-        SELECT * FROM packets WHERE state = 'queued' OR (state = 'approved' AND
-            (execution = 'attached' OR NOT EXISTS (SELECT 1 FROM packets WHERE {HOLDS_HANDOFF_LANE})))
+        SELECT * FROM {PACKETS_WITH_PARENT} WHERE {DISPATCHABLE}
         ORDER BY state = 'queued' DESC, CASE WHEN state = 'queued' THEN created_seq END,
                  urgent DESC, COALESCE(approved_seq, created_seq), created_seq
         """)
-    handoff_seen = False
+    handoff_seen = any(p["id"] in active and p["execution"] == "handoff" and p["state"] == "queued" for p in ready)
     for packet in ready:
         if packet["execution"] == "handoff":
             if handoff_seen:
@@ -183,7 +202,7 @@ def commits_ahead(proj: Project, path: Path, cmd: Cmd) -> int:
         return 0
 
 
-def worktree_branches(proj: Project, path: Path, cmd: Cmd) -> list[str]:
+def worktree_branches(proj: Project, path: Path, cmd: Cmd, base_commit: str | None = None) -> list[str]:
     """Branches made in a worktree: its current branch and every local branch whose tip is in
     its history but not in the base branch (a stack built there)."""
     if not path.exists():
@@ -191,18 +210,19 @@ def worktree_branches(proj: Project, path: Path, cmd: Cmd) -> list[str]:
     try:
         current = cmd(["git", "-C", str(path), "branch", "--show-current"]).strip()
         out = cmd(["git", "-C", str(path), "for-each-ref", "--format=%(refname:short)",
-                   "--merged", "HEAD", "--no-merged", f"origin/{proj.base}", "refs/heads"])
+                   "--merged", "HEAD", "--no-merged", base_commit or f"origin/{proj.base}", "refs/heads"])
     except CommandError:
         return []
     return list(dict.fromkeys([b for b in [current, *out.split()] if b and b != proj.base]))
 
 
 def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[str],
-             cmd: Cmd) -> list[dict[str, Any]]:
+             cmd: Cmd, *, base_commit: str | None = None) -> list[dict[str, Any]]:
     """Every PR for a packet, oldest first: on the branches made in its worktree, plus any
     recorded before (the worktree may be gone). A packet with neither (attached work started
     before sm made its worktrees) falls back to its id in a PR body."""
-    branches = list(dict.fromkeys([*known, *(worktree_branches(proj, Path(worktree), cmd) if worktree else [])]))
+    local = worktree_branches(proj, Path(worktree), cmd, base_commit) if worktree else []
+    branches = list(dict.fromkeys([*known, *local]))
     repo_args = ["--repo", proj.github] if proj.github else []
     queries = [["--head", b] for b in branches] or ([["--search", f"{packet_id} in:body"]] if not worktree else [])
     found: dict[int, dict[str, Any]] = {}
@@ -214,10 +234,14 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     return [found[n] for n in sorted(found)]
 
 
+def pr_fields(pr: dict) -> dict:
+    return {"pr_url": pr["url"], "branch": pr.get("headRefName"), "pr_state": pr["state"].upper()}
+
+
 def open_pr_outcome(pr: dict, merge_policy: str | None, last_message: str = "") -> tuple[str, dict]:
     """Classify the PR found after a hand-off, including a merge already awaiting harvest."""
-    payload = {"pr_url": pr["url"], "branch": pr.get("headRefName")}
-    if merge_policy != "auto" or pr["state"].upper() != "OPEN":
+    payload = pr_fields(pr)
+    if merge_policy != "auto" or payload["pr_state"] != "OPEN":
         return "pr_opened", payload
     status = {
         "DIRTY": "GitHub reports merge conflicts.",
@@ -277,6 +301,26 @@ class DispatchClaim:
     amendment: dict[str, Any] | None = None
 
 
+def _parent_pr_finished(store: Store, claim: DispatchClaim, actor: str, cmd: Cmd) -> bool:
+    """A missing remote branch can be a squash merge between dispatch and harvest."""
+    parent_id = claim.packet["builds_on"]
+    parent = store.query_one("SELECT pr_url, branch FROM packets WHERE id=?", (parent_id,))
+    if not parent or parent["branch"] != claim.project.base:
+        return False
+    try:
+        prs = find_prs(claim.project, parent_id, None, [parent["branch"]], cmd)
+    except CommandError:
+        return False
+    finished = next((pr for pr in prs if pr["url"] == parent["pr_url"] and pr["state"] in ("MERGED", "CLOSED")), None)
+    if not finished:
+        return False
+    with store.transaction():
+        if store.query_one("SELECT 1 FROM packets WHERE id=? AND state='pr_open' AND branch=? AND pr_url=?"
+                           " AND coalesce(pr_state, 'OPEN')='OPEN'", (parent_id, parent["branch"], parent["pr_url"])):
+            store.append("pr_opened", actor=actor, subject=parent_id, payload=pr_fields(finished))
+    return True
+
+
 def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 active: Collection[str], attempted: Collection[int]) -> DispatchClaim | None:
     amendment = pending_reply(store, attempted)
@@ -291,6 +335,8 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 packet = _row(store.query_one("SELECT * FROM packets WHERE id = ?", (amendment["packet_id"],)))
                 assert packet is not None
                 proj = Project.from_config(cfg, instance_dir)
+                if packet["base_branch"]:
+                    proj = replace(proj, base=packet["base_branch"])
                 if packet["state"] == "blocked":
                     store.append("run_resumed", actor=actor, subject=packet["id"], payload={"run_id": amendment["run_id"]})
                 return DispatchClaim(packet, proj, amendment)
@@ -303,6 +349,8 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
         if packet is None:
             return None
         proj = Project.from_config(cfg, instance_dir)
+        if packet["parent_pr_branch"]:
+            proj = replace(proj, base=packet["parent_pr_branch"])
         if packet["state"] == "approved":
             packet["updated_seq"] = store.append("packet_queued", actor=actor, subject=packet["id"],
                                                   payload={"execution": packet["execution"]}).seq
@@ -375,9 +423,13 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
     def check_queue_claim() -> None:
         # Call inside the transaction that records a start or a startup failure.
-        if queued_seq is not None and not store.query_one(
-            "SELECT 1 FROM packets WHERE id=? AND state='queued' AND updated_seq=?", (packet["id"], queued_seq)
-        ):
+        if queued_seq is None:
+            return
+        fresh = store.query_one(
+            f"SELECT parent_pr_branch FROM {PACKETS_WITH_PARENT} WHERE id=? AND state='queued'"
+            f" AND updated_seq=? AND {DISPATCHABLE}", (packet["id"], queued_seq)
+        )
+        if fresh is None or fresh["parent_pr_branch"] != packet["parent_pr_branch"]:
             raise _QueueClaimLost
 
     if amendment:
@@ -390,19 +442,24 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 revision = proj.fetch_base(cmd)
                 app_server = agents.is_app_server(cfg)
                 auto = packet["execution"] == "handoff" and cfg.merge_policy == "auto"
-                if app_server or auto:
-                    cwd = prepare_worktree(proj, packet["id"], cmd, revision=revision if auto else None, trust=app_server)
+                if app_server or auto or packet["builds_on"]:
+                    cwd = prepare_worktree(proj, packet["id"], cmd, revision=revision, trust=app_server)
                 else:
                     cwd = proj.repo
                 if not app_server:
                     # A harness making its own worktree inherits the launch checkout's base.
                     before = worktrees(proj.repo, cmd)
         except CommandError as exc:
+            if packet["parent_pr_branch"] and _parent_pr_finished(store, claim, actor, cmd):
+                raise _QueueClaimLost from exc
             with store.transaction():
                 check_queue_claim()
                 store.append("run_failed", actor=actor, subject=packet["id"], payload={"reason": f"codeline: {exc}"})
             return f"{packet['id']}: failed: {exc}"
 
+    if not amendment:
+        packet["base_branch"] = proj.base
+        packet["base_commit"] = revision if packet["parent_pr_branch"] else None
     plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
 
     def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> None:
@@ -413,8 +470,12 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             if effective and packet["run_id"] == plan.run_id and all(packet[k] == v for k, v in effective.items()):
                 return
             payload["resumed"] = True
-        elif packet["execution"] == "handoff":
-            payload["merge_policy"] = cfg.merge_policy
+        else:
+            payload["base_branch"] = packet["base_branch"]
+            if packet["base_commit"]:
+                payload["base_commit"] = packet["base_commit"]
+            if packet["execution"] == "handoff":
+                payload["merge_policy"] = cfg.merge_policy
         if before is None:  # sm prepared this worktree; other harnesses create theirs during the run
             payload["worktree"] = str(cwd)
         if thread_id:
@@ -466,11 +527,14 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
         pass
     lookup_error = None
     try:
-        prs = find_prs(proj, packet["id"], worktree, [], cmd) if worktree else []
+        prs = find_prs(proj, packet["id"], worktree, [], cmd, base_commit=packet["base_commit"]) if worktree else []
     except CommandError as exc:
         lookup_error = str(exc)
         prs = []
     where = {"run_id": plan.run_id, "worktree": worktree, "thread_id": result.thread_id}
+    if queued_seq is not None and packet["base_commit"]:
+        # A thread can fail to open. Harvest still needs the boundary of this worktree.
+        where.update(base_branch=proj.base, base_commit=packet["base_commit"])
     with store.transaction():
         check_queue_claim()  # the harness may have failed before opening its thread
         agents.record(store, plan, result)
