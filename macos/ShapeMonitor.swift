@@ -736,6 +736,9 @@ struct WorkView: View {
                     if let note = packet.dependencyNote {
                         Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
                     }
+                    if let note = packet.restack_note {
+                        Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
+                    }
                     if let settings = packet.handoffSettings {
                         Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
                     }
@@ -821,7 +824,7 @@ struct WorkView: View {
                             GridRow(alignment: .firstTextBaseline) {
                                 Text("#\(event.seq)").monospacedDigit().foregroundStyle(.secondary)
                                 Text(activityTime(event.ts)).font(.caption).foregroundStyle(.secondary)
-                                Text(event.kind.replacingOccurrences(of: "_", with: " "))
+                                Text(event.detail ?? event.kind.replacingOccurrences(of: "_", with: " "))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(event.handle ?? "").font(.body.monospaced()).foregroundStyle(.secondary)
                             }

@@ -336,6 +336,11 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "run_steer", packet_id=packet_id, message=message)
 
     @mcp.tool()
+    async def restack_onto_base(ctx: Context, tension_id: str) -> dict[str, Any]:
+        """Restack a child onto the project base after Justin chooses this in its closed-parent tension. [shaper]"""
+        return await call(ctx, "restack_onto_base", tension_id=tension_id)
+
+    @mcp.tool()
     async def run_reply(ctx: Context, tension_id: str, context: str = "") -> dict[str, Any]:
         """Queue an in-scope answer for the blocked run. Supply only supporting context.
         The server prepends the chief's recorded resolution verbatim. [shaper]"""

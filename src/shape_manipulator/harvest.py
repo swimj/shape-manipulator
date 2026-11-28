@@ -25,7 +25,15 @@ from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, n
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
 from .lessons import close_merged_lessons
+from .restack import ReviewStack
 from .store import Store
+
+
+WAITING_REVIEW_CHILDREN = """
+    SELECT p.* FROM packets p JOIN packets parent ON parent.id=p.builds_on WHERE p.execution='handoff'
+    AND p.state IN ('approved','queued') AND parent.state IN ('failed','abandoned')
+    AND parent.merge_policy IS NOT 'auto' AND parent.execution='handoff' AND parent.pr_url IS NOT NULL
+"""
 
 
 def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict) -> tuple[bool, bool]:
@@ -130,7 +138,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             candidates = _rows(store.query(f"{select} OR state = 'running' ORDER BY created_seq"))
     except LockBusy:
         candidates = _rows(store.query(f"{select} ORDER BY created_seq"))
-    if not candidates:
+    if (not candidates and not store.query_one("SELECT 1 FROM restack_comments LIMIT 1")
+            and (cfg.merge_policy != "review" or not store.query_one(WAITING_REVIEW_CHILDREN))):
         return notes, wake_dispatcher, finished
     proj = Project.from_config(cfg, instance_dir)
     if write_completion is None:
@@ -151,7 +160,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             continue
         try:
             target = replace(proj, base=packet["base_branch"] or proj.base)
-            prs = find_prs(target, pid, packet.get("worktree"), [packet["branch"]] if packet.get("branch") else [],
+            worktree = None if packet["restack_job"] else packet.get("worktree")
+            prs = find_prs(target, pid, worktree, [packet["branch"]] if packet.get("branch") else [],
                            cmd, base_commit=packet["base_commit"])
         except CommandError as exc:
             notes.append(f"{pid}: could not read PRs: {exc}")
@@ -161,6 +171,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         states = [(pr.get("state") or "").upper() for pr in prs]
         merged = [pr for pr, st in zip(prs, states) if st == "MERGED"]
         if "OPEN" in states:
+            if packet["stop_reason"] == "parent_closed" and packet["state"] == "blocked":
+                continue  # the existing open PR cannot answer the shaper's question
             if packet["state"] == "merge_blocked":
                 continue
             open_prs = [pr for pr, state in zip(prs, states) if state == "OPEN"]
@@ -197,4 +209,25 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             if kind == "pr_merge_blocked":
                 notify_merge_blocked(cfg, packet, payload)
             wake_dispatcher |= wake
+    stacks = ReviewStack(proj, store, instance_dir, cmd, actor)
+    if cfg.merge_policy == "review":
+        # Include parents whose closure was recorded in this pass.
+        waiting = _rows(store.query(WAITING_REVIEW_CHILDREN))
+        for p in waiting:
+            parent = Core(store)._packet(p["builds_on"])
+            try:
+                if stacks.view(parent)["state"] == "CLOSED":
+                    stacks.parent_closed(p, parent)
+            except CommandError as exc:
+                notes.append(f"{p['handle']}: could not check closed parent: {exc}")
+    children = store.query("SELECT id FROM packets WHERE state='pr_open' AND merge_policy='review'"
+                           " AND execution='handoff' AND base_commit IS NOT NULL AND base_branch != ? ORDER BY created_seq",
+                           (proj.base,))
+    for child in children:
+        note = stacks.sync(child["id"])
+        if note:
+            notes.append(f"{child['id']}: {note}")
+    notes.extend(stacks.post_comments())
+    wake_dispatcher |= bool(store.query_one("SELECT 1 FROM packets WHERE state='pr_open' AND joined=0"
+                                            " AND json_extract(restack_job,'$.stage')='conflict' LIMIT 1"))
     return notes, wake_dispatcher, finished

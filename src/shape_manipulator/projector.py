@@ -48,7 +48,12 @@ CREATE TABLE IF NOT EXISTS packets (
     rationale     TEXT NOT NULL,
     supersedes    TEXT,                  -- id of the abandoned packet this proposal replaces
     builds_on     TEXT,                  -- parent packet id
-    base_branch   TEXT,                  -- PR target selected at kickoff
+    owned_branch  TEXT,                  -- remote PR branch created by dispatch
+    owned_remote  TEXT,                  -- fingerprint of the single origin push URL
+    restack_job   TEXT,                  -- JSON, pinned lease, target and progress
+    restack_note  TEXT,
+    restack_attention INTEGER NOT NULL DEFAULT 0,
+    base_branch   TEXT,                  -- current PR target
     base_commit   TEXT,                  -- inherited history of a stacked checkout
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
     execution     TEXT NOT NULL,         -- handoff | attached
@@ -86,6 +91,12 @@ CREATE TABLE IF NOT EXISTS packets (
 CREATE INDEX IF NOT EXISTS packets_needing_you ON packets(id, state) WHERE {NEEDS_YOU};
 CREATE INDEX IF NOT EXISTS packets_parent ON packets(builds_on) WHERE builds_on IS NOT NULL;
 CREATE INDEX IF NOT EXISTS packets_state_review ON packets(state, go_on_clear);
+CREATE TABLE IF NOT EXISTS restack_comments (
+    seq       INTEGER PRIMARY KEY,
+    packet_id TEXT NOT NULL,
+    pr_url    TEXT NOT NULL,
+    body      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS run_steers (
     seq         INTEGER PRIMARY KEY,
     packet_id   TEXT NOT NULL,
@@ -196,11 +207,12 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 22
+INDEX_VERSION = 23
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
     "packets": "id",
+    "restack_comments": "seq",
     "tensions": "id",
     "packet_amendments": "seq",
     "run_steers": "seq",
@@ -551,6 +563,42 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     for col in ("thread_id", "worktree"):
         if p.get(col):
             _set_packet(conn, e, **{col: _str(p[col])})
+
+
+@_on("pr_branch_created")
+def _pr_branch_created(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, owned_branch=_str(e.payload.get("branch")), owned_remote=_str(e.payload.get("destination")))
+
+
+@_on("pr_restack_pending")
+def _restack_pending(conn: sqlite3.Connection, e: Event) -> None:
+    job = e.payload.get("job")
+    _set_packet(conn, e, restack_job=_json(job) if isinstance(job, dict) else None,
+                restack_note=_str(e.payload.get("note")), restack_attention=int(bool(e.payload.get("attention"))))
+
+
+@_on("pr_restacked")
+def _restacked(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, base_commit=_str(e.payload.get("base_commit")), base_branch=_str(e.payload.get("base_branch")),
+                restack_job=None, restack_note=_str(e.payload.get("note")), restack_attention=0, stop_reason=None)
+    if _str(e.payload.get("comment")):
+        conn.execute("INSERT INTO restack_comments(seq,packet_id,pr_url,body) VALUES (?,?,?,?)",
+                     (e.seq, e.subject, _str(e.payload.get("pr_url")), e.payload["comment"]))
+
+
+@_on("pr_restack_commented")
+def _restack_commented(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("DELETE FROM restack_comments WHERE seq=? AND packet_id=?", (_seq(e.payload.get("restack_seq")), e.subject))
+
+
+@_on("pr_restack_authorized")
+def _restack_authorized(conn: sqlite3.Connection, e: Event) -> None:
+    if e.payload.get("before_start") is True:
+        _set_packet(conn, e, state="approved", builds_on=None, stop_reason=None, question=None,
+                    blocked_seq=None, restack_job=None, restack_note=None, restack_attention=0)
+        return
+    _set_packet(conn, e, state="pr_open", stop_reason="restack_onto_base", question=None, blocked_seq=None,
+                restack_job=None, restack_note="Waiting to restack onto the project base", restack_attention=0)
 
 
 @_on("pr_opened", "pr_merge_blocked")

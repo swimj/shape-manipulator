@@ -12,6 +12,7 @@ Justin. An attached thread stops after planning so Justin can join it with
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from itertools import groupby
 from pathlib import Path
 from threading import Lock
 from typing import Any, Callable
+from uuid import uuid4
 
 from . import agents, config, implementer, launchd, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
@@ -60,6 +62,14 @@ def run_cmd(argv: list[str], cwd: Path | None = None, stdin: str | None = None) 
 Cmd = Callable[..., str]
 
 
+def push_destination(cwd: Path, cmd: Cmd) -> str:
+    """Persist an origin identity without storing credentials embedded in a URL."""
+    urls = cmd(["git", "remote", "get-url", "--push", "--all", "origin"], cwd=cwd).splitlines()
+    if len(urls) != 1:
+        raise CommandError("A managed stack branch needs a single origin push destination")
+    return hashlib.sha256(urls[0].encode()).hexdigest()
+
+
 @dataclass
 class Project:
     repo: Path
@@ -89,8 +99,7 @@ class Project:
 
 def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd, *, revision: str | None = None,
                      trust: bool = True) -> Path:
-    """sm's worktree for a packet: detached at the base branch; the agent names branches per
-    the codeline's rules. Used for app-server threads and for attached work."""
+    """Prepare the packet checkout at the selected revision on a detached HEAD."""
     root = proj.worktree_root.resolve()
     path = (root / packet_id / proj.repo.name).resolve()
     if not path.is_relative_to(root) or path.relative_to(root).parts != (packet_id, proj.repo.name):
@@ -304,6 +313,7 @@ class DispatchClaim:
     packet: dict[str, Any]
     project: Project
     amendment: dict[str, Any] | None = None
+    restack: bool = False
 
 
 def _parent_pr_finished(store: Store, claim: DispatchClaim, actor: str, cmd: Cmd) -> bool:
@@ -348,6 +358,23 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 if packet["state"] == "blocked":
                     store.append("run_resumed", actor=actor, subject=packet["id"], payload={"run_id": amendment["run_id"]})
                 return DispatchClaim(packet, proj, amendment)
+        if not amendment:
+            conflict = _row(store.query_one(
+                "SELECT * FROM packets WHERE state='pr_open' AND joined=0 AND id NOT IN "
+                "(SELECT value FROM json_each(?)) AND (json_extract(restack_job,'$.stage')='agent' OR "
+                "(json_extract(restack_job,'$.stage')='conflict' AND NOT EXISTS "
+                f"(SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {HOLDS_HANDOFF_LANE}))) ORDER BY updated_seq LIMIT 1",
+                (json.dumps(list(active)),)))
+            if conflict:
+                try:
+                    locks.enter_context(agents.locked(instance_dir, "harvester"))
+                except agents.LockBusy:
+                    pass
+                else:
+                    from .restack import pending
+                    job = {**conflict["restack_job"], "stage": "agent"}
+                    pending(store, conflict, actor, job, f"Resolving restack conflict onto {job['base_branch']}")
+                    return DispatchClaim(conflict, Project.from_config(cfg, instance_dir), restack=True)
         packet = next_packet(store, active, attached_only=amendment is not None)
         if packet is None:
             return None
@@ -394,6 +421,8 @@ def dispatch_once(
                     if claim.amendment:
                         # A disconnected reply is recovered on the next invocation.
                         attempted.add(claim.amendment["seq"])
+                    if claim.restack:
+                        retry_later.add(claim.packet["id"])
                     continue
             except _QueueClaimLost:
                 continue
@@ -424,6 +453,14 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None, timeout: int,
                 worktree_setup: LockType) -> str:
     packet, proj, amendment = claim.packet, claim.project, claim.amendment
+    if claim.restack:
+        from .restack import ReviewStack
+        result = ReviewStack(proj, store, instance_dir, cmd, actor).resolve(cfg, packet["id"], timeout)
+        reconnecting = store.query_one("SELECT 1 FROM packets WHERE id=? AND json_extract(restack_job,'$.stage')='agent'",
+                                       (packet["id"],))
+        if not reconnecting:
+            implementer.archive_finished_thread(cfg, store, instance_dir, packet["id"])
+        return result
     before = None  # only harnesses that make their own worktree need a before/after comparison
     queued_seq = None if amendment else packet["updated_seq"]
 
@@ -466,6 +503,9 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     if not amendment:
         packet["base_branch"] = proj.base
         packet["base_commit"] = revision if packet["parent_pr_branch"] else None
+        if (packet["base_commit"] and cfg.merge_policy == "review" and packet["execution"] == "handoff"
+                and store.query_one("SELECT execution FROM packets WHERE id=?", (packet["builds_on"],))[0] == "handoff"):
+            packet["owned_branch"] = f"sm/stack-{uuid4().hex[:16]}"
     plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
 
     def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> None:
@@ -492,6 +532,15 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 raise _UpgradePending
             store.append("run_started", actor=actor, subject=packet["id"], payload=payload)
             queued_seq = None
+        if not amendment and packet.get("owned_branch"):
+            ref = "refs/heads/" + packet["owned_branch"]
+            destination = push_destination(cwd, cmd)
+            receipt = cmd(["git", "push", "--porcelain", f"--force-with-lease={ref}:", "origin",
+                           f"{revision}:{ref}"], cwd=cwd)
+            if not any(line.startswith("*\t") for line in receipt.splitlines()):
+                raise CommandError("Could not confirm creation of the child PR branch")
+            store.append("pr_branch_created", actor=actor, subject=packet["id"],
+                         payload={"branch": packet["owned_branch"], "destination": destination})
 
     print(f"Starting implementer for {packet['id']}. Follow the log with tail -f {plan.log_path}", flush=True)
     try:

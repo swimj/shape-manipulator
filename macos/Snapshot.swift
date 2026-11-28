@@ -9,7 +9,8 @@ struct Packet: Decodable, Identifiable {
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
     let builds_on, waiting_on, dependency_issue: String?
-    let stop_reason, attach_command: String?
+    let stop_reason, attach_command, restack_note: String?
+    let restack_attention: Int?
     let reply_queued: Int?
     let run_id, run_started_at: String?
     let model, reasoning_effort, service_tier: String?
@@ -24,7 +25,7 @@ struct Packet: Decodable, Identifiable {
     }
 
     var group: String {
-        if dependency_issue != nil { return "Needs you" }
+        if dependency_issue != nil || (state == "pr_open" && restack_attention == 1) { return "Needs you" }
         switch state {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
         case "discuss": return waitingOnShaper ? "Queued" : "Needs you"
@@ -45,6 +46,7 @@ struct Packet: Decodable, Identifiable {
     }
 
     var attentionReason: String {
+        if restack_attention == 1, let restack_note { return restack_note }
         if let dependencyNote { return dependencyNote }
         switch state {
         case "proposed": return "awaiting your go"
@@ -101,7 +103,7 @@ struct BacklogItem: Decodable, Identifiable {
 struct Event: Decodable, Identifiable {
     let seq: Int
     let ts, kind, subject: String
-    let handle, title: String?
+    let handle, title, detail: String?
     var id: Int { seq }
 
     var revisionReason: String? {
