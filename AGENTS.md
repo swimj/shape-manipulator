@@ -84,6 +84,9 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
+The app posts local notifications for arrivals in Needs you and for each brief revision.
+It keeps a revision cursor per SSH host and instance so it can catch up after a relaunch.
+
 Release builds probe the signed Sparkle feed at launch and every four hours. The
 **Update available** button and **Check for Updates…** menu item open the standard
 Sparkle flow. Downloading and installing an update require Justin's go in that flow.

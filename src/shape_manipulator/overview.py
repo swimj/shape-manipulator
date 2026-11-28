@@ -61,7 +61,7 @@ def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
     return result
 
 
-def snapshot(cfg: Config) -> dict:
+def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
     db = open_reader(cfg.db_path)
     db.row_factory = sqlite3.Row
 
@@ -139,7 +139,7 @@ def snapshot(cfg: Config) -> dict:
             payload = json.loads(audit["payload"])
             comparison = {"seq": audit["seq"], "ts": audit["ts"], "revision": audit["subject"],
                           "before_seq": payload.get("through_seq", 0), "changes": payload.get("changes", {})}
-        return {
+        result = {
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
             "packets": packets + completed, "pr_stacks": pr_stacks(packets),
             "backlog": backlog, "tensions": tensions,
@@ -153,5 +153,13 @@ def snapshot(cfg: Config) -> dict:
             "wiki": rows("SELECT path,content FROM wiki_pages ORDER BY path != 'index.md',path"),
             "diffs": diffs, "rebuild": comparison,
         }
+        if revisions_after is not None:
+            result["packet_revisions"] = rows("""
+                SELECT e.seq,e.ts,e.kind,e.subject,p.handle,p.title FROM events e
+                JOIN packets p ON p.id=e.subject
+                WHERE e.seq > ? AND e.kind IN ('packet_revised','packet_revised_after_go','packet_reproposed_after_go')
+                ORDER BY e.seq
+            """, (revisions_after,))
+        return result
     finally:
         db.close()

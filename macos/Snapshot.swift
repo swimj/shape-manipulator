@@ -8,7 +8,7 @@ struct Packet: Decodable, Identifiable {
     let decision_note: String?
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
-    let waiting_on, dependency_issue: String?
+    let builds_on, waiting_on, dependency_issue: String?
     let stop_reason, attach_command: String?
     let reply_queued: Int?
     let run_id, run_started_at: String?
@@ -101,8 +101,22 @@ struct BacklogItem: Decodable, Identifiable {
 struct Event: Decodable, Identifiable {
     let seq: Int
     let ts, kind, subject: String
-    let handle: String?
+    let handle, title: String?
     var id: Int { seq }
+
+    var revisionReason: String? {
+        switch kind {
+        case "packet_revised": return "Revised before go"
+        case "packet_revised_after_go": return "Revised after go"
+        case "packet_reproposed_after_go": return "Revised after go · needs a fresh decision"
+        default: return nil
+        }
+    }
+}
+struct PacketNotice {
+    var reason: String
+    let body: String
+    var revisionSeq: Int? = nil
 }
 struct Run: Decodable, Identifiable {
     let run_id, role: String
@@ -129,6 +143,7 @@ struct Snapshot: Decodable {
     let backlog: [BacklogItem]?
     let tensions: [Tension]
     let events: [Event]
+    let packet_revisions: [Event]?
     let recent_steers: [Steer]?
     let runs: [Run]
     let wiki: [Page]
@@ -167,10 +182,45 @@ struct Snapshot: Decodable {
         return units
     }
 
-    func newlyNeedingYou(since previous: Snapshot?) -> [Packet] {
-        guard let previous else { return [] }
-        let existing = Set(previous.packets.lazy.filter { $0.group == "Needs you" }.map(\.id))
-        return packets.filter { $0.group == "Needs you" && !existing.contains($0.id) }
+    func packetNotices(since previous: Snapshot?, revisionsAfter cursor: Int) -> [PacketNotice] {
+        let current = Dictionary(uniqueKeysWithValues: packets.map { ($0.id, $0) })
+        let prior = Dictionary(uniqueKeysWithValues: (previous?.packets ?? []).map { ($0.id, $0) })
+        var revisions: [Int: PacketNotice] = [:]
+        for event in packet_revisions ?? events where event.seq > cursor {
+            guard let reason = event.revisionReason else { continue }
+            let packet = current[event.subject] ?? prior[event.subject]
+            guard let title = event.title ?? packet?.title else { continue }
+            let handle = event.handle ?? packet?.handle ?? event.subject
+            revisions[event.seq] = PacketNotice(reason: reason, body: "\(handle)  \(title)", revisionSeq: event.seq)
+        }
+        if packet_revisions == nil {
+            // Older minis expose only the latest revision once it leaves Recent activity.
+            for packet in packets {
+                guard let seq = packet.revised_seq, seq > cursor, revisions[seq] == nil else { continue }
+                let reason: String
+                if packet.revision_kept_go == 1 { reason = "Revised after go" }
+                else if packet.state == "proposed" { reason = "Revised proposal · needs your decision" }
+                else { reason = "Revised brief" }
+                revisions[seq] = PacketNotice(reason: reason, body: "\(packet.handle ?? packet.id)  \(packet.title)",
+                                              revisionSeq: seq)
+            }
+        }
+
+        var arrivals: [PacketNotice] = []
+        if let previous {
+            for packet in packets where packet.group == "Needs you" && prior[packet.id]?.group != "Needs you" {
+                // A revision can return a proposal for decision or select a stopped parent.
+                // A later stop on the same packet still deserves its own arrival alert.
+                let changedParent = packet.dependency_issue != nil && packet.builds_on != prior[packet.id]?.builds_on
+                if packet.state == "proposed" || changedParent,
+                   let seq = packet.revised_seq, seq > previous.through_seq, revisions[seq] != nil {
+                    if let dependency = packet.dependencyNote { revisions[seq]?.reason += " · " + dependency }
+                    continue
+                }
+                arrivals.append(PacketNotice(reason: packet.attentionReason, body: "\(packet.handle ?? packet.id)  \(packet.title)"))
+            }
+        }
+        return arrivals + revisions.sorted { $0.key < $1.key }.map(\.value)
     }
 }
 
@@ -185,12 +235,15 @@ struct Connection: Equatable {
     let host: String
     let instance: String
 
-    private func readInstance(_ command: String, sshConfig: URL?) throws -> Data {
+    // SSH host names cannot contain a slash. Each instance has its own event sequence.
+    var revisionCursorKey: String { "packetRevisions/\(host)/\(instance)" }
+
+    private func readInstance(_ command: String, sshConfig: URL?, revisionsAfter: Int? = nil) throws -> Data {
         guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ConnectionError.message("Choose a project instance.")
         }
         let quoted = "'" + instance.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        return try run("-i " + quoted + " " + command, sshConfig: sshConfig)
+        return try run("-i " + quoted + " " + command, sshConfig: sshConfig, revisionsAfter: revisionsAfter)
     }
 
     func heartbeat(sshConfig: URL? = nil) throws -> Int {
@@ -199,8 +252,8 @@ struct Connection: Equatable {
         return try JSONDecoder().decode(Heartbeat.self, from: data).seq
     }
 
-    func read(sshConfig: URL? = nil) throws -> Snapshot {
-        try Snapshot.decode(readInstance("snapshot", sshConfig: sshConfig))
+    func read(sshConfig: URL? = nil, revisionsAfter: Int? = nil) throws -> Snapshot {
+        try Snapshot.decode(readInstance("snapshot", sshConfig: sshConfig, revisionsAfter: revisionsAfter))
     }
 
     func instances(sshConfig: URL? = nil) throws -> [String] {
@@ -218,7 +271,7 @@ struct Connection: Equatable {
         }
     }
 
-    private func run(_ arguments: String, sshConfig: URL?) throws -> Data {
+    private func run(_ arguments: String, sshConfig: URL?, revisionsAfter: Int? = nil) throws -> Data {
         guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
               !host.contains(where: { $0.isWhitespace }) else {
             throw ConnectionError.message("Enter an SSH host.")
@@ -226,9 +279,11 @@ struct Connection: Equatable {
         let ssh = Process()
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         let options = sshConfig.map { ["-F", $0.path] } ?? []
+        // The environment lets a mini running an older sm accept the same snapshot command.
+        let cursor = revisionsAfter.map { "SM_SNAPSHOT_REVISIONS_AFTER=\($0) " } ?? ""
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
-                         "--", host, "exec \"$HOME/.local/bin/sm\" " + arguments]
+                         "--", host, cursor + "exec \"$HOME/.local/bin/sm\" " + arguments]
         ssh.standardInput = FileHandle.nullDevice
         let output = Pipe()
         ssh.standardOutput = output
