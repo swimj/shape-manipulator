@@ -560,7 +560,8 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 
     cfg = config.load()
     _store(cfg).close()  # brings an index from an older version up to date before the read-only read
-    _print(snapshot(cfg))
+    cursor = os.environ.get("SM_SNAPSHOT_REVISIONS_AFTER")
+    _print(snapshot(cfg, revisions_after=int(cursor) if cursor is not None else None))
     return 0
 
 

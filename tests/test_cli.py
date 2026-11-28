@@ -139,6 +139,40 @@ def test_heartbeat_reports_committed_seq_and_open_tensions(capsys):
     store.close()
 
 
+def test_snapshot_catches_up_every_revision_after_cursor(capsys, monkeypatch):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    store = Store(config.load().db_path)
+
+    def append(kind, **payload):
+        return store.append(kind, subject="pkt_first", actor="test", payload=payload)
+
+    append("packet_proposed", handle="k7", title="Show dates")
+    seen = append("packet_revised")
+    before = append("packet_revised")
+    append("packet_go")
+    minor = append("packet_revised_after_go")
+    withdrawn = append("packet_reproposed_after_go")
+    append("packet_no_go")
+    for _ in range(40):
+        store.append("shape_requested", subject="", actor="chief")
+    store.close()
+
+    view = json.loads(run(capsys, "snapshot")[1])
+    assert not view["packets"] and "packet_revisions" not in view
+    assert all(event["kind"] == "shape_requested" for event in view["events"])
+    monkeypatch.setenv("SM_SNAPSHOT_REVISIONS_AFTER", str(seen.seq))
+    view = json.loads(run(capsys, "snapshot")[1])
+    assert view["version"] == 1
+    assert view["packet_revisions"] == [
+        {"seq": e.seq, "ts": e.ts, "subject": e.subject, "kind": e.kind, "handle": "k7", "title": "Show dates"}
+        for e in (before, minor, withdrawn)
+    ]
+    monkeypatch.setenv("SM_SNAPSHOT_REVISIONS_AFTER", str(view["through_seq"]))
+    assert json.loads(run(capsys, "snapshot")[1])["packet_revisions"] == []
+
+
 def test_heartbeat_fingerprints_packet_ids_and_states(capsys):
     from shape_manipulator import config, projector
     from shape_manipulator.store import Store

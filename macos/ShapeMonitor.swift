@@ -164,6 +164,7 @@ private struct Overview: View {
     @ViewState private var tab = "Work"
     @ViewState private var lastRefresh: Date?
     @ViewState private var selectionID = UUID()
+    @ViewState private var notificationDelivery: Task<Void, Never>?
     private var connection: Connection { Connection(host: host, instance: instance) }
 
     var body: some View {
@@ -340,32 +341,58 @@ private struct Overview: View {
             }
             guard !instance.isEmpty else { return }
             let selected = connection
+            let cursor = UserDefaults.standard.object(forKey: selected.revisionCursorKey) as? Int
             do {
-                let next = try await Task.detached { try selected.read() }.value
+                let next = try await Task.detached { try selected.read(revisionsAfter: cursor) }.value
                 guard !Task.isCancelled else { return }
-                let arrivals = next.newlyNeedingYou(since: snapshot)
+                if let cursor, cursor <= next.through_seq {
+                    let notices = next.packetNotices(since: snapshot, revisionsAfter: cursor)
+                    notify(notices, connection: selected, through: next.through_seq)
+                } else {
+                    // First connection, or the instance's event log has been replaced.
+                    selectionID = UUID()
+                    UserDefaults.standard.set(next.through_seq, forKey: selected.revisionCursorKey)
+                }
                 snapshot = next
                 lastRefresh = Date()
-                notify(arrivals, instance: selected.instance)
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
     }
 
-    private func notify(_ arrivals: [Packet], instance: String) {
-        guard !arrivals.isEmpty else { return }
-        // Waiting for the first permission prompt must leave SSH polling free to continue.
-        Task { @MainActor [selectionID] in
+    @MainActor
+    private func notify(_ notices: [PacketNotice], connection: Connection, through seq: Int) {
+        // Serialize overlapping deliveries while the first permission prompt leaves SSH polling free.
+        let previous = notificationDelivery
+        notificationDelivery = Task { @MainActor [selectionID] in
+            await previous?.value
+            guard selectionID == self.selectionID else { return }
+            let key = connection.revisionCursorKey
+            let defaults = UserDefaults.standard
+            let cursor = defaults.integer(forKey: key)
+            let pending = notices.filter { $0.revisionSeq.map { $0 > cursor } ?? true }
             let center = UNUserNotificationCenter.current()
-            guard (try? await center.requestAuthorization(options: [.alert])) == true else { return }
-            for packet in arrivals {
-                guard selectionID == self.selectionID else { return }
-                let content = UNMutableNotificationContent()
-                content.title = "\(instance) · \(packet.attentionReason)"
-                content.body = "\(packet.handle ?? packet.id)  \(packet.title)"
-                let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-                try? await center.add(request)
+            do {
+                if !pending.isEmpty, try await center.requestAuthorization(options: [.alert]) {
+                    for notice in pending {
+                        guard selectionID == self.selectionID else { return }
+                        let content = UNMutableNotificationContent()
+                        content.title = "\(connection.instance) · \(notice.reason)"
+                        content.body = notice.body
+                        let id = notice.revisionSeq.map { "\(key)/\($0)" } ?? UUID().uuidString
+                        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+                        if let revision = notice.revisionSeq {
+                            try await center.add(request)
+                            defaults.set(revision, forKey: key)
+                        } else {
+                            try? await center.add(request)
+                        }
+                    }
+                }
+                if selectionID == self.selectionID { defaults.set(max(cursor, seq), forKey: key) }
+            } catch {
+                NSLog("Couldn't post packet notification: %@", error.localizedDescription)
             }
         }
     }
