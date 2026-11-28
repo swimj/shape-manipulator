@@ -137,7 +137,9 @@ def snapshot(cfg: Config) -> dict:
             "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],
             "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle FROM events e"
                            " LEFT JOIN packets p ON p.id=e.subject ORDER BY e.seq DESC LIMIT 40"),
-            "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s FROM runs ORDER BY recorded_seq DESC LIMIT 25"),
+            "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s,"
+                         + ("code_reads" if index_version >= 18 else "NULL AS code_reads")
+                         + " FROM runs ORDER BY recorded_seq DESC LIMIT 25"),
             "wiki": rows("SELECT path,content FROM wiki_pages ORDER BY path != 'index.md',path"),
             "diffs": diffs, "rebuild": comparison,
         }

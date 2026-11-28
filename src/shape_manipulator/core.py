@@ -540,6 +540,8 @@ class Core:
                 entry["payload"] = {"changed_pages": [p["path"] for p in event.payload.get("pages", [])]}
             elif event.kind == "rebuild_diffed":
                 entry["payload"] = {"compared_pages": sorted(event.payload.get("changes", {}))}
+            elif event.kind == "run_recorded":
+                entry["payload"] = {k: v for k, v in event.payload.items() if k != "receipts"}
             events.append(entry)
         return {
             "cursor": cursor,
@@ -852,7 +854,8 @@ class Core:
         totals = _rows(self.store.query(
             "SELECT role, COUNT(*) AS runs, ROUND(SUM(COALESCE(cost_usd, 0)), 4) AS cost_usd,"
             " SUM(COALESCE(input_tokens, 0) + COALESCE(cache_read_tokens, 0) + COALESCE(cache_write_tokens, 0))"
-            " AS input_tokens, SUM(COALESCE(output_tokens, 0)) AS output_tokens FROM runs GROUP BY role"
+            " AS input_tokens, SUM(COALESCE(output_tokens, 0)) AS output_tokens, SUM(code_reads) AS code_reads"
+            " FROM runs GROUP BY role"
         ))
         return {"recent": recent, "totals_by_role": totals}
 

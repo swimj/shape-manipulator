@@ -138,9 +138,9 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
 
     select_install("old venv")
     before = render("before")
-    assert len(before) == 7 and not launcher.exists() and not actions
+    assert len(before) == 8 and not launcher.exists() and not actions
     assert cli.main(["-i", "demo", "install-launchd"]) == 0
-    assert [cmd[0] for cmd in actions] == ["bootstrap"] * 7
+    assert [cmd[0] for cmd in actions] == ["bootstrap"] * len(before)
     stats = {name: (agents_dir / name).stat() for name in before}
     old_launcher = launcher.read_bytes()
     actions.clear()
@@ -189,7 +189,7 @@ def test_upgrade_preserves_matching_legacy_jobs_and_migrates_stale_ones(tmp_path
     actions.clear()
     monkeypatch.setattr(sys, "executable", "/moved/bin/python")
     assert upgrade.finish() == 0
-    assert [cmd[0] for cmd in actions] == ["bootout", "bootstrap"] * 7 + ["kickstart"] * 2
+    assert [cmd[0] for cmd in actions] == ["bootout", "bootstrap"] * len(legacy) + ["kickstart"] * 2
     for label, content in launchd.definitions(cfg, home).items():
         assert (directory / f"{label}.plist").read_bytes() == content
 

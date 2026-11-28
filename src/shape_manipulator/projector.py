@@ -154,9 +154,14 @@ CREATE TABLE IF NOT EXISTS runs (
     cache_read_tokens  INTEGER,
     cache_write_tokens INTEGER,
     num_turns     INTEGER,
+    code_reads    INTEGER,
     recorded_seq  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS runs_role_seq ON runs(role, recorded_seq);
+CREATE TABLE IF NOT EXISTS chief_usage_receipts (
+    id      TEXT PRIMARY KEY,
+    counts  TEXT NOT NULL                -- JSON token counts for a response, empty object for a tool call
+);
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,
@@ -171,7 +176,7 @@ CREATE TABLE IF NOT EXISTS interventions (
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 17
+INDEX_VERSION = 18
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -184,6 +189,7 @@ INDEX_TABLES: dict[str, str] = {
     "pending_deltas": "seq",
     "wiki_gaps": "seq",
     "runs": "run_id",
+    "chief_usage_receipts": "id",
     "interventions": "seq",
 }
 
@@ -481,8 +487,8 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
 
     conn.execute(
         "INSERT OR REPLACE INTO runs (run_id, role, subject, exit_code, duration_s, cost_usd,"
-        " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, recorded_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, code_reads, recorded_seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             _str(p.get("run_id")) or f"seq{e.seq}",
             _str(p.get("role")),
@@ -495,9 +501,14 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
             num("cache_read_tokens", int),
             num("cache_write_tokens", int),
             num("num_turns", int),
+            num("code_reads", int),
             e.seq,
         ),
     )
+    receipts = p.get("receipts")
+    if p.get("role") == "chief" and isinstance(receipts, dict):
+        conn.executemany("INSERT OR REPLACE INTO chief_usage_receipts (id, counts) VALUES (?, ?)",
+                         ((key, _json(counts)) for key, counts in receipts.items() if isinstance(counts, dict)))
 
 
 @_on("run_started")

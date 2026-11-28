@@ -90,6 +90,8 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
             "WorkingDirectory": str(home), "EnvironmentVariables": {"SM_HOME": str(home)},
             "StandardOutPath": log, "StandardErrorPath": log,
         }
+        if role == "chief-usage" and (claude_dir := os.environ.get("CLAUDE_CONFIG_DIR")):
+            job["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] = str(Path(claude_dir).expanduser().resolve())
         result[label] = plistlib.dumps(job)
     return result
 

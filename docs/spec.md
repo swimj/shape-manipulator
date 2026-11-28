@@ -79,7 +79,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | wiki | page_written, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor |
 | intervention | premature_delegation, lesson_integrated, lesson_dropped | chief, on the human's word |
 | request | shape_requested, compact_requested | chief, on explicit request |
-| run | run_recorded | runners: each headless run's exit, duration, tokens and cost |
+| run | run_recorded | headless runners at exit and the hourly interactive chief usage recorder |
 
 ### The derived index
 
@@ -94,9 +94,10 @@ The projector applies each event to the index tables in the same transaction as 
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
-- **cursors:** role, last_seq. A role advances its cursor only after its run succeeds.
+- **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Chief runs also carry a code-read count.
+- **chief_usage_receipts** stores the token counts already recorded for each Claude response ID and the IDs of code-reading tool calls. Replay rebuilds these from chief run events.
 
-The cursor table is the one mutable table outside the projection; losing it only means a role re-reads some events.
+Two cursor tables keep read positions outside the projection. `cursors` holds the last event sequence processed by each role. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. The recorder commits its cursor and any run event in one SQLite transaction.
 
 ### Intervention lessons
 
@@ -252,7 +253,7 @@ Rules that keep runs safe:
 - **Dispatch order.** Each pass first checks for a pending reply to a blocked run. Among approved packets whose lane is free, the dispatcher picks urgent packets first. Within each priority it starts the earliest approval first. The creation sequence substitutes for a missing approval sequence and breaks ties.
 - **Dispatch continues under one lock.** After recording a PR, a failure, or an attached packet ready for Justin, the dispatcher immediately checks for more eligible work. A ready attached packet still holds its attached slot. A hand-off that blocks sends its notification and ends the invocation. An empty queue, busy lanes, or a pass that makes no progress also ends it.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
-- **Run records.** Every agent run's stdout and stderr go to `~/.shape-manipulator/<project>/runs/<run id>.log`, and its run id is the `actor` on the events it writes.
+- **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
 
 ## Shaper policy v1
 
@@ -421,6 +422,9 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 - At thread start and resume, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A crashed or timed-out harness records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
+- Each hour, `sm record-chief` scans the top-level Claude Code session transcripts for this instance's `chief-code/` and `chief-memory/` working directories. It reads from `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`). The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
+- Each transcript with newly observed usage produces one `run_recorded` event with role `chief`. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
+- `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the transition working directory includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
 - `sm chief` connects to one instance with its chief token. In transition mode it starts in
   `<instance>/chief-code/` and reads `current/`. sm fetches the configured `origin/<base_branch>`
   on launch and gives the chief the commit and UTC check time. `sm upgrade`, the first harvest

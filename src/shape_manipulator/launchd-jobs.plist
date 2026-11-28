@@ -13,6 +13,15 @@
 		<key>KeepAlive</key>
 		<true/>
 	</dict>
+	<key>chief-usage</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>record-chief</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>3600</integer>
+	</dict>
 	<key>shaper</key>
 	<dict>
 		<key>ProgramArguments</key>

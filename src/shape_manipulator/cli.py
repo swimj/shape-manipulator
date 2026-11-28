@@ -83,7 +83,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     gaps = store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0]
     items = store.query_one("SELECT COUNT(*) FROM items WHERE state IN ('open', 'held')")[0]
     cost = store.query_one(
-        "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2) FROM runs WHERE role IN ('shaper', 'compactor', 'chief')"
+        "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2), SUM(code_reads) FROM runs"
+        " WHERE role IN ('shaper', 'compactor', 'chief')"
     )
 
     def packet_title(p: dict) -> str:
@@ -178,7 +179,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out += [f"  {p['handle']:<4}  {packet_title(p)}  {p['pr_url'] or ''}" for p in merged]
         out.append("")
     if cost and cost[0]:
-        out.append(f"sm overhead so far: {cost[0]} Claude runs, ${cost[1]}  (details: `sm -i {name} runs`)")
+        reads = f", {cost[2]} chief code reads" if cost[2] is not None else ""
+        out.append(f"sm overhead so far: {cost[0]} Claude runs, ${cost[1]}{reads}  (details: `sm -i {name} runs`)")
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -430,11 +432,26 @@ def cmd_runs(args: argparse.Namespace) -> int:
     for r in rows:
         tokens = sum(r[k] or 0 for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
         cost = f"${r['cost_usd']:.4f}" if r["cost_usd"] is not None else "-"
-        print(f"{r['run_id']}  {r['role']:<12} {r['subject'] or '-':<32} exit {r['exit_code']}  "
+        reads = f"  code reads {r['code_reads']}" if r["code_reads"] is not None else ""
+        exit_code = r["exit_code"] if r["exit_code"] is not None else "-"
+        turns = r["num_turns"] if r["num_turns"] is not None else "-"
+        print(f"{r['run_id']}  {r['role']:<12} {r['subject'] or '-':<32} exit {exit_code}  "
               f"{r['duration_s'] or 0:>6.0f}s  {cost:>9}  in {tokens:>8}  out {r['output_tokens'] or 0:>6}  "
-              f"turns {r['num_turns'] or '-'}")
+              f"turns {turns}{reads}")
     total = store.query_one("SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 4) FROM runs")
     print(f"{total[0]} runs, ${total[1] or 0} total")
+    return 0
+
+
+def cmd_record_chief(args: argparse.Namespace) -> int:
+    from . import agents, chief_usage
+
+    try:
+        count = chief_usage.record(_store(config.load()), config.home())
+    except agents.LockBusy as exc:
+        print(str(exc))
+        return 0
+    print(f"Recorded {count} chief usage runs")
     return 0
 
 
@@ -650,7 +667,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_attach)
 
-    p = sub.add_parser("runs", help="recent headless runs with tokens and cost")
+    sub.add_parser("record-chief", help="record new usage from chief transcripts").set_defaults(func=cmd_record_chief)
+
+    p = sub.add_parser("runs", help="recent runs with tokens, cost and chief code reads")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
 
