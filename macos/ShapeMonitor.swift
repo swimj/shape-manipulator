@@ -710,24 +710,29 @@ struct WorkView: View {
                         }
                     }
                 }
-                ForEach(snapshot.events) { event in
-                    VStack(spacing: 0) {
-                        LabeledContent {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(activityTime(event.ts)).font(.caption).foregroundStyle(.secondary)
-                                Text("#\(event.seq)")
-                            }
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(event.kind.replacingOccurrences(of: "_", with: " "))
-                                if let handle = event.handle {
-                                    Text(handle).font(.body.monospaced()).foregroundStyle(.secondary)
-                                }
-                            }
+                if !snapshot.events.isEmpty {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
+                        GridRow {
+                            Text("Seq").gridColumnAlignment(.trailing)
+                            Text("Date")
+                            Text("Action")
+                            Text("Packet")
                         }
-                        .padding(.vertical, 5).help(event.subject + " · " + event.ts)
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Divider()
+                        ForEach(snapshot.events) { event in
+                            GridRow(alignment: .firstTextBaseline) {
+                                Text("#\(event.seq)").monospacedDigit().foregroundStyle(.secondary)
+                                Text(activityTime(event.ts)).font(.caption).foregroundStyle(.secondary)
+                                Text(event.kind.replacingOccurrences(of: "_", with: " "))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(event.handle ?? "").font(.body.monospaced()).foregroundStyle(.secondary)
+                            }
+                            .help(event.subject + " · " + event.ts)
+                            Divider()
+                        }
                     }
+                    .padding(.top, 5)
                 }
                 Row(id: "run-costs", toggled: $expanded) { Text("Run costs") } detail: {
                     VStack(alignment: .leading, spacing: 4) {
