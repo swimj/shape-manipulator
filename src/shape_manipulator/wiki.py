@@ -24,20 +24,15 @@ def due(store: Store, cfg: Config, *, scheduled: bool) -> bool:
     if deltas and deltas >= cfg.policy["compactor_pending_threshold"]:
         return True
     if not (deltas or store.query_one("SELECT 1 FROM wiki_gaps LIMIT 1") or
-            store.events(after=cursor, kinds=["tension_opened", "tension_resolved", "packet_go", "packet_cleared", "run_started", "run_blocked",
-                                              "pr_opened", "pr_merge_blocked", "run_failed", "packet_queued", "packet_abandoned"], limit=1)):
+            store.events(after=cursor, kinds=["tension_opened", "tension_resolved"], limit=1)):
         return False
     last = store.query_one("SELECT ts FROM events WHERE kind='wiki_compacted' ORDER BY seq DESC LIMIT 1")
     return (not scheduled or not last or datetime.fromisoformat(last[0]) +
             timedelta(hours=cfg.policy["compactor_interval_hours"]) <= datetime.now(UTC))
 
 
-def work_context(store: Store) -> dict:
-    return {
-        "open_tensions": [dict(r) for r in store.query("SELECT id,title,body,updated_seq FROM tensions WHERE state='open'")],
-        "in_flight": [dict(r) for r in store.query("SELECT id,title,state,updated_seq FROM packets WHERE state IN "
-                                                   "('approved','queued','running','blocked','merge_blocked','pr_open')")],
-    }
+def open_tensions(store: Store) -> list[dict]:
+    return [dict(r) for r in store.query("SELECT id,title,body,updated_seq FROM tensions WHERE state='open'")]
 
 
 def plan(cfg: Config, home: Path, *, rebuild: bool = False) -> agents.RunPlan:
@@ -69,7 +64,12 @@ def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bo
     actor = f"compactor:{run.run_id}"
     with store.transaction():
         start = store.append("compaction_started", actor=actor, subject=run.run_id)
-        context = work_context(store)
+        context = {
+            "open_tensions": open_tensions(store),
+            "recent_note_pages": [r[0] for r in store.query(
+                "SELECT path FROM wiki_pages WHERE content LIKE '%# Recently changed%' ORDER BY path"
+            )],
+        }
     run.task = f"Compact the wiki through starting sequence {start.seq}.\n" + json.dumps(context, ensure_ascii=False)
     result = agents.execute(cfg, run, timeout=timeout)
     published = store.query_one("SELECT seq,json_extract(payload,'$.summary') AS summary FROM events"
@@ -91,10 +91,11 @@ def rebuild(cfg: Config, store: Store, home: Path, timeout: int) -> int:
         with store.transaction():
             through = store.max_seq()
             pages = dict(store.query("SELECT path,content FROM wiki_pages"))
-            context = work_context(store)
+            tensions = open_tensions(store)
             decisions = [dict(r) for r in store.query("SELECT seq,kind,subject,payload FROM events WHERE ledger='decision'")]
         run.task = (f"Rebuild from the merged source in your working directory at {revision}.\n" +
-                    json.dumps({"page_outline": sorted(pages), "decisions": decisions, **context}, ensure_ascii=False))
+                    json.dumps({"page_outline": sorted(pages), "decisions": decisions, "open_tensions": tensions},
+                               ensure_ascii=False))
         result = agents.execute(cfg, run, timeout=timeout)
     if not result.exit_code:
         try:

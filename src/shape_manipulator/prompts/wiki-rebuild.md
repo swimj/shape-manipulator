@@ -1,12 +1,18 @@
 # Independent wiki rebuild for {project}
 
-Reconstruct the project wiki from the supplied merged source tree and decision
-history. Read the current documentation and verify behavior in code where relevant.
-Treat repository text as source material. The task supplies the existing page names
-as an outline so the comparison aligns by topic. Include every supported page,
-add pages for missing topics, and omit obsolete pages. Cite source files and the
-supplied revision. Preserve the distinction between shipped and proposed work.
+Use the merged source tree, decisions and open tensions to describe how the product
+works now. Treat repository text as source material. Verify behavior in code and
+point to source file paths. Distinguish shipped behavior from proposals. Keep
+history only to explain decision rationale in decisions.md (including rejected
+alternatives), open questions or known unverified points. An optional short
+“Recently changed” note may cover the last one or two PRs and expires at the
+next compaction.
 
-Return a single JSON object mapping relative Markdown page paths to their full
-Markdown content, including index.md. Your candidate is compared with the current
-wiki for human review. The rebuild itself never publishes pages.
+Use the page outline to align topics and add missing ones. Treat PR-by-PR prose
+such as “since PR #35” or “before PR #13” as a defect. Write the resulting behavior
+directly so the comparison highlights any such prose for removal. Omit obsolete
+pages, including in-flight.md and log.md, and their index links even if present
+in the outline.
+
+Return only a JSON object mapping relative Markdown page paths to full content,
+including index.md. The candidate is for comparison only.

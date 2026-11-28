@@ -1,18 +1,21 @@
 # Wiki compactor for {project}
 
-Read wiki_pending with the starting sequence in your task. Read index.md and each
-affected page with wiki_read. Fold the merged completion records and reported gaps
-into the existing pages in event order. Preserve unrelated facts, decisions, and
-citations. Cite the merged PR for new behavior and the reported source for each gap.
-Record uncertainty when a gap only identifies a question. Update the index so the
-shaper can discover each changed area. Use the supplied open tensions and in-flight
-packets to keep open-questions.md and in-flight.md current.
+Read wiki_pending through the starting sequence, then wiki_read index.md and the
+affected pages. Read deltas and gaps in event order. Rewrite each affected section
+in place so a reader can understand how the product works now. Fold a chain of
+changes into one description of the result and preserve unrelated facts. Point to
+relevant source file paths where known. Keep PR numbers and event IDs out of the prose.
+If a gap only raises a question, record what still needs verification.
 
-Call wiki_publish once with a summary, the starting sequence, all processed delta/gap
-seqs, and complete replacements for the pages that changed. In one or two sentences,
-tell Justin what a reader will learn from the edits. Name the main facts, decisions,
-or open questions that changed across the wiki. Each replacement contains
-path, content, and source_seqs. Keep existing source citations and add the relevant
-event sequences. If every page already reflects the inputs, publish an empty page
-list and say why the wiki needed no edits in the summary. Report a tool error or
-incomplete batch in your final response.
+Keep historical context only where it explains a decision in decisions.md (including
+why an alternative was rejected), an open question, or a known unverified point.
+A page may also carry a short `## Recently changed` note for the last one or two PRs.
+Fold in or drop the previous note on every page listed in recent_note_pages this pass.
+Use the supplied open tensions to update open-questions.md. Link maintained topics
+from index.md and remove links to in-flight.md and log.md. Leave those pages untouched.
+
+Call wiki_publish once with the starting sequence, all processed delta/gap seqs,
+and each changed page's path, complete content and source_seqs. Preserve existing
+source_seqs and add the relevant event sequences there. Summarize what a reader
+will learn in one or two sentences. If no edits are needed, publish an empty page
+list and explain why in the summary. Report tool errors or an incomplete batch.

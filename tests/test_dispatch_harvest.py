@@ -1402,7 +1402,10 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
     from shape_manipulator import wiki
 
     cfg, core, instance, repo = world
-    core.wiki_write(Caller.for_role("compactor"), "index.md", "old\n", [])
+    writer = Caller.for_role("compactor")
+    core.wiki_write(writer, "index.md", "Since PR #35, reads use a snapshot.\n", [])
+    for path in ("in-flight.md", "log.md"):
+        core.wiki_write(writer, path, "legacy entry\n", [])
     (repo / "README.md").write_text("uncommitted change")
     (repo / "private-local").write_text("local")
     def rebuild_agent(c, run, timeout):
@@ -1410,15 +1413,18 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
         assert (run.cwd / "README.md").read_text() == "hi\n"
         assert not (run.cwd / "private-local").exists()
         assert "--json-schema" in run.argv
-        envelope = json.dumps({"result": "Rebuilt", "structured_output": {"index.md": "new\n"}})
+        envelope = json.dumps({"result": "Rebuilt", "structured_output": {"index.md": "Reads use a snapshot.\n"}})
         text, usage = agents.parse_claude_json(envelope)
         return agents.RunResult(run.run_id, 0, text, 1, usage)
     monkeypatch.setattr(agents, "execute", rebuild_agent)
     assert wiki.rebuild(cfg, core.store, instance, timeout=1) == 0
     event, = core.store.events(kinds=["rebuild_diffed"])
     assert event.payload["revision"] == git("rev-parse", "origin/main", cwd=repo).strip()
-    assert event.payload["changes"]["index.md"].endswith("-old\n+new\n")
-    assert core.wiki_read(CHIEF)["content"] == "old\n"
+    assert event.payload["changes"]["index.md"].endswith("-Since PR #35, reads use a snapshot.\n+Reads use a snapshot.\n")
+    assert core.wiki_read(CHIEF)["content"] == "Since PR #35, reads use a snapshot.\n"
+    for path in ("in-flight.md", "log.md"):
+        assert f"--- a/{path}\n+++ /dev/null\n" in event.payload["changes"][path]
+        assert core.wiki_read(CHIEF, path)["content"] == "legacy entry\n"
     assert core.store.verify() == []
 
 
