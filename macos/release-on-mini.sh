@@ -13,17 +13,49 @@ site="$HOME/Library/Application Support/Shape Manipulator Updates/site"
 assets="dist/releases/$tag"
 zip="$assets/Shape-Manipulator-macOS.zip"
 wheel="$assets/shape_manipulator-$version-py3-none-any.whl"
-mkdir -p dist/releases
-if [ ! -d "$assets" ]; then
-    stage=$(mktemp -d dist/releases/.build.XXXXXX)
-    trap 'rm -rf "$stage"' EXIT
-    macos/build.sh --updates "$feed_url" "$(cat "$keydir/public.key")"
-    codesign --verify --deep --strict 'dist/Shape Manipulator.app'
-    cp 'dist/Shape Manipulator.zip' "$stage/Shape-Manipulator-macOS.zip"
+repo=swimj/shape-manipulator
+if published_assets=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name'); then
+    release_exists=true
+else
+    release_exists=false
+fi
+has_asset() {
+    printf '%s\n' "$published_assets" | grep -Fxq "${1##*/}"
+}
+
+set -- "$tag" "$site/appcast.xml"
+if [ -f "$zip" ] || has_asset "$zip"; then
+    set -- "$@" --resume
+fi
+app=$(python3 macos/app_release.py "$@")
+
+mkdir -p "$assets"
+stage=$(mktemp -d dist/releases/.build.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+# Keep the first complete build for this tag if two attempts overlap.
+if [ ! -f "$wheel" ]; then
     uv build --wheel --out-dir "$stage"
-    mv "$stage" "$assets"
+    mv -n "$stage/${wheel##*/}" "$wheel"
 fi
-if ! gh release view "$tag" --repo swimj/shape-manipulator >/dev/null 2>&1; then
-    gh release create "$tag" --repo swimj/shape-manipulator --verify-tag --generate-notes "$wheel" "$zip"
+set -- "$wheel"
+if [ "$app" = publish ]; then
+    if [ ! -f "$zip" ]; then
+        macos/build.sh --updates "$feed_url" "$(cat "$keydir/public.key")"
+        codesign --verify --deep --strict 'dist/Shape Manipulator.app'
+        cp 'dist/Shape Manipulator.zip' "$stage/${zip##*/}"
+        mv -n "$stage/${zip##*/}" "$zip"
+    fi
+    set -- "$@" "$zip"
 fi
-python3 macos/publish_update.py "$tag" "$feed_url" "$site" "$zip" --signing-dir "$keydir"
+if [ "$release_exists" = false ]; then
+    gh release create "$tag" --repo "$repo" --verify-tag --generate-notes "$@"
+else
+    for asset do
+        if ! has_asset "$asset"; then
+            gh release upload "$tag" --repo "$repo" "$asset"
+        fi
+    done
+fi
+if [ "$app" = publish ]; then
+    python3 macos/publish_update.py "$tag" "$feed_url" "$site" "$zip" --signing-dir "$keydir"
+fi

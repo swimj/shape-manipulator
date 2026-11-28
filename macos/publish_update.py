@@ -15,10 +15,11 @@ import zipfile
 from pathlib import Path
 from urllib.parse import urljoin
 
+from app_release import SPARKLE, published_version
+
 REPO = "swimj/shape-manipulator"
 ASSET = "Shape-Manipulator-macOS.zip"
 ACCOUNT = "shape-manipulator"
-SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 
 
 def fetch_release(tag, built_zip, archive):
@@ -70,10 +71,9 @@ def install_feed(site, version, archive, feed):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         current = site / "appcast.xml"
-        if current.exists():
-            previous = ET.parse(current).findtext("channel/item/" + SPARKLE + "version")
-            if tuple(map(int, previous.split("."))) > tuple(map(int, version.split("."))):
-                raise ValueError("A newer release is already being served")
+        previous = published_version(current)
+        if previous and tuple(map(int, previous.split("."))) > tuple(map(int, version.split("."))):
+            raise ValueError("A newer release is already being served")
         destination = site / archive.name
         if destination.exists():
             if not filecmp.cmp(archive, destination, shallow=False):
