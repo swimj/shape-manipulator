@@ -15,6 +15,10 @@ A go wakes dispatch immediately, with a five-minute timer as fallback. Harvest r
 
 The compactor checks every ten minutes for a request, the batch threshold, or pending work due for the daily pass. A separate job runs the independent wiki comparison weekly. The instance's `runs/launchd-*.log` files hold job output.
 
+The weekly `reviewer` job runs `sm tick reviewer` under its own role lock. It starts Claude
+only when there is an active lesson eligible for a proposal. Setup and upgrade provision its
+private MCP token. Review pending proposals with the chief or `sm status`.
+
 The `chief-usage` job runs `sm record-chief` hourly. It picks up open and resumed chief sessions. If you keep Claude Code history in a custom `CLAUDE_CONFIG_DIR`, install the jobs with that variable set. Run `sm -i <project> runs` to see each interval's tokens, estimated cost and code reads.
 
 Reinstall after changing a schedule, executable location, or tool PATH. A schedule change reloads the affected job. A path change takes effect the next time a job starts through the launcher. `sm upgrade` also restarts each server after active role runs finish.

@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import config, upgrade_pending
+from . import config, lessons, upgrade_pending
 from .core import HANDLES, Caller, Core, HandleError, RoleError
 from .ids import is_handle
 from .store import Store
@@ -32,7 +32,7 @@ def _core(cfg: config.Config) -> Core:
     def nudge_dispatcher() -> None:
         nudge_if_waiting(store, instance_dir)
 
-    return Core(store, policy=cfg.policy, project=cfg.project,
+    return Core(store, policy=cfg.policy, project=cfg.project, instance_dir=instance_dir,
                 refresh_chief_copy=lambda: chief_copy.refresh(cfg, instance_dir),
                 on_lane_freed=nudge_dispatcher, on_reply_queued=nudge_dispatcher)
 
@@ -95,7 +95,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     items = store.query_one("SELECT COUNT(*) FROM items WHERE state IN ('open', 'held')")[0]
     cost = store.query_one(
         "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2), SUM(code_reads) FROM runs"
-        " WHERE role IN ('shaper', 'compactor', 'chief')"
+        " WHERE role IN ('shaper', 'compactor', 'reviewer', 'chief')"
     )
 
     def packet_title(p: dict) -> str:
@@ -186,13 +186,22 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     if not packets:
         out += ["No packets in progress.", ""]
-    lessons = store.query(LESSONS_BY_STATE, ("active",))
-    if lessons:
+    active_lessons = store.query(LESSONS_BY_STATE, ("active",))
+    if active_lessons:
         out.append("Active lessons")
-        for lesson in lessons:
+        for lesson in active_lessons:
             packet = lesson["handle"] or lesson["packet_id"]
             out.append(f"  #{lesson['id']}  packet {packet}  {lesson['what_happened']}")
             out.append(f"      {lesson['why_premature']}")
+        out.append("")
+    proposals = lessons.proposals(store, cfg.policy["lesson_issue_repo"])
+    if proposals:
+        out.append(f"Lesson proposals  (review in `sm -i {name} chief`)")
+        for p in proposals:
+            target = f" ({p['issue_repo']})" if p["issue_repo"] else ""
+            out.append(f"  #{p['proposal_id']}  lesson #{p['lesson_id']}  {p['outcome']}{target}  {p['rationale']}")
+            if p["state"] == "approved":
+                out.append(f"      Approved · awaiting issue filing. {p['error'] or ''}".rstrip())
         out.append("")
     steers = store.query(RECENT_STEERS)
     if steers:
@@ -369,20 +378,27 @@ def cmd_tick(args: argparse.Namespace) -> int:
             if args.role == "compactor":
                 return wiki.compact(cfg, store, instance_dir, force=args.force, scheduled=args.scheduled,
                                     dry_run=args.dry_run, timeout=args.timeout)
-            if not args.force:
-                due = agents.should_shape(store, cfg.policy) or (args.custodial and agents.has_work(store, "shaper"))
-                if not due:
+            if args.role == "reviewer":
+                if not store.query_one(f"SELECT 1 {lessons.REVIEWABLE} LIMIT 1"):
+                    print("reviewer: no lessons awaiting review")
+                    return 0
+                plan = agents.plan_reviewer(cfg, instance_dir)
+            else:
+                if not args.force and not (agents.should_shape(store, cfg.policy)
+                                           or (args.custodial and agents.has_work(store, "shaper"))):
                     print("shaper: nothing due")
                     return 0
-            plan = agents.plan_shaper(cfg, instance_dir)
+                plan = agents.plan_shaper(cfg, instance_dir)
             if args.dry_run:
                 print(f"cd {plan.cwd}")
                 print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")
                 return 0
             attempted_through = store.max_seq()
-            print(f"shaper run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
+            print(f"{plan.role} run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
             result = agents.execute(cfg, plan, timeout=args.timeout)
             agents.record(store, plan, result)
+            if args.role == "reviewer":
+                return result.exit_code
     except agents.LockBusy as exc:
         print(str(exc))
         return 0
@@ -697,7 +713,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("value", nargs="?")
     p.set_defaults(func=cmd_config)
 
-    status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume and work that needs you."
+    status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume, lesson proposals and work that needs you."
     p = sub.add_parser("status", help=status_help, description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)
@@ -765,11 +781,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("check-shaper", help="wake the shaper if a pass is due").set_defaults(func=cmd_check_shaper)
 
-    p = sub.add_parser("tick", help="run one headless role pass if there is new work")
-    p.add_argument("role", choices=["shaper", "compactor"])
+    tick_help = "Run a shaper, wiki compactor or weekly lesson reviewer pass when work is due."
+    p = sub.add_parser("tick", help=tick_help, description=tick_help)
+    p.add_argument("role", choices=["shaper", "compactor", "reviewer"])
     p.add_argument("--scheduled", action="store_true", help="apply the compactor interval and batch threshold")
     p.add_argument("--custodial", action="store_true", help="shape any new external events on the daily pass")
-    p.add_argument("--force", action="store_true", help="run even with nothing new")
+    p.add_argument("--force", action="store_true", help="run the shaper or compactor even with nothing new")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")
     p.set_defaults(func=cmd_tick)

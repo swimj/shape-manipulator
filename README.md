@@ -21,6 +21,27 @@ merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The re
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 how much context each measured shaper run received.
 
+### Weekly lesson review
+
+Each instance runs `sm -i <project> tick reviewer` weekly. The reviewer considers active
+intervention lessons and recent work. If every lesson already has a proposal or an approved
+change underway, the tick exits before starting Claude. An empty instance also skips the run.
+
+`sm status` shows each proposal ID, outcome and rationale. Ask the chief for the full draft,
+then approve or decline a specific proposal through the chief. A decline keeps the lesson
+on trial and makes your note available at the next review.
+
+| Approved outcome | Artifact | When the lesson closes |
+| --- | --- | --- |
+| Integrate into sm | GitHub issue with the lesson and proposed guidance or code change | When filing succeeds, with the issue URL |
+| Integrate into the project | Intake item linked to the lesson in this instance | When harvest records a merged packet containing that item, with the PR URL |
+| Drop | The drafted reason in the lesson record | On approval |
+
+The upstream target is `swimj/shape-manipulator`. Set `lesson_issue_repo = "owner/repo"`
+under `[policy]` in the instance's `config.toml` to override it. If filing fails, status
+shows the approved proposal and error. The chief can retry the same approval after the
+problem is resolved.
+
 ### Hand-off merges
 
 `sm -i <project> config project.merge_policy` shows who merges hand-off PRs. Set it with

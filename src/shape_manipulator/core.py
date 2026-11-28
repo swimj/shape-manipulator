@@ -13,9 +13,11 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Callable
 
-from .config import DEFAULT_POLICY, ROLES
+from . import lessons
+from .config import DEFAULT_POLICY, ROLES, LockBusy
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import new_id, short_handle
 from .projector import EXECUTIONS
@@ -197,12 +199,14 @@ class Core:
         *,
         policy: dict[str, Any] | None = None,
         project: dict[str, Any] | None = None,
+        instance_dir: Path | None = None,
         clock: Callable[[], datetime] | None = None,
         on_lane_freed: Callable[[], None] | None = None,
         on_reply_queued: Callable[[], None] | None = None,
         refresh_chief_copy: Callable[[], dict[str, str]] | None = None,
     ):
         self.store = store
+        self.instance_dir = instance_dir or Path(store.path).resolve().parent
         self.policy = {**DEFAULT_POLICY, **(policy or {})}
         self.project = dict(project or {})
         self.clock = clock or (lambda: datetime.now(UTC))
@@ -363,6 +367,7 @@ class Core:
             "awaiting_resume": [self._summary(p) for p in blocked if p["reply_queued"]],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
+            "lesson_proposals": lessons.proposals(self.store, self.policy["lesson_issue_repo"]),
             "recent_steers": _rows(self.store.query(RECENT_STEERS)),
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -371,7 +376,7 @@ class Core:
             "through_seq": through,
         }
 
-    @handle("chief", "shaper", "compactor")
+    @handle(*ALL_ROLES)
     def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:
         p = self._packet(id)
         p["amendments"] = packet_amendments(self.store, p["id"])
@@ -558,9 +563,62 @@ class Core:
             if lesson is None:
                 raise HandleError(f"no lesson with id {id}")
             _require(lesson["state"] == "active", f"lesson {id} is already {lesson['state']}")
+            approved = self.store.query_one("SELECT 1 FROM lesson_proposals WHERE lesson_id = ? AND state = 'approved'", (id,))
+            _require(approved is None, "this lesson is awaiting its approved issue or project merge")
             ev = self.store.append(f"lesson_{outcome}", actor=caller.actor, subject=lesson["packet_id"],
                                    payload={"lesson_id": id, "note": note})
         return {"id": id, "state": outcome, "seq": ev.seq}
+
+    @handle("reviewer")
+    def review_context(self, caller: Caller) -> dict[str, Any]:
+        return lessons.review_context(self.store)
+
+    @handle("reviewer")
+    def review_history(self, caller: Caller, after: int, through: int) -> dict[str, Any]:
+        _require(type(after) is int and type(through) is int and 0 <= after <= through < 2**63,
+                 "expected an event sequence range from after to through")
+        return lessons.review_history(self.store, after, through)
+
+    @handle("reviewer")
+    def review_guidance(self, caller: Caller, filename: str) -> str:
+        path = next((p for p in lessons.GUIDANCE.iterdir() if p.name == filename and p.name.endswith(".md")), None)
+        _require(path is not None, "choose a guidance file from review_context")
+        return path.read_text()
+
+    @handle("reviewer", writes=True)
+    def lesson_propose(self, caller: Caller, id: int, outcome: str, rationale: str, draft: str,
+                       issue_title: str | None = None) -> dict[str, Any]:
+        _require(type(id) is int and 0 < id < 2**63, "id must be a lesson ID")
+        _require(outcome in lessons.OUTCOMES, f"outcome must be one of {lessons.OUTCOMES}")
+        _nonempty(rationale, "rationale")
+        _nonempty(draft, "draft")
+        if outcome == lessons.SM:
+            _nonempty(issue_title, "issue_title")
+        else:
+            _require(issue_title is None, "only an upstream issue takes an issue_title")
+        with self.store.transaction():
+            lesson = self.store.query_one(f"SELECT i.packet_id {lessons.REVIEWABLE} AND i.seq = ?", (id,))
+            _require(lesson is not None, f"lesson #{id} is missing, closed, or already has a proposal")
+            ev = self.store.append("lesson_proposed", actor=caller.actor, subject=lesson["packet_id"],
+                                   payload={"lesson_id": id, "outcome": outcome, "rationale": rationale,
+                                            "draft": draft, "issue_title": issue_title})
+        return {"proposal_id": ev.seq, "lesson_id": id}
+
+    @handle("chief")
+    def lesson_proposal_list(self, caller: Caller) -> list[dict[str, Any]]:
+        return lessons.proposals(self.store, self.policy["lesson_issue_repo"], drafts=True)
+
+    @handle("chief", writes=True)
+    def lesson_decide(self, caller: Caller, proposal_id: int, decision: str, note: str | None = None) -> dict[str, Any]:
+        _require(type(proposal_id) is int and 0 < proposal_id < 2**63, "expected a proposal ID")
+        _require(decision in ("approve", "decline"), "decision must be approve or decline")
+        if note is not None:
+            _nonempty(note, "note")
+        try:
+            return lessons.decide(self.store, caller.actor, proposal_id, decision, note,
+                                  self.policy["lesson_issue_repo"], self.instance_dir)
+        except (ValueError, LockBusy) as exc:
+            raise HandleError(str(exc)) from exc
 
     @handle("chief", writes=True)
     def request_shape(self, caller: Caller) -> dict[str, Any]:
@@ -931,7 +989,7 @@ class Core:
     def _wiki_page(self, path: str) -> dict[str, Any] | None:
         return _row(self.store.query_one("SELECT * FROM wiki_pages WHERE path = ?", (path,)))
 
-    @handle("chief", "shaper", "compactor")
+    @handle(*ALL_ROLES)
     def wiki_read(self, caller: Caller, path: str | None = None) -> dict[str, Any]:
         path = path or "index.md"
         page = self._wiki_page(path)

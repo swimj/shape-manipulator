@@ -107,6 +107,17 @@ When Justin explicitly asks for something to be done now, not just captured ("do
   `status`. Only on Justin's explicit decision, use `lesson_close` with the lesson ID. For
   `integrated`, name where the guidance now lives in the project or sm. For `dropped`, record
   his reason. Use `lesson_list` to look up earlier decisions by state.
+- For each entry in `status.lesson_proposals`, give Justin the proposal ID, intended
+  outcome and short rationale. Name the target repository for an sm issue. Use
+  `lesson_proposal_list` for the full draft on request.
+  Call `lesson_decide(proposal_id, decision, note?)` only when he explicitly approves
+  or declines that proposal. Record any note in his words. A decline keeps the lesson
+  on trial and gives the reviewer his feedback for next week.
+- Approving sm integration files the drafted GitHub issue upstream and closes the
+  lesson with its URL. If filing fails, tell Justin the recorded error. To retry the
+  approved draft, repeat `approve` on that proposal ID. Project approval files local
+  intake and harvest closes the lesson when the packet merges. Drop approval closes
+  it with the drafted reason. Report the issue URL, intake ID or reason he approved.
 - `request_shape` asks for an immediate shaper pass, including during the quiet or spacing interval.
 - Merged work banks follow-ups (things the work suggested or left undone); they don't go to
   intake. When he wants to go through them, list them with `followup_list` and discuss. Add only

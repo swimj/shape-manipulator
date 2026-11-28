@@ -30,7 +30,7 @@ from typing import Any
 
 import tomlkit
 
-ROLES = ("chief", "shaper", "compactor")
+ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 
 DEFAULT_MERGE_POLICY = "review"
@@ -45,6 +45,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_min_spacing_minutes": 15,
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
+    "lesson_issue_repo": "swimj/shape-manipulator",
     # Check for a shaper wake after MCP writes. The minute timer checks independently.
     "shape_on_request": True,
     # A command run when something needs Justin (a blocked run), e.g. a phone push:
@@ -62,6 +63,11 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
     "shaper": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
         "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json", *JUDGMENT_MODEL,
+        "--append-system-prompt", "{prompt_text}",
+    ],
+    "reviewer": [
+        "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
+        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
         "--append-system-prompt", "{prompt_text}",
     ],
     "compactor": [
@@ -223,6 +229,18 @@ def edit_config(path: Path, *, wait: bool = True) -> Iterator[tomlkit.TOMLDocume
         os.close(directory)
 
 
+def ensure_reviewer_token(cfg: Config, home: Path, *, wait: bool) -> None:
+    """Provision an existing instance without rotating any configured role token."""
+    if cfg.tokens.get("reviewer"):
+        return
+    with edit_config(home / "config.toml", wait=wait) as doc:
+        roles = doc.setdefault("roles", {})
+        if not roles.get("reviewer"):
+            roles["reviewer"] = secrets.token_urlsafe(32)
+        token = roles["reviewer"]
+    cfg.tokens["reviewer"] = token
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.exists():
@@ -280,7 +298,7 @@ def render(cfg: Config) -> str:
         "[policy]",
         *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()),
         "",
-        "# [agents]: override the shaper / compactor / completion / implementer command lines here.",
+        "# [agents]: override the shaper / reviewer / compactor / completion / implementer command lines here.",
         *(
             ["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in cfg.agents.items() if v != DEFAULT_AGENTS.get(k))]
             if any(v != DEFAULT_AGENTS.get(k) for k, v in cfg.agents.items())

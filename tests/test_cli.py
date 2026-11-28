@@ -29,7 +29,7 @@ def test_init_writes_private_config(sm_home):
     cfg = sm_home / "config.toml"
     assert cfg.stat().st_mode & 0o777 == 0o600
     text = cfg.read_text()
-    for role in ("chief", "shaper", "compactor"):
+    for role in ("chief", "shaper", "compactor", "reviewer"):
         assert f"{role} = " in text
     assert "implementer = " not in text  # the implementer gets no control-plane access
 

@@ -29,7 +29,7 @@ INSTRUCTIONS = """\
 shape-manipulator control plane for ONE project: intake, shaping, go/no-go decisions and its wiki.
 Each project has its own instance; check which one you are connected to before adding intake.
 All state changes go through these tools; your role token limits which ones you may call.
-packet_decide records Justin's decision: call it only on his explicit word, never on your own judgment.
+packet_decide and lesson_decide record Justin's decisions: call them only on his explicit word, never on your own judgment.
 Read docs/spec.md in the shape-manipulator repo for the full model."""
 
 
@@ -124,12 +124,12 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def status(ctx: Context) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, open tensions, in-flight and failed packets,
-        active lessons, and completions since this role last looked. [chief, shaper]"""
+        active lessons, lesson proposals, and completions since this role last looked. [chief, shaper]"""
         return await call(ctx, "status")
 
     @mcp.tool()
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
-        """One packet with its body and items. id: its full id or its short handle. [chief, shaper, compactor]"""
+        """One packet with its body and items. id: its full id or its short handle. [all roles]"""
         return await call(ctx, "packet_get", id=id)
 
     @mcp.tool()
@@ -220,6 +220,39 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         """Follow-ups banked from merged work, newest first, by packet with its PRs. They are not
         in intake; add the ones Justin wants with intake_add, in his words. [chief]"""
         return await call(ctx, "followup_list", limit=limit)
+
+    @mcp.tool()
+    async def lesson_proposal_list(ctx: Context) -> list[dict[str, Any]]:
+        """Read full pending drafts and approved issues awaiting filing. [chief]"""
+        return await call(ctx, "lesson_proposal_list")
+
+    @mcp.tool()
+    async def lesson_decide(ctx: Context, proposal_id: int, decision: str, note: str | None = None) -> dict[str, Any]:
+        """Approve or decline a specific proposal only on Justin's word. Repeat approve to retry filing. [chief]"""
+        return await call(ctx, "lesson_decide", proposal_id=proposal_id, decision=decision, note=note)
+
+    @mcp.tool()
+    async def review_context(ctx: Context) -> dict[str, Any]:
+        """List eligible lessons, prior declines, the history boundary and available sm guidance files. [reviewer]"""
+        return await call(ctx, "review_context")
+
+    @mcp.tool()
+    async def review_history(ctx: Context, after: int, through: int) -> dict[str, Any]:
+        """Read later interventions, decisions and work outcomes. Continue with next_after until null. [reviewer]"""
+        return await call(ctx, "review_history", after=after, through=through)
+
+    @mcp.tool()
+    async def review_guidance(ctx: Context, filename: str) -> str:
+        """Read an installed sm role prompt named in review_context. [reviewer]"""
+        return await call(ctx, "review_guidance", filename=filename)
+
+    @mcp.tool()
+    async def lesson_propose(ctx: Context, id: int, outcome: str, rationale: str, draft: str,
+                             issue_title: str | None = None) -> dict[str, Any]:
+        """Draft one integrate-into-sm, integrate-into-project or drop proposal for a lesson. Give a short
+        rationale and the issue body, intake text or drop reason. An sm issue also requires issue_title. [reviewer]"""
+        return await call(ctx, "lesson_propose", id=id, outcome=outcome, rationale=rationale,
+                          draft=draft, issue_title=issue_title)
 
     @mcp.tool()
     async def request_shape(ctx: Context) -> dict[str, Any]:

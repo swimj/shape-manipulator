@@ -16,7 +16,6 @@ from pathlib import Path
 from . import agents, chief_copy, config, implementer, launchd, upgrade_pending
 
 REPO = "https://github.com/swimj/shape-manipulator"
-ROLES = ["shaper", "compactor", "dispatcher", "harvester"]
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -73,6 +72,7 @@ def _configured_homes() -> list[Path]:
 def _prepare(home: Path, *, wait: bool) -> int:
     try:
         cfg = config.load(home / "config.toml")
+        config.ensure_reviewer_token(cfg, home, wait=wait)
         if home.name == "sm-dev" and "merge_policy" not in cfg.project:
             with config.edit_config(home / "config.toml", wait=wait) as doc:
                 doc.setdefault("project", {}).setdefault("merge_policy", "auto")
@@ -109,7 +109,7 @@ def prepare_instances() -> int:
 
 def _restart(home: Path, prepare: bool) -> int:
     with ExitStack() as locks:
-        for role in ROLES:
+        for role in launchd.SERVER_LOCKS:
             locks.enter_context(agents.locked(home, role))
         result = _prepare(home, wait=False) if prepare else 0
         label = launchd.job_label(home, "serve")

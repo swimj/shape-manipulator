@@ -73,6 +73,16 @@
 		<key>StartInterval</key>
 		<integer>600</integer>
 	</dict>
+	<key>reviewer</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>tick</string>
+			<string>reviewer</string>
+		</array>
+		<key>StartInterval</key>
+		<integer>604800</integer>
+	</dict>
 	<key>wiki-rebuild</key>
 	<dict>
 		<key>ProgramArguments</key>

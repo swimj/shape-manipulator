@@ -24,6 +24,7 @@ from . import chief_copy, completion as completion_mod, implementer, launchd
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
+from .lessons import close_merged_lessons
 from .store import Store
 
 
@@ -36,6 +37,8 @@ def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payloa
             return False, False  # abandoned, joined or otherwise moved on during lookup
         held_lane = holds_handoff_lane(store, packet["id"])
         store.append(kind, actor=actor, subject=packet["id"], payload=payload)
+        if kind == "packet_merged":
+            close_merged_lessons(store, packet["id"], payload["pr_url"], actor)
         return True, dispatch_waiting(store, lane_freed=held_lane, parent=packet["id"])
 
 
