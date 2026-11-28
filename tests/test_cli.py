@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -383,7 +382,7 @@ def test_config_with_legacy_front_role_explains_the_rename(tmp_path):
     ("attached", "blocked", False), ("handoff", "blocked", True),
     ("handoff", "running", False), ("handoff", "pr_open", True),
 ])
-def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, execution, state, by_id):
+def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_codex, execution, state, by_id):
     from shape_manipulator import config
     from shape_manipulator.store import Store
 
@@ -401,14 +400,15 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, execution,
         store.append("pr_opened", actor="harvester", subject=pid, payload={"pr_url": "https://gh/pr/1"})
     handle, harness = store.query_one("SELECT handle,harness FROM packets")
     assert harness == "codex"
-    codex = tmp_path / "codex"
-    codex.write_text('#!/bin/sh\npwd\nprintf "%s\\n" "$@"\n')
-    codex.chmod(0o755)
+    if state == "pr_open":
+        (archive_codex / "archived" / "thread").touch()
     command = [sys.executable, "-m", "shape_manipulator.cli", "attach", pid if by_id else handle.upper()]
-    result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "PATH": str(tmp_path)})
+    result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [str(worktree), "resume", "--no-daemon", "-c",
                                           "sandbox_workspace_write.network_access=true", "thread"]
+    assert (archive_codex / "calls").read_text().splitlines() == (
+        ["thread/unarchive thread"] if state == "pr_open" else [])
     joined, = store.events(kinds=["run_joined"])
     assert (joined.subject, joined.actor) == (pid, "human:attach")
     assert store.query_one("SELECT state FROM packets")[0] == ("pr_open" if state == "pr_open" else "running")

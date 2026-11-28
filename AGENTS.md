@@ -334,11 +334,13 @@ files listed in the repo's `.worktreeinclude`; it does not report the path in it
 ### Finding and reopening a Codex thread
 
 **Monitoring.** Follow the run in the sm Mac app's Work view or tail the per-run log shown by
-`sm status`. sm leaves desktop placement to Codex. Justin has seen threads appear around PR
-time, initially ungrouped, then move under the project when he opens them.
+`sm status`. sm archives an unjoined Codex hand-off when it records a PR or run failure.
+On 0.167.2 a fresh app-server can call `thread/archive` with the thread ID. The thread leaves
+the active list and `thread/read` still returns its turns. An archive error goes to the log.
 
-**Terminal attach.** Use `sm -i <project> attach <handle-or-id>`. It records the join and resumes
-the recorded harness in the packet worktree. An attached plan goes to Justin in that thread.
+**Terminal attach.** Use `sm -i <project> attach <handle-or-id>`. It restores an archived hand-off
+with `thread/unarchive`, records the join and resumes the recorded harness in the packet worktree.
+Codex 0.167.2 requires restoration before resume. An attached plan goes to Justin in that thread.
 Older runs with a thread ID default to Codex.
 
 **CLI resume (0.167.2).** Run `codex resume <thread-id>` in the trusted packet worktree

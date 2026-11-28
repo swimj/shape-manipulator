@@ -39,6 +39,12 @@ with `sm -i <project> attach <handle>`. Joining releases the lane immediately. H
 continues tracking the PR and records a failure if it closes unmerged. On upgrade, sm sets `sm-dev` to `auto`
 when that instance has no explicit policy.
 
+When sm records a PR or a failure for an unjoined Codex hand-off, it archives the thread in
+the same Codex home. Its history stays readable. Use `sm -i <project> attach <handle>` to
+restore it and continue in the packet worktree. Running and blocked hand-offs, threads you
+have joined, and attached packets keep their place. An archive error goes to the log and
+harvest continues tracking the PR.
+
 ### Packet dependencies
 
 When one packet needs another packet’s code, the shaper sets `builds_on` to the parent’s handle or id on `packet_propose` or `packet_revise`. A revision keeps the parent when the field is omitted. Pass an empty string to remove the dependency.

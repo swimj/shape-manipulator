@@ -126,9 +126,31 @@ class AppServer:
             self.proc.kill()
             self.proc.wait()
 
-    def initialize(self) -> None:
-        self.request("initialize", {"clientInfo": {"name": "shape-manipulator", "title": "shape-manipulator", "version": "1"}})
+    def initialize(self, timeout: float = 120) -> None:
+        info = {"name": "shape-manipulator", "title": "shape-manipulator", "version": "1"}
+        self.request("initialize", {"clientInfo": info}, timeout=timeout)
         self.send({"method": "initialized"})
+
+
+def set_thread_archived(argv: list[str], cwd: Path, thread_id: str, *, archived: bool) -> None:
+    with closing(AppServer(argv, env={}, cwd=cwd)) as server:
+        server.initialize(timeout=5)
+        if archived:
+            server.request("thread/archive", {"threadId": thread_id}, timeout=5)
+            return
+
+        # Unarchive requires an archived rollout. Limit the lookup to the packet worktree,
+        # including runs that used a different model provider from the current default.
+        params = {"archived": True, "cwd": str(cwd), "modelProviders": [],
+                  "sourceKinds": ["cli", "vscode", "appServer"]}
+        while True:
+            page = server.request("thread/list", params, timeout=5)
+            if any(t["id"] == thread_id for t in page["data"]):
+                server.request("thread/unarchive", {"threadId": thread_id}, timeout=5)
+                return
+            if not page.get("nextCursor"):
+                return
+            params["cursor"] = page["nextCursor"]
 
 
 def _thread_options(settings: dict[str, str], config: dict[str, Any]) -> dict[str, Any]:
