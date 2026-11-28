@@ -26,9 +26,11 @@ ALL_ROLES = ROLES
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
-    state IN ('running', 'blocked', 'merge_blocked') OR (state = 'pr_open' AND merge_policy = 'auto'))"""
+    state IN ('running', 'merge_blocked') OR (state = 'pr_open' AND merge_policy = 'auto'))"""
 HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
     (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
+REPLY_QUEUED = """p.state = 'blocked' AND EXISTS (
+    SELECT 1 FROM packet_amendments a WHERE a.blocked_seq = p.blocked_seq AND a.packet_id = p.id)"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 PACKET_SIZES = ("S", "M", "L")
@@ -176,6 +178,7 @@ class Core:
         project: dict[str, Any] | None = None,
         clock: Callable[[], datetime] | None = None,
         on_lane_freed: Callable[[], None] | None = None,
+        on_reply_queued: Callable[[], None] | None = None,
         refresh_chief_copy: Callable[[], dict[str, str]] | None = None,
     ):
         self.store = store
@@ -183,6 +186,7 @@ class Core:
         self.project = dict(project or {})
         self.clock = clock or (lambda: datetime.now(UTC))
         self.on_lane_freed = on_lane_freed
+        self.on_reply_queued = on_reply_queued
         self.refresh_chief_copy = refresh_chief_copy
 
     def call(self, caller: Caller, name: str, **kwargs: Any) -> Any:
@@ -305,7 +309,8 @@ class Core:
         def count(state: str) -> int:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
 
-        blocked = self._packets(("blocked",))
+        blocked = _rows(self.store.query(f"SELECT p.*, ({REPLY_QUEUED}) AS reply_queued FROM packets p"
+                                         " WHERE p.state = 'blocked' ORDER BY p.created_seq"))
         discussions = self._packets(("discuss",))
         dependencies = _rows(self.store.query(
             f"SELECT id, handle, title, state, builds_on, waiting_on, dependency_issue FROM {PACKETS_WITH_PARENT}"
@@ -333,7 +338,8 @@ class Core:
             "merge_blocked": [self._summary(p) for p in self._packets(("merge_blocked",))],
             "failed": [self._summary(p) for p in self._packets(("failed",))],
             "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
-                        for p in blocked if p["stop_reason"] != "plan_ready"],
+                        for p in blocked if p["stop_reason"] != "plan_ready" and not p["reply_queued"]],
+            "awaiting_resume": [self._summary(p) for p in blocked if p["reply_queued"]],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
             "recent_steers": _rows(self.store.query(RECENT_STEERS)),
@@ -677,10 +683,7 @@ class Core:
             p = self._packet(id)
             _require(p["state"] in ("blocked", "failed"),
                      f"packet {p['handle']} is {p['state']}; only blocked or failed packets can be abandoned")
-            held_lane = holds_handoff_lane(self.store, p["id"])
             ev = self.store.append("packet_abandoned", actor=caller.actor, subject=p["id"], payload={"reason": reason})
-        if held_lane and self.on_lane_freed:
-            self.on_lane_freed()
         return {"id": p["id"], "handle": p["handle"], "state": "abandoned", "seq": ev.seq}
 
     @handle("shaper", writes=True)
@@ -786,7 +789,9 @@ class Core:
                 "blocked_seq": p["blocked_seq"], "tension_id": tension_id, "run_id": new_id("run"),
                 "answer": answer, "reply": answer + ("\n\n" + context if context else ""),
             })
-            return {"id": p["id"], "seq": ev.seq}
+        if self.on_reply_queued:
+            self.on_reply_queued()
+        return {"id": p["id"], "seq": ev.seq}
 
     @handle("shaper", writes=True)
     def run_reply_defer(self, caller: Caller, tension_id: str, reason: str) -> dict[str, Any]:

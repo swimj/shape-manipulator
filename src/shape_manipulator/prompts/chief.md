@@ -78,6 +78,7 @@ When Justin explicitly asks for something to be done now, not just captured ("do
   work, recent completions, and what runs have cost. Use `packet_get` to show a packet in full.
   Name every packet by its handle, the short code in each summary (`k7`), next to its title.
   Packets in `with_shaper` are waiting for revision after Justin's discuss decision.
+  Packets in `awaiting_resume` already have Justin's reply and will resume on the next free hand-off lane.
   For `in_discussion`, bring him the shaper's fast-lane review note.
   When a proposal has a `revised_seq`, tell Justin it was revised so he can re-read the brief.
   Handles never change and are never reused, so he can use one at any time. Don't number packets.

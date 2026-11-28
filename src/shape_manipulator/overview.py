@@ -7,7 +7,7 @@ from contextlib import closing
 
 from .activity import recent_activity
 from .config import Config
-from .core import LESSONS_BY_STATE
+from .core import LESSONS_BY_STATE, REPLY_QUEUED
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
 from .projector import NEEDS_YOU
 from .steering import RECENT_STEERS
@@ -32,7 +32,9 @@ def heartbeat(cfg: Config) -> dict:
             SELECT coalesce(max(seq), 0), (SELECT count(*) FROM tensions WHERE state = 'open') FROM events
         """).fetchone()
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        needing_you = f"SELECT id, state FROM {_packet_source(version)} WHERE {NEEDS_YOU}"
+        needing_you = f"SELECT id, state FROM {_packet_source(version)} p WHERE ({NEEDS_YOU})"
+        if version >= 7:  # packet amendments identify the stop they answer
+            needing_you += f" AND NOT ({REPLY_QUEUED})"
         if version >= 20:
             needing_you += f""" UNION SELECT p.id, p.state FROM packets parent
                 JOIN packets p ON p.builds_on = parent.id WHERE {STOPPED_PARENT} AND {BEFORE_START}"""
@@ -93,6 +95,8 @@ def snapshot(cfg: Config) -> dict:
             """)
         run_fields = ("stop_reason,joined,harness" if index_version >= 12
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
+        if index_version >= 7:
+            run_fields += f",({REPLY_QUEUED}) AS reply_queued"
         if index_version >= 15:
             run_fields += ",model,reasoning_effort,service_tier"
         revision_flag = "revision_kept_go" if index_version >= 16 else "0 AS revision_kept_go"
@@ -102,7 +106,7 @@ def snapshot(cfg: Config) -> dict:
             run_fields += ",builds_on,waiting_on,dependency_issue,pr_state"
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
                        f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
-                       f" FROM {source}"
+                       f" FROM {source} p"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
