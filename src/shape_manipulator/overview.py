@@ -8,6 +8,7 @@ from contextlib import closing
 from .activity import recent_activity
 from .config import Config
 from .core import LESSONS_BY_STATE
+from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
 from .projector import NEEDS_YOU
 from .steering import RECENT_STEERS
 from .store import open_reader
@@ -30,8 +31,12 @@ def heartbeat(cfg: Config) -> dict:
         seq, tensions = db.execute("""
             SELECT coalesce(max(seq), 0), (SELECT count(*) FROM tensions WHERE state = 'open') FROM events
         """).fetchone()
-        source = _packet_source(db.execute("PRAGMA user_version").fetchone()[0])
-        packets = db.execute(f"SELECT id, state FROM {source} WHERE {NEEDS_YOU} ORDER BY id").fetchall()
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        needing_you = f"SELECT id, state FROM {_packet_source(version)} WHERE {NEEDS_YOU}"
+        if version >= 20:
+            needing_you += f""" UNION SELECT p.id, p.state FROM packets parent
+                JOIN packets p ON p.builds_on = parent.id WHERE {STOPPED_PARENT} AND {BEFORE_START}"""
+        packets = db.execute(needing_you + " ORDER BY 1").fetchall()
         digest = hashlib.blake2s(json.dumps(packets).encode(), digest_size=12).hexdigest()
         return {"seq": seq, "needs_you": digest, "open_tensions": tensions}
 
@@ -91,9 +96,13 @@ def snapshot(cfg: Config) -> dict:
         if index_version >= 15:
             run_fields += ",model,reasoning_effort,service_tier"
         revision_flag = "revision_kept_go" if index_version >= 16 else "0 AS revision_kept_go"
+        source = _packet_source(index_version)
+        if index_version >= 20:
+            source = PACKETS_WITH_PARENT
+            run_fields += ",builds_on,waiting_on,dependency_issue,pr_state"
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
                        f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
-                       f" FROM {_packet_source(index_version)}"
+                       f" FROM {source}"
                        " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
@@ -128,7 +137,7 @@ def snapshot(cfg: Config) -> dict:
                           "before_seq": payload.get("through_seq", 0), "changes": payload.get("changes", {})}
         return {
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
-            "packets": packets + completed,
+            "packets": packets + completed, "pr_stacks": pr_stacks(packets),
             "backlog": backlog, "tensions": tensions,
             "active_lessons": active_lessons,
             "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],

@@ -25,7 +25,7 @@ how much context each measured shaper run received.
 `sm -i <project> config project.merge_policy auto` or `review`. The setting lives under
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.
 
-- **`review` (default)** — The agent opens its PR against the configured base branch for human review and merge. Recording the PR frees the hand-off lane.
+- **`review` (default)** — The agent opens its PR for human review and merge. Recording the PR frees the hand-off lane.
 - **`auto`** — The agent merges its PR after checks pass using the repository's merge method. An unjoined hand-off holds the lane until harvest records the merge or closure.
 
 If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
@@ -33,6 +33,14 @@ configured notification command receives both. Justin can fix the PR or join the
 with `sm -i <project> attach <handle>`. Joining releases the lane immediately. Harvest
 continues tracking the PR and records a failure if it closes unmerged. On upgrade, sm sets `sm-dev` to `auto`
 when that instance has no explicit policy.
+
+### Packet dependencies
+
+When one packet needs another packet’s code, the shaper sets `builds_on` to the parent’s handle or id on `packet_propose` or `packet_revise`. A revision keeps the parent when the field is omitted. Pass an empty string to remove the dependency.
+
+A child waits until a review parent has an open PR, then starts on its branch and targets that branch in its own PR. An auto parent must merge first. After harvest records a merge, the child starts on the freshly fetched project base. Waiting children leave the lane available for unrelated work. The parent’s kickoff policy governs the wait, and the child’s kickoff policy governs its merge.
+
+`sm status` and the Mac Work view group open PRs into chains such as `k7 → m2 → q9`. A waiting packet names its parent, and a failed, rejected or abandoned parent brings the child to Justin’s attention. Justin manages restacking and merge order.
 
 ## On the laptop
 

@@ -195,7 +195,7 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
             if not amendment:
                 task += f"\n{HANDOFF_INSTRUCTION}\n"
         if not amendment:
-            task += f"\nOpen your PR against `{cfg.base_branch}`"
+            task += f"\nOpen your PR against `{packet.get('base_branch') or cfg.base_branch}`"
             if cfg.merge_policy == "auto":
                 task += " and merge it using the repository's merge method once checks pass.\n"
             else:

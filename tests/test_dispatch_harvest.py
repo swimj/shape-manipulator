@@ -64,9 +64,9 @@ def world(tmp_path, monkeypatch):
     return cfg, core, instance, repo
 
 
-def propose(core: Core, execution: str = "handoff") -> str:
+def propose(core: Core, execution: str = "handoff", *, builds_on: str | None = None) -> str:
     item = core.intake_add(CHIEF, "idea")["id"]
-    return core.packet_propose(SHAPER, "T", "S", "## Goal\nx", [item], "r", execution=execution)["id"]
+    return core.packet_propose(SHAPER, "T", "S", "## Goal\nx", [item], "r", execution=execution, builds_on=builds_on)["id"]
 
 
 def approve(core: Core, execution: str = "handoff", urgent: bool = False) -> str:
@@ -389,7 +389,8 @@ def test_link_recovers_a_packet_without_a_discoverable_branch(world, event, exec
     assert pr["url"] in link_pr(cfg, core.store, instance, ref, selector, cmd=gh)
     linked, = core.store.events(kinds=["pr_opened"])
     assert (linked.actor, linked.subject) == ("human:link", pid)
-    assert linked.payload == {"pr_url": pr["url"], "branch": pr["headRefName"]}
+    assert linked.payload["pr_url"] == pr["url"] and linked.payload["branch"] == pr["headRefName"]
+    assert linked.payload.get("pr_state", "OPEN") == pr["state"]
     if pr["state"] == "OPEN":
         harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
         assert core._packet(pid)["state"] == "pr_open" and not writer.calls
@@ -1580,3 +1581,253 @@ def test_dispatch_recovers_steer_receipts_without_resending(world, monkeypatch):
         core.run_steer(SHAPER, pid, "Owner exited")
     store.rebuild_index()
     assert store.verify() == []
+
+
+@pytest.mark.parametrize("parent_state", ["proposed", "discuss", "approved", "queued", "running", "blocked", "merge_blocked"])
+def test_dispatch_skips_waiting_child_in_go_order(world, parent_state):
+    cfg, core, instance, _ = world
+    parent = propose(core, execution="attached")  # exercises the dependency independently of lane ownership
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    other = approve(core)
+    if parent_state == "discuss":
+        core.packet_decide(CHIEF, parent, "discuss")
+    if parent_state in ("approved", "queued", "running", "blocked", "merge_blocked"):
+        core.packet_decide(CHIEF, parent, "go")
+    if parent_state == "queued":
+        core.store.append("packet_queued", actor="dispatcher", subject=parent)
+    if parent_state in ("running", "blocked", "merge_blocked"):
+        core.store.append("run_started", actor="dispatcher", subject=parent)
+    if parent_state in ("blocked", "merge_blocked"):
+        kind = "run_blocked" if parent_state == "blocked" else "pr_merge_blocked"
+        core.store.append(kind, actor="dispatcher", subject=parent)
+    assert core._packet(parent)["state"] == parent_state
+    gh = FakeGh()
+    # A queued parent has priority and may already be opening its own attached thread.
+    assert next_packet(core.store, active={parent})["id"] == other
+    if parent_state != "queued":
+        assert other in dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh))
+    assert core._packet(child)["state"] == "approved"
+    assert f"waiting on {core._packet(parent)['handle']}" in cli.board(cfg, core.store, instance)
+
+
+@pytest.mark.parametrize("parent_state", ["failed", "rejected", "abandoned"])
+def test_stopped_dependency_needs_justin_and_can_be_revised(world, parent_state):
+    from shape_manipulator.overview import heartbeat
+
+    cfg, core, instance, _ = world
+    parent = propose(core)
+    handle = core._packet(parent)["handle"]
+    child = propose(core, builds_on=handle)
+    core.packet_decide(CHIEF, child, "go")
+    if parent_state == "rejected":
+        core.packet_decide(CHIEF, parent, "no_go")
+    else:
+        core.store.append("run_failed", actor="dispatcher", subject=parent)
+        if parent_state == "abandoned":
+            core.packet_abandon(SHAPER, parent, "replace the brief")
+    assert next_packet(core.store) is None
+    board = cli.board(cfg, core.store, instance)
+    assert "Needs you · dependency stopped" in board and f"waiting on {handle} · parent {parent_state}" in board
+    row = next(p for p in snapshot(cfg)["packets"] if p["id"] == child)
+    assert (row["waiting_on"], row["dependency_issue"]) == (handle, parent_state)
+    digest = heartbeat(cfg)["needs_you"]
+    core.packet_revise(SHAPER, child, "Independent implementation", "Parent no longer needed", minor=True, builds_on="")
+    assert next_packet(core.store)["id"] == child and digest != heartbeat(cfg)["needs_you"]
+
+
+@pytest.mark.parametrize("harness_worktree", [False, True])
+def test_review_stack_targets_parent_and_harvests_only_own_pr(world, harness_worktree):
+    cfg, core, instance, repo = world if harness_worktree else app_world(world)
+    gh, writer = FakeGh(), Writer()
+    root = approve(core)
+    child = propose(core, builds_on=root)
+    leaf = propose(core, builds_on=child)
+    for pid in (child, leaf):
+        core.packet_decide(CHIEF, pid, "go")
+    targets = {root: "main", child: "feature/root", leaf: "feature/child"}
+    heads = {root: "feature/root", child: "feature/child", leaf: "feature/leaf"}
+
+    def run(_, plan):
+        pid = plan.subject
+        target = targets[pid]
+        assert plan.task.endswith(REVIEW_INSTRUCTION.replace("main", target))
+        cwd = plan.cwd
+        if harness_worktree:
+            cwd = repo.parent / plan.run_id
+            git("worktree", "add", "--detach", str(cwd), cwd=plan.cwd)
+        assert git("rev-parse", "HEAD", cwd=cwd) == git("rev-parse", f"origin/{target}", cwd=repo)
+        work_on(cwd, heads[pid], pid + ".txt")
+        git("push", "origin", "HEAD", cwd=cwd)
+        assert git("diff", "--name-only", f"origin/{target}...HEAD", cwd=cwd).splitlines() == [pid + ".txt"]
+        gh.open(heads[pid])["baseRefName"] = target
+        return agents.RunResult(plan.run_id, 0, "PR ready.", 1)
+
+    for pid in (root, child, leaf):
+        assert pid in dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+        assert core._packet(pid)["branch"] == heads[pid]
+        assert core._packet(pid)["base_branch"] == targets[pid]
+    ids = [root, child, leaf]
+    label = " → ".join(core._packet(pid)["handle"] for pid in ids)
+    assert snapshot(cfg)["pr_stacks"] == [{"label": label, "packet_ids": ids}]
+    assert label in cli.board(cfg, core.store, instance)
+    # Remove the inherited tracking ref. The leaf's completion still belongs to the leaf alone.
+    git("update-ref", "-d", "refs/remotes/origin/feature/child", cwd=repo)
+    gh.prs[-1]["state"] = "MERGED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert writer.calls == [(leaf, [gh.prs[-1]["url"]])]
+    assert core.store.verify() == []
+
+
+def test_auto_dependency_waits_after_join_and_config_edit_then_fetches_merge(world, monkeypatch):
+    cfg, core, instance, repo = world
+    cfg.project["merge_policy"] = "auto"
+    parent = approve(core)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    gh, kicks = FakeGh(), []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    core.store.append("run_started", actor="dispatcher", subject=parent, payload={"merge_policy": "auto"})
+    core.store.append("run_joined", actor="human", subject=parent)
+    pr = gh.open("feature/parent")
+    core.store.append("pr_opened", actor="dispatcher", subject=parent,
+                      payload={"branch": pr["headRefName"], "pr_url": pr["url"]})
+    cfg.project["merge_policy"] = "review"
+    assert dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=pytest.fail) == "nothing to dispatch"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert core._packet(parent)["state"] == "merge_blocked" and next_packet(core.store) is None
+    wt = repo.parent / "merged"
+    git("worktree", "add", "--detach", str(wt), cwd=repo)
+    work_on(wt, "feature/parent")
+    merged = git("rev-parse", "HEAD", cwd=wt)
+    git("push", "origin", "HEAD:main", cwd=wt)
+    pr["state"] = "MERGED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert kicks == [instance]
+    seen = {}
+    assert child in dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
+    assert git("rev-parse", "HEAD", cwd=seen["cwd"]) == merged != git("rev-parse", "HEAD", cwd=repo)
+    assert seen["task"].endswith(REVIEW_INSTRUCTION)
+    assert core._packet(child)["merge_policy"] == "review"
+
+
+def test_review_parent_wakes_attached_child_with_lane_occupied(world, monkeypatch):
+    cfg, core, instance, _ = world
+    parent = approve(core)
+    child = propose(core, "attached", builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    core.store.append("run_failed", actor="dispatcher", subject=parent)
+    holder = approve(core)
+    core.store.append("run_started", actor="dispatcher", subject=holder)
+    assert next_packet(core.store) is None
+    gh, kicks = FakeGh(), []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    gh.open("feature/parent")
+    link_pr(cfg, core.store, instance, parent, "1", cmd=gh)
+    assert kicks == [instance] and next_packet(core.store)["id"] == child
+
+
+def test_parent_squash_merge_during_child_start_reselects_base(world):
+    cfg, core, instance, repo = app_world(world)
+    store, gh = core.store, FakeGh()
+    parent = approve(core)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    wt = repo.parent / "parent"
+    git("worktree", "add", "--detach", str(wt), cwd=repo)
+    work_on(wt, "feature/parent")
+    git("push", "origin", "HEAD", cwd=wt)
+    pr = gh.open("feature/parent")
+    store.append("pr_opened", actor="dispatcher", subject=parent, payload={"pr_url": pr["url"], "branch": "feature/parent"})
+    merged = None
+
+    def cmd(argv, **kwargs):
+        nonlocal merged
+        result = gh(argv, **kwargs)
+        if "worktree" in argv and "add" in argv and merged is None:
+            git("merge", "--squash", "feature/parent", cwd=repo)
+            git("commit", "-m", "Squashed parent", cwd=repo)
+            git("push", "origin", "main", cwd=repo)
+            pr["state"] = "MERGED"
+            harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+            merged = git("rev-parse", "HEAD", cwd=repo)
+        return result
+
+    def run(_, plan):
+        assert git("rev-parse", "HEAD", cwd=plan.cwd) == merged
+        assert plan.task.endswith(REVIEW_INSTRUCTION)
+        return agents.RunResult(plan.run_id, 0, "Need input", 1)
+
+    assert child in dispatch_once(cfg, store, instance, cmd=cmd, run_agent=run)
+    assert core._packet(child)["state"] == "blocked" and store.verify() == []
+
+
+def test_deleted_parent_branch_waits_for_harvest_and_leaves_lane_free(world, monkeypatch):
+    cfg, core, instance, _ = world
+    parent = approve(core)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    gh = FakeGh()
+    pr = gh.open("removed-parent")
+    store = core.store
+    store.append("pr_opened", actor="dispatcher", subject=parent, payload={"branch": "removed-parent", "pr_url": pr["url"]})
+    other = approve(core)
+    pr["state"] = "MERGED"
+    assert other in dispatch_once(cfg, store, instance, cmd=gh, run_agent=fake_implementer(gh))
+    assert core._packet(child)["state"] == "queued" and next_packet(store) is None
+    assert not store.events(kinds=["run_failed"])
+    kicks = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert kicks == [instance] and next_packet(store)["id"] == child
+
+
+def test_review_parent_allows_new_auto_child_and_sibling_paths(world):
+    cfg, core, instance, _ = app_world(world)
+    parent = approve(core)
+    left = propose(core, builds_on=parent)
+    right = propose(core, builds_on=parent)
+    for pid in (left, right):
+        core.packet_decide(CHIEF, pid, "go")
+    gh = FakeGh()
+
+    def run(_, plan):
+        branch = f"feature/{plan.subject}"
+        target = "main" if plan.subject == parent else f"feature/{parent}"
+        assert f"Open your PR against `{target}`" in plan.task
+        work_on(plan.cwd, branch, f"{plan.subject}.txt")
+        git("push", "origin", "HEAD", cwd=plan.cwd)
+        gh.open(branch)
+        return agents.RunResult(plan.run_id, 0, "PR ready.", 1)
+
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+    cfg.project["merge_policy"] = "auto"
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+    assert core._packet(left)["state"] == "merge_blocked"
+    assert next_packet(core.store) is None
+    core.store.append("run_joined", actor="human", subject=left)
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=run)
+    root, left_handle, right_handle = [core._packet(pid)["handle"] for pid in (parent, left, right)]
+    expected = {"label": f"{root} → {left_handle} · {root} → {right_handle}", "packet_ids": [parent, left, right]}
+    assert snapshot(cfg)["pr_stacks"] == [expected]
+
+
+def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch):
+    cfg, core, instance, repo = app_world(world)
+    parent = approve(core)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    work_on(repo, "feature/parent")
+    git("push", "origin", "HEAD", cwd=repo)
+    gh = FakeGh()
+    pr = gh.open("feature/parent")
+    core.store.append("pr_opened", actor="dispatcher", subject=parent, payload={"pr_url": pr["url"], "branch": "feature/parent"})
+
+    def fail(*args, **kwargs):
+        raise ValueError("codex unavailable")
+
+    monkeypatch.setattr(dispatch.implementer, "settings", fail)
+    assert child in dispatch_once(cfg, core.store, instance, cmd=gh)
+    assert core._packet(child)["state"] == "failed"
+    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
+    assert core._packet(child)["state"] == "failed"

@@ -7,7 +7,8 @@ struct Packet: Decodable, Identifiable {
     let revised_seq, revision_kept_go: Int?
     let decision_note: String?
     var discussion_owner: String?
-    let question, pr_url, failure: String?
+    let question, pr_url, pr_state, failure: String?
+    let waiting_on, dependency_issue: String?
     let stop_reason, attach_command: String?
     let run_id, run_started_at: String?
     let model, reasoning_effort, service_tier: String?
@@ -22,6 +23,7 @@ struct Packet: Decodable, Identifiable {
     }
 
     var group: String {
+        if dependency_issue != nil { return "Needs you" }
         switch state {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
         case "discuss": return waitingOnShaper ? "Queued" : "Needs you"
@@ -35,7 +37,13 @@ struct Packet: Decodable, Identifiable {
         }
     }
 
+    var dependencyNote: String? {
+        guard let waiting_on else { return nil }
+        return "Waiting on " + waiting_on + (dependency_issue.map { " · parent " + $0 } ?? "")
+    }
+
     var attentionReason: String {
+        if let dependencyNote { return dependencyNote }
         switch state {
         case "proposed": return "awaiting your go"
         case "discuss": return "needs discussion"
@@ -45,6 +53,18 @@ struct Packet: Decodable, Identifiable {
         }
     }
 }
+struct PRStack: Decodable {
+    let label: String
+    let packet_ids: [String]
+}
+
+struct WorkUnit: Identifiable {
+    let id: String
+    let group: String
+    let stackLabel: String?
+    let packets: [Packet]
+}
+
 struct ActivityEntry: Decodable {
     let ts, kind, text: String
 }
@@ -103,6 +123,7 @@ struct Snapshot: Decodable {
     let version, through_seq: Int
     let project: String
     private(set) var packets: [Packet]
+    let pr_stacks: [PRStack]?
     let backlog: [BacklogItem]?
     let tensions: [Tension]
     let events: [Event]
@@ -125,6 +146,23 @@ struct Snapshot: Decodable {
             if event?.kind == "packet_discuss" { snapshot.packets[i].discussion_owner = "shaper" }
         }
         return snapshot
+    }
+
+    var workUnits: [WorkUnit] {
+        let byID = Dictionary(uniqueKeysWithValues: packets.map { ($0.id, $0) })
+        var units: [WorkUnit] = []
+        var stacked = Set<String>()
+        for stack in pr_stacks ?? [] {
+            let members = stack.packet_ids.compactMap { byID[$0] }
+            guard let root = members.first else { continue }
+            stacked.formUnion(members.map(\.id))
+            let group = members.contains { $0.group == "Needs you" } ? "Needs you" : "In progress"
+            units.append(WorkUnit(id: root.id, group: group, stackLabel: stack.label, packets: members))
+        }
+        for packet in packets where !stacked.contains(packet.id) {
+            units.append(WorkUnit(id: packet.id, group: packet.group, stackLabel: nil, packets: [packet]))
+        }
+        return units
     }
 
     func newlyNeedingYou(since previous: Snapshot?) -> [Packet] {

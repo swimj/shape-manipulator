@@ -488,7 +488,7 @@ private struct PacketTitle: View {
                 Text("Waiting on shaper").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             if packet.state == "pr_open" {
-                Text("PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text(["MERGED", "CLOSED"].contains(packet.pr_state ?? "") ? "Awaiting harvest" : "PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             if packet.state == "merge_blocked" {
                 Text("PR needs merge").font(.caption).foregroundStyle(.secondary)
@@ -693,48 +693,60 @@ struct WorkView: View {
         snapshotDate(timestamp)?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? timestamp
     }
 
+    @ViewBuilder
+    private func packetRow(_ packet: Packet) -> some View {
+        if packet.state == "merged" {
+            MergedPacketRow(packet: packet)
+        } else {
+            let started = packet.state == "running" && packet.activity != nil
+                ? packet.run_started_at.flatMap(snapshotDate) : nil
+            Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
+                VStack(alignment: .leading, spacing: 4) {
+                    PacketTitle(packet: packet)
+                    if let note = packet.dependencyNote {
+                        Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let settings = packet.handoffSettings {
+                        Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if packet.waitingOnShaper, let note = packet.decision_note {
+                        Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
+                            .lineLimit(expanded.contains(packet.id) ? nil : 2)
+                    }
+                }
+            } detail: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let command = packet.attach_command {
+                        Text(verbatim: command)
+                            .font(.body.monospaced()).textSelection(.enabled)
+                    }
+                    if let message = packet.question ?? packet.failure { Markdown(message).bold() }
+                    Markdown(packet.body_md)
+                    if let link = packet.pr_url, let url = URL(string: link), url.scheme == "https" {
+                        Link("Open pull request", destination: url)
+                    }
+                }
+            }
+            if let started {
+                RunActivityRow(started: started, entries: packet.activity ?? []).id(packet.run_id)
+            }
+        }
+    }
+
     var body: some View {
+        let units = snapshot.workUnits
         Sheet {
             ForEach(groups, id: \.self) { name in
-                let packets = snapshot.packets.filter { $0.group == name }
-                if !packets.isEmpty {
+                let section = units.filter { $0.group == name }
+                if !section.isEmpty {
                     WorkSection(name) {
-                        ForEach(packets) { packet in
-                            if packet.state == "merged" {
-                                MergedPacketRow(packet: packet)
-                            } else {
-                                let started = packet.state == "running" && packet.activity != nil
-                                    ? packet.run_started_at.flatMap(snapshotDate) : nil
-                                Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        PacketTitle(packet: packet)
-                                        if let settings = packet.handoffSettings {
-                                            Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        if packet.waitingOnShaper, let note = packet.decision_note {
-                                            Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
-                                                .lineLimit(expanded.contains(packet.id) ? nil : 2)
-                                        }
-                                    }
-                                } detail: {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        if let command = packet.attach_command {
-                                            Text(verbatim: command)
-                                                .font(.body.monospaced()).textSelection(.enabled)
-                                        }
-                                        if let message = packet.question ?? packet.failure { Markdown(message).bold() }
-                                        Markdown(packet.body_md)
-                                        if let link = packet.pr_url, let url = URL(string: link), url.scheme == "https" {
-                                            Link("Open pull request", destination: url)
-                                        }
-                                    }
-                                }
-                                if let started {
-                                    RunActivityRow(started: started, entries: packet.activity ?? []).id(packet.run_id)
-                                }
+                        ForEach(section) { unit in
+                            if let label = unit.stackLabel {
+                                Text(verbatim: label).font(.body.monospaced()).padding(.vertical, 5)
                             }
+                            ForEach(unit.packets) { packet in packetRow(packet) }
                         }
                     }
                 }

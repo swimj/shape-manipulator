@@ -318,3 +318,26 @@ def test_old_index_version_rebuilds_on_open(tmp_path):
         intervention.seq, "pkt_old", "redid packaging", "signing was unsettled", "active",
     )
     assert reopened.verify() == []
+
+
+def test_dependency_readers_before_and_after_old_index_replay(tmp_path):
+    from shape_manipulator.config import Config
+    from shape_manipulator.overview import heartbeat, snapshot
+
+    cfg = Config(db_path=tmp_path / "old.db")
+    store = Store(cfg.db_path)
+    store.append("packet_proposed", actor="shaper", subject="pkt_legacy")
+    store.append("packet_revised", actor="shaper", subject="pkt_legacy", payload={"body_md": "legacy brief"})
+    store.conn.execute("DROP INDEX packets_parent")
+    for column in ("builds_on", "base_branch", "base_commit", "pr_state"):
+        store.conn.execute(f"ALTER TABLE packets DROP COLUMN {column}")
+    store.conn.execute("PRAGMA user_version=19")
+    store.close()
+    before = heartbeat(cfg)
+    packet, = snapshot(cfg)["packets"]
+    assert "builds_on" not in packet and packet["body_md"] == "legacy brief"
+    rebuilt = Store(cfg.db_path)
+    packet, = snapshot(cfg)["packets"]
+    assert packet["builds_on"] is None and packet["waiting_on"] is None
+    assert heartbeat(cfg) == before and rebuilt.verify() == []
+    rebuilt.close()
