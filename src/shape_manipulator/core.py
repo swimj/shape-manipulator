@@ -164,21 +164,21 @@ def _placeholders(values: tuple | list) -> str:
     return ",".join("?" * len(values))
 
 
-def _validate_page_path(path: str) -> None:
+def validate_wiki_path(path: str) -> None:
     _nonempty(path, "path")
     _require(path.endswith(".md") and not path.startswith("/") and ".." not in path.split("/"),
              "path must be a relative .md path with no '..'")
 
 
 def _validate_page(path: str, content: str, source_seqs: list[int]) -> None:
-    _validate_page_path(path)
+    validate_wiki_path(path)
     _require(isinstance(content, str), "content must be a string")
     _require(isinstance(source_seqs, list) and all(type(s) is int for s in source_seqs),
              "source_seqs must be a list of event seqs")
 
 
 def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: list[dict],
-                       delete_paths: list[str], seqs: list[int], summary: str) -> int:
+                       delete_paths: list[str], seqs: list[int], summary: str, *, advance_cursor: bool = True) -> int:
     """Commit validated page operations and acknowledgements against their original snapshot."""
     with store.transaction():
         mutations = ["page_written", "page_deleted", "wiki_compacted", "deltas_ingested"]
@@ -190,7 +190,8 @@ def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: li
                                    "summary": summary, "delete_paths": delete_paths})
         for path in delete_paths:
             store.append("page_deleted", actor=caller.actor, subject=path)
-        store.set_cursor("compactor", through_seq)
+        if advance_cursor:
+            store.set_cursor("compactor", through_seq)
         return ev.seq
 
 
@@ -1112,7 +1113,7 @@ class Core:
                 delete_paths = []
             _require(isinstance(delete_paths, list), "delete_paths must be a list of paths")
             for path in delete_paths:
-                _validate_page_path(path)
+                validate_wiki_path(path)
                 _require(path != "index.md", "index.md cannot be deleted")
                 _require(path not in paths, "supply each path only once across writes and deletions")
                 paths.add(path)

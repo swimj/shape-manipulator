@@ -14,5 +14,7 @@ directly so the comparison highlights any such prose for removal. Omit obsolete
 pages, including in-flight.md and log.md, and their index links even if present
 in the outline.
 
-Return only a JSON object mapping relative Markdown page paths to full content,
-including index.md. The candidate is for comparison only.
+Return only a JSON object with a `pages` array, for example
+`{"pages":[{"path":"index.md","content":"# Contents\n"},{"path":"decisions.md","content":"# Decisions\n"}]}`.
+Give each page its own entry with its relative `.md` path and full Markdown
+content. Include `index.md` as one of the pages. sm compares the candidate with the stored wiki.

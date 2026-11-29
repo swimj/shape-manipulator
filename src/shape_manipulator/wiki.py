@@ -11,11 +11,36 @@ from tempfile import TemporaryDirectory
 
 from . import agents
 from .config import Config
-from .core import Caller, Core, publish_wiki_batch
+from .core import Caller, Core, publish_wiki_batch, validate_wiki_path
 from .harvest import export_merged_source
 from .ids import new_id
 from .projector import wiki_changes
 from .store import Store
+
+
+# Each directory component contains a non-dot character or consists of one or
+# three-plus dots. Spell this out because Claude's schema regexes lack lookahead.
+PAGE_PATH_PATTERN = r"^((\.*[^./:\\\r\n][^/:\\\r\n]*|\.|\.{3,})/)*[^/:\\\r\n]*\.md$"
+REBUILD_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "pages": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "pattern": PAGE_PATH_PATTERN},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["pages"],
+    "additionalProperties": False,
+}
 
 
 def due(store: Store, cfg: Config, *, scheduled: bool) -> bool:
@@ -44,8 +69,7 @@ def plan(cfg: Config, home: Path, *, rebuild: bool = False) -> agents.RunPlan:
     argv = agents._fill(cfg, "compactor", {"mcp_config": str(mcp_config), "prompt_text": prompt, "mcp_url": cfg.mcp_url})
     if rebuild:
         if Path(argv[0]).name == "claude":
-            argv.extend(["--json-schema", json.dumps({"type": "object", "properties": {"index.md": {"type": "string"}},
-                                                      "additionalProperties": {"type": "string"}, "required": ["index.md"]})])
+            argv.extend(["--json-schema", json.dumps(REBUILD_SCHEMA)])
         if "--tools" in argv:
             argv[argv.index("--tools") + 1] = ",".join(agents.READ_TOOLS)
         if "--allowedTools" in argv:
@@ -85,21 +109,67 @@ def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bo
     return result.exit_code
 
 
+def _validate_page_map(pages: object) -> dict[str, str]:
+    if not isinstance(pages, dict) or not pages.get("index.md"):
+        raise ValueError("expected a wiki page map including index.md")
+    for path, content in pages.items():
+        validate_wiki_path(path)
+        if not isinstance(content, str):
+            raise ValueError(f"expected Markdown text for {path}")
+        if content.lstrip().startswith("{"):
+            try:
+                nested = json.loads(content)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(nested, dict) and nested and all(
+                key.endswith(".md") and isinstance(value, str) for key, value in nested.items()
+            ):
+                raise ValueError(f"{path} contains a nested page map")
+    return pages
+
+
 def _candidate_pages(text: str) -> dict[str, str]:
     raw = text.strip()
     fence = re.search(r"^```(?:json)?[ \t]*\n(.*?)^```[ \t]*$", raw, re.M | re.S)
     if fence:
         raw = fence.group(1)
     candidate = json.loads(raw)
-    if not isinstance(candidate, dict) or not candidate.get("index.md") or not all(
-        k.endswith(".md") and not Path(k).is_absolute() and ".." not in Path(k).parts and isinstance(v, str)
-        for k, v in candidate.items()
-    ):
-        raise ValueError("expected a wiki page map including index.md")
-    return candidate
+    if isinstance(candidate, dict) and "pages" in candidate:
+        if candidate.keys() != {"pages"} or not isinstance(candidate["pages"], list):
+            raise ValueError("expected an object with a pages array")
+        pages = {}
+        for page in candidate["pages"]:
+            if not isinstance(page, dict) or page.keys() != {"path", "content"}:
+                raise ValueError("each page must have a path and content")
+            path = page["path"]
+            if not isinstance(path, str) or not re.fullmatch(PAGE_PATH_PATTERN, path):
+                raise ValueError(f"expected a relative .md path, got {path!r}")
+            if path in pages:
+                raise ValueError(f"duplicate page path: {path}")
+            pages[path] = page["content"]
+        return _validate_page_map(pages)
+    return _validate_page_map(candidate)
 
 
-def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool = False, yes: bool = False) -> int:
+def _confirm(prompt: str, flags: str) -> bool:
+    if not sys.stdin.isatty():
+        raise ValueError(f"Use {flags} to confirm without a terminal.")
+    try:
+        answer = input(f"{prompt} [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() in ("y", "yes"):
+        return True
+    print("Wiki not applied.")
+    return False
+
+
+def _sourced_pages(pages: dict[str, str], source_seq: int) -> list[dict]:
+    return [{"path": path, "content": content, "source_seqs": [source_seq]} for path, content in pages.items()]
+
+
+def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool = False, yes: bool = False,
+            allow_removals: bool = False) -> int:
     run = plan(cfg, home, rebuild=True)
     if apply:
         run.subject = "wiki rebuild --apply"
@@ -143,21 +213,40 @@ def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool 
     if not apply:
         return 0
     print("".join(changes.values()), end="", flush=True)
-    if not yes:
-        if not sys.stdin.isatty():
-            print("Wiki not applied. Use --apply --yes to confirm without a terminal.", file=sys.stderr)
-            return 1
-        try:
-            answer = input(f"Replace the wiki for {cfg.name} with these {len(candidate)} pages? [y/N] ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
-            print("Wiki not applied.")
-            return 0
-    replacements = [{"path": path, "content": content, "source_seqs": [audit.seq]}
-                    for path, content in candidate.items()]
     removed = sorted(pages.keys() - candidate.keys())
-    publish_wiki_batch(store, caller, through, replacements, removed, seqs,
+    if len(removed) * 2 > len(pages):
+        print(f"Warning: this rebuild would remove {len(removed)} of {len(pages)} existing wiki pages:")
+        for path in removed:
+            print(f"  {path}")
+        if yes and not allow_removals:
+            print("Wiki not applied. Removing more than half the pages with --yes requires --allow-removals.",
+                  file=sys.stderr)
+            return 1
+    if not yes and not _confirm(f"Replace the wiki for {cfg.name} ({len(pages)} existing pages, "
+                                f"{len(candidate)} proposed)?", "--apply --yes"):
+        return 0
+    publish_wiki_batch(store, caller, through, _sourced_pages(candidate, audit.seq), removed, seqs,
                        f"Applied the independent wiki rebuild at {revision}.")
     print(f"Wiki applied to {cfg.name}. Wrote {len(candidate)} pages and removed {len(removed)}.")
+    return 0
+
+
+def unwrap(cfg: Config, store: Store, *, yes: bool = False) -> int:
+    caller = Caller.for_role("compactor", new_id("run"))
+    with store.transaction():
+        through = store.max_seq()
+        index = Core(store).wiki_read(caller)
+        try:
+            unpacked = _validate_page_map(json.loads(index["content"] or ""))
+        except ValueError:
+            print("Nothing to unwrap. index.md must contain a JSON page map including index.md.")
+            return 0
+        pages = dict(store.query("SELECT path,content FROM wiki_pages"))
+    changes = wiki_changes(pages, pages | unpacked)
+    print("".join(changes.values()), end="", flush=True)
+    if not yes and not _confirm(f"Publish the wiki pages unpacked from index.md for {cfg.name}?", "--yes"):
+        return 0
+    publish_wiki_batch(store, caller, through, _sourced_pages(unpacked, index["updated_seq"]), [], [],
+                       "Unpacked the wiki pages from index.md.", advance_cursor=False)
+    print(f"Repaired the wiki for {cfg.name}. Pages unpacked: {len(unpacked)}.")
     return 0

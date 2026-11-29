@@ -588,15 +588,30 @@ def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
 
     if args.yes and not args.apply:
         raise ValueError("--yes requires --apply")
+    if args.allow_removals and not args.apply:
+        raise ValueError("--allow-removals requires --apply")
     cfg = config.load()
     try:
         with agents.locked(config.home(), "compactor"):
-            return wiki.rebuild(cfg, _store(cfg), config.home(), args.timeout, apply=args.apply, yes=args.yes)
+            return wiki.rebuild(cfg, _store(cfg), config.home(), args.timeout, apply=args.apply, yes=args.yes,
+                                allow_removals=args.allow_removals)
     except agents.LockBusy as exc:
         print(exc)
         return 1 if args.apply else 0
     except (CommandError, ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Wiki rebuild failed: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_wiki_unwrap(args: argparse.Namespace) -> int:
+    from . import agents, wiki
+
+    cfg = config.load()
+    try:
+        with agents.locked(config.home(), "compactor"):
+            return wiki.unwrap(cfg, _store(cfg), yes=args.yes)
+    except (agents.LockBusy, ValueError, OSError) as exc:
+        print(f"Wiki unwrap failed: {exc}", file=sys.stderr)
         return 1
 
 
@@ -765,8 +780,14 @@ def build_parser() -> argparse.ArgumentParser:
                        description="Build a candidate wiki and record the comparison. By default the command only compares.")
     p.add_argument("--apply", action="store_true", help="show the full diff and confirm replacement, including page removals")
     p.add_argument("--yes", action="store_true", help="confirm --apply without a prompt (required for noninteractive use)")
+    p.add_argument("--allow-removals", action="store_true",
+                   help="allow --apply --yes to remove more than half of the existing wiki pages")
     p.add_argument("--timeout", type=int, default=1800)
     p.set_defaults(func=cmd_wiki_rebuild)
+    p = sub.add_parser("wiki-unwrap", help="unpack a wiki page map stored in index.md",
+                       description="If index.md contains a wiki page map, show the diff and confirm publishing its pages.")
+    p.add_argument("--yes", action="store_true", help="confirm the repair without a prompt")
+    p.set_defaults(func=cmd_wiki_unwrap)
     sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
     sub.add_parser("heartbeat", help="latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
