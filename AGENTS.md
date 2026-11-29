@@ -257,6 +257,8 @@ sm -i <project> record-chief     # collect new chief transcript usage now
 sm -i <project> tick reviewer    # review lessons eligible for a proposal
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
 sm -i <project> wiki-rebuild --apply  # review the diff and confirm replacing the entire wiki
+sm -i <project> wiki-rebuild --apply --yes  # add --allow-removals if removing more than half the pages
+sm -i <project> wiki-unwrap      # review and unpack a page map stored in index.md (--yes skips the prompt)
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737
 sm instances                     # list instances and MCP URLs
 sm -i <project> serve            # that instance's MCP server at http://127.0.0.1:<port>/mcp

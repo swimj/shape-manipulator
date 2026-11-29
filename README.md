@@ -14,7 +14,11 @@ The pinned `sm` installation runs one instance per project. Install the server a
 
 `sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent.
 
-`sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. To replace the wiki, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes writes every candidate page, deletes every omitted page, and acknowledges the pending sources included in the rebuild. Later arrivals wait for the next compaction. For noninteractive use, pass both `--apply` and `--yes`.
+`sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. The rebuild returns one entry per page, including `index.md`. A page containing an entire JSON page map invalidates the candidate.
+
+To replace the wiki, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes writes every candidate page, deletes every omitted page, and acknowledges the pending sources included in the rebuild. If more than half of the existing pages would be removed, a warning lists their paths before the prompt. For noninteractive use, pass `--apply --yes` and add `--allow-removals` to authorize a removal of that size.
+
+If `index.md` contains the whole wiki as a JSON page map, run `sm -i <project> wiki-unwrap`. Review the diff and confirm to publish the unpacked pages in one batch, or use `--yes` for noninteractive repair. Running it on an ordinary wiki reports that there is nothing to unwrap.
 
 `sm -i <project> spend` shows 30 days of Claude spend by role, cache-hit rates and cost per
 merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The report also

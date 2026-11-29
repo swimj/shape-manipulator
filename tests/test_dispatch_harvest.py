@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -1715,8 +1716,19 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
         assert not run.use_mcp and run.cwd != repo and not (run.cwd / ".git").exists()
         assert (run.cwd / "README.md").read_text() == "hi\n"
         assert not (run.cwd / "private-local").exists()
-        assert "--json-schema" in run.argv
-        envelope = json.dumps({"result": "Rebuilt", "structured_output": {"index.md": "Reads use a snapshot.\n"}})
+        schema = json.loads(run.argv[run.argv.index("--json-schema") + 1])
+        assert schema["required"] == ["pages"] and schema["additionalProperties"] is False
+        pages = schema["properties"]["pages"]
+        assert pages["type"] == "array" and set(pages["items"]["required"]) == {"path", "content"}
+        fields = pages["items"]["properties"]
+        assert fields["path"]["type"] == fields["content"]["type"] == "string"
+        pattern = fields["path"]["pattern"]
+        assert re.search(pattern, "topics/reads.md")
+        for invalid in ("/reads.md", "../reads.md", "topics/../reads.md", "reads.txt"):
+            assert not re.search(pattern, invalid)
+        rebuilt = {"pages": [{"path": "index.md", "content": "Reads use a snapshot.\n"},
+                             {"path": "topics/reads.md", "content": "Details\n"}]}
+        envelope = json.dumps({"result": "Rebuilt", "structured_output": rebuilt})
         text, usage = agents.parse_claude_json(envelope)
         return agents.RunResult(run.run_id, 0, text, 1, usage)
     monkeypatch.setattr(agents, "execute", rebuild_agent)
@@ -1724,6 +1736,7 @@ def test_weekly_rebuild_uses_merged_source_and_records_comparison_only(world, mo
     event, = core.store.events(kinds=["rebuild_diffed"])
     assert event.payload["revision"] == git("rev-parse", "origin/main", cwd=repo).strip()
     assert event.payload["changes"]["index.md"].endswith("-Since PR #35, reads use a snapshot.\n+Reads use a snapshot.\n")
+    assert event.payload["changes"]["topics/reads.md"].endswith("+Details\n")
     assert core.wiki_read(CHIEF)["content"] == "Since PR #35, reads use a snapshot.\n"
     for path in ("in-flight.md", "log.md"):
         assert f"--- a/{path}\n+++ /dev/null\n" in event.payload["changes"][path]
