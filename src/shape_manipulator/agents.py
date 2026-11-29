@@ -204,6 +204,9 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
             if not amendment:
                 task += f"\n{HANDOFF_INSTRUCTION}\n"
         if not amendment:
+            if packet.get("owned_branch"):
+                task += f"\nUse the branch `{packet['owned_branch']}` for your changes. " \
+                        "It has been created on origin at your starting commit.\n"
             task += f"\nOpen your PR against `{packet.get('base_branch') or cfg.base_branch}`"
             if cfg.merge_policy == "auto":
                 task += " and merge it using the repository's merge method once checks pass.\n"
@@ -226,7 +229,7 @@ def is_app_server(cfg: Config) -> bool:
     return bool(argv) and Path(argv[0]).name == "codex" and "app-server" in argv
 
 
-def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 3600,
+def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 3600, network_access: bool = True,
                        pass_fds: tuple[int, ...] = (), settings: dict[str, str] | None = None,
                        on_thread_started: Callable[[str, dict[str, str]], None] | None = None,
                        steering: Steering | None = None) -> RunResult:
@@ -237,7 +240,7 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     # Codex protects the linked worktree's Git directory even when its parent is writable.
     config = {**plan.app_server_config,
-              "sandbox_workspace_write": {"network_access": True, "writable_roots": git_dirs}}
+              "sandbox_workspace_write": {"network_access": network_access, "writable_roots": git_dirs}}
     with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         if plan.revision_note:

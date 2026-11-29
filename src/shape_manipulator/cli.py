@@ -116,7 +116,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("queued", None, "Queued for startup", None),
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
         ("blocked", lambda p: p["reply_queued"], "Answered · waiting for the hand-off lane", None),
-        ("blocked", lambda p: p["stop_reason"] != "plan_ready" and not p["reply_queued"],
+        ("blocked", lambda p: p["stop_reason"] == "parent_closed", "Needs you · parent PR closed", None),
+        ("blocked", lambda p: p["stop_reason"] not in ("plan_ready", "parent_closed") and not p["reply_queued"],
          "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
         ("merge_blocked", None, "Needs you · hand-off PR still open", None),
@@ -133,11 +134,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     stacks = pr_stacks(packets)
     by_id = {p["id"]: p for p in packets}
     stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
+    restack_attention = [p for p in packets if p["state"] == "pr_open" and p["restack_attention"]]
     stopped = [p for p in packets if p["dependency_issue"]]
     waiting = [p for p in packets if p["state"] in ("approved", "queued") and p["waiting_on"] and not p["dependency_issue"]]
-    grouped = stacked.union(p["id"] for p in stopped + waiting)
+    grouped = stacked.union(p["id"] for p in stopped + waiting + restack_attention)
     single = [p for p in packets if p["id"] not in grouped]
-    sections = [("Needs you · dependency stopped", None, stopped), ("Waiting for parent", None, waiting)]
+    sections = [("Needs you · restack pending", None, [p for p in restack_attention if p["id"] not in stacked]),
+                ("Needs you · dependency stopped", None, stopped), ("Waiting for parent", None, waiting)]
     for state, pred, heading, hint in groups:
         rows = [p for p in single if p["state"] == state and (pred is None or pred(p))]
         sections.append((heading, hint, rows))
@@ -156,6 +159,10 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
             if state == "merge_blocked" and p["id"] in stacked:
                 out.append("      Needs you · hand-off PR still open")
+            if p["restack_attention"] and p["id"] in stacked:
+                out.append("      Needs you · restack pending")
+            if p["restack_note"] and p["restack_note"] != p["question"]:
+                out.append(f"      {p['restack_note']}")
             if state == "running":
                 if p["execution"] == "handoff" and p["model"]:
                     settings = (p["model"], p["reasoning_effort"], p["service_tier"])
@@ -202,6 +209,12 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             out.append(f"  #{p['proposal_id']}  lesson #{p['lesson_id']}  {p['outcome']}{target}  {p['rationale']}")
             if p["state"] == "approved":
                 out.append(f"      Approved · awaiting issue filing. {p['error'] or ''}".rstrip())
+        out.append("")
+    restacks = store.query("SELECT p.handle, json_extract(e.payload,'$.note') AS note FROM events e"
+                           " JOIN packets p ON p.id=e.subject WHERE e.kind='pr_restacked' ORDER BY e.seq DESC LIMIT 10")
+    if restacks:
+        out.append("Recent restacks")
+        out.extend(f"  {row['handle']}  {row['note']}" for row in restacks)
         out.append("")
     steers = store.query(RECENT_STEERS)
     if steers:
@@ -453,6 +466,20 @@ def cmd_harvest(args: argparse.Namespace) -> int:
         print(str(exc))
         return 0
     print("\n".join(notes) if notes else "nothing to harvest")
+    return 0
+
+
+def cmd_merge_stack(args: argparse.Namespace) -> int:
+    from .agents import LockBusy
+    from .dispatch import CommandError
+    from .merge_stack import merge_stack
+
+    cfg = config.load()
+    try:
+        print("\n".join(merge_stack(cfg, _store(cfg), config.home(), args.packet)))
+    except (CommandError, ValueError, OSError, LockBusy) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     return 0
 
 
@@ -752,9 +779,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="finish active runs and exit when no eligible work remains (default)")
     p.set_defaults(func=cmd_dispatch)
 
-    p = sub.add_parser("harvest", help="record PR state, merges, completion records and follow-ups")
+    p = sub.add_parser("harvest", help="restack review PRs and record PR state, merges, completion records and follow-ups")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
+
+    stack_help = ("Squash-merge a review PR stack parent first, restacking each child onto the project base. "
+                  "Wait for checks and stop at a conflict or failed check. Choose a child to select a fork.")
+    p = sub.add_parser("merge-stack", help=stack_help, description=stack_help)
+    p.add_argument("packet", help="packet handle or full id in the stack")
+    p.set_defaults(func=cmd_merge_stack)
 
     p = sub.add_parser("link", help="link a blocked or failed packet to its pull request")
     p.add_argument("packet", help="packet handle or full id")

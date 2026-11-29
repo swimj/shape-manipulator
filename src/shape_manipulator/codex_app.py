@@ -196,6 +196,15 @@ def discover_settings(argv: list[str], cwd: Path, settings: dict[str, str]) -> d
         return _effective_settings(server, response)
 
 
+def latest_completed_turn(argv: list[str], cwd: Path, thread_id: str) -> str:
+    with closing(AppServer(argv, env={}, cwd=cwd)) as server:
+        server.initialize()
+        turns = server.request("thread/read", {"threadId": thread_id, "includeTurns": True})["thread"]["turns"]
+        if not turns or turns[-1]["status"] == "inProgress":
+            raise AppServerError("Waiting for the child's current turn to finish")
+        return turns[-1]["id"]
+
+
 def _reply_turn(server: AppServer, reply: ReplyTurn) -> dict[str, Any] | None:
     """Recover the turn by its user-message receipt before considering another send."""
     turns = server.request("thread/turns/list", {"threadId": reply.thread_id, "itemsView": "full",

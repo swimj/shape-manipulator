@@ -77,6 +77,8 @@ src/shape_manipulator/
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
   harvest.py             # harvester: PR state, merges, follow-ups
+  restack.py             # review PR rebase, leased push and conflict-resolution turn
+  merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # fetch and publish the transition chief's base checkout
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
@@ -134,7 +136,12 @@ The shaper sets `builds_on` to a parent handle or id when a packet needs that pa
 Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR
 target. An auto parent must merge first. Once the parent merges, the child uses the fetched project
 base. A failed, rejected or abandoned parent surfaces the child under Needs you. Work and `sm status`
-group open PR stacks in parent-first order.
+group open PR stacks in parent-first order. For stacked review hand-offs, dispatch creates the
+child branch on origin. Harvest rebases from the recorded parent commit when the parent moves
+or squash-merges. It pushes with a lease pinned to the observed child head. Joined packets and
+branches without an ownership record need Justin. A Git conflict queues the original Codex
+thread for the hand-off lane. A closed parent goes through a shaper question. Justin can run
+`sm merge-stack <handle>` to squash a review path in order, one PR per packet.
 
 ## Experiments (not in the spec yet)
 
@@ -239,7 +246,8 @@ uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show the pinned Codex hand-off settings
 sm -i <project> config implementer.reasoning_effort high
-sm -i <project> harvest --once   # record PR state, merges and follow-ups
+sm -i <project> harvest --once   # restack review PRs and record PR state, merges and follow-ups
+sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # fetch the transition chief's copy and report its commit
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id

@@ -28,7 +28,8 @@ ALL_ROLES = ROLES
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
-    state IN ('running', 'merge_blocked') OR (state = 'pr_open' AND merge_policy = 'auto'))"""
+    state IN ('running', 'merge_blocked') OR
+    (state = 'pr_open' AND (merge_policy = 'auto' OR json_extract(restack_job,'$.stage') = 'agent')))"""
 HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
     (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
 REPLY_QUEUED = """p.state = 'blocked' AND EXISTS (
@@ -43,7 +44,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"refs", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
+JSON_COLUMNS = {"restack_job", "refs", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 
 
@@ -125,7 +126,8 @@ def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
 
 BLOCKED_WITHOUT_TENSION = """
     FROM packets p WHERE p.state = 'blocked' AND p.execution = 'handoff'
-    AND p.thread_id IS NOT NULL AND p.worktree IS NOT NULL AND p.question IS NOT NULL
+    AND ((p.thread_id IS NOT NULL AND p.worktree IS NOT NULL) OR p.stop_reason = 'parent_closed')
+    AND p.question IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM tensions t WHERE t.blocked_seq = p.blocked_seq)
 """
 
@@ -287,7 +289,7 @@ class Core:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
-            "model", "reasoning_effort", "service_tier",
+            "model", "reasoning_effort", "service_tier", "restack_note",
         )
         return {k: p.get(k) for k in keys}
 
@@ -825,7 +827,8 @@ class Core:
 
     def _blocked_thread(self, packet_id: str) -> dict[str, Any]:
         p = self._packet(packet_id)
-        _require(p["state"] == "blocked" and p["execution"] == "handoff" and p["thread_id"] and p["worktree"],
+        _require(p["state"] == "blocked" and p["execution"] == "handoff" and (p["stop_reason"] == "parent_closed" or
+                 (p["thread_id"] and p["worktree"])),
                  "reply requires a blocked hand-off packet with a Codex thread and worktree")
         return p
 
@@ -853,12 +856,23 @@ class Core:
             return {"id": p["id"], "seq": event.seq, "status": "pending"}
 
     @handle("shaper", writes=True)
+    def restack_onto_base(self, caller: Caller, tension_id: str) -> dict[str, Any]:
+        """Carry out Justin's decision to keep a child whose parent closed unmerged."""
+        with self.store.transaction():
+            _, packet = self._reply_target(tension_id)
+            _require(packet["stop_reason"] == "parent_closed", "requires a closed-parent question")
+            event = self.store.append("pr_restack_authorized", actor=caller.actor, subject=packet["id"],
+                                      payload={"tension_id": tension_id, "before_start": not packet["pr_url"]})
+        return {"id": packet["id"], "seq": event.seq}
+
+    @handle("shaper", writes=True)
     def run_reply(self, caller: Caller, tension_id: str, context: str = "") -> dict[str, Any]:
         """Queue the chief's recorded answer and the shaper's supporting context for dispatch."""
         _require(isinstance(context, str), "context must be a string")
         _require(not SM_ID.search(context), "reply context must not cite sm ids")
         with self.store.transaction():
             t, p = self._reply_target(tension_id)
+            _require(p["stop_reason"] != "parent_closed", "use restack_onto_base or packet_abandon for this answer")
             _require(not p["reply_deferred"], "this answer changes the approved brief")
             existing = self.store.query_one("SELECT seq FROM packet_amendments WHERE blocked_seq = ?", (p["blocked_seq"],))
             if existing:

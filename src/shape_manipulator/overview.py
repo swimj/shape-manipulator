@@ -38,6 +38,8 @@ def heartbeat(cfg: Config) -> dict:
         if version >= 20:
             needing_you += f""" UNION SELECT p.id, p.state FROM packets parent
                 JOIN packets p ON p.builds_on = parent.id WHERE {STOPPED_PARENT} AND {BEFORE_START}"""
+        if version >= 23:
+            needing_you += " UNION SELECT id,state FROM packets WHERE state='pr_open' AND restack_attention=1"
         packets = db.execute(needing_you + " ORDER BY 1").fetchall()
         digest = hashlib.blake2s(json.dumps(packets).encode(), digest_size=12).hexdigest()
         return {"seq": seq, "needs_you": digest, "open_tensions": tensions}
@@ -104,6 +106,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
         if index_version >= 20:
             source = PACKETS_WITH_PARENT
             run_fields += ",builds_on,waiting_on,dependency_issue,pr_state"
+        if index_version >= 23:
+            run_fields += ",restack_note,restack_attention"
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
                        f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
                        f" FROM {source} p"
@@ -145,7 +149,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             "backlog": backlog, "tensions": tensions,
             "active_lessons": active_lessons,
             "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],
-            "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle FROM events e"
+            "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle,"
+                           " CASE WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail FROM events e"
                            " LEFT JOIN packets p ON p.id=e.subject ORDER BY e.seq DESC LIMIT 40"),
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s,"
                          + ("code_reads" if index_version >= 18 else "NULL AS code_reads")

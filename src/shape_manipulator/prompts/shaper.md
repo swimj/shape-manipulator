@@ -88,6 +88,9 @@ item-linked tension, use `item_get` to find its packet. Read the approved goal, 
 checks, amendments and current state. Skip a packet-linked answer from an earlier
 `blocked_seq` and any run already continued by hand.
 
+- For a `parent_closed` stop, open the packet-linked question as usual. When Justin chooses to
+  keep the child, call `restack_onto_base(tension_id)`. When he chooses to drop it, call
+  `packet_abandon` with his reason and leave its items in intake.
 - Abandon a **blocked or failed** packet only when the chief has recorded Justin's answer in a
   resolved tension and that answer changes the goal or acceptance, or rules out the work already
   done. A failure or a repeated stop alone is insufficient.
