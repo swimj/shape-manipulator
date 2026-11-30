@@ -17,7 +17,10 @@ project codebases ("codelines") and manages the work that flows into them:
   (questions, contradictions, research).
 - **Chief**: the one Claude session Justin talks to, his chief of staff. It reads all
   control state, captures ideas against it, works through the shaper's questions with him, and
-  records his go/no-go on shaped packets. It writes only his ideas, answers and decisions.
+  records his go/no-go on shaped packets. It reads effective settings with `config_view`,
+  looks up history by event kind or subject with `event_query`, and reads a packet's
+  original kickoff and current log tail with `handoff_run`. It writes only his ideas,
+  answers and decisions.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an

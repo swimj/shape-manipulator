@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import lessons
+from . import inspection, lessons
 from .config import DEFAULT_POLICY, ROLES, LockBusy
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import new_id, short_handle
@@ -295,6 +295,33 @@ class Core:
         return {k: p.get(k) for k in keys}
 
     # -- chief -----------------------------------------------------------
+
+    @handle("chief")
+    def config_view(self, caller: Caller) -> dict[str, Any]:
+        try:
+            return inspection.public_config(self.instance_dir)
+        except (OSError, ValueError, TypeError, SystemExit) as exc:
+            # A parse or conversion error can quote a private config value.
+            raise HandleError("Could not read the instance configuration") from exc
+
+    @handle("chief")
+    def event_query(self, caller: Caller, kinds: str | list[str] | None = None, subject: str | None = None,
+                    after: int = 0, limit: int = 20) -> dict[str, Any]:
+        _require(type(after) is int and 0 <= after <= 2**63 - 1, "after must be a nonnegative SQLite sequence")
+        _require(type(limit) is int and 1 <= limit <= inspection.MAX_EVENTS,
+                 f"limit must be between 1 and {inspection.MAX_EVENTS}")
+        filters = [kinds] if isinstance(kinds, str) else kinds
+        if filters is not None:
+            _require(isinstance(filters, list) and filters and all(isinstance(k, str) and k for k in filters),
+                     "kinds must be an event kind or a nonempty list of kinds")
+        _require(subject is None or isinstance(subject, str), "subject must be a string")
+        return inspection.event_page(self.store, filters or [], subject, after, limit)
+
+    @handle("chief")
+    def handoff_run(self, caller: Caller, id: str, lines: int = 40) -> dict[str, Any]:
+        _require(type(lines) is int and 1 <= lines <= inspection.MAX_LINES,
+                 f"lines must be between 1 and {inspection.MAX_LINES}")
+        return inspection.handoff_run(self.store, self.instance_dir, self._packet(id), lines)
 
     @handle("chief")
     def chief_refresh(self, caller: Caller) -> dict[str, str]:

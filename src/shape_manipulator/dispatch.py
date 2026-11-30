@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any, Callable
 from uuid import uuid4
@@ -541,6 +542,12 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 raise CommandError("Could not confirm creation of the child PR branch")
             store.append("pr_branch_created", actor=actor, subject=packet["id"],
                          payload={"branch": packet["owned_branch"], "destination": destination})
+        if not amendment and packet["execution"] == "handoff":
+            plan.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=plan.log_path.parent) as kickoff:
+                kickoff.write(plan.task.encode("utf-8"))
+                kickoff.flush()
+                plan.log_path.with_suffix(".kickoff.txt").hardlink_to(kickoff.name)
 
     print(f"Starting implementer for {packet['id']}. Follow the log with tail -f {plan.log_path}", flush=True)
     try:

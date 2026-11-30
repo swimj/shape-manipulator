@@ -41,14 +41,14 @@ def _print(value: Any) -> None:
     print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
 
 
-def _parse_kv(pairs: list[str]) -> dict[str, Any]:
+def _parse_kv(pairs: list[str], *, text_key: str | None = None) -> dict[str, Any]:
     """key=value pairs; values are parsed as JSON when they parse, else kept as strings."""
     out: dict[str, Any] = {}
     for pair in pairs:
         key, sep, raw = pair.partition("=")
         if not sep:
             raise SystemExit(f"expected key=value, got {pair!r}")
-        if key == "builds_on" and is_handle(raw.lower()):
+        if (key == text_key and not raw.startswith('"')) or (key == "builds_on" and is_handle(raw.lower())):
             out[key] = raw
             continue
         try:
@@ -68,7 +68,8 @@ def _invoke(cfg: config.Config, role: str, name: str, kwargs: dict[str, Any]) ->
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    kwargs = json.loads(args.json) if args.json else _parse_kv(args.args)
+    text_key = {"event_query": "subject", "handoff_run": "id"}.get(args.handle)
+    kwargs = json.loads(args.json) if args.json else _parse_kv(args.args, text_key=text_key)
     return _invoke(config.load(), args.role, args.handle, kwargs)
 
 

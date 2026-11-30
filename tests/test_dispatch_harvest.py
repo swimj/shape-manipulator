@@ -169,6 +169,7 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
                         run_agent=fake_implementer(gh, claude_style=claude_style, seen=seen))
     assert "PR opened https://gh/pr/1" in msg
     assert seen["task"] == "# T\n\n## Goal\nx\n\nuse the last paragraph\n\n" + REVIEW_INSTRUCTION
+    assert core.handoff_run(CHIEF, pid)["instructions"] == seen["task"]
     assert seen["use_mcp"] is False and "SM_TOKEN" not in seen["env"]
     assert seen["cwd"] == repo  # the harness starts in the codeline and makes its own worktree
     p = core._packet(pid)
@@ -791,11 +792,17 @@ def test_answer_on_free_lane_wakes_dispatch_and_resumes_in_place(world, monkeypa
 
     dispatch_once(cfg, store, instance, cmd=gh, run_agent=ask_format)
     original = core._packet(pid)
+    kickoff = core.handoff_run(CHIEF, pid)["instructions"]
+    assert agents.HANDOFF_INSTRUCTION in kickoff and kickoff.endswith(REVIEW_INSTRUCTION)
 
     def resume(cfg, plan):
         assert plan.subject == pid and plan.cwd == Path(original["worktree"])
         assert plan.reply.thread_id == original["thread_id"] and plan.task == "CSV"
         assert core._packet(pid)["state"] == "running"
+        plan.log_path.write_text("Restored thread\nWorking on the reply\n")
+        view = core.handoff_run(CHIEF, original["handle"], lines=1)
+        assert view["instructions_run_id"] == original["run_id"] and view["instructions"] == kickoff
+        assert view["run_id"] == plan.run_id and view["log_tail"] == ["Working on the reply"]
         return agents.RunResult(plan.run_id, 0, "Which delimiter?", 1, thread_id=original["thread_id"])
 
     def kick(home):
@@ -1003,6 +1010,8 @@ def test_auto_handoff_waits_for_harvest_then_starts_at_merged_staging_tip(world,
 
     assert "PR opened" in dispatch_once(cfg, store, instance, cmd=gh, run_agent=run)
     assert core._packet(first)["state"] == "pr_open"
+    assert core.handoff_run(CHIEF, first)["instructions"].endswith(
+        "Open your PR against `staging` and merge it using the repository's merge method once checks pass.\n")
     assert dispatch_once(cfg, store, instance, cmd=gh, run_agent=run) == "nothing to dispatch"
     assert starts == [original] and not kicks
     merged = git("rev-parse", "staging", cwd=origin).strip()
@@ -1367,6 +1376,10 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(w
         if method == "turn/start":
             packet = snapshot(cfg)["packets"][0]
             event = store.events(kinds=["run_started"])[-1]
+            if not event.payload.get("resumed"):
+                view = core.handoff_run(CHIEF, pid)
+                assert view["instructions"] == params["input"][0]["text"]
+                assert any("codex thread thread" in line for line in view["log_tail"])
             assert packet["state"] == "running" and packet["run_id"] == event.payload["run_id"]
             assert packet["thread_id"] == "thread"
             for view in (packet, event.payload, core.status(CHIEF)["in_flight"][0]):

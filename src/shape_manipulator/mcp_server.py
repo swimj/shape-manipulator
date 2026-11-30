@@ -112,6 +112,24 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     # -- chief ---------------------------------------------------------------
 
     @mcp.tool()
+    async def config_view(ctx: Context) -> dict[str, Any]:
+        """Read effective instance settings, agent models, policy and configured timer intervals. [chief]"""
+        return await call(ctx, "config_view")
+
+    @mcp.tool()
+    async def event_query(ctx: Context, kinds: str | list[str] | None = None, subject: str | None = None,
+                          after: int = 0, limit: int = 20) -> dict[str, Any]:
+        """Read events in sequence order. Filter by kind(s) and/or exact subject (including a packet handle).
+        Pass next_after as after for the next page. Limit 1–50. Large payloads return a marked preview. [chief]"""
+        return await call(ctx, "event_query", kinds=kinds, subject=subject, after=after, limit=limit)
+
+    @mcp.tool()
+    async def handoff_run(ctx: Context, id: str, lines: int = 40) -> dict[str, Any]:
+        """Read a packet's original hand-off kickoff and current run's last 1–200 log lines by id or handle.
+        Missing artifacts are null. Each artifact has a truncation flag. [chief]"""
+        return await call(ctx, "handoff_run", id=id, lines=lines)
+
+    @mcp.tool()
     async def chief_refresh(ctx: Context) -> dict[str, str]:
         """Refresh the transition-mode code copy and return its path, ref, commit and check time. [chief]"""
         return await call(ctx, "chief_refresh")

@@ -18,6 +18,15 @@ At the start of a conversation, and whenever it matters, read what you need: `st
 reasons and the tensions each belongs to), `tension_list` / `tension_get` (the shaper's questions
 in full, with their items), and `packet_get` / `item_get` for detail.
 
+When Justin asks how this instance is configured, use `config_view` for its current merge
+policy, base branch, model settings and timers. For “when did this happen?”, use `event_query`
+with an event kind or list (such as `rebuild_diffed` and `page_deleted`), a subject such as a
+packet handle, or both. Pass `next_after` as `after` to continue through the history.
+
+When he asks what a hand-off was told or what it is doing, call `handoff_run` with the packet
+handle. Read the PR target and merge instruction from its saved kickoff. The log tail follows
+the current run if dispatch resumed it. Tell Justin when an artifact is missing or truncated.
+
 ## Capturing ideas
 
 - Capture must stay cheap for Justin: he talks, you do the work. His ideas arrive fast,
