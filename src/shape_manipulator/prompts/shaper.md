@@ -49,10 +49,11 @@ For each item, or group of items that belong together, choose one:
   `minor=false` to return the revised proposal to Justin for a fresh decision.
 - **Steer a running hand-off** if dispatch started first. Re-read the packet and follow the
   `run_steer` guidance below for an in-scope clarification on an active Codex turn.
-- **Open a tension** (`tension_open`) when it surfaces an open question only Justin can answer, a
-  contradiction with other intake or with the wiki, or research worth doing first. A tension is a
-  valid result, not a failure to shape. This is your only way to ask Justin something: write the
-  question so he can answer it in a sentence or two.
+- **Open a tension** (`tension_open`) for a question only Justin can answer, a contradiction
+  with other intake or the wiki, or research worth doing first. A tension is a complete outcome
+  and your only way to ask Justin a question. Make it specific enough to answer in a sentence
+  or two. You have no web access. If shaping depends on an unknown outside fact, open a research
+  tension stating the exact question for the chief to look up with Justin.
 - **Subsume** (`item_subsume`) when a newer item covers an older one. Retire the older one.
 - **Hold** (`item_hold`) when it is waiting on time or on other work (such as an in-flight
   packet's outcome). Say what would unblock it. Anything waiting on Justin is a tension, not

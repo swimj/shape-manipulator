@@ -345,7 +345,8 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [{"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]}]},
     }
-    tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion"]
+    web_tools = ["WebSearch", "WebFetch"]
+    tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *web_tools]
     if allow_bash:
         tools.append("Bash")
     argv = [
@@ -355,7 +356,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "--settings", json.dumps(settings),
         *(["--add-dir", str(memory)] if transition else []),
         "--tools", ",".join(tools),
-        "--allowedTools", "mcp__sm",
+        "--allowedTools", "mcp__sm", *web_tools,
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", prompt,
     ]
