@@ -138,6 +138,34 @@ def test_heartbeat_reports_committed_seq_and_open_tensions(capsys):
     store.close()
 
 
+def test_snapshot_steering_windows_do_not_displace_recent_events(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    store = Store(config.load().db_path)
+
+    def append(kind, **payload):
+        return store.append(kind, subject="pkt_test", actor="test", payload=payload)
+
+    append("packet_proposed")
+    append("run_started", run_id="r", thread_id="thread")
+    for _ in range(40):
+        store.append("shape_requested", subject="", actor="chief")
+    append("run_steering_opened", run_id="r", turn_id="turn")
+    request = append("run_steer_requested", run_id="r", thread_id="thread", turn_id="turn", message="Keep the label")
+    append("run_steer_sending", steer_seq=request.seq)
+    append("run_steer_result", steer_seq=request.seq, status="delivered")
+    closed = append("run_steering_closed", run_id="r")
+    store.close()
+
+    view = json.loads(run(capsys, "snapshot")[1])
+    assert view["through_seq"] == closed.seq
+    assert [event["kind"] for event in view["events"]] == [
+        "run_steer_result", "run_steer_sending", "run_steer_requested",
+    ] + ["shape_requested"] * 37
+    assert run(capsys, "verify")[0] == 0
+
+
 def test_snapshot_catches_up_every_revision_after_cursor(capsys, monkeypatch):
     from shape_manipulator import config
     from shape_manipulator.store import Store
