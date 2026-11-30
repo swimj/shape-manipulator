@@ -276,7 +276,8 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     assert cli.main(["chief", *session_args]) == 0
     prompt_index = cmd.index("--append-system-prompt") + 1
     assert Path.cwd() == copy.parent and revision in cmd[prompt_index] and revision in capsys.readouterr().out
-    assert cmd[prompt_index + 1:] == session_args
+    expected_suffix = [*session_args, "--system-prompt-snapshot", "off"] if session_args else []
+    assert cmd[prompt_index + 1:] == expected_suffix
     assert not (copy / "local-only").exists() and (copy / "README.md").read_text() == "hi\n"
 
     (copy / ".git/HEAD").unlink()

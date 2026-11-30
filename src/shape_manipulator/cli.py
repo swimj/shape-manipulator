@@ -361,10 +361,9 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", prompt,
     ]
-    if continue_session:
-        argv.append("--continue")
-    elif resume is not None:
-        argv.extend(["--resume", resume])
+    if continue_session or resume is not None:
+        argv.extend(["--resume", resume] if resume is not None else ["--continue"])
+        argv.extend(["--system-prompt-snapshot", "off"])
     return cwd, argv, mcp_path
 
 
@@ -884,8 +883,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("chief", help="start an interactive chief Claude session for this instance",
                        description="After an sm upgrade that changes the chief's tools or prompt, exit the chief "
-                                   "and use --continue or --resume to keep the conversation. sm passes its current "
-                                   "flags and prompt. Claude Code can reuse a saved system prompt on resume.")
+                                   "and use --continue or --resume to keep the conversation with the current tools "
+                                   "and prompt.")
     session = p.add_mutually_exclusive_group()
     session.add_argument("--continue", dest="continue_session", action="store_true",
                          help="continue the most recent conversation in the chief's working directory")

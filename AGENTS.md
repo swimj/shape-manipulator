@@ -171,8 +171,9 @@ Tried first, written into `docs/spec.md` once they hold up:
   and check time. A wiki-only chief starts in its memory directory. After an `sm upgrade` that
   changes the chief's tools or prompt, exit the chief and run `sm -i <project> chief --continue`
   to reopen the most recent conversation in that mode's working directory. Use
-  `--resume <session-id>` to choose a specific conversation. sm passes its current flags and
-  prompt on each launch. Claude Code 2.1.332 uses its saved system prompt on resume by default.
+  `--resume <session-id>` to choose a specific conversation. On either resumed launch, sm adds
+  `--system-prompt-snapshot off` so new tools come with their current prompt guidance. A scratch
+  conversation on Claude Code 2.1.332 verified that both flags preserve history and load the new prompt.
 - **Chief memory** lives in `<instance>/chief-memory/` in both modes. Claude Code receives
   this path as `autoMemoryDirectory`. A PreToolUse hook confines Edit and Write to the memory
   directory. The built-in tool list includes Read, Grep, Glob and AskUserQuestion.

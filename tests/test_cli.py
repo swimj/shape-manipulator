@@ -322,10 +322,10 @@ def test_chief_dry_run_wiki_only(sm_home, capsys):
 def test_chief_dry_run_appends_session_args(capsys, session_args, bash_args):
     code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
     assert code == 0
-    assert "--continue" not in plain and "--resume" not in plain
+    assert "--continue" not in plain and "--resume" not in plain and "--system-prompt-snapshot" not in plain
     code, resumed, _ = run(capsys, "chief", "--dry-run", *bash_args, *session_args)
     assert code == 0
-    assert resumed == plain.rstrip("\n") + " " + shlex.join(session_args) + "\n"
+    assert resumed == plain.rstrip("\n") + " " + shlex.join(session_args) + " --system-prompt-snapshot off\n"
 
 
 def test_chief_continue_and_resume_are_mutually_exclusive(capsys):
