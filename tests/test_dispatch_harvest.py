@@ -252,7 +252,8 @@ def test_harvest_publishes_remote_base_for_a_running_chief(world, offline_at_mer
     assert core.store.verify() == []
 
 
-def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys):
+@pytest.mark.parametrize("session_args", [[], ["--continue"], ["--resume", "abc"]])
+def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, session_args):
     from shape_manipulator import upgrade
 
     cfg, _, instance, repo = world
@@ -272,8 +273,11 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys):
     cmd = []
     monkeypatch.chdir(repo)  # pytest restores the original cwd after sm changes it
     monkeypatch.setattr(cli, "_interactive", lambda argv: cmd.extend(argv) or 0)
-    assert cli.main(["chief"]) == 0
-    assert Path.cwd() == copy.parent and revision in cmd[-1] and revision in capsys.readouterr().out
+    assert cli.main(["chief", *session_args]) == 0
+    prompt_index = cmd.index("--append-system-prompt") + 1
+    assert Path.cwd() == copy.parent and revision in cmd[prompt_index] and revision in capsys.readouterr().out
+    expected_suffix = [*session_args, "--system-prompt-snapshot", "off"] if session_args else []
+    assert cmd[prompt_index + 1:] == expected_suffix
     assert not (copy / "local-only").exists() and (copy / "README.md").read_text() == "hi\n"
 
     (copy / ".git/HEAD").unlink()
