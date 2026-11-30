@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import inspection, lessons
+from . import command_log, inspection, lessons
 from .config import DEFAULT_POLICY, ROLES, LockBusy
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import new_id, short_handle
@@ -303,6 +303,16 @@ class Core:
         except (OSError, ValueError, TypeError, SystemExit) as exc:
             # A parse or conversion error can quote a private config value.
             raise HandleError("Could not read the instance configuration") from exc
+
+    @handle("chief")
+    def command_history(self, caller: Caller, command: str | None = None, limit: int = 20) -> list[dict]:
+        _require(type(limit) is int and 1 <= limit <= command_log.MAX_RECORDS,
+                 f"limit must be between 1 and {command_log.MAX_RECORDS}")
+        _require(command is None or isinstance(command, str), "command must be a string")
+        try:
+            return command_log.recent(self.instance_dir, command, limit)
+        except OSError as exc:
+            raise HandleError("Could not read the instance command history") from exc
 
     @handle("chief")
     def event_query(self, caller: Caller, kinds: str | list[str] | None = None, subject: str | None = None,

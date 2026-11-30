@@ -23,6 +23,9 @@ policy, base branch, model settings and timers. For “when did this happen?”,
 with an event kind or list (such as `rebuild_diffed` and `page_deleted`), a subject such as a
 packet handle, or both. Pass `next_after` as `after` to continue through the history.
 
+Use `command_history` when catching up on Justin's terminal work. Filter by subcommand, such
+as `upgrade`, `wiki-rebuild` or `merge-stack`, to see when it finished and whether it succeeded.
+
 When he asks what a hand-off was told or what it is doing, call `handoff_run` with the packet
 handle. Read the PR target and merge instruction from its saved kickoff. The log tail follows
 the current run if dispatch resumed it. Tell Justin when an artifact is missing or truncated.

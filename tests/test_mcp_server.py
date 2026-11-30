@@ -98,7 +98,8 @@ def test_lists_every_handle(server):
     assert {t.name for t in tools.tools} == set(HANDLES)
 
 
-def test_chief_inspection_over_mcp(tmp_path):
+def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
+    monkeypatch.setenv("SM_HOME", str(tmp_path))
     path = tmp_path / "config.toml"
     cfg, _ = config.init(path, project_name="demo", port=free_port())
     cfg.implementer = {"model": "test-model", "reasoning_effort": "high", "service_tier": "priority",
@@ -116,7 +117,11 @@ def test_chief_inspection_over_mcp(tmp_path):
     core.packet_decide(chief, packet["id"], "go", execution="handoff")
     before = core.store.max_seq()
     config_bytes = path.read_bytes()
+    assert cli.main(["verify"]) == 0
     with serving(cfg, core):
+        history = payload(call(cfg, "chief", "command_history", {"command": "verify", "limit": 1}))
+        assert len(history) == 1 and history[0]["exit_code"] == 0
+        assert call(cfg, "chief", "command_history", {"limit": 51}).is_error
         view = payload(call(cfg, "chief", "config_view"))
         assert path.read_bytes() == config_bytes
         for secret in [*cfg.tokens.values(), "private-"]:
@@ -146,7 +151,7 @@ def test_chief_inspection_over_mcp(tmp_path):
 
         empty = payload(call(cfg, "chief", "handoff_run", {"id": packet["id"]}))
         assert empty["run_id"] is empty["instructions"] is empty["log_tail"] is None
-        for tool, args in [("config_view", {}), ("event_query", {}), ("handoff_run", {"id": packet["id"]})]:
+        for tool, args in [("config_view", {}), ("command_history", {}), ("event_query", {}), ("handoff_run", {"id": packet["id"]})]:
             result = call(cfg, "shaper", tool, args)
             assert result.is_error and "refused" in result.content[0].text
     assert core.store.max_seq() == before and core.store.query("SELECT * FROM cursors") == []

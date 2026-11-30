@@ -18,7 +18,8 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Chief**: the one Claude session Justin talks to, his chief of staff. It reads all
   control state, captures ideas against it, works through the shaper's questions with him, and
   records his go/no-go on shaped packets. It reads effective settings with `config_view`,
-  looks up history by event kind or subject with `event_query`, and reads a packet's
+  looks up control events with `event_query`, checks recent CLI commands with
+  `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It writes only his ideas,
   answers and decisions.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
@@ -75,6 +76,7 @@ src/shape_manipulator/
   config.py              # instance selection, config.toml, role tokens, ports
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
+  command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
@@ -121,6 +123,10 @@ Each instance manages exactly **one project** (codeline) and is fully independen
 `runs/`), its own MCP server and its own port. Nothing in the code is multi-project. Never commit
 anything from an instance folder; `.gitignore` blocks `config.toml`, `*.db*` and `mcp-*.json` as a
 backstop.
+
+Completed CLI commands append a redacted record to `commands.jsonl` outside the event store.
+The log keeps one rotated copy. The chief can filter the newest records by subcommand with
+`command_history`. Scheduled jobs and Mac status polling skip this log.
 
 Which instance a command acts on: `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).

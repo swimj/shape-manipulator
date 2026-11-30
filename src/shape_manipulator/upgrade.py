@@ -13,7 +13,7 @@ from contextlib import ExitStack, contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
-from . import agents, chief_copy, config, implementer, launchd, upgrade_pending
+from . import agents, chief_copy, command_log, config, implementer, launchd, upgrade_pending
 
 REPO = "https://github.com/swimj/shape-manipulator"
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -34,6 +34,7 @@ def _parse(v: str) -> tuple[int, ...]:
 
 
 def upgrade() -> int:
+    started = time.monotonic_ns()
     installed = version("shape-manipulator")
     tag = latest_tag()
     if _parse(tag) <= _parse(installed):
@@ -44,7 +45,7 @@ def upgrade() -> int:
         subprocess.run(["uv", "tool", "install", "--reinstall", f"git+{REPO}@{tag}"], check=True)
         # exec keeps the marks active until the new release restarts each server.
         sm = shutil.which("sm") or sys.argv[0]
-        os.execv(sm, [sm, "upgrade", "--finish"])
+        os.execve(sm, [sm, "upgrade", "--finish"], {**os.environ, command_log.UPGRADE_START_ENV: str(started)})
     return 1
 
 
@@ -65,7 +66,7 @@ def _pending_marks() -> Iterator[dict[Path, Path]]:
         yield marks
 
 
-def _configured_homes() -> list[Path]:
+def configured_homes() -> list[Path]:
     return [config.home()] if os.environ.get("SM_HOME") else [config.root() / name for name in config.instances()]
 
 
@@ -102,7 +103,7 @@ def _prepare(home: Path, *, wait: bool) -> int:
 
 def prepare_instances() -> int:
     result = 0
-    for home in _configured_homes():
+    for home in configured_homes():
         result |= _prepare(home, wait=True)
     return result
 
@@ -119,7 +120,7 @@ def _restart(home: Path, prepare: bool) -> int:
 
 def finish(poll: float = 10.0) -> int:
     with _pending_marks() as marks:
-        configured = _configured_homes()
+        configured = configured_homes()
         # A successful refresh only needs to run once, even if the restart has to wait.
         pending = dict.fromkeys([*marks, *configured], False)
         result = 0

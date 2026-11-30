@@ -20,6 +20,7 @@ COMPACTOR = Caller.for_role("compactor", "run_test")
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
     "config_view": {"chief"},
+    "command_history": {"chief"},
     "event_query": {"chief"},
     "handoff_run": {"chief"},
     "chief_refresh": {"chief"},
@@ -70,6 +71,7 @@ SPEC_ROLES = {
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
     "config_view": {},
+    "command_history": {},
     "event_query": {},
     "handoff_run": {"id": "pkt_x"},
     "chief_refresh": {},
