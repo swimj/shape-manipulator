@@ -8,7 +8,7 @@ from contextlib import ExitStack
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, config, launchd, upgrade, upgrade_pending
+from shape_manipulator import agents, cli, codex_app, command_log, config, launchd, upgrade, upgrade_pending
 
 
 @pytest.fixture(autouse=True)
@@ -81,12 +81,22 @@ def test_upgrade_installs_only_a_newer_release(monkeypatch):
 
     monkeypatch.setattr(upgrade, "version", lambda _: "0.10.0")
     monkeypatch.setattr(upgrade.subprocess, "run", record)
-    monkeypatch.setattr(upgrade.os, "execv", lambda sm, argv: record(argv))
+
+    def exec_finish(sm, argv, env):
+        record(argv)
+        with monkeypatch.context() as m:
+            m.setenv(command_log.UPGRADE_START_ENV, env[command_log.UPGRADE_START_ENV])
+            m.setattr(upgrade, "finish", lambda: 0)
+            assert cli.main(argv[1:]) == 0
+
+    monkeypatch.setattr(upgrade.os, "execve", exec_finish)
     monkeypatch.setattr(upgrade, "latest_tag", lambda: "v0.10.0")
     assert upgrade.upgrade() == 0 and not calls and not upgrade_pending.is_pending(home)
     monkeypatch.setattr(upgrade, "latest_tag", lambda: "v0.11.0")
     upgrade.upgrade()
     assert calls[0][-1].endswith("@v0.11.0") and calls[1][1:] == ["upgrade", "--finish"]
+    row, = command_log.recent(home, "upgrade", 20)
+    assert row["args"] == {} and row["exit_code"] == 0
 
     def fail_install(argv, **kwargs):
         assert upgrade_pending.is_pending(home)

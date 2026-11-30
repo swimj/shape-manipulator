@@ -12,3 +12,5 @@ dist/
 *.db-shm
 config.toml
 mcp-*.json
+commands.jsonl
+commands.jsonl.1

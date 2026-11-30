@@ -271,7 +271,7 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys):
     (copy / "local-only").touch()
     cmd = []
     monkeypatch.chdir(repo)  # pytest restores the original cwd after sm changes it
-    monkeypatch.setattr(cli.os, "execvp", lambda _, argv: cmd.extend(argv))
+    monkeypatch.setattr(cli, "_interactive", lambda argv: cmd.extend(argv) or 0)
     assert cli.main(["chief"]) == 0
     assert Path.cwd() == copy.parent and revision in cmd[-1] and revision in capsys.readouterr().out
     assert not (copy / "local-only").exists() and (copy / "README.md").read_text() == "hi\n"
@@ -1525,7 +1525,7 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
     monkeypatch.setattr(launchd, "kick_dispatcher", kick)
     monkeypatch.setattr(cli.shutil, "which", lambda name: name)
     monkeypatch.setattr(cli.os, "chdir", lambda path: None)
-    monkeypatch.setattr(cli.os, "execvp", lambda *args: None)
+    monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
     assert cli.main(["dispatch"]) == 0
     if blocked:
         assert core._packet(first)["state"] == "blocked"

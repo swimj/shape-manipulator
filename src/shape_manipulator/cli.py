@@ -7,12 +7,15 @@ import json
 import os
 import shlex
 import shutil
-import sys
+import signal
 import subprocess
+import sys
+import time
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 
-from . import config, lessons, upgrade_pending
+from . import command_log, config, lessons, upgrade_pending
 from .core import HANDLES, Caller, Core, HandleError, RoleError
 from .ids import is_handle
 from .store import Store
@@ -58,23 +61,41 @@ def _parse_kv(pairs: list[str], *, text_key: str | None = None) -> dict[str, Any
     return out
 
 
-def _invoke(cfg: config.Config, role: str, name: str, kwargs: dict[str, Any]) -> int:
+def _failure(args: argparse.Namespace, code: int, detail: Exception | str, prefix: str = "",
+             summary: str = "Invalid command arguments") -> int:
+    print(f"{prefix}{detail}", file=sys.stderr)
+    # Exception text can quote arguments, file contents or subprocess output.
+    if isinstance(detail, str):  # Only literals from the CLI itself.
+        summary = detail
+    elif isinstance(detail, OSError) and isinstance(detail.errno, int) and 0 < detail.errno < 4096:
+        summary = os.strerror(detail.errno)
+    elif isinstance(detail, config.LockBusy):
+        summary = "Instance lock is busy"
+    elif isinstance(detail, subprocess.CalledProcessError):
+        summary = f"Subprocess exited with status {detail.returncode}"
+    elif isinstance(detail, json.JSONDecodeError):
+        summary = "Invalid JSON"
+    args._error = summary
+    return code
+
+
+def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, kwargs: dict[str, Any]) -> int:
     try:
         _print(_core(cfg).call(Caller.for_role(role, "cli"), name, **kwargs))
     except (RoleError, HandleError, TypeError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+        summary = "Role refused" if isinstance(exc, RoleError) else "Invalid handle arguments or state"
+        return _failure(args, 2, exc, "error: ", summary)
     return 0
 
 
 def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "handoff_run": "id"}.get(args.handle)
     kwargs = json.loads(args.json) if args.json else _parse_kv(args.args, text_key=text_key)
-    return _invoke(config.load(), args.role, args.handle, kwargs)
+    return _invoke(args, config.load(), args.role, args.handle, kwargs)
 
 
 def cmd_add(args: argparse.Namespace) -> int:
-    return _invoke(config.load(), "chief", "intake_add", {"text": " ".join(args.text)})
+    return _invoke(args, config.load(), "chief", "intake_add", {"text": " ".join(args.text)})
 
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
@@ -341,6 +362,24 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     return cwd, argv, mcp_path
 
 
+def _interactive(argv: list[str]) -> int:
+    # The client shares the foreground terminal and handles its own Ctrl-C.
+    with subprocess.Popen(argv, restore_signals=False) as client, ExitStack() as handlers:
+        # A terminal hangup or a kill directed at sm must also reach its client.
+        def forward(signum: int, frame: Any) -> None:
+            client.send_signal(signum)
+
+        for signum in (signal.SIGHUP, signal.SIGTERM):
+            if signal.getsignal(signum) == signal.SIG_DFL:
+                signal.signal(signum, forward)
+                handlers.callback(signal.signal, signum, signal.SIG_DFL)
+        while True:
+            try:
+                return client.wait()
+            except KeyboardInterrupt:
+                continue
+
+
 def cmd_chief(args: argparse.Namespace) -> int:
     from . import chief_copy
     from .dispatch import CommandError
@@ -358,8 +397,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
                 print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
             memory.mkdir(mode=0o700, exist_ok=True)
         except (CommandError, OSError, ValueError) as exc:
-            print(f"Could not start chief: {exc}", file=sys.stderr)
-            return 1
+            return _failure(args, 1, exc, "Could not start chief: ", "Could not prepare chief memory or checkout")
     cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot)
     if args.dry_run:
         print(f"cd {shlex.quote(str(cwd))}")
@@ -369,8 +407,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(mcp_client_config(cfg, "chief"), indent=2))
     os.chdir(cwd)
-    os.execvp(argv[0], argv)
-    return 0  # not reached
+    return _interactive(argv)
 
 
 def cmd_check_shaper(args: argparse.Namespace) -> int:
@@ -479,8 +516,7 @@ def cmd_merge_stack(args: argparse.Namespace) -> int:
     try:
         print("\n".join(merge_stack(cfg, _store(cfg), config.home(), args.packet)))
     except (CommandError, ValueError, OSError, LockBusy) as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
+        return _failure(args, 2, exc, summary="Could not merge the selected PR stack")
     return 0
 
 
@@ -493,8 +529,7 @@ def cmd_link(args: argparse.Namespace) -> int:
     try:
         print(link_pr(cfg, _store(cfg), config.home(), args.packet, args.pr))
     except (CommandError, ValueError, OSError, LockBusy) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+        return _failure(args, 2, exc, "error: ", "Could not link the packet to the pull request")
     return 0
 
 
@@ -519,8 +554,7 @@ def cmd_spend(args: argparse.Namespace) -> int:
     from .spend import report
 
     if args.days < 1:
-        print("error: --days must be positive", file=sys.stderr)
-        return 2
+        return _failure(args, 2, "--days must be positive", "error: ")
     print(report(config.load().db_path, args.days, args.by))
     return 0
 
@@ -543,8 +577,7 @@ def cmd_install_launchd(args: argparse.Namespace) -> int:
     try:
         launchd.install(config.load(), config.home(), args.render_only)
     except (agents.LockBusy, ValueError, subprocess.CalledProcessError, OSError) as exc:
-        print(f"LaunchAgent installation failed: {exc}", file=sys.stderr)
-        return 1
+        return _failure(args, 1, exc, "LaunchAgent installation failed: ", "Could not install LaunchAgents")
     return 0
 
 
@@ -554,8 +587,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     try:
         return upgrade.finish() if args.finish else upgrade.upgrade()
     except (agents.LockBusy, ValueError, RuntimeError, subprocess.CalledProcessError, OSError) as exc:
-        print(f"upgrade failed: {exc}", file=sys.stderr)
-        return 1
+        return _failure(args, 1, exc, "upgrade failed: ", "Could not complete the upgrade")
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -576,8 +608,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         updates = {key: args.value} if args.value is not None else {}
         values = implementer.settings(config.load(), config.home(), updates=updates)
     except (ValueError, OSError, RuntimeError) as exc:
-        print(f"instance settings: {exc}", file=sys.stderr)
-        return 1
+        return _failure(args, 1, exc, "instance settings: ", "Could not read or update instance settings")
     for name in (key,) if key else config.IMPLEMENTER_KEYS:
         print(f"implementer.{name} = {values[name]}")
     return 0
@@ -588,9 +619,9 @@ def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
     from .dispatch import CommandError
 
     if args.yes and not args.apply:
-        raise ValueError("--yes requires --apply")
+        return _failure(args, 2, "--yes requires --apply", "error: ")
     if args.allow_removals and not args.apply:
-        raise ValueError("--allow-removals requires --apply")
+        return _failure(args, 2, "--allow-removals requires --apply", "error: ")
     cfg = config.load()
     try:
         with agents.locked(config.home(), "compactor"):
@@ -598,10 +629,10 @@ def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
                                 allow_removals=args.allow_removals)
     except agents.LockBusy as exc:
         print(exc)
+        args._error = "Compactor lock is busy"
         return 1 if args.apply else 0
     except (CommandError, ValueError, OSError, subprocess.CalledProcessError) as exc:
-        print(f"Wiki rebuild failed: {exc}", file=sys.stderr)
-        return 1
+        return _failure(args, 1, exc, "Wiki rebuild failed: ", "Could not rebuild the wiki")
 
 
 def cmd_wiki_unwrap(args: argparse.Namespace) -> int:
@@ -612,8 +643,7 @@ def cmd_wiki_unwrap(args: argparse.Namespace) -> int:
         with agents.locked(config.home(), "compactor"):
             return wiki.unwrap(cfg, _store(cfg), yes=args.yes)
     except (agents.LockBusy, ValueError, OSError) as exc:
-        print(f"Wiki unwrap failed: {exc}", file=sys.stderr)
-        return 1
+        return _failure(args, 1, exc, "Wiki unwrap failed: ", "Could not unpack the wiki")
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
@@ -638,7 +668,6 @@ RESUME_COMMANDS = {"codex": ("codex", "resume", "--no-daemon", "-c", "sandbox_wo
 
 
 def _join_thread(cfg: config.Config, store: Store, packet_ref: str) -> tuple[list[str], bool]:
-    from contextlib import ExitStack
     from . import codex_app, implementer
     from .core import holds_handoff_lane
 
@@ -681,15 +710,12 @@ def cmd_attach(args: argparse.Namespace) -> int:
             argv, held_lane = _join_thread(cfg, store, args.packet)
             if held_lane:
                 nudge_if_waiting(store, cfg.instance_dir or cfg.db_path.parent)
-        os.execvp(argv[0], argv)
+        return _interactive(argv)
     except (OSError, ValueError, AppServerError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    return 0  # exec replaces this process
+        return _failure(args, 2, exc, "error: ", "Could not join the packet thread")
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    config.select(args.project)
     cfg, created = config.init(force=args.force, project_name=args.project, port=args.port)
     _store(cfg).close()
     where = config.config_path()
@@ -710,6 +736,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     store = _store(config.load())
     problems = store.verify()
     if problems:
+        args._error = "Index differs from event replay"
         print(f"Index differs from a replay of the log ({len(problems)} rows):")
         for p in problems[:50]:
             print("  " + p)
@@ -784,6 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-removals", action="store_true",
                    help="allow --apply --yes to remove more than half of the existing wiki pages")
     p.add_argument("--timeout", type=int, default=1800)
+    p.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_wiki_rebuild)
     p = sub.add_parser("wiki-unwrap", help="unpack a wiki page map stored in index.md",
                        description="If index.md contains a wiki page map, show the diff and confirm publishing its pages.")
@@ -871,14 +899,72 @@ def cmd_instances(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    config.select(args.instance)
+def _run(args: argparse.Namespace) -> int:
     try:
         return args.func(args)
     except (config.InstanceError, FileNotFoundError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+        return _failure(args, 2, exc, "error: ", "Invalid instance or arguments")
+
+
+def _log_homes(args: argparse.Namespace) -> list[Path]:
+    if args.command == "upgrade":
+        from . import upgrade
+
+        homes = upgrade.configured_homes()
+        if getattr(args, "finish", False):
+            homes.extend(upgrade.managed_instances())
+        return list(dict.fromkeys(home.resolve() for home in homes))
+    return [config.home().resolve()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    started = time.monotonic_ns()
+    args = argparse.Namespace()
+    try:
+        build_parser().parse_args(argv, namespace=args)
+    except SystemExit as exc:
+        # argparse sets the subcommand on the parent namespace before parsing its
+        # options. Even a rejected argument can be attributed without storing raw argv.
+        if exc.code == 2 and getattr(args, "command", None) and args.command not in command_log.UNLOGGED_COMMANDS:
+            with suppress(Exception):
+                config.select(args.project if args.command == "init" else args.instance)
+                command_log.record(args, _log_homes(args), started, 2, "Invalid command arguments")
+        raise
+
+    config.select(args.project if args.command == "init" else args.instance)
+    if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):
+        return _run(args)
+
+    homes = []
+    # Resolve before an interactive command changes directory. A missing or ambiguous
+    # instance still gets its usual CLI error, without creating a directory to log it.
+    with suppress(Exception):
+        homes = _log_homes(args)
+    code, error = 1, None
+    try:
+        code = _run(args)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else int(exc.code is not None)
+        error = "Command exited early"
+        raise
+    except KeyboardInterrupt:
+        code, error = 130, "Interrupted"
+        raise
+    except Exception as exc:
+        error = type(exc).__name__
+        raise
+    finally:
+        # Popen represents death by signal as a negative number. Record the shell
+        # status, then give the caller the same signal termination as the client.
+        client_signal = -code if code < 0 and args.command in {"chief", "attach"} else None
+        with suppress(Exception):
+            status = 128 + client_signal if client_signal else code
+            command_log.record(args, homes, started, status, getattr(args, "_error", error))
+    if client_signal:
+        if client_signal != signal.SIGKILL:
+            signal.signal(client_signal, signal.SIG_DFL)
+        signal.raise_signal(client_signal)
+    return code
 
 
 if __name__ == "__main__":

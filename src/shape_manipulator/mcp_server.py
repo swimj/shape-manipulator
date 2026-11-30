@@ -117,6 +117,11 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "config_view")
 
     @mcp.tool()
+    async def command_history(ctx: Context, command: str | None = None, limit: int = 20) -> list[dict]:
+        """Read the last 1–50 sm CLI completions, newest first. Optionally filter by exact subcommand. [chief]"""
+        return await call(ctx, "command_history", command=command, limit=limit)
+
+    @mcp.tool()
     async def event_query(ctx: Context, kinds: str | list[str] | None = None, subject: str | None = None,
                           after: int = 0, limit: int = 20) -> dict[str, Any]:
         """Read events in sequence order. Filter by kind(s) and/or exact subject (including a packet handle).
