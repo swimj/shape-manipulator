@@ -9,6 +9,8 @@ import pytest
 from shape_manipulator.agents import has_work
 from shape_manipulator.config import ROLES
 from shape_manipulator.core import HANDLES, Caller, Core, HandleError, RoleError
+from shape_manipulator.ids import new_id
+from shape_manipulator.inspection import ARTIFACT_BYTES, PAYLOAD_BYTES
 from shape_manipulator.store import Store
 
 CHIEF = Caller.for_role("chief")
@@ -17,6 +19,9 @@ COMPACTOR = Caller.for_role("compactor", "run_test")
 
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
+    "config_view": {"chief"},
+    "event_query": {"chief"},
+    "handoff_run": {"chief"},
     "chief_refresh": {"chief"},
     "intake_add": {"chief"},
     "status": {"chief", "shaper"},
@@ -64,6 +69,9 @@ SPEC_ROLES = {
 
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
+    "config_view": {},
+    "event_query": {},
+    "handoff_run": {"id": "pkt_x"},
     "chief_refresh": {},
     "intake_add": {"text": "x"},
     "status": {},
@@ -125,6 +133,72 @@ def propose(core: Core, item_ids: list[str], **kw) -> str:
 
 def test_handle_roles_match_spec():
     assert {name: set(spec.roles) for name, spec in HANDLES.items()} == SPEC_ROLES
+
+
+def test_event_query_pages_past_oversized_payload(core):
+    item = core.intake_add(CHIEF, "字" * 100_000)
+    core.intake_add(CHIEF, "Next")
+    page = core.event_query(CHIEF, limit=1)
+    event, = page["events"]
+    assert page["next_after"] == event["seq"] == item["seq"]
+    assert event["payload_truncated"]
+    assert len(event["payload"]["preview_json"].encode()) <= PAYLOAD_BYTES
+    assert core.event_query(CHIEF, after=page["next_after"])["events"][0]["payload"]["text"] == "Next"
+    assert core.event_query(CHIEF, subject=item["id"])["events"] == [event]
+    assert core.event_query(CHIEF, subject="unknown") == {"events": [], "next_after": None}
+    for args in ({"limit": 0}, {"after": -1}, {"after": 2**63}):
+        with pytest.raises(HandleError):
+            core.event_query(CHIEF, **args)
+
+
+def test_handoff_artifacts_stay_bounded_and_inside_runs(tmp_path):
+    core = Core(Store(":memory:"), instance_dir=tmp_path)
+    pid = propose(core, [core.intake_add(CHIEF, "Idea")["id"]])
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    run_id = new_id("run")
+    log = runs / f"{run_id}.log"
+    core.store.append("run_recorded", actor=f"implementer:{run_id}", subject=pid,
+                      payload={"role": "implementer", "run_id": run_id, "exit_code": 1})
+    log.write_text("Failed to start thread\n")
+    view = core.handoff_run(CHIEF, pid)
+    assert view["log_tail"] == ["Failed to start thread"] and view["instructions_run_id"] is None
+    run_id = new_id("run")
+    core.store.append("run_started", actor="dispatcher", subject=pid, payload={"run_id": run_id})
+    view = core.handoff_run(CHIEF, pid)
+    assert view["instructions"] is view["log_tail"] is None  # a run with missing files
+    kickoff = runs / f"{run_id}.kickoff.txt"
+    kickoff.write_text("Goal\n" + "x" * ARTIFACT_BYTES + "\nMerge when green.\n")
+    log = runs / f"{run_id}.log"
+    log.write_text("start\n" + "y" * (ARTIFACT_BYTES * 2) + "\nend")
+    view = core.handoff_run(CHIEF, core._packet(pid)["handle"])
+    assert view["instructions_truncated"] and view["instructions"].startswith("Goal\n")
+    assert view["instructions"].endswith("Merge when green.\n")
+    assert view["log_truncated"] and view["log_tail"][-1] == "end"
+    assert sum(map(len, view["log_tail"])) <= ARTIFACT_BYTES
+    with pytest.raises(HandleError):
+        core.handoff_run(CHIEF, pid, lines=201)
+
+    outside = tmp_path / "other.log"
+    outside.write_text("private")
+    log.unlink()
+    log.symlink_to(outside)
+    assert core.handoff_run(CHIEF, pid)["log_tail"] is None
+    runs.rename(tmp_path / "elsewhere")
+    runs.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    assert core.handoff_run(CHIEF, pid)["instructions"] is None
+    runs.unlink()
+    runs.mkdir()
+    core.store.append("run_started", actor="dispatcher", subject=pid, payload={"run_id": "../other"})
+    assert core.handoff_run(CHIEF, pid)["log_tail"] is None
+    with pytest.raises(HandleError):
+        core.handoff_run(CHIEF, "../other")
+
+    attached = propose(core, [core.intake_add(CHIEF, "Plan")["id"]], execution="attached")
+    core.store.append("run_started", actor="dispatcher", subject=attached, payload={"run_id": run_id})
+    log.write_text("Planning")
+    view = core.handoff_run(CHIEF, attached)
+    assert view["execution"] == "attached" and view["instructions"] is view["log_tail"] is None
 
 
 @pytest.mark.parametrize(

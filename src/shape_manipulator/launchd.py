@@ -74,15 +74,20 @@ def kick_dispatcher(home: Path) -> None:
         pass  # The five-minute timer also checks for work.
 
 
-def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
-    home = home.resolve()
+def job_templates(cfg: Config) -> dict:
+    """The jobs and intervals this instance is configured to install."""
     jobs = plistlib.loads((files("shape_manipulator") / "launchd-jobs.plist").read_bytes())
     hours = cfg.policy["shaper_custodial_interval_hours"]
     if type(hours) not in (int, float) or not math.isfinite(hours) or hours * 3600 < 1:
         raise ValueError("shaper_custodial_interval_hours must give an interval of at least one second")
     jobs["shaper"]["StartInterval"] = int(hours * 3600)
+    return jobs
+
+
+def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
+    home = home.resolve()
     result = {}
-    for role, template in jobs.items():
+    for role, template in job_templates(cfg).items():
         label = job_label(home, role)
         log = str(home / "runs" / f"launchd-{role}.log")
         job = {

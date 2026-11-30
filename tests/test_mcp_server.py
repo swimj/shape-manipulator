@@ -17,9 +17,9 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
-from shape_manipulator import agents, config, launchd
+from shape_manipulator import agents, cli, config, launchd
 from shape_manipulator.config import Config
-from shape_manipulator.core import HANDLES, Core
+from shape_manipulator.core import HANDLES, Caller, Core
 from shape_manipulator.mcp_server import http_app
 from shape_manipulator.store import Store
 
@@ -96,6 +96,60 @@ def test_lists_every_handle(server):
     cfg, _ = server
     tools = call(cfg, "shaper", "__list__")
     assert {t.name for t in tools.tools} == set(HANDLES)
+
+
+def test_chief_inspection_over_mcp(tmp_path):
+    path = tmp_path / "config.toml"
+    cfg, _ = config.init(path, project_name="demo", port=free_port())
+    cfg.implementer = {"model": "test-model", "reasoning_effort": "high", "service_tier": "priority",
+                       "api_key": "private-implementer-key"}
+    cfg.agents["shaper"] = ["claude", "--model=sonnet", "--effort", "low", "--api-key", "private-agent-key"]
+    cfg.policy.update(shaper_custodial_interval_hours=12, notify_command=["curl", "https://notify/private-topic"],
+                      secret="private-policy-key")
+    cfg.project.update(github="https://user:private-password@github.com/o/demo", token="private-project-key",
+                       repo_path="/project/" + cfg.tokens["chief"])
+    path.write_text(config.render(cfg))
+    core = cli._core(cfg)
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    item = core.intake_add(chief, "Idea")
+    packet = core.packet_propose(shaper, "Title", "S", "Build it", [item["id"]], "Why")
+    core.packet_decide(chief, packet["id"], "go", execution="handoff")
+    before = core.store.max_seq()
+    config_bytes = path.read_bytes()
+    with serving(cfg, core):
+        view = payload(call(cfg, "chief", "config_view"))
+        assert path.read_bytes() == config_bytes
+        for secret in [*cfg.tokens.values(), "private-"]:
+            assert secret not in json.dumps(view)
+        assert view["project"]["merge_policy"] == "review" and view["project"]["base_branch"] == "main"
+        assert view["agents"]["shaper"] == {"harness": "claude", "model": "sonnet", "reasoning_effort": "low"}
+        assert view["agents"]["implementer"]["harness"] == "codex app-server"
+        assert view["implementer"] == {k: cfg.implementer[k] for k in config.IMPLEMENTER_KEYS}
+        assert view["timer_seconds"]["shaper"] == 12 * 3600 and view["policy"]["notify_command_configured"]
+        with config.edit_config(path) as doc:
+            doc["project"]["merge_policy"] = "auto"
+            del doc["implementer"]
+        updated = payload(call(cfg, "chief", "config_view"))
+        assert updated["project"]["merge_policy"] == "auto" and updated["implementer"]["model"] is None
+        assert config.load(path).implementer == {}
+
+        filters = {"subject": packet["handle"].upper(), "kinds": ["item_added", "packet_proposed", "packet_go"]}
+        first = payload(call(cfg, "chief", "event_query", {**filters, "limit": 1}))
+        proposal, = first["events"]
+        assert proposal["kind"] == "packet_proposed" and proposal["seq"] == first["next_after"]
+        second = payload(call(cfg, "chief", "event_query", {**filters, "after": first["next_after"]}))
+        go, = second["events"]
+        assert go["kind"] == "packet_go" and go["actor"] == "human:chief" and go["subject"] == packet["id"]
+        assert go["ts"] and go["payload"]["execution"] == "handoff" and second["next_after"] is None
+        assert payload(call(cfg, "chief", "event_query", {"kinds": "packet_go"})) == second
+        assert call(cfg, "chief", "event_query", {"limit": 51}).is_error
+
+        empty = payload(call(cfg, "chief", "handoff_run", {"id": packet["id"]}))
+        assert empty["run_id"] is empty["instructions"] is empty["log_tail"] is None
+        for tool, args in [("config_view", {}), ("event_query", {}), ("handoff_run", {"id": packet["id"]})]:
+            result = call(cfg, "shaper", tool, args)
+            assert result.is_error and "refused" in result.content[0].text
+    assert core.store.max_seq() == before and core.store.query("SELECT * FROM cursors") == []
 
 
 def test_compactor_publishes_summary_over_mcp(server):

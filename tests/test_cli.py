@@ -253,6 +253,18 @@ def test_refused_role_exits_nonzero(capsys):
     assert code == 2 and "may not call packet_decide" in err
 
 
+def test_inspect_by_numeric_handle(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    store = Store(config.load().db_path)
+    store.append("packet_proposed", subject="pkt_12", actor="shaper")
+    code, out, _ = run(capsys, "call", "event_query", "subject=12")
+    assert code == 0 and json.loads(out)["events"][0]["subject"] == "pkt_12"
+    code, out, _ = run(capsys, "call", "handoff_run", "id=12")
+    assert code == 0 and json.loads(out)["packet_id"] == "pkt_12"
+
+
 def test_link_reports_an_unknown_packet(capsys):
     code, _, err = run(capsys, "link", "unknown", "13")
     assert code == 2 and "no packet with id or handle" in err

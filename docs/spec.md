@@ -251,6 +251,9 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | Tool | Roles | Effect |
 | --- | --- | --- |
 | `chief_refresh()` | chief | Fetch the configured base for a transition chief and return the published path, ref, commit and UTC check time |
+| `config_view()` | chief | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, Codex hand-off pins, policy and configured launchd intervals in seconds. An unpinned setting is null. Notification commands appear only as enabled or disabled. |
+| `event_query(kinds?, subject?, after?, limit?)` | chief | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Supply a kind or list of kinds and/or an exact subject, including a packet handle. Pass `next_after` as the exclusive cursor until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
+| `handoff_run(id, lines?)` | chief | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
 | `intake_add(text, refs?)` | chief | item_added; returns the item id |
 | `status()` | chief, shaper | proposals awaiting a decision, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
@@ -293,7 +296,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini, your chief of staff | you | all control state: status, intake, tensions, packets, wiki | intake, decisions, interventions, resolutions with follow-ups, requests |
+| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, event history and hand-off instructions and logs | intake, decisions, interventions, resolutions with follow-ups, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -309,7 +312,7 @@ Rules that keep runs safe:
 - **Dispatch order.** Dispatch recovers existing claims first. When the hand-off lane is free, the oldest queued reply claims it ahead of every approved hand-off. A queued restack conflict can use the free lane after replies. Among eligible approvals, dispatch picks urgent packets first, then the earliest approval. The creation sequence substitutes for a missing approval sequence and breaks ties.
 - **Dispatcher lock.** One dispatcher claims packets in order, fetches the selected branch for each new worktree and supervises the turns concurrently. It checks for replies, new approvals and joins while turns are active. Dispatch exits when its turns finish and it finds no eligible work.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
-- **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
+- **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. Dispatch saves the first hand-off message, including its PR target and merge instruction, beside that log as `<run id>.kickoff.txt`. On a resumed hand-off, `handoff_run` returns the original instructions and the continuation's log, with both run IDs. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
 
 ## Shaper policy v1
 
