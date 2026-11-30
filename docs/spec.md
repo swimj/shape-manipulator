@@ -437,6 +437,8 @@ For running Codex hand-offs, `sm status` and the snapshot include the effective 
 
 The run log and activity feed show the shaper’s words and their delivery outcome. `sm status`, the snapshot and Work’s Recent activity list the latest 20 steers across runs, including stopped packets.
 
+Recent activity also shows up to 40 snapshot events, newest first. The snapshot excludes `run_steering_opened` and `run_steering_closed` before applying that limit. Steer requests, sends and results count toward the limit.
+
 When a minor revision keeps an existing go, `sm status` and the Work packet row mark the revised brief. Recent activity includes each revision event. The implementer's run log and activity feed include the latest revision rationale when the revised brief starts.
 
 sm and the desktop share a Codex home. When sm first records a PR or failure for an unjoined Codex hand-off, it asks the app-server to archive the thread. This also applies when harvest discovers the PR or Justin records it with `sm link`. Archive runs after the packet outcome commits. An archive error is logged and harvest proceeds. Codex omits archived threads from its active thread list and keeps their history readable, including steer receipts. Running and blocked hand-offs, threads Justin has joined, and attached packets keep their existing archive status.

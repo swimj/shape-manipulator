@@ -151,7 +151,9 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],
             "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle,"
                            " CASE WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail FROM events e"
-                           " LEFT JOIN packets p ON p.id=e.subject ORDER BY e.seq DESC LIMIT 40"),
+                           " LEFT JOIN packets p ON p.id=e.subject"
+                           " WHERE e.kind NOT IN ('run_steering_opened','run_steering_closed')"
+                           " ORDER BY e.seq DESC LIMIT 40"),
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s,"
                          + ("code_reads" if index_version >= 18 else "NULL AS code_reads")
                          + " FROM runs ORDER BY recorded_seq DESC LIMIT 25"),
