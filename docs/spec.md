@@ -297,7 +297,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history and hand-off instructions and logs | intake, decisions, interventions, resolutions with follow-ups, requests |
+| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources for outside facts | intake, decisions, interventions, resolutions with follow-ups, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -343,7 +343,7 @@ Per item or group of items, one outcome:
 
 - **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. A concrete proposal helps you decide.
 - **Revise a packet before its run starts** when late intake bears on its brief. The shaper judges fit from the items' text and refs. A proposed or discuss packet returns for a decision. After go, the approved goal and acceptance determine whether the revision keeps that go. During an active Codex hand-off the shaper can steer within the approved brief.
-- **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a valid result on its own, not a failure to shape.
+- **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a complete shaping outcome. The shaper has no web access in either mode. When it needs an outside fact, it opens a research tension with the exact question for the chief to look up with Justin.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
 - **Hold** when it is waiting on time or other work; record what would unblock it. Anything waiting on your input is a tension, not a hold.
 - **Leave it** when there is nothing new to say.
@@ -551,6 +551,10 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
   An explicit built-in tool list permits code reading in transition mode, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
   the memory directory. Bash requires Justin's explicit `--allow-bash` at launch.
+- Both chief modes enable and pre-allow `WebSearch` and `WebFetch` for outside facts the code
+  and wiki cannot answer. The chief keeps project names, private repository names, file paths,
+  IDs and personal details out of search queries and fetched URLs. When using a result, it
+  tells Justin what it looked up and cites the source.
 
 ### Safety and durability
 

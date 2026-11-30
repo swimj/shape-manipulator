@@ -14,7 +14,8 @@ project codebases ("codelines") and manages the work that flows into them:
 
 - **Intake**: ideas captured cheaply, in any order.
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
-  (questions, contradictions, research).
+  (questions, contradictions, research). It has no web access. When it needs an outside fact,
+  it opens a research tension with the exact question for the chief to look up with Justin.
 - **Chief**: the one Claude session Justin talks to, his chief of staff. It reads all
   control state, captures ideas against it, works through the shaper's questions with him, and
   records his go/no-go on shaped packets. It reads effective settings with `config_view`,
@@ -170,8 +171,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   and check time. A wiki-only chief starts in its memory directory.
 - **Chief memory** lives in `<instance>/chief-memory/` in both modes. Claude Code receives
   this path as `autoMemoryDirectory`. A PreToolUse hook confines Edit and Write to the memory
-  directory. The built-in tool list includes Read, Grep, Glob and AskUserQuestion. The existing
-  `--allow-bash` option adds Bash with its usual permission checks.
+  directory. The built-in tool list includes Read, Grep, Glob and AskUserQuestion.
+  `--allow-bash` adds Bash with its usual permission checks.
+- **Chief web access.** Both modes pre-allow WebSearch and WebFetch for outside facts the code
+  and wiki cannot answer. The chief keeps project and personal details out of queries and
+  fetched URLs and tells Justin what it looked up and which source it used.
 
 - **Fast lane.** When Justin asks for something now, the chief drafts the packet and calls
   `fast_track`: an urgent packet with his go conditional on review. The server immediately starts

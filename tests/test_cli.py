@@ -311,8 +311,10 @@ def test_chief_dry_run_wiki_only(sm_home, capsys):
     argv = shlex.split(out.splitlines()[1])
     assert "--strict-mcp-config" in argv and "--add-dir" not in argv
     assert set(argv[argv.index("--tools") + 1].split(",")) == {
-        "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion",
+        "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
     }
+    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
+    assert set(allowed) == {"mcp__sm", "WebSearch", "WebFetch"}
 
 
 def test_chief_transition_previews_its_copy_without_fetching(sm_home, tmp_path, capsys):
@@ -324,7 +326,9 @@ def test_chief_transition_previews_its_copy_without_fetching(sm_home, tmp_path, 
     code, out, _ = run(capsys, "chief", "--dry-run", "--allow-bash")
     assert code == 0 and out.splitlines()[0] == f"cd {sm_home / 'chief-code'}"
     argv = shlex.split(out.splitlines()[1])
-    assert "Bash" in argv[argv.index("--tools") + 1].split(",")
+    assert {"Bash", "WebSearch", "WebFetch"} <= set(argv[argv.index("--tools") + 1].split(","))
+    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
+    assert set(allowed) == {"mcp__sm", "WebSearch", "WebFetch"}
     assert argv[argv.index("--permission-mode") + 1] == "manual"
     assert not (sm_home / "chief-code").exists()
 

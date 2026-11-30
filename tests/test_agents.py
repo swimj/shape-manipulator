@@ -20,22 +20,23 @@ def cfg(**project) -> Config:
     return Config(tokens={"shaper": "t"}, project={"name": "demo", **project})
 
 
-def test_plan_wiki_only_has_no_file_tools(tmp_path):
+def test_plan_wiki_only_allows_only_sm_tools(tmp_path):
     plan = agents.plan_shaper(cfg(), tmp_path)
     assert plan.cwd == tmp_path
     assert plan.argv[plan.argv.index("--tools") + 1] == ""
+    assert plan.argv[plan.argv.index("--allowedTools") + 1 : plan.argv.index("--output-format")] == ["mcp__sm"]
     assert "--restricted" in plan.argv and "--strict-mcp-config" in plan.argv
     prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
     assert "**demo**" in prompt and "no access to the codebase" in prompt and "{" not in prompt.split("```")[0]
     assert plan.run_id in str(plan.log_path) and plan.task
 
 
-def test_plan_transition_reads_repo(tmp_path):
+def test_plan_transition_allows_only_sm_and_repo_read_tools(tmp_path):
     plan = agents.plan_shaper(cfg(transition=True, repo_path=str(tmp_path / "repo")), tmp_path)
     assert plan.cwd == tmp_path / "repo"
     assert plan.argv[plan.argv.index("--tools") + 1] == "Read,Grep,Glob"
-    i = plan.argv.index("--allowedTools")
-    assert plan.argv[i + 1 : i + 5] == ["Read", "Grep", "Glob", "mcp__sm"]
+    allowed = plan.argv[plan.argv.index("--allowedTools") + 1 : plan.argv.index("--output-format")]
+    assert set(allowed) == {"Read", "Grep", "Glob", "mcp__sm"}
     assert "wiki_gap" in plan.argv[plan.argv.index("--append-system-prompt") + 1]
 
 
