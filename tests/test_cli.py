@@ -317,6 +317,24 @@ def test_chief_dry_run_wiki_only(sm_home, capsys):
     assert set(allowed) == {"mcp__sm", "WebSearch", "WebFetch"}
 
 
+@pytest.mark.parametrize("session_args", [["--continue"], ["--resume", "abc"]])
+@pytest.mark.parametrize("bash_args", [[], ["--allow-bash"]])
+def test_chief_dry_run_appends_session_args(capsys, session_args, bash_args):
+    code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
+    assert code == 0
+    assert "--continue" not in plain and "--resume" not in plain
+    code, resumed, _ = run(capsys, "chief", "--dry-run", *bash_args, *session_args)
+    assert code == 0
+    assert resumed == plain.rstrip("\n") + " " + shlex.join(session_args) + "\n"
+
+
+def test_chief_continue_and_resume_are_mutually_exclusive(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["chief", "--continue", "--resume", "abc"])
+    assert exc.value.code == 2
+    assert "argument --resume: not allowed with argument --continue" in capsys.readouterr().err
+
+
 def test_chief_transition_previews_its_copy_without_fetching(sm_home, tmp_path, capsys):
     from shape_manipulator import config
 

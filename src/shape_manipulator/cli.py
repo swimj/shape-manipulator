@@ -321,7 +321,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = False,
-                  snapshot: dict[str, str] | None = None) -> tuple[Path, list[str], Path]:
+                  snapshot: dict[str, str] | None = None, *, continue_session: bool = False,
+                  resume: str | None = None) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
     from . import agents, chief_copy, chief_memory
 
@@ -360,6 +361,10 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", prompt,
     ]
+    if continue_session:
+        argv.append("--continue")
+    elif resume is not None:
+        argv.extend(["--resume", resume])
     return cwd, argv, mcp_path
 
 
@@ -399,10 +404,12 @@ def cmd_chief(args: argparse.Namespace) -> int:
             memory.mkdir(mode=0o700, exist_ok=True)
         except (CommandError, OSError, ValueError) as exc:
             return _failure(args, 1, exc, "Could not start chief: ", "Could not prepare chief memory or checkout")
-    cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot)
+    cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot,
+                                        continue_session=args.continue_session, resume=args.resume)
     if args.dry_run:
         print(f"cd {shlex.quote(str(cwd))}")
-        print(shlex.join(argv[:-1]) + " <chief prompt>")
+        prompt_index = argv.index("--append-system-prompt") + 1
+        print(shlex.join(argv[:prompt_index]), "<chief prompt>", *map(shlex.quote, argv[prompt_index + 1:]))
         return 0
     fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
@@ -875,7 +882,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")
     p.set_defaults(func=cmd_tick)
 
-    p = sub.add_parser("chief", help="start an interactive chief Claude session for this instance")
+    p = sub.add_parser("chief", help="start an interactive chief Claude session for this instance",
+                       description="After an sm upgrade that changes the chief's tools or prompt, exit the chief "
+                                   "and use --continue or --resume to keep the conversation. sm passes its current "
+                                   "flags and prompt. Claude Code can reuse a saved system prompt on resume.")
+    session = p.add_mutually_exclusive_group()
+    session.add_argument("--continue", dest="continue_session", action="store_true",
+                         help="continue the most recent conversation in the chief's working directory")
+    session.add_argument("--resume", metavar="SESSION_ID", help="resume a specific Claude Code conversation by ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--allow-bash", action="store_true", help="allow Bash (asks per command); denied by default")
     p.set_defaults(func=cmd_chief)

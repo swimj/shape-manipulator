@@ -541,6 +541,11 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
   on launch and gives the chief the commit and UTC check time. `sm upgrade`, the first harvest
   and each newly harvested merge also refresh the copy. A failed fetch leaves the published
   revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
+- After an `sm upgrade` that changes the chief's tools or prompt, exit the chief and run
+  `sm chief --continue` to reopen the most recent conversation in the chief's working directory,
+  or `sm chief --resume <session-id>` to choose a specific conversation. sm passes the current
+  launch settings and chief prompt. Claude Code 2.1.332 uses its saved system prompt on resume
+  by default, until compaction. Pass `--allow-bash` on the new launch if you want Bash.
 - Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
   Git objects, then atomically points `current/` at it. Existing chief sessions use the same
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty

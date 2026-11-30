@@ -168,7 +168,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   `prompts/chief.md` and the instance's chief MCP token. A transition chief reads
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
   refresh it from `origin/<base_branch>`. The chief can call `chief_refresh` for the latest commit
-  and check time. A wiki-only chief starts in its memory directory.
+  and check time. A wiki-only chief starts in its memory directory. After an `sm upgrade` that
+  changes the chief's tools or prompt, exit the chief and run `sm -i <project> chief --continue`
+  to reopen the most recent conversation in that mode's working directory. Use
+  `--resume <session-id>` to choose a specific conversation. sm passes its current flags and
+  prompt on each launch. Claude Code 2.1.332 uses its saved system prompt on resume by default.
 - **Chief memory** lives in `<instance>/chief-memory/` in both modes. Claude Code receives
   this path as `autoMemoryDirectory`. A PreToolUse hook confines Edit and Write to the memory
   directory. The built-in tool list includes Read, Grep, Glob and AskUserQuestion.
