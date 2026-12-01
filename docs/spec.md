@@ -11,7 +11,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
-- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). In transition mode the chief also has a read-only view of the fetched base branch.
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read a published copy of the fetched base branch. The chief can also read it directly in transition mode.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
@@ -258,7 +258,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
-| `chief_refresh()` | chief | Fetch the configured base for a transition chief and return the published path, ref, commit and UTC check time |
+| `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
 | `config_view()` | chief | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, Codex hand-off pins, policy and configured launchd intervals in seconds. An unpinned setting is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?)` | chief | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Supply a kind or list of kinds and/or an exact subject, including a packet handle. Pass `next_after` as the exclusive cursor until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
@@ -306,7 +306,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources for outside facts | intake, decisions, interventions, resolutions with follow-ups, requests |
+| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -545,7 +545,7 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
 - At thread start and resume, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A crashed or timed-out harness records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
-- Each hour, `sm record-chief` scans the top-level Claude Code session transcripts for this instance's `chief-code/` and `chief-memory/` working directories. It reads from `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`). The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
+- Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/` and `chief-memory/` working directories under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`). It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces one `run_recorded` event with role `chief`. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
 - `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the transition working directory includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
 - `sm chief` connects to one instance with its chief token. In transition mode it starts in
@@ -557,8 +557,7 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
   `sm chief --continue` to reopen the most recent conversation in the chief's working directory,
   or `sm chief --resume <session-id>` to choose a specific conversation. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
-  prompt guidance for its tools. `--dry-run` shows both flags. Pass `--allow-bash` on the new
-  launch if you want Bash.
+  prompt guidance for its tools. `--dry-run` shows the launch arguments, including the agent definitions.
 - Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
   Git objects, then atomically points `current/` at it. Existing chief sessions use the same
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty
@@ -568,7 +567,16 @@ The `run_joined` event records actor `human:attach`. Joining a stopped packet mo
   Both chief modes use it for Justin's durable working preferences. Wiki-only sessions start there.
   An explicit built-in tool list permits code reading in transition mode, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
-  the memory directory. Bash requires Justin's explicit `--allow-bash` at launch.
+  the memory directory. The transition chief can use Bash when Justin passes `--allow-bash` at launch.
+- In either mode the chief can delegate a focused code, public web or sm state question to
+  `investigator` and wait for its answer in the same session. It inherits the chief's model.
+  Its tool list grants Read, Grep, Glob, WebSearch, WebFetch and explicitly named read-only
+  chief MCP handles. A PreToolUse hook confines investigator file tools to the currently
+  published checkout and the wiki-only chief's file reads to its memory. A wiki-only chief
+  with a configured codeline calls `chief_refresh` before delegating a code question.
+  Instances without a codeline can still research sm state and public sources.
+  The chief tells Justin what was researched, cites the evidence and records missing
+  wiki-worthy facts with `wiki_gap`.
 - Both chief modes enable and pre-allow `WebSearch` and `WebFetch` for outside facts the code
   and wiki cannot answer. The chief keeps project names, private repository names, file paths,
   IDs and personal details out of search queries and fetched URLs. When using a result, it

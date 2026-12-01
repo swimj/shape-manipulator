@@ -62,8 +62,6 @@ def _prepare(path: Path, repo: Path, revision: str) -> None:
 def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
     """Swap the published link only after the new checkout succeeds. Keep the preceding copy
     until the next replacement so a read already in progress can finish."""
-    if not cfg.project.get("transition"):
-        raise ValueError("Chief code access requires transition mode")
     project = Project.from_config(cfg, home)
     link = current(home)
     root = link.parent

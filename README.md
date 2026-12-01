@@ -12,6 +12,13 @@ To install a release on the mini, pin its tag explicitly. For example, `uv tool 
 
 The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
+Ask the chief a focused question about code, a public source or the history of a packet.
+It can send a read-only investigator and bring the answer and its sources back into the
+conversation. In wiki-only mode, the chief refreshes the configured base for the investigator
+when a question needs code. The chief records missing project facts for the wiki. Investigator
+usage appears under `chief` with subject `investigator` in `sm runs`. Use
+`sm -i <project> chief --dry-run` to inspect the agent definitions and tool lists.
+
 `sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent.
 
 `sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. The rebuild returns one entry per page, including `index.md`. A page containing an entire JSON page map invalidates the candidate.
