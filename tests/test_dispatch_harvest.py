@@ -1551,7 +1551,8 @@ def test_join_while_dispatch_owns_the_turn(world, monkeypatch, archive_codex, op
 
 @pytest.mark.parametrize("blocked", [True, False])
 @pytest.mark.parametrize("policy", ["review", "auto"])
-def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, blocked, policy):
+@pytest.mark.parametrize("app", [False, True])
+def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, capsys, blocked, policy, app):
     from shape_manipulator import codex_app
 
     cfg, core, home, _ = app_world(world)
@@ -1568,7 +1569,8 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
         assert cli.main(["dispatch"]) == 0
 
     def join():
-        assert cli.main(["attach", core._packet(first)["handle"]]) == 0
+        args = ["attach", core._packet(first)["handle"]]
+        assert cli.main([*args, "--app"] if app else args) == 0
 
     def run_thread(argv, *, cwd, on_thread_started, **kwargs):
         pid = cwd.parent.name
@@ -1594,7 +1596,11 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
     monkeypatch.setattr(launchd, "kick_dispatcher", kick)
     monkeypatch.setattr(cli.shutil, "which", lambda name: name)
     monkeypatch.setattr(cli.os, "chdir", lambda path: None)
-    monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
+    if app:
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(cli, "_interactive", lambda argv: pytest.fail("app join launched a terminal"))
+    else:
+        monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
     assert cli.main(["dispatch"]) == 0
     if blocked:
         assert core._packet(first)["state"] == "blocked"
@@ -1606,6 +1612,7 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
     assert kicks == ([] if blocked else [home]) and core._packet(first)["state"] == "merged"
     assert [e.subject for e in core.store.events(kinds=["run_started"])] == [first, following]
     assert core.store.verify() == []
+    assert ("dispatcher is still using this thread" in capsys.readouterr().out) == (app and not blocked)
 
 
 def test_abandon_blocked_packet_preserves_worktree(world, monkeypatch):

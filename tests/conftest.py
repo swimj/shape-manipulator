@@ -41,6 +41,7 @@ if sys.argv[1] == "resume":
     sys.exit(0)
 
 assert sys.argv[1] == "app-server"
+(root / "app-server.pid").write_text(str(os.getpid()))
 for line in sys.stdin:
     req = json.loads(line)
     if "id" not in req:

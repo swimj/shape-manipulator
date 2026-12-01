@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import agents
+from . import agents, implementer
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, find_prs, run_cmd
@@ -119,7 +119,7 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
             if pr["state"] != "OPEN":
                 raise CommandError(f"PR is {pr['state']}")
             if _ready(pr) and not submitted:
-                with agents.locked(stack.home, f"thread-{p['id']}"):
+                with implementer.join_lock(stack.home, p["id"], wait=False):
                     if Core(stack.store)._packet(p["id"])["joined"]:
                         raise CommandError("You joined this packet")
                     stack.gh(p["pr_url"], "merge", "--squash", "--match-head-commit", expected)

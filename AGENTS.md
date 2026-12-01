@@ -305,6 +305,7 @@ sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path pa
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
+sm -i <project> attach <packet> --app  # join and print the Codex app link
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
@@ -439,6 +440,13 @@ the active list and `thread/read` still returns its turns. An archive error goes
 with `thread/unarchive`, records the join and resumes the recorded harness in the packet worktree.
 Codex 0.167.2 requires restoration before resume. An attached plan goes to Justin in that thread.
 Older runs with a thread ID default to Codex.
+
+**App attach.** Run `sm -i <project> attach <handle-or-id> --app` on the mini to get the
+thread ID, `codex://threads/<id>` link and worktree for the mobile or desktop Codex app.
+sm checks the archive through the Codex home’s daemon socket or a short-lived app-server
+child and reports which it used. It records the app join and exits without an interactive
+resume. A running dispatcher turn is reported. If another process owns the thread,
+the app may show it as in use until that process releases it.
 
 **CLI resume (0.167.2).** Run `codex resume <thread-id>` in the trusted packet worktree
 with the same `CODEX_HOME`. A scratch Linux run reopened its history and committed a file containing

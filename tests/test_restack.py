@@ -1,6 +1,9 @@
 """A bare Git origin holds every real branch and squash. Only GitHub and Codex are fakes."""
 
 import json
+import os
+import subprocess
+import sys
 from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
@@ -204,7 +207,7 @@ def open_handoff(handoffs, name, file=None, *, thread=True):
     return pid
 
 
-@pytest.mark.parametrize("case", ["stack", "review", "auto", "missing push"])
+@pytest.mark.parametrize("case", ["stack", "review", "auto", "missing push", "app join"])
 def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, monkeypatch):
     if case == "stack":
         cfg, core, home, gh, root, child = request.getfixturevalue("stack")
@@ -254,6 +257,11 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
                              for turn in ("latest", "first")]}
         assert method == "turn/start"
         assert holds_handoff_lane(core.store, child) and next_packet(core.store) is None
+        if case == "app join":
+            joined = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", child, "--app"],
+                                    env={**os.environ, "HOME": str(home)}, capture_output=True, text=True, timeout=10)
+            assert joined.returncode == 0 and "dispatcher is still using this thread" in joined.stdout
+            assert not holds_handoff_lane(core.store, child)
         job = core._packet(child)["restack_job"]
         message = params["input"][0]["text"]
         assert job["base_commit"] in message and job["old_base"] in message
@@ -293,7 +301,9 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
         assert not core.store.events(kinds=["packet_merged"])
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     pr = next(pr for pr in gh.prs if pr["url"] == p["pr_url"])
-    if case == "missing push":
+    if case == "app join":
+        assert core._packet(child)["joined"] and not pr["comments"]
+    elif case == "missing push":
         assert core._packet(child)["restack_attention"] and not pr["comments"]
         assert gh.head(p["branch"]) == old
     else:
