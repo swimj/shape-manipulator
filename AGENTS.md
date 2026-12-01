@@ -23,6 +23,8 @@ project codebases ("codelines") and manages the work that flows into them:
   `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It records his ideas, answers
   and decisions, including explicit requests to rebase a hand-off PR with `pr_rebase`.
+  On his word it can send his exact guidance to a running hand-off with `chief_steer`,
+  including changes to the approved goal or acceptance.
   It can delegate a focused code, web or sm question to a read-only investigator in its
   session, cite the result and report missing wiki facts itself.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
@@ -146,6 +148,11 @@ Joining releases the lane immediately. Attached packets can run concurrently wit
 and with hand-offs. Each attached Codex thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
+
+The chief's `chief_steer` and the shaper's in-brief `run_steer` share a queue for the
+dispatcher-owned Codex app-server turn. The packet, run log and Mac activity show the
+author and delivery state. The completion pass reads Justin's delivered steers alongside
+his amendments. A lost acknowledgement is checked against turn history without resending.
 
 The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
 Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR

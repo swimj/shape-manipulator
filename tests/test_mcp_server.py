@@ -205,6 +205,26 @@ def test_shaper_is_refused_packet_decide(server):
     assert core.store.max_seq() == before
 
 
+def test_chief_steer_by_handle_uses_the_authenticated_role(server):
+    cfg, core = server
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    item = core.intake_add(chief, "Export JSON")
+    packet = core.packet_propose(shaper, "Export JSON", "S", "Export JSON only.", [item["id"]], "Initial format")
+    core.packet_decide(chief, packet["id"], "go")
+    core.store.append("run_started", actor="dispatcher", subject=packet["id"], payload={"run_id": "r", "thread_id": "t"})
+    core.store.append("run_steering_opened", actor="dispatcher", subject=packet["id"], payload={"run_id": "r", "turn_id": "u"})
+    args = {"packet_id": packet["handle"], "message": "  Add CSV too.\r\n\tUse UTF-8.  "}
+    before = core.store.max_seq()
+    for role, tool in [("chief", "run_steer"), ("shaper", "chief_steer")]:
+        refused = call(cfg, role, tool, args)
+        assert refused.is_error and "refused" in refused.content[0].text
+    assert core.store.max_seq() == before
+    queued = payload(call(cfg, "chief", "chief_steer", args))
+    steer, = payload(call(cfg, "shaper", "packet_get", {"id": packet["id"]}))["steers"]
+    assert (steer["seq"], steer["actor"], steer["status"], steer["message"]) == (
+        queued["seq"], "human:chief", "pending", args["message"])
+
+
 def test_shaper_wake_on_writes_obeys_server_policy(server, monkeypatch):
     cfg, _ = server
     checks = []

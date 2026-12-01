@@ -241,10 +241,10 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     steers = store.query(RECENT_STEERS)
     if steers:
-        out.append("Recent shaper steers")
+        out.append("Recent hand-off steers")
         for s in steers:
             reason = f" ({s['reason']})" if s["reason"] else ""
-            out.append(f"  {s['handle']}  {s['status']}{reason}  {s['message']}")
+            out.append(f"  {s['handle']}  {s['actor']}  {s['status']}{reason}  {s['message']}")
         out.append("")
     if tensions:
         out.append(f"Open questions for you  (answer in `sm -i {name} chief`)")

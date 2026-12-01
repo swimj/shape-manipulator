@@ -91,7 +91,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **restack_comments** holds each completed restack’s PR URL and comment until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge.
-- **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status.
+- **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status. Its request event identifies the author.
 - **interventions** stores one lesson per `premature_delegation` event. The event sequence is its stable ID. The lesson keeps its packet ID, `what_happened`, `why_premature`, state, and the note and actor from its closure.
 - **lesson_proposals** stores each draft under its proposal event sequence, with the lesson ID, outcome, rationale, decision and note. Project approvals name their intake item. Upstream approvals pin the repository and retain filing errors for retry.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
@@ -242,6 +242,8 @@ Hand-offs without an app-server thread use the existing manual path.
 
 During a dispatcher-owned Codex hand-off, the shaper can send a short, factual clarification or correction with `run_steer`. It must fit the approved goal and acceptance checks. A change to scope or acceptance goes to Justin as a tension on the relevant items. Attached work and hand-offs Justin has joined are ineligible.
 
+When Justin asks the chief to tell the running agent something, the chief can send his exact words with `chief_steer`, including a change to the goal or acceptance. It gives its opinion first if his direction looks risky or contradicts the brief. His instruction goes straight into the same turn-bound queue. Request, sending and result events carry the message author's actor (`human:chief` for Justin). Sending and result events also name the dispatcher in their payload. The chief reports the delivery state from `packet_get`.
+
 The dispatcher polls once a second and sends each pending message verbatim with `turn/steer` on the owning connection. The recorded turn ID binds the request to that turn. A matching acknowledgement records delivery. When the turn ends or Justin joins, unsent steers become undeliverable. If the worker blocks, the shaper can reconsider the context alongside Justin's eventual answer through the usual `run_reply` path. A subsequent turn starts with only its own input.
 
 If the dispatcher loses an acknowledgement, the steer is shown as unconfirmed. Dispatch checks stored turn history for the matching client message ID on its next pass. A receipt confirms delivery. A finished turn with full history and no receipt marks the steer undeliverable. Recovery never sends the message again.
@@ -268,7 +270,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `status()` | chief, shaper | proposals awaiting a decision, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
-| `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note and amendments |
+| `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
 | `packet_list(state?)` | chief, shaper, compactor | list packet summaries |
 | `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
@@ -288,6 +290,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?)` | shaper | Supply the full brief and rationale. Open or held items can join the packet. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
 | `run_steer(packet_id, message)` | shaper | Queues a clarification or correction for the active hand-off turn. The message must fit the approved goal and acceptance. |
+| `chief_steer(packet_id, message)` | chief | Queues Justin's words for the active Codex hand-off turn by packet id or handle. Returns the request sequence and pending status. |
 | `restack_onto_base(tension_id)` | shaper | pr_restack_authorized. Applies the chief’s answer to the current closed-parent question |
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
 | `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
@@ -306,7 +309,7 @@ Each role has a fixed trigger, a fixed input and a fixed output, so any of them 
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, requests |
+| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message (run_failed only if the harness crashed or timed out) |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -403,7 +406,7 @@ The agent receives `# <title>`, the body, and Justin's decision note (in his wor
 
 ### Completion record (written by sm at merge)
 
-The implementer is never asked for one. When a packet's PRs have merged, the harvester runs a short headless Claude pass (`prompts/completion.md`, no tools, structured output) over the brief, its amendments (the recorded answer and full reply for each), and the merged PRs' titles, descriptions and diffs, plus the list of wiki pages. It returns:
+When a packet's PRs have merged, the harvester runs a short headless Claude pass (`prompts/completion.md`, no tools, structured output). It reads the brief, then Justin's amendments (the recorded answer and full reply for each) and his delivered chief steers in sequence order. It compares this guidance with the merged PRs' titles, descriptions and diffs and receives the list of wiki pages. Its output includes the following fields.
 
 - `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
 - `changes`: notable changes by area
@@ -448,11 +451,11 @@ Backlog lists open and held intake items newest first, with their age since capt
 
 Work displays Needs you, Open questions, In progress, Queued, Recently merged and Recent activity in that order. It hides empty packet groups and hides Open questions when there are no open tensions.
 
-Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits, shaper steers and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
+Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits, steers and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
 
 For running Codex hand-offs, `sm status` and the snapshot include the effective `model`, `reasoning_effort` and `service_tier` recorded on `run_started`. Work displays the model and effort under the packet title and adds the tier for speeds other than `default`. Older events and snapshots can omit these fields.
 
-The run log and activity feed show the shaper’s words and their delivery outcome. `sm status`, the snapshot and Work’s Recent activity list the latest 20 steers across runs, including stopped packets.
+The run log and activity feed distinguish Justin’s guidance via the chief from the shaper’s steers and show their delivery outcomes. `sm status`, the snapshot and Work’s Recent activity list the author, message and delivery state of the latest 20 steers across runs, including stopped packets.
 
 Recent activity also shows up to 40 snapshot events, newest first. The snapshot excludes `run_steering_opened` and `run_steering_closed` before applying that limit. Steer requests, sends and results count toward the limit.
 

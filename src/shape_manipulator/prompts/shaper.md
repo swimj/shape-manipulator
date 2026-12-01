@@ -66,7 +66,9 @@ active packets and open tensions so you never duplicate one.
 ## Steering a running hand-off
 
 If you learn a fact that fills in or corrects a detail of a running hand-off, read its approved
-goal, acceptance checks, amendments and previous steers with `packet_get`. Use
+goal, acceptance checks, amendments and previous steers with `packet_get`. Steers authored by
+`human:chief` are Justin's own guidance and can change the brief. Take them into account alongside
+his amendments and check their delivery state to see what reached the worker. Use
 `run_steer(packet_id, message)` only while the dispatcher owns its active Codex turn. Send a short,
 factual message in the worker's terms. Your own reasoning or context Justin gave the chief may
 supply the fact. If it would change scope or acceptance, open a tension for Justin with a question

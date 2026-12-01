@@ -77,9 +77,14 @@ def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> 
 
 def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str, str], wiki_pages: list[str]) -> str:
     parts = ["## The brief the coding agent was given", "", agents.packet_task(packet)]
-    for amendment in packet.get("amendments", []):
-        parts += ["## Brief amendment", "", "### Justin's recorded answer", "", amendment["answer"],
-                  "", "### Full reply", "", amendment["reply"], ""]
+    delivered = [s for s in packet.get("steers", []) if s["actor"] == "human:chief" and s["status"] == "delivered"]
+    guidance = [*packet.get("amendments", []), *delivered]
+    for entry in sorted(guidance, key=lambda g: g.get("seq", 0)):
+        if "reply" in entry:
+            parts += ["## Brief amendment", "", "### Justin's recorded answer", "", entry["answer"],
+                      "", "### Full reply", "", entry["reply"], ""]
+        else:
+            parts += ["## Justin's guidance delivered during the hand-off", "", entry["message"], ""]
     parts.append("## Merged pull requests")
     for pr in prs:
         diff = diffs.get(pr["url"], "")

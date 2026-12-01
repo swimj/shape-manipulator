@@ -194,6 +194,7 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
     store = Store(cfg.db_path)
     core = Core(Store(cfg.db_path))  # the shaper has its own connection
     shaper = Caller.for_role("shaper")
+    chief = Caller.for_role("chief")
     runs = tmp_path / "runs"
     runs.mkdir()
     steer = Steering(store, "p", "r", "dispatcher:test", runs)
@@ -201,16 +202,17 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
     store.append("run_started", actor=steer.actor, subject="p", payload={"thread_id": "thr_9", "run_id": "r"})
     monkeypatch.setattr(codex_app, "STEER_POLL_SECONDS", 0.01)
 
-    messages = ["Keep the existing default.", "Use β for the label.", "Use the same caption."]
+    guidance = "  Also add a β export.\n\tInclude all rows.  "
     sent = []
     class Worker(FakeServer):
         def next_message(self, timeout):
             if not store.events(kinds=["run_steer_requested"]):
-                for message in messages:
-                    core.run_steer(shaper, "p", message)
+                core.run_steer(shaper, "p", "Keep the existing default.")
+                core.chief_steer(chief, "p", guidance)
+                core.chief_steer(chief, "p", "Use the same caption.")
             msg = super().next_message(timeout)
             if msg and msg.get("method") == "turn/completed":
-                core.run_steer(shaper, "p", "Arrived at the end.")
+                core.chief_steer(chief, "p", "Arrived at the end.")
             return msg
 
         def send(self, msg):
@@ -232,6 +234,8 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
     rows = core.packet_get(shaper, "p")["steers"]
     assert [r["status"] for r in rows] == ["delivered", "delivered", "undeliverable", "undeliverable"]
     assert rows[2]["reason"] == "no active turn"
+    assert [r["actor"] for r in rows] == [shaper.actor, chief.actor, chief.actor, chief.actor]
+    assert rows[1]["message"] == guidance
     assert sent == [{"threadId": "thr_9", "expectedTurnId": "turn_1", "clientUserMessageId": f"r-steer-{r['seq']}",
                      "input": [{"type": "text", "text": r["message"]}]} for r in rows[:3]]
     assert [e.payload["status"] for e in store.events(kinds=["run_steer_result"])] == [
@@ -243,9 +247,18 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
     log = (runs / "r.log").read_text()
     board = cli.board(cfg, store, tmp_path)
     for r in rows:
-        assert any(r["message"] in e["text"] and "queued" in e["text"] for e in entries)
-        assert any(r["message"] in e["text"] and r["status"] in e["text"] for e in entries)
-        assert r["message"] in log and r["message"] in board
+        kind = "chief_steer" if r["actor"] == chief.actor else "steer"
+        author = "Justin via chief" if r["actor"] == chief.actor else "shaper steer"
+        preview = " ".join(r["message"].split())
+        assert any(e["kind"] == kind and preview in e["text"] and "queued" in e["text"] for e in entries)
+        assert any(e["kind"] == kind and preview in e["text"] and r["status"] in e["text"] for e in entries)
+        assert f"{author}: queued: {r['message']}" in log
+        assert f"{view['packets'][0]['handle']}  {r['actor']}  {r['status']}" in board
+        assert r["message"] in board
+        events = [e for e in store.events() if e.seq == r["seq"] or e.payload.get("steer_seq") == r["seq"]]
+        assert all(e.actor == r["actor"] for e in events)
+        assert all(e.payload["dispatcher"] == steer.actor for e in events[1:])
+        assert next(s for s in view["recent_steers"] if s["seq"] == r["seq"])["actor"] == r["actor"]
     # A blocked run's reply gets a new run and turn on the same thread.
     store.append("run_blocked", actor=steer.actor, subject="p", payload={"turn_id": "turn_1"})
     store.append("run_resumed", actor=steer.actor, subject="p", payload={"run_id": "reply"})
@@ -254,7 +267,7 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
     connection = Mock()
     resumed.poll("turn_2", connection)
     connection.start_request.assert_not_called()
-    core.run_steer(shaper, "p", "Do this only while unattended.")
+    core.chief_steer(chief, "p", "Do this only while unattended.")
     store.append("run_joined", actor="human:attach", subject="p")
     resumed.poll("turn_2", connection)
     connection.start_request.assert_not_called()

@@ -775,10 +775,18 @@ def test_packet_bodies_may_not_cite_sm_records(world):
 
 def test_completion_task_and_cleaning():
     packet = {"id": "pkt_1", "title": "Library", "body_md": "## Goal\nA library.", "decision_note": None}
+    packet["steers"] = [
+        {"actor": CHIEF.actor, "status": "delivered", "message": "  Include the CLI.\n"},
+        {"actor": SHAPER.actor, "status": "delivered", "message": "Shaper clarification"},
+        *({"actor": CHIEF.actor, "status": status, "message": "Unverified " + status}
+          for status in ("sending", "pending", "unconfirmed", "undeliverable")),
+    ]
     prs = [{"url": "https://gh/pr/7", "title": "Add the Library", "body": "Adds it."}]
     task = completion.task_text(packet, prs, {"https://gh/pr/7": "+library\n"}, ["index.md", "roadmap.md"])
     assert "# Library" in task and "Adds it." in task and "+library" in task and "- roadmap.md" in task
     assert "pkt_1" not in task
+    assert "Justin's guidance delivered during the hand-off\n\n  Include the CLI.\n" in task
+    assert "Unverified" not in task and "Shaper clarification" not in task
 
     c = completion.clean({**COMPLETION, "follow_ups": ["  ", "Later"], "wiki_delta": [{"page": "x.md"}]})
     assert c["follow_ups"] == ["Later"] and c["wiki_delta"] == []
@@ -1672,6 +1680,12 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
 
     def recover(c, plan):
         assert plan.run_id == attempts[0] == plan.reply.client_id
+        core.store.append("run_steering_opened", actor="dispatcher", subject=pid,
+                          payload={"run_id": plan.run_id, "turn_id": "second"})
+        steer = core.chief_steer(CHIEF, pid, "  Add a dark palette too.\n")
+        core.store.append("run_steer_result", actor=CHIEF.actor, subject=pid,
+                          payload={"steer_seq": steer["seq"], "status": "delivered"})
+        core.store.append("run_steering_closed", actor="dispatcher", subject=pid, payload={"run_id": plan.run_id})
         return agents.RunResult(plan.run_id, 0, "Contrast?", 1, thread_id="same", turn_id="second")
 
     assert "Contrast?" in dispatch(recover)
@@ -1690,7 +1704,8 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
     def writer(packet, prs):
         assert packet["amendments"] == core.packet_get(CHIEF, pid)["amendments"]
         task = completion.task_text(packet, prs, {}, [])
-        assert task.index("Blue\n\nKeep existing sizes.") < task.index("Use white.") < task.index("Merged pull requests")
+        assert task.index("Blue\n\nKeep existing sizes.") < task.index("  Add a dark palette too.\n") < task.index("Use white.")
+        assert task.index("Use white.") < task.index("Merged pull requests")
         return COMPLETION
 
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
@@ -1900,8 +1915,8 @@ def test_dispatch_recovers_steer_receipts_without_resending(world, monkeypatch):
     store.append("run_started", actor="dispatcher", subject=pid, payload={"run_id": "r", "thread_id": "thread"})
     delivery = Steering(store, pid, "r", "dispatcher", runs)
     delivery.open("turn_1")
-    for _ in range(2):
-        core.run_steer(SHAPER, pid, "Same text")
+    core.chief_steer(CHIEF, pid, "Same text")
+    core.run_steer(SHAPER, pid, "Same text")
     connection = Mock()
     connection.start_request.side_effect = [1, 2]
     delivery.poll("turn_1", connection)
@@ -1928,7 +1943,8 @@ def test_dispatch_recovers_steer_receipts_without_resending(world, monkeypatch):
     assert calls == ["thread/read"]
     assert [s["status"] for s in core.packet_get(SHAPER, pid)["steers"]] == [
         "delivered", "undeliverable", "undeliverable"]
-    assert len([e for e in store.events(kinds=["run_steer_result"]) if e.payload["status"] == "delivered"]) == 1
+    confirmed, = [e for e in store.events(kinds=["run_steer_result"]) if e.payload["status"] == "delivered"]
+    assert confirmed.actor == CHIEF.actor
     with pytest.raises(HandleError, match="no active Codex app-server turn"):
         core.run_steer(SHAPER, pid, "Owner exited")
     store.rebuild_index()

@@ -72,10 +72,16 @@ struct WorkUnit: Identifiable {
 struct ActivityEntry: Decodable {
     let ts, kind, text: String
 }
+
+private func steerAuthor(_ actor: String?) -> String {
+    actor == "human:chief" ? "Justin via chief" : "Shaper"
+}
+
 struct Steer: Decodable, Identifiable {
     let seq: Int
     let handle, status, message: String
-    let reason: String?
+    let actor, reason: String?
+    var author: String { steerAuthor(actor) }
     var id: Int { seq }
 }
 
@@ -103,8 +109,12 @@ struct BacklogItem: Decodable, Identifiable {
 struct Event: Decodable, Identifiable {
     let seq: Int
     let ts, kind, subject: String
-    let handle, title, detail: String?
+    let handle, title, detail, actor: String?
     var id: Int { seq }
+    var action: String {
+        let label = detail ?? kind.replacingOccurrences(of: "_", with: " ")
+        return kind.hasPrefix("run_steer_") ? steerAuthor(actor) + " · " + label : label
+    }
 
     var revisionReason: String? {
         switch kind {
