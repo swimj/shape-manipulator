@@ -153,6 +153,8 @@ or squash-merges. It pushes with a lease pinned to the observed child head. Join
 managed stack branches without an ownership record need Justin. A closed parent goes through a shaper question. Justin can run
 `sm merge-stack <handle>` to squash a review path in order, one PR per packet.
 
+The harvester runs every 60 seconds by default. Each instance can set
+`policy.harvest_interval_seconds` to a whole number of at least 30.
 After a harvest pass records merges, it checks the other open, unjoined hand-off PRs for
 conflicts under either merge policy. Unknown mergeability carries over to the next pass.
 The chief’s `pr_rebase(id)` and `sm rebase <handle>` also bring a cleanly mergeable PR up to

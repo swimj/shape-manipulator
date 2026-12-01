@@ -159,6 +159,27 @@ class Writer:
         return dict(self.result)
 
 
+def test_idle_harvest_is_quiet(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SM_HOME", str(tmp_path))
+    cfg, _ = config.init(tmp_path / "config.toml")
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: pytest.fail(f"unexpected command: {argv}"))
+    assert cli.main(["harvest", "--once"]) == 0
+    assert capsys.readouterr() == ("", "")
+    with closing(Store(cfg.db_path)) as store:
+        assert store.events() == []
+    assert not (tmp_path / "commands.jsonl").exists()
+
+
+def test_concurrent_manual_harvest_skips_busy_instance(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SM_HOME", str(tmp_path))
+    cfg, _ = config.init(tmp_path / "config.toml")
+    with agents.locked(tmp_path, "harvester"):
+        assert cli.main(["harvest", "--once"]) == 0
+    assert "harvester is already running" in capsys.readouterr().out
+    with closing(Store(cfg.db_path)) as store:
+        assert store.events() == []
+
+
 @pytest.mark.parametrize("claude_style", [False, True])
 def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style):
     cfg, core, instance, repo = world

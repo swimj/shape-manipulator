@@ -48,6 +48,10 @@ problem is resolved.
 
 ### Hand-off merges
 
+The harvester checks for merges every minute by default. To change the interval, set
+`harvest_interval_seconds` under `[policy]` in the instance's `config.toml` to an integer
+of at least 30, then run `sm -i <project> install-launchd`.
+
 `sm -i <project> config project.merge_policy` shows who merges hand-off PRs. Set it with
 `sm -i <project> config project.merge_policy auto` or `review`. The setting lives under
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.

@@ -39,7 +39,7 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     jobs = {name.split(".")[-1]: plistlib.loads(plist) for name, plist in rendered.items()}
     assert jobs["serve"]["KeepAlive"] and jobs["serve"]["RunAtLoad"]
     assert {name: job["StartInterval"] for name, job in jobs.items() if name != "serve"} == {
-        "chief-usage": 3600, "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 600, "compactor": 600, "wiki-rebuild": 604800, "reviewer": 604800}
+        "chief-usage": 3600, "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 60, "compactor": 600, "wiki-rebuild": 604800, "reviewer": 604800}
     assert jobs["reviewer"]["ProgramArguments"][2:] == ["tick", "reviewer"]
     assert jobs["chief-usage"]["ProgramArguments"][2:] == ["record-chief"]
     assert jobs["shaper"]["ProgramArguments"][2:] == ["tick", "shaper", "--custodial"]
@@ -73,6 +73,32 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
         launchd.install(cfg, home)
     launchd.install(cfg, home)
     assert calls[-2:] == ["bootout", "bootstrap"]
+
+
+@pytest.mark.parametrize("seconds", [None, 30])
+def test_render_harvester_interval(tmp_path, seconds):
+    home = config.root() / "demo"
+    path = home / "config.toml"
+    config.init(path, project_name="demo")
+    if seconds is not None:
+        with config.edit_config(path) as doc:
+            doc["policy"]["harvest_interval_seconds"] = seconds
+    output = tmp_path / "rendered"
+    assert cli.main(["-i", "demo", "install-launchd", "--render-only", str(output)]) == 0
+    plist = output / f"{launchd.job_label(home, 'harvester')}.plist"
+    assert plistlib.loads(plist.read_bytes())["StartInterval"] == (60 if seconds is None else seconds)
+
+
+@pytest.mark.parametrize("value", [0, -1, 29, 60.5, "60", True])
+def test_render_rejects_invalid_harvester_interval(tmp_path, capsys, value):
+    path = config.root() / "demo" / "config.toml"
+    config.init(path, project_name="demo")
+    with config.edit_config(path) as doc:
+        doc["policy"]["harvest_interval_seconds"] = value
+    output = tmp_path / "rendered"
+    assert cli.main(["-i", "demo", "install-launchd", "--render-only", str(output)]) == 1
+    assert "policy.harvest_interval_seconds must be an integer of at least 30 seconds" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_compactions_publish_once_replay_and_keep_the_last_five(tmp_path):

@@ -511,7 +511,10 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     except agents.LockBusy as exc:
         print(str(exc))
         return 0
-    print("\n".join(notes) if notes else "nothing to harvest")
+    if notes:
+        print("\n".join(notes))
+    elif sys.stdout.isatty():
+        print("nothing to harvest")
     return 0
 
 
