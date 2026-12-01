@@ -21,7 +21,7 @@ from .config import DEFAULT_POLICY, ROLES, LockBusy
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import new_id, short_handle
 from .projector import EXECUTIONS
-from .steering import RECENT_STEERS
+from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Store
 
 ALL_ROLES = ROLES
@@ -120,8 +120,12 @@ def holds_handoff_lane(store: Store, packet_id: str) -> bool:
 
 
 def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
-    return _rows(store.query("SELECT tension_id, answer, reply FROM packet_amendments"
+    return _rows(store.query("SELECT seq, tension_id, answer, reply FROM packet_amendments"
                              " WHERE packet_id = ? ORDER BY seq", (packet_id,)))
+
+
+def packet_steers(store: Store, packet_id: str) -> list[dict[str, Any]]:
+    return _rows(store.query(f"SELECT * FROM {STEERS_WITH_ACTOR} WHERE packet_id=? ORDER BY seq", (packet_id,)))
 
 
 BLOCKED_WITHOUT_TENSION = """
@@ -433,7 +437,7 @@ class Core:
     def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:
         p = self._packet(id)
         p["amendments"] = packet_amendments(self.store, p["id"])
-        p["steers"] = _rows(self.store.query("SELECT * FROM run_steers WHERE packet_id=? ORDER BY seq", (p["id"],)))
+        p["steers"] = packet_steers(self.store, p["id"])
         p["items"] = [
             {k: i[k] for k in ("id", "text", "state", "refs")}
             for i in _rows(
@@ -892,14 +896,22 @@ class Core:
 
     @handle("shaper", writes=True)
     def run_steer(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
+        return self._queue_steer(caller, packet_id, message)
+
+    @handle("chief", writes=True)
+    def chief_steer(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
+        return self._queue_steer(caller, packet_id, message)
+
+    def _queue_steer(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
         _nonempty(message, "message")
         _require(not SM_ID.search(message), "steer message must not cite sm ids")
         with self.store.transaction():
             p = self._packet(packet_id)
             _require(p["state"] == "running", f"steering requires a running packet ({p['handle']} is {p['state']})")
-            _require(p["execution"] == "handoff", "steering is only available for hand-off packets")
+            _require(p["execution"] == "handoff", "attached packets cannot be steered through the hand-off dispatcher")
             _require(not p["joined"], "Justin has joined this thread")
-            _require(p["thread_id"], "the packet has no recorded thread")
+            _require(p["harness"] == "codex", f"steering requires a Codex app-server hand-off (harness: {p['harness']})")
+            _require(p["thread_id"], "the packet has no recorded thread for a Codex app-server hand-off")
             _require(p["steer_turn_id"], "the dispatcher has no active Codex app-server turn for this packet")
             event = self.store.append("run_steer_requested", actor=caller.actor, subject=p["id"], payload={
                 "run_id": p["run_id"], "thread_id": p["thread_id"], "turn_id": p["steer_turn_id"], "message": message,

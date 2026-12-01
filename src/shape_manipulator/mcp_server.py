@@ -140,6 +140,12 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "pr_rebase", id=id)
 
     @mcp.tool()
+    async def chief_steer(ctx: Context, packet_id: str, message: str) -> dict[str, Any]:
+        """Queue Justin's exact words for an active Codex hand-off by packet id or handle, even when
+        they change the brief. Use packet_get to check delivery by the returned sequence. [chief]"""
+        return await call(ctx, "chief_steer", packet_id=packet_id, message=message)
+
+    @mcp.tool()
     async def chief_refresh(ctx: Context) -> dict[str, str]:
         """Publish the configured base for code research and return its path, ref, commit and check time. [chief]"""
         return await call(ctx, "chief_refresh")
@@ -157,7 +163,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
 
     @mcp.tool()
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
-        """One packet with its body and items. id: its full id or its short handle. [all roles]"""
+        """Read a packet by id or handle, including its body, items, amendments and steers
+        with their authors and delivery states. [all roles]"""
         return await call(ctx, "packet_get", id=id)
 
     @mcp.tool()

@@ -25,6 +25,7 @@ SPEC_ROLES = {
     "handoff_run": {"chief"},
     "chief_refresh": {"chief"},
     "pr_rebase": {"chief"},
+    "chief_steer": {"chief"},
     "intake_add": {"chief"},
     "status": {"chief", "shaper"},
     "packet_get": {"chief", "shaper", "compactor", "reviewer"},
@@ -77,6 +78,7 @@ EXAMPLE_ARGS = {
     "handoff_run": {"id": "pkt_x"},
     "chief_refresh": {},
     "pr_rebase": {"id": "pkt_x"},
+    "chief_steer": {"packet_id": "pkt_x", "message": "Also update the export."},
     "intake_add": {"text": "x"},
     "status": {},
     "followup_list": {},
@@ -375,7 +377,8 @@ def test_reply_requires_chiefs_resolution_for_this_stop(core):
     with pytest.raises(HandleError, match="already been queued"):
         core.run_reply_defer(SHAPER, tid, "Changes the goal")
     amendments = core.packet_get(CHIEF, pid)["amendments"]
-    assert amendments == [{"tension_id": tid, "answer": answer, "reply": answer + "\n\nUse the existing palette."}]
+    assert amendments == [{"seq": requested["seq"], "tension_id": tid, "answer": answer,
+                           "reply": answer + "\n\nUse the existing palette."}]
     core.store.append("run_resumed", actor="dispatcher", subject=pid, payload={"run_id": "r"})
     with pytest.raises(HandleError, match="blocked"):
         core.run_reply(SHAPER, tid)
@@ -833,11 +836,12 @@ def test_recorded_handle_is_kept_and_a_taken_one_is_replaced():
     assert [r[0] for r in store.query("SELECT handle FROM packets ORDER BY created_seq")] == ["zz", "q4"]
 
 
-def test_steer_requires_the_dispatcher_owned_handoff_turn(core):
+@pytest.mark.parametrize(("handle", "caller"), [("run_steer", SHAPER), ("chief_steer", CHIEF)])
+def test_steer_requires_the_dispatcher_owned_handoff_turn(core, handle, caller):
     item = core.intake_add(CHIEF, "label")["id"]
     pid = propose(core, [item])
-    def steer(message="Use the current label."):
-        return core.run_steer(SHAPER, pid, message)
+    def steer(message="Use the current label.", packet=pid):
+        return core.call(caller, handle, packet_id=packet, message=message)
     with pytest.raises(HandleError, match="running"):
         steer()
     def record(kind, **payload):
@@ -846,9 +850,11 @@ def test_steer_requires_the_dispatcher_owned_handoff_turn(core):
     with pytest.raises(HandleError, match="no recorded thread"):
         steer()
     record("run_started", run_id="r", thread_id="t", harness="claude")
-    with pytest.raises(HandleError, match="no active Codex app-server turn"):
+    with pytest.raises(HandleError, match="Codex app-server hand-off .*claude"):
         steer()
     record("run_started", run_id="r", thread_id="t", harness="codex")
+    with pytest.raises(HandleError, match="no active Codex app-server turn"):
+        steer()
     record("run_steering_opened", run_id="r", turn_id="turn")
     with pytest.raises(HandleError, match="non-empty"):
         steer("   ")
@@ -858,5 +864,5 @@ def test_steer_requires_the_dispatcher_owned_handoff_turn(core):
     attached = propose(core, [core.intake_add(CHIEF, "preview")["id"]], execution="attached")
     core.store.append("run_started", actor="dispatcher", subject=attached, payload={"run_id": "ra", "thread_id": "ta"})
     with pytest.raises(HandleError, match="hand-off"):
-        core.run_steer(SHAPER, attached, "Use the current label.")
+        steer(packet=attached)
     assert not core.store.events(kinds=["run_steer_requested"])

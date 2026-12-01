@@ -19,7 +19,7 @@ from tempfile import TemporaryFile
 
 from .config import Config
 from .agents import LockBusy, locked
-from .core import Core, _rows, holds_handoff_lane, packet_amendments
+from .core import Core, _rows, holds_handoff_lane, packet_amendments, packet_steers
 from . import chief_copy, completion as completion_mod, implementer, launchd
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
@@ -243,6 +243,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             note = f"{pid}: {payload.get('reason', 'PR open')} {first['url']}"
         elif merged:
             packet["amendments"] = packet_amendments(store, pid)
+            packet["steers"] = packet_steers(store, pid)
             c = write_completion(packet, merged)
             record = {
                 "summary": c["summary"], "changes": c["changes"], "decisions": c["decisions"],

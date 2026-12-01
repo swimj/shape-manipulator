@@ -37,7 +37,7 @@ from .config import IMPLEMENTER_KEYS, Config
 from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
 from .dependencies import PACKETS_WITH_PARENT
 from .ids import new_id
-from .steering import Steering
+from .steering import STEERS_WITH_ACTOR, Steering
 from .store import Store
 
 
@@ -288,7 +288,7 @@ def _recover_steers(cfg: Config, store: Store, instance_dir: Path, actor: str) -
     for row in store.query("SELECT id, run_id FROM packets WHERE steer_turn_id IS NOT NULL"):
         Steering(store, row["id"], row["run_id"], actor, runs_dir).close("the owning dispatcher exited")
 
-    unresolved = store.query("SELECT * FROM run_steers WHERE status='unconfirmed' ORDER BY thread_id,seq")
+    unresolved = store.query(f"SELECT * FROM {STEERS_WITH_ACTOR} WHERE status='unconfirmed' ORDER BY thread_id,seq")
     if not unresolved:
         return
     # Reading stored turns does not resume the worker or start a turn. The receipt

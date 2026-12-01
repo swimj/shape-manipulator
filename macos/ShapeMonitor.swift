@@ -542,6 +542,7 @@ private struct RunActivityRow: View {
         case "edit": return Text(verbatim: "edit: " + entry.text)
         case "error": return Text(verbatim: "error: " + entry.text)
         case "steer": return Text(verbatim: "Shaper steer · " + entry.text)
+        case "chief_steer": return Text(verbatim: "Justin via chief · " + entry.text)
         case "revision": return Text(verbatim: "Revised after go · " + entry.text)
         default: return Text(verbatim: entry.text)
         }
@@ -801,11 +802,11 @@ struct WorkView: View {
             }
             WorkSection("Recent activity", initiallyExpanded: false) {
                 if let steers = snapshot.recent_steers, !steers.isEmpty {
-                    Row(id: "shaper-steers", toggled: $expanded) { Text("Shaper steers") } detail: {
+                    Row(id: "handoff-steers", toggled: $expanded) { Text("Hand-off steers") } detail: {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(steers) { steer in
                                 VStack(alignment: .leading) {
-                                    Text(verbatim: steer.handle + " · " + steer.status)
+                                    Text(verbatim: steer.handle + " · " + steer.author + " · " + steer.status)
                                         .font(.caption).foregroundStyle(.secondary)
                                     Text(verbatim: steer.message)
                                     if let reason = steer.reason { Text(verbatim: reason).foregroundStyle(.secondary) }
@@ -829,7 +830,7 @@ struct WorkView: View {
                             GridRow(alignment: .firstTextBaseline) {
                                 Text("#\(event.seq)").monospacedDigit().foregroundStyle(.secondary)
                                 Text(activityTime(event.ts)).font(.caption).foregroundStyle(.secondary)
-                                Text(event.detail ?? event.kind.replacingOccurrences(of: "_", with: " "))
+                                Text(verbatim: event.action)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(event.handle ?? "").font(.body.monospaced()).foregroundStyle(.secondary)
                             }
