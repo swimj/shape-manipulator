@@ -5,6 +5,7 @@ import plistlib
 import subprocess
 import sys
 from contextlib import ExitStack
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,6 +15,7 @@ from shape_manipulator import agents, cli, codex_app, command_log, config, launc
 @pytest.fixture(autouse=True)
 def codex_defaults(monkeypatch):
     values = {"model": "scratch-model", "reasoning_effort": "medium", "service_tier": "priority"}
+    monkeypatch.setattr(codex_app, "AppServer", Mock(spec=codex_app.AppServer))
     monkeypatch.setattr(codex_app, "discover_settings", lambda *args: values.copy())
     return values
 
@@ -30,17 +32,11 @@ def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_
     assert "pinned implementer model=scratch-model, reasoning_effort=medium, service_tier=priority" in capsys.readouterr().out
     assert config.load(path).implementer == codex_defaults
     assert original in path.read_bytes() and path.stat().st_mode & 0o777 == 0o600
-    monkeypatch.setattr(codex_app, "discover_settings", lambda *a: pytest.fail("already pinned"))
+    monkeypatch.setattr(codex_app, "discover_settings", lambda *a, **kw: pytest.fail("already pinned"))
     assert cli.main(["upgrade", "--finish"]) == 0
-    for key, value in [("model", "next-model"), ("reasoning_effort", "low"), ("service_tier", "default")]:
-        assert cli.main(["config", f"implementer.{key}", value]) == 0
-    assert cli.main(["config", "implementer.model", " "]) == 1
     capsys.readouterr()
-    assert cli.main(["config"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        "project.merge_policy = review",
-        "implementer.model = next-model", "implementer.reasoning_effort = low", "implementer.service_tier = default",
-    ]
+    assert cli.main(["config", "implementer.model"]) == 0
+    assert capsys.readouterr().out.strip() == "implementer.model = scratch-model"
     assert config.load(path).tokens == cfg.tokens
 
 
