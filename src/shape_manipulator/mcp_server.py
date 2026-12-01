@@ -135,6 +135,11 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "handoff_run", id=id, lines=lines)
 
     @mcp.tool()
+    async def pr_rebase(ctx: Context, id: str) -> dict[str, str]:
+        """Rebase an open hand-off PR by packet handle or id when Justin requests it. [chief]"""
+        return await call(ctx, "pr_rebase", id=id)
+
+    @mcp.tool()
     async def chief_refresh(ctx: Context) -> dict[str, str]:
         """Refresh the transition-mode code copy and return its path, ref, commit and check time. [chief]"""
         return await call(ctx, "chief_refresh")

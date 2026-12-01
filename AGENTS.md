@@ -21,8 +21,8 @@ project codebases ("codelines") and manages the work that flows into them:
   records his go/no-go on shaped packets. It reads effective settings with `config_view`,
   looks up control events with `event_query`, checks recent CLI commands with
   `command_history`, and reads a packet's
-  original kickoff and current log tail with `handoff_run`. It writes only his ideas,
-  answers and decisions.
+  original kickoff and current log tail with `handoff_run`. It records his ideas, answers
+  and decisions, including explicit requests to rebase a hand-off PR with `pr_rebase`.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
@@ -83,7 +83,7 @@ src/shape_manipulator/
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
   harvest.py             # harvester: PR state, merges, follow-ups
-  restack.py             # review PR rebase, leased push and conflict-resolution turn
+  restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # fetch and publish the transition chief's base checkout
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
@@ -150,9 +150,16 @@ base. A failed, rejected or abandoned parent surfaces the child under Needs you.
 group open PR stacks in parent-first order. For stacked review hand-offs, dispatch creates the
 child branch on origin. Harvest rebases from the recorded parent commit when the parent moves
 or squash-merges. It pushes with a lease pinned to the observed child head. Joined packets and
-branches without an ownership record need Justin. A Git conflict queues the original Codex
-thread for the hand-off lane. A closed parent goes through a shaper question. Justin can run
+managed stack branches without an ownership record need Justin. A closed parent goes through a shaper question. Justin can run
 `sm merge-stack <handle>` to squash a review path in order, one PR per packet.
+
+After a harvest pass records merges, it checks the other open, unjoined hand-off PRs for
+conflicts under either merge policy. Unknown mergeability carries over to the next pass.
+The chief’s `pr_rebase(id)` and `sm rebase <handle>` also bring a cleanly mergeable PR up to
+date on request. Ordinary PRs use their current base. A mechanical rebase in the packet
+worktree uses a SHA-pinned lease on its recorded branch. A real conflict queues the original
+Codex thread on the hand-off lane to resolve it and push with that lease. Harvest verifies
+the head and target and delivers the PR comment. The turn follows the run’s merge policy.
 
 ## Experiments (not in the spec yet)
 
@@ -265,7 +272,8 @@ uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show the pinned Codex hand-off settings
 sm -i <project> config implementer.reasoning_effort high
-sm -i <project> harvest --once   # restack review PRs and record PR state, merges and follow-ups
+sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
+sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # fetch the transition chief's copy and report its commit
 sm -i <project> work             # board of open work

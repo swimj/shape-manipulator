@@ -9,7 +9,7 @@ from . import agents
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, find_prs, run_cmd
-from .restack import ReviewStack
+from .restack import Restack
 from .store import Store
 
 
@@ -62,7 +62,7 @@ def _ready(pr: dict) -> bool:
     raise CommandError(f"GitHub reports {pr['mergeStateStatus']}")
 
 
-def _preflight(stack: ReviewStack, p: dict) -> str:
+def _preflight(stack: Restack, p: dict) -> str:
     """Identify the PR and pin the head Justin is asking to merge."""
     pr = stack.view(p)
     if pr["state"] == "MERGED" and pr["baseRefName"] == stack.project.base:
@@ -79,7 +79,7 @@ def _preflight(stack: ReviewStack, p: dict) -> str:
     return pr["headRefOid"]
 
 
-def _merge_one(stack: ReviewStack, p: dict, expected: str, since: int, timeout: float, interval: float) -> str:
+def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: float, interval: float) -> str:
     base = stack.project.base
     with agents.locked(stack.home, "harvester", wait=True):
         # A scheduled harvest may have restacked this exact head while an ancestor's checks ran.
@@ -136,7 +136,7 @@ def _merge_one(stack: ReviewStack, p: dict, expected: str, since: int, timeout: 
 
 def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd = run_cmd,
                 timeout: float = 900, interval: float = 5) -> list[str]:
-    stack = ReviewStack(Project.from_config(cfg, home), store, home, cmd, "human:merge-stack")
+    stack = Restack(Project.from_config(cfg, home), store, home, cmd, "human:merge-stack")
     notes = []
     with agents.locked(home, "merge-stack"):
         path = _path(store, ref, stack.project.base)

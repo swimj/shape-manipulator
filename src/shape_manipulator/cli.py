@@ -26,7 +26,7 @@ def _store(cfg: config.Config) -> Store:
 
 
 def _core(cfg: config.Config) -> Core:
-    from . import chief_copy
+    from . import chief_copy, restack
     from .dispatch import nudge_if_waiting
 
     store = _store(cfg)
@@ -36,6 +36,7 @@ def _core(cfg: config.Config) -> Core:
         nudge_if_waiting(store, instance_dir)
 
     return Core(store, policy=cfg.policy, project=cfg.project, instance_dir=instance_dir,
+                rebase_pr=lambda ref, actor: restack.request_rebase(cfg, store, instance_dir, ref, actor),
                 refresh_chief_copy=lambda: chief_copy.refresh(cfg, instance_dir),
                 on_lane_freed=nudge_dispatcher, on_reply_queued=nudge_dispatcher)
 
@@ -89,7 +90,7 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    text_key = {"event_query": "subject", "handoff_run": "id"}.get(args.handle)
+    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id"}.get(args.handle)
     kwargs = json.loads(args.json) if args.json else _parse_kv(args.args, text_key=text_key)
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
 
@@ -156,7 +157,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     stacks = pr_stacks(packets)
     by_id = {p["id"]: p for p in packets}
     stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
-    restack_attention = [p for p in packets if p["state"] == "pr_open" and p["restack_attention"]]
+    restack_attention = [p for p in packets if p["state"] in ("pr_open", "merge_blocked") and p["restack_attention"]]
     stopped = [p for p in packets if p["dependency_issue"]]
     waiting = [p for p in packets if p["state"] in ("approved", "queued") and p["waiting_on"] and not p["dependency_issue"]]
     grouped = stacked.union(p["id"] for p in stopped + waiting + restack_attention)
@@ -514,6 +515,10 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rebase(args: argparse.Namespace) -> int:
+    return _invoke(args, config.load(), "chief", "pr_rebase", {"id": args.packet})
+
+
 def cmd_merge_stack(args: argparse.Namespace) -> int:
     from .agents import LockBusy
     from .dispatch import CommandError
@@ -836,9 +841,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="finish active runs and exit when no eligible work remains (default)")
     p.set_defaults(func=cmd_dispatch)
 
-    p = sub.add_parser("harvest", help="restack review PRs and record PR state, merges, completion records and follow-ups")
+    p = sub.add_parser("harvest", help="record PR outcomes, restack review children and check hand-off PRs for conflicts after merges")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
+
+    rebase_help = "Rebase an unjoined hand-off PR onto its current base. Its original thread resolves Git conflicts."
+    p = sub.add_parser("rebase", help=rebase_help, description=rebase_help)
+    p.add_argument("packet", help="packet handle or full id")
+    p.set_defaults(func=cmd_rebase)
 
     stack_help = ("Squash-merge a review PR stack parent first, restacking each child onto the project base. "
                   "Wait for checks and stop at a conflict or failed check. Choose a child to select a fork.")

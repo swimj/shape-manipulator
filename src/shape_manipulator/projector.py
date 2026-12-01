@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS packets (
     service_tier  TEXT,
     branch        TEXT,
     pr_url        TEXT,
+    pr_head       TEXT,                  -- observed head of this PR at discovery or rebase
     pr_state      TEXT,                  -- observed GitHub state while awaiting harvest
     failure       TEXT,
     created_seq   INTEGER NOT NULL,
@@ -207,7 +208,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 23
+INDEX_VERSION = 24
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -570,7 +571,7 @@ def _pr_branch_created(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, owned_branch=_str(e.payload.get("branch")), owned_remote=_str(e.payload.get("destination")))
 
 
-@_on("pr_restack_pending")
+@_on("pr_rebase_requested", "pr_restack_pending")
 def _restack_pending(conn: sqlite3.Connection, e: Event) -> None:
     job = e.payload.get("job")
     _set_packet(conn, e, restack_job=_json(job) if isinstance(job, dict) else None,
@@ -579,8 +580,9 @@ def _restack_pending(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("pr_restacked")
 def _restacked(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, base_commit=_str(e.payload.get("base_commit")), base_branch=_str(e.payload.get("base_branch")),
-                restack_job=None, restack_note=_str(e.payload.get("note")), restack_attention=0, stop_reason=None)
+    boundary = {} if e.payload.get("stacked") is False else {"base_commit": _str(e.payload.get("base_commit"))}
+    _set_packet(conn, e, **boundary, pr_head=_str(e.payload.get("result")) or None,
+                base_branch=_str(e.payload.get("base_branch")), restack_job=None, restack_note=_str(e.payload.get("note")), restack_attention=0, stop_reason=None)
     if _str(e.payload.get("comment")):
         conn.execute("INSERT INTO restack_comments(seq,packet_id,pr_url,body) VALUES (?,?,?,?)",
                      (e.seq, e.subject, _str(e.payload.get("pr_url")), e.payload["comment"]))
@@ -604,7 +606,7 @@ def _restack_authorized(conn: sqlite3.Connection, e: Event) -> None:
 @_on("pr_opened", "pr_merge_blocked")
 def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
-    fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None,
+    fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None, "pr_head": _str(p.get("pr_head")) or None,
               "pr_state": _str(p.get("pr_state")) or None}
     if e.kind == "pr_merge_blocked":
         fields.update(state="merge_blocked", failure=_str(p.get("reason")), question=None)

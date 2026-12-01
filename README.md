@@ -72,6 +72,20 @@ restore it and continue in the packet worktree. Running and blocked hand-offs, t
 have joined, and attached packets keep their place. An archive error goes to the log and
 harvest continues tracking the PR.
 
+### Rebasing a hand-off PR
+
+Tell the chief “this PR needs rebasing” or run `sm -i <project> rebase <handle>`. sm fetches
+the PR’s current base, rebases the packet’s branch and pushes with a lease pinned to its
+observed head. An up-to-date PR stays as it is. After a harvest pass records merges, sm also
+checks the other open, unjoined hand-off PRs for conflicts. If GitHub is still computing the
+answer, harvest checks that PR again on its next pass.
+
+If Git hits a conflict, sm aborts the rebase and restores the packet’s original Codex thread
+on the hand-off lane. The thread resolves the conflict and pushes to the same PR with the same
+lease. Under `review`, the PR awaits human review. Under `auto`, the thread follows its
+kickoff instruction to merge after checks pass. A mechanical rebase leaves the merge to the
+existing flow. Work shows progress, and a PR comment records the base and who resolved the rebase.
+
 ### Packet dependencies
 
 When one packet needs another packet’s code, the shaper sets `builds_on` to the parent’s handle or id on `packet_propose` or `packet_revise`. A revision keeps the parent when the field is omitted. Pass an empty string to remove the dependency.
@@ -80,7 +94,7 @@ A child waits until a review parent has an open PR, then starts on its branch an
 
 `sm status` and the Mac Work view group open PRs into chains such as `k7 → m2 → q9`. A waiting packet names its parent, and a failed, rejected or abandoned parent brings the child to Justin’s attention. For review hand-offs, sm creates the child's PR branch. Harvest rebases its commits whenever the parent changes, including after approval. Once the parent squash-merges, harvest moves the child onto the project base and retargets its PR. Work and a comment on the child PR show the target and whether Git or the child's Codex thread resolved the restack.
 
-A conflict queues the original thread for the hand-off lane. A joined packet, a branch sm did not create, or a changed push lease needs your attention in Work. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
+A joined child, a missing ownership record for a managed stack branch, or a changed head needs your attention in Work. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
 
 Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any member selects the chain. At a fork, select a child on the path you want. sm waits for checks, squash-merges one PR per packet and restacks the next child onto the updated base. It reports where it stopped if a conflict, failed check or outstanding review needs attention. Run it again to continue after resolving the stop.
 

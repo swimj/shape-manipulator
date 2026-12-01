@@ -206,6 +206,7 @@ class Core:
         clock: Callable[[], datetime] | None = None,
         on_lane_freed: Callable[[], None] | None = None,
         on_reply_queued: Callable[[], None] | None = None,
+        rebase_pr: Callable[[str, str], str] | None = None,
         refresh_chief_copy: Callable[[], dict[str, str]] | None = None,
     ):
         self.store = store
@@ -215,6 +216,7 @@ class Core:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.on_lane_freed = on_lane_freed
         self.on_reply_queued = on_reply_queued
+        self.rebase_pr = rebase_pr
         self.refresh_chief_copy = refresh_chief_copy
 
     def call(self, caller: Caller, name: str, **kwargs: Any) -> Any:
@@ -332,6 +334,17 @@ class Core:
         _require(type(lines) is int and 1 <= lines <= inspection.MAX_LINES,
                  f"lines must be between 1 and {inspection.MAX_LINES}")
         return inspection.handoff_run(self.store, self.instance_dir, self._packet(id), lines)
+
+    @handle("chief", writes=True)
+    def pr_rebase(self, caller: Caller, id: str) -> dict[str, str]:
+        packet = self._packet(id)
+        if self.rebase_pr is None:
+            raise HandleError("No codeline configured for rebasing")
+        try:
+            note = self.rebase_pr(packet["id"], caller.actor)
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HandleError(str(exc)) from exc
+        return {"handle": packet["handle"], "note": note}
 
     @handle("chief")
     def chief_refresh(self, caller: Caller) -> dict[str, str]:

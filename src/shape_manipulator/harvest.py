@@ -25,7 +25,7 @@ from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, n
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
 from .lessons import close_merged_lessons
-from .restack import ReviewStack
+from .restack import PRIdentityChanged, Restack, pending
 from .store import Store
 
 
@@ -44,8 +44,9 @@ def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payloa
         if current is None:
             return False, False  # abandoned, joined or otherwise moved on during lookup
         held_lane = holds_handoff_lane(store, packet["id"])
-        store.append(kind, actor=actor, subject=packet["id"], payload=payload)
+        event = store.append(kind, actor=actor, subject=packet["id"], payload=payload)
         if kind == "packet_merged":
+            store.set_cursor("rebase-scan", event.seq)
             close_merged_lessons(store, packet["id"], payload["pr_url"], actor)
         return True, dispatch_waiting(store, lane_freed=held_lane, parent=packet["id"])
 
@@ -66,7 +67,7 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
         # A URL passed directly to gh can select a different repository. Resolve the
         # number in the same repository harvest uses and check the URL against it.
         repo_args = ["--repo", proj.github] if proj.github else []
-        pr = json.loads(cmd(["gh", "pr", "view", number, *repo_args, "--json", "url,headRefName,state"], cwd=proj.repo))
+        pr = json.loads(cmd(["gh", "pr", "view", number, *repo_args, "--json", "url,headRefName,headRefOid,state"], cwd=proj.repo))
         url, branch = pr.get("url"), pr.get("headRefName")
         if not url or not branch:
             raise ValueError(f"GitHub returned no URL or head branch for PR {number}")
@@ -119,6 +120,47 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
     return notes
 
 
+def _check_conflicts(stack: Restack, joined_conflicts: set[str]) -> list[str]:
+    """Consume the merge batch once. Only inconclusive PR lookups carry over to the next pass."""
+    store = stack.store
+    sweep = store.get_cursor("rebase-scan")
+    notes = []
+    candidates = _rows(store.query(
+        "SELECT p.*, coalesce(c.last_seq,0) AS deferred FROM packets p"
+        " LEFT JOIN cursors c ON c.role = 'rebase-check:' || p.id"
+        " WHERE p.state IN ('pr_open','merge_blocked') AND p.execution='handoff' AND p.restack_job IS NULL"
+        " AND (? OR c.last_seq > 0) ORDER BY p.created_seq", (sweep,)))
+    for p in candidates:
+        cursor = f"rebase-check:{p['id']}"
+        retry = False
+        if p["joined"]:
+            if p["id"] in joined_conflicts:
+                pending(store, p, stack.actor, None, "PR conflicts with its base · you joined this packet", attention=True)
+        elif not p["pr_url"] or p["pr_state"] not in (None, "OPEN"):
+            pending(store, p, stack.actor, None, "This packet has no open PR", attention=True)
+        else:
+            try:
+                pr = stack.view(p, ",mergeable,mergeStateStatus")
+                if pr["state"] != "OPEN":
+                    pending(store, p, stack.actor, None, "This packet has no open PR", attention=True)
+                elif pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY":
+                    stack.request(p, pr.get("headRefOid"))
+                elif pr.get("mergeable") != "MERGEABLE" or pr.get("mergeStateStatus") == "UNKNOWN":
+                    retry = True
+            except PRIdentityChanged as exc:
+                pending(store, p, stack.actor, None, str(exc), attention=True)
+            except (CommandError, OSError, ValueError) as exc:
+                notes.append(f"{p['handle']}: could not check PR conflicts (will retry): {exc}")
+                retry = True
+        if retry and not p["deferred"]:
+            store.set_cursor(cursor, sweep)
+        elif not retry and p["deferred"]:
+            store.set_cursor(cursor, 0)
+    if sweep:
+        store.set_cursor("rebase-scan", 0)
+    return notes
+
+
 def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                     write_completion: completion_mod.Write | None) -> tuple[list[str], bool, list[str]]:
     actor = f"harvester:{new_id('run')}"
@@ -140,14 +182,28 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         candidates = _rows(store.query(f"{select} ORDER BY created_seq"))
     if (not candidates and not store.query_one("SELECT 1 FROM restack_comments LIMIT 1")
             and (cfg.merge_policy != "review" or not store.query_one(WAITING_REVIEW_CHILDREN))):
+        if store.get_cursor("rebase-scan"):
+            store.set_cursor("rebase-scan", 0)  # An interrupted merge batch has no remaining candidates.
         return notes, wake_dispatcher, finished
     proj = Project.from_config(cfg, instance_dir)
     if write_completion is None:
         repo_args = ["--repo", proj.github] if proj.github else []
         write_completion = completion_mod.writer(
             cfg, store, instance_dir, lambda pr: cmd(["gh", "pr", "diff", str(pr["number"]), *repo_args], cwd=proj.repo))
+    stacks = Restack(proj, store, instance_dir, cmd, actor)
+    joined_conflicts = set()
     for packet in candidates:
         pid = packet["id"]
+        stage = (packet["restack_job"] or {}).get("stage")
+        if stage == "agent" and not packet["joined"]:
+            continue  # The turn can merge its own PR. Verify its push before harvesting the merge.
+        if stage == "verify" and not packet["joined"]:
+            note = stacks.sync(pid)
+            if note:
+                notes.append(f"{pid}: {note}")
+            packet = Core(store)._packet(pid)
+            if (packet["restack_job"] or {}).get("stage") == "verify":
+                continue  # Retry a busy worktree, delayed PR head or unavailable GitHub next pass.
         if (packet["execution"] == "handoff" and packet["state"] == "running"
                 and packet["thread_id"] and not packet["joined"]):
             # A surviving app-server inherits this lock if its dispatcher exits.
@@ -173,10 +229,12 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         if "OPEN" in states:
             if packet["stop_reason"] == "parent_closed" and packet["state"] == "blocked":
                 continue  # the existing open PR cannot answer the shaper's question
-            if packet["state"] == "merge_blocked":
-                continue
             open_prs = [pr for pr, state in zip(prs, states) if state == "OPEN"]
             first = next((pr for pr in open_prs if pr["url"] == packet["pr_url"]), open_prs[0])
+            if packet["joined"] and first.get("mergeStateStatus") == "DIRTY":
+                joined_conflicts.add(pid)
+            if packet["state"] == "merge_blocked":
+                continue
             if (packet["state"] == "pr_open" and packet["merge_policy"] != "auto"
                     and packet["pr_state"] in (None, "OPEN") and first["url"] == packet["pr_url"]
                     and first["headRefName"] == packet["branch"]):
@@ -209,7 +267,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             if kind == "pr_merge_blocked":
                 notify_merge_blocked(cfg, packet, payload)
             wake_dispatcher |= wake
-    stacks = ReviewStack(proj, store, instance_dir, cmd, actor)
+    notes.extend(_check_conflicts(stacks, joined_conflicts))
     if cfg.merge_policy == "review":
         # Include parents whose closure was recorded in this pass.
         waiting = _rows(store.query(WAITING_REVIEW_CHILDREN))
@@ -220,14 +278,16 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                     stacks.parent_closed(p, parent)
             except CommandError as exc:
                 notes.append(f"{p['handle']}: could not check closed parent: {exc}")
-    children = store.query("SELECT id FROM packets WHERE state='pr_open' AND merge_policy='review'"
-                           " AND execution='handoff' AND base_commit IS NOT NULL AND base_branch != ? ORDER BY created_seq",
-                           (proj.base,))
-    for child in children:
-        note = stacks.sync(child["id"])
+    jobs = store.query(
+        "SELECT id FROM packets WHERE state IN ('pr_open','merge_blocked') AND execution='handoff'"
+        " AND (joined=1 OR coalesce(json_extract(restack_job,'$.stage'),'') != 'verify')"
+        " AND (restack_job IS NOT NULL OR (merge_policy='review' AND builds_on IS NOT NULL"
+        " AND base_commit IS NOT NULL AND base_branch != ?)) ORDER BY created_seq", (proj.base,))
+    for row in jobs:
+        note = stacks.sync(row["id"])
         if note:
-            notes.append(f"{child['id']}: {note}")
+            notes.append(f"{row['id']}: {note}")
     notes.extend(stacks.post_comments())
-    wake_dispatcher |= bool(store.query_one("SELECT 1 FROM packets WHERE state='pr_open' AND joined=0"
+    wake_dispatcher |= bool(store.query_one("SELECT 1 FROM packets WHERE state IN ('pr_open','merge_blocked') AND joined=0"
                                             " AND json_extract(restack_job,'$.stage')='conflict' LIMIT 1"))
     return notes, wake_dispatcher, finished
