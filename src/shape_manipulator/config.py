@@ -202,32 +202,44 @@ def config_path() -> Path:
 
 
 @contextmanager
-def edit_config(path: Path, *, wait: bool = True) -> Iterator[tomlkit.TOMLDocument]:
-    """Serialize config edits and atomically replace the private file, preserving comments."""
-    path = path.resolve()
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+def lock_config_directory(path: Path, *, wait: bool = True) -> Iterator[None]:
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         try:
             fcntl.flock(directory, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise LockBusy("instance settings are being updated") from exc
-        source = path.read_bytes()
-        doc = tomlkit.parse(source.decode())
-        yield doc
-        updated = doc.as_string().encode()
-        if updated != source:
-            with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-                try:
-                    tmp.write(updated)
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                    if path.read_bytes() != source:
-                        raise ValueError(f"{path} changed while updating settings. Retry the command.")
-                    os.replace(tmp.name, path)
-                finally:
-                    Path(tmp.name).unlink(missing_ok=True)
+        yield
     finally:
         os.close(directory)
+
+
+@contextmanager
+def edit_locked_config(path: Path) -> Iterator[tomlkit.TOMLDocument]:
+    """Stage an edit while its directory lock is held. Commit on successful exit."""
+    source = path.read_bytes()
+    doc = tomlkit.parse(source.decode())
+    yield doc
+    updated = doc.as_string().encode()
+    if updated != source:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            try:
+                tmp.write(updated)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                if path.read_bytes() != source:
+                    raise ValueError(f"{path} changed while updating settings. Retry the command.")
+                os.replace(tmp.name, path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+
+
+@contextmanager
+def edit_config(path: Path, *, wait: bool = True) -> Iterator[tomlkit.TOMLDocument]:
+    """Serialize config edits and atomically replace the private file, preserving comments."""
+    path = path.resolve()
+    with lock_config_directory(path.parent, wait=wait), edit_locked_config(path) as doc:
+        yield doc
 
 
 def ensure_reviewer_token(cfg: Config, home: Path, *, wait: bool) -> None:

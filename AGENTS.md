@@ -135,8 +135,12 @@ Completed CLI commands append a redacted record to `commands.jsonl` outside the 
 The log keeps one rotated copy. The chief can filter the newest records by subcommand with
 `command_history`. Scheduled jobs and Mac status polling skip this log.
 
-Which instance a command acts on: `SM_HOME` (an explicit folder), else `sm -i <project>` or
+Single-instance commands use `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
+`sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
+It accepts the public merge policy and implementer keys. Each instance validates an edit
+before the first config file is written. The command prints a line per instance and records
+the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 
 ## Execution modes
 
@@ -286,6 +290,7 @@ uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show pinned hand-off settings and their Codex catalog choices
 sm -i <project> config implementer.reasoning_effort high
+sm config --all-instances implementer.service_tier fast  # check every instance, then set its tier
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first

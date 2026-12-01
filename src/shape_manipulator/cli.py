@@ -15,6 +15,8 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 
+import tomlkit
+
 from . import command_log, config, lessons, upgrade_pending
 from .core import HANDLES, Caller, Core, HandleError, RoleError
 from .ids import is_handle
@@ -639,12 +641,83 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         return _failure(args, 1, exc, "upgrade failed: ", "Could not complete the upgrade")
 
 
+def _bulk_config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOMLDocument | None) -> str | None:
+    """Stage one instance's edit and return its previous value for the report."""
+    from . import implementer
+
+    path = home / "config.toml"
+    merge_policy = key in ("project.merge_policy", "merge_policy")
+    pin = key.removeprefix("implementer.")
+    if doc is None:
+        cfg = config.load(path)
+        return cfg.merge_policy if merge_policy else cfg.implementer.get(pin)
+
+    assert value is not None
+    if merge_policy:
+        old = doc.get("project", {}).get("merge_policy", config.DEFAULT_MERGE_POLICY)
+        policy = config.validate_merge_policy(value)
+        if old != policy:
+            doc.setdefault("project", {})["merge_policy"] = policy
+        return old
+
+    cfg = config.load(path)
+    implementer.configure_document(doc, cfg, home, updates={pin: value})
+    return cfg.implementer.get(pin)
+
+
+def _config_all(args: argparse.Namespace) -> int:
+    if args.instance is not None:
+        return _failure(args, 2, "--all-instances cannot be combined with -i/--instance", "error: ")
+    if args.key is None:
+        return _failure(args, 2, "--all-instances requires a config key", "error: ")
+
+    homes = [config.root() / name for name in config.instances()]
+    args._log_homes = list(dict.fromkeys(home.resolve() for home in homes))
+    if not homes:
+        raise config.InstanceError(f"no instances under {config.root()}")
+    paths = {home: (home / "config.toml").resolve() for home in homes}
+    old_values = {}
+    failures = []
+    with ExitStack() as edits:
+        # Symlinked configs can share a file or a directory lock.
+        locked_dirs = set()
+        documents = {}
+        for home, path in sorted(paths.items(), key=lambda item: item[1].parent):
+            try:
+                if args.value is not None and path not in documents:
+                    if path.parent not in locked_dirs:
+                        edits.enter_context(config.lock_config_directory(path.parent))
+                        locked_dirs.add(path.parent)
+                    documents[path] = edits.enter_context(config.edit_locked_config(path))
+                old = _bulk_config_value(home, args.key, args.value, documents.get(path))
+                old_values.setdefault(path, old)
+            except (Exception, SystemExit) as exc:
+                # Report malformed settings and catalog responses per instance.
+                # config.load also raises SystemExit for obsolete role names.
+                failures.append(f"{home.name}: {exc}")
+        if failures:
+            # An exception discards every staged edit as the contexts unwind.
+            raise ValueError("\n".join(failures))
+    for home, path in paths.items():
+        old = old_values[path]
+        label = "(unpinned)" if old is None else old
+        if args.value is None:
+            print(f"{home.name}: {args.key} = {label}")
+        elif args.value == old:
+            print(f"{home.name}: {args.key} {old} (unchanged)")
+        else:
+            print(f"{home.name}: {args.key} {label} -> {args.value}")
+    return 0
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
     if args.offline and (args.value is None or not args.key.startswith("implementer.")):
         return _failure(args, 2, "--offline requires an implementer key and value", "error: ")
     try:
+        if args.all_instances:
+            return _config_all(args)
         if args.key in (None, "project.merge_policy", "merge_policy"):
             if args.value is not None:
                 policy = config.validate_merge_policy(args.value)
@@ -837,15 +910,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
-    p = sub.add_parser("config", help="show or set this instance's hand-off settings",
+    p = sub.add_parser("config", help="show or set hand-off settings",
                        description="Show pinned settings and Codex catalog choices. A model change must support "
                                    "the pinned effort and tier. If the catalog omits tier information, "
                                    "service_tier accepts a nonempty identifier without whitespace.")
     p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy",
                                               *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
     p.add_argument("value", nargs="?")
-    p.add_argument("--offline", action="store_true",
-                   help="save an implementer value without contacting Codex or checking catalog choices")
+    scope = p.add_mutually_exclusive_group()
+    scope.add_argument("--all-instances", action="store_true",
+                       help="read one key in every instance or validate it everywhere before writing")
+    scope.add_argument("--offline", action="store_true",
+                       help="save an implementer value without contacting Codex or checking catalog choices")
     p.set_defaults(func=cmd_config)
 
     status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume, lesson proposals and work that needs you."
@@ -1036,7 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
         client_signal = -code if code < 0 and args.command in {"chief", "attach"} else None
         with suppress(Exception):
             status = 128 + client_signal if client_signal else code
-            command_log.record(args, homes, started, status, getattr(args, "_error", error))
+            command_log.record(args, getattr(args, "_log_homes", homes), started, status, getattr(args, "_error", error))
     if client_signal:
         if client_signal != signal.SIGKILL:
             signal.signal(client_signal, signal.SIG_DFL)

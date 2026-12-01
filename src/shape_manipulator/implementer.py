@@ -69,45 +69,55 @@ def _validate_choices(values: dict[str, str], updates: dict[str, str], choices: 
                              f"Valid options: {', '.join(options) or '(none)'}.")
 
 
-def configure(cfg: Config, instance_dir: Path, *, updates: dict[str, str] | None = None,
-              show_choices: bool = False, offline: bool = False, cwd: Path | None = None,
-              wait: bool = True) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Resolve, validate and commit against the same locked snapshot of the pins."""
+def configure_document(
+    doc: tomlkit.TOMLDocument, cfg: Config, instance_dir: Path, *, updates: dict[str, str] | None = None,
+    show_choices: bool = False, offline: bool = False, cwd: Path | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]], bool]:
+    """Validate and stage pins in an open config edit."""
     updates = updates or {}
     include_catalog = show_choices or bool(updates)
     catalog = None
     choices = {}
-    with edit_config(instance_dir / "config.toml", wait=wait) as doc:
-        table = doc.get("implementer", {})
-        values = {k: table[k] for k in IMPLEMENTER_KEYS if k in table}
-        bootstrap = any(k not in values for k in IMPLEMENTER_KEYS)
-        if not offline and (bootstrap or include_catalog):
-            project = cwd or Path(cfg.project.get("repo_path") or instance_dir).expanduser()
-            try:
-                with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=project)) as server:
-                    server.initialize()
-                    if include_catalog:
-                        catalog = list(codex_app.model_entries(server))
-                    if bootstrap:
-                        # The pin being replaced may be invalid in a partial config.
-                        probe = {k: v for k, v in values.items() if k not in updates}
-                        _validate(probe)
-                        values = {**codex_app.discover_settings(server, project, probe, catalog), **values}
-            except (OSError, codex_app.AppServerError) as exc:
-                message = f"Could not read settings from the Codex app-server: {exc}"
-                if updates:
-                    raise ValueError(f"{message}. Use --offline to save without catalog validation.") from exc
-                if bootstrap and catalog is None:
-                    raise
-                print(message, file=sys.stderr)
-        values.update(updates)
-        if catalog is not None:
-            choices = _choices(catalog, values.get("model"))
+    table = doc.get("implementer", {})
+    values = {k: table[k] for k in IMPLEMENTER_KEYS if k in table}
+    bootstrap = any(k not in values for k in IMPLEMENTER_KEYS)
+    if not offline and (bootstrap or include_catalog):
+        project = cwd or Path(cfg.project.get("repo_path") or instance_dir).expanduser()
+        try:
+            with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=project)) as server:
+                server.initialize()
+                if include_catalog:
+                    catalog = list(codex_app.model_entries(server))
+                if bootstrap:
+                    # The pin being replaced may be invalid in a partial config.
+                    probe = {k: v for k, v in values.items() if k not in updates}
+                    _validate(probe)
+                    values = {**codex_app.discover_settings(server, project, probe, catalog), **values}
+        except (OSError, codex_app.AppServerError) as exc:
+            message = f"Could not read settings from the Codex app-server: {exc}"
             if updates:
-                _validate_choices(values, updates, choices)
-        _validate(values)
-        if any(table.get(k) != v for k, v in values.items()):
-            doc.setdefault("implementer", tomlkit.table()).update(values)
+                raise ValueError(f"{message}. Use --offline on a single instance to save without catalog validation.") from exc
+            if bootstrap and catalog is None:
+                raise
+            print(message, file=sys.stderr)
+    values.update(updates)
+    if catalog is not None:
+        choices = _choices(catalog, values.get("model"))
+        if updates:
+            _validate_choices(values, updates, choices)
+    _validate(values)
+    if any(table.get(k) != v for k, v in values.items()):
+        doc.setdefault("implementer", tomlkit.table()).update(values)
+    return values, choices, bootstrap
+
+
+def configure(cfg: Config, instance_dir: Path, *, updates: dict[str, str] | None = None,
+              show_choices: bool = False, offline: bool = False, cwd: Path | None = None,
+              wait: bool = True) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Resolve, validate and commit against the same locked snapshot of the pins."""
+    with edit_config(instance_dir / "config.toml", wait=wait) as doc:
+        values, choices, bootstrap = configure_document(
+            doc, cfg, instance_dir, updates=updates, show_choices=show_choices, offline=offline, cwd=cwd)
     if bootstrap and not offline and all(k in values for k in IMPLEMENTER_KEYS):
         print(f"{cfg.name}: pinned implementer " + ", ".join(f"{k}={values[k]}" for k in IMPLEMENTER_KEYS), flush=True)
     return values, choices
