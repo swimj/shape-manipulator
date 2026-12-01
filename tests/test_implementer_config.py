@@ -2,11 +2,12 @@
 
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import cli, codex_app, command_log, config
+from shape_manipulator import cli, codex_app, command_log, config, inspection
 
 
 @pytest.fixture
@@ -178,11 +179,13 @@ def test_bulk_tier_read_write_and_history(catalog, capsys, monkeypatch, tmp_path
     assert [call.kwargs["cwd"] for call in factory.call_args_list] == [alpha.parent, beta.parent, tmp_path]
 
 
-def test_bulk_rejection_reports_every_incompatible_model_before_any_write(catalog, capsys):
+@pytest.mark.parametrize("options", [[], ["--until", "23:59"]])
+def test_bulk_rejection_reports_every_incompatible_model_before_any_write(catalog, capsys, monkeypatch, options):
+    monkeypatch.setattr(config, "implementer_now", lambda: datetime(2030, 1, 1, 12).astimezone(UTC))
     demo, _, _ = catalog
     paths = [demo, pinned_instance("another", model="second"), pinned_instance("third", model="second")]
     before = [path.read_bytes() for path in paths]
-    assert cli.main(["config", "--all-instances", "implementer.service_tier", "fast"]) == 1
+    assert cli.main(["config", "--all-instances", "implementer.service_tier", "fast", *options]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     for name in ("another", "third"):
@@ -192,6 +195,109 @@ def test_bulk_rejection_reports_every_incompatible_model_before_any_write(catalo
     for path in paths:
         row, = command_log.recent(path.parent, "config", 1)
         assert row["args"]["all_instances"] and row["exit_code"] == 1
+
+
+def test_bulk_override_expires_in_all_views_with_each_instances_original_pin(catalog, monkeypatch, capsys):
+    demo, _, _ = catalog  # The usual bootstrap supplies this instance's fallback.
+    other = pinned_instance("other", tier="priority")
+    now = datetime(2030, 1, 1, 12).astimezone(UTC)
+    expiry = datetime(2030, 1, 1, 23, 59).astimezone(UTC)
+    monkeypatch.setattr(config, "implementer_now", lambda: now)
+    key = "implementer.service_tier"
+    bulk = ["config", "--all-instances", key]
+    assert cli.main([*bulk, "fast", "--until", "23:59"]) == 0
+    saved = [path.read_bytes() for path in (demo, other)]
+    capsys.readouterr()
+    assert cli.main(bulk) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"demo: {key} = fast (until 23:59, then default)",
+        f"other: {key} = fast (until 23:59, then priority)",
+    ]
+    for path, pinned in [(demo, "default"), (other, "priority")]:
+        assert config.load(path).implementer["service_tier"] == pinned
+        view = inspection.public_config(path.parent)
+        assert view["implementer"]["service_tier"] == "fast"
+        assert view["implementer_overrides"] == {"service_tier": {"until": expiry.isoformat(), "pinned": pinned}}
+        assert cli.main(["-i", path.parent.name, "config"]) == 0
+        assert f"{key} = fast (until 23:59, then {pinned})  (choices:" in capsys.readouterr().out
+
+    now = expiry
+    assert cli.main(bulk) == 0
+    assert capsys.readouterr().out.splitlines() == [f"demo: {key} = default", f"other: {key} = priority"]
+    for path, pinned in [(demo, "default"), (other, "priority")]:
+        assert cli.main(["-i", path.parent.name, "config", key]) == 0
+        assert capsys.readouterr().out.strip() == f"{key} = {pinned}"
+        view = inspection.public_config(path.parent)
+        assert view["implementer"]["service_tier"] == pinned and not view["implementer_overrides"]
+    assert [path.read_bytes() for path in (demo, other)] == saved
+
+
+def test_replace_clear_and_plain_set_affect_only_the_named_override(catalog, monkeypatch, capsys):
+    path, _, _ = catalog
+    now = datetime(2030, 1, 1, 12, tzinfo=UTC)
+    monkeypatch.setattr(config, "implementer_now", lambda: now)
+    tier = ["config", "implementer.service_tier"]
+    expiry = "2030-01-03T09:30:00+05:30"
+    assert cli.main([*tier, "priority", "--until", expiry]) == 0
+    assert cli.main([*tier, "fast", "--until", expiry]) == 0
+    assert cli.main(["config", "implementer.reasoning_effort", "low", "--until", expiry]) == 0
+    view = inspection.public_config(path.parent)
+    assert view["implementer_overrides"]["service_tier"] == {"until": "2030-01-03T04:00:00+00:00", "pinned": "default"}
+    assert cli.main(["config", "--all-instances", "implementer.service_tier", "--clear-override"]) == 0
+    assert " -> default" in capsys.readouterr().out
+    assert cli.main(["config", "implementer.reasoning_effort", "low"]) == 0
+    now += timedelta(days=3)
+    settings = config.load(path).implementer
+    assert settings == {"model": "first", "reasoning_effort": "low", "service_tier": "default"}
+
+
+def test_overlapping_overrides_validate_the_model_at_each_expiry(catalog, monkeypatch, capsys):
+    path, _, _ = catalog
+    monkeypatch.setattr(config, "implementer_now", lambda: datetime(2030, 1, 1, 12).astimezone(UTC))
+    assert cli.main(["config", "implementer.reasoning_effort", "low"]) == 0
+    assert cli.main(["config", "implementer.model", "second"]) == 0
+    assert cli.main(["config", "implementer.model", "first", "--until", "15:00"]) == 0
+    tier = ["config", "implementer.service_tier", "fast", "--until"]
+    before = path.read_bytes()
+    assert cli.main([*tier, "16:00"]) == 1
+    assert "for model 'second'" in capsys.readouterr().err and path.read_bytes() == before
+    assert cli.main([*tier, "14:00"]) == 0
+    before = path.read_bytes()
+    assert cli.main(["config", "implementer.model", "--clear-override"]) == 1
+    assert "for model 'second'" in capsys.readouterr().err and path.read_bytes() == before
+
+
+def test_offline_override_discovers_its_fallback_on_the_next_online_read(catalog, monkeypatch, capsys):
+    path, factory, server = catalog
+    monkeypatch.setattr(config, "implementer_now", lambda: datetime(2030, 1, 1, 12).astimezone(UTC))
+    assert cli.main(["config", "--offline", "implementer.service_tier", "fast", "--until", "23:59"]) == 0
+    factory.assert_not_called()
+    assert "service_tier" not in config.load(path).implementer
+    capsys.readouterr()
+    assert cli.main(["config", "implementer.service_tier"]) == 0
+    assert "fast (until 23:59, then default)" in capsys.readouterr().out
+    probe, = [call for call in server.request.call_args_list if call.args[0] == "thread/start"]
+    assert "serviceTier" not in probe.args[1]
+    assert config.load(path).implementer["service_tier"] == "default"
+
+
+@pytest.mark.parametrize("args", [
+    ["implementer.service_tier", "fast", "--until", "10:00"],
+    ["implementer.service_tier", "fast", "--until", "yesterday"],
+    ["implementer.service_tier", "fast", "--until", "25:61"],
+    ["implementer.service_tier", "--until", "23:59"],
+    ["merge_policy", "auto", "--until", "23:59"],
+    ["--all-instances", "policy.handoff_lanes", "2", "--until", "23:59"],
+    ["merge_policy", "--clear-override"],
+    ["implementer.model", "first", "--clear-override"],
+])
+def test_invalid_override_args_leave_config_untouched(catalog, monkeypatch, args):
+    path, factory, _ = catalog
+    before = path.read_bytes()
+    monkeypatch.setattr(config, "implementer_now", lambda: datetime(2030, 1, 1, 12).astimezone(UTC))
+    assert cli.main(["config", *args]) != 0
+    factory.assert_not_called()
+    assert path.read_bytes() == before
 
 
 def test_bulk_requires_explicit_scope_and_public_key(catalog, capsys):

@@ -10,6 +10,7 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from threading import Event, Lock
@@ -1384,7 +1385,10 @@ def test_prepare_only_trusts_sm_worktrees(world, codex_config):
     assert not codex_config.exists()
 
 
-def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(world, monkeypatch, capsys):
+@pytest.mark.parametrize("expires_before_start", [False, True])
+def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(
+    world, monkeypatch, capsys, expires_before_start,
+):
     from unittest.mock import Mock
     from shape_manipulator import codex_app
     from shape_manipulator.overview import snapshot
@@ -1395,6 +1399,11 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(w
     defaults = {"model": "initial-model", "reasoningEffort": None, "serviceTier": None}
     reported = {"model": "served-model", "reasoningEffort": "high", "serviceTier": "priority"}
     expected = {"model": "served-model", "reasoning_effort": "high", "service_tier": "priority"}
+    expiry = datetime(2030, 1, 1, 12, tzinfo=UTC)
+    now = expiry - timedelta(minutes=1)
+    monkeypatch.setattr(config, "implementer_now", lambda: now)
+    tier = "default" if expires_before_start else "fast"
+    expected["service_tier"] = "priority" if tier == "fast" else "default"
     methods = []
     worker = Mock(spec=codex_app.AppServer)
 
@@ -1417,8 +1426,9 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(w
             }
             assert params["model"] == "initial-model"
             assert params["config"]["model_reasoning_effort"] == "low"
-            assert params["serviceTier"] == ("default" if method == "thread/start" else "fast")
-            return {"thread": {"id": "thread"}, **reported}
+            assert params["serviceTier"] == tier
+            normalized_tier = "priority" if params["serviceTier"] == "fast" else None
+            return {"thread": {"id": "thread"}, **reported, "serviceTier": normalized_tier}
         if method == "thread/turns/list":
             return {"data": [{"id": "first", "status": "completed", "itemsView": "full", "items": []}]}
         if method == "turn/start":
@@ -1443,8 +1453,17 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(w
     assert cli.main(["config"]) == 0
     assert "pinned implementer model=initial-model, reasoning_effort=low, service_tier=default" in capsys.readouterr().out
     defaults.update(model="different-desktop-model", reasoningEffort="high", serviceTier="priority")
+    assert cli.main(["config", "implementer.service_tier", "fast", "--until", expiry.isoformat()]) == 0
+    if expires_before_start:
+        now = expiry
     assert "needs you" in dispatch_once(cfg, store, instance, cmd=gh)
-    assert cli.main(["config", "implementer.service_tier", "fast"]) == 0
+    assert config.load(instance / "config.toml").implementer["service_tier"] == "default"
+    now = expiry + timedelta(minutes=1)
+    if expires_before_start:
+        later = (now + timedelta(hours=1)).isoformat()
+        assert cli.main(["config", "implementer.service_tier", "fast", "--until", later]) == 0
+    tier = "fast" if expires_before_start else "default"
+    expected["service_tier"] = "priority" if tier == "fast" else "default"
     tension = core.tension_open(SHAPER, "Question", packet_id=pid)["id"]
     core.tension_resolve(CHIEF, tension, "Proceed")
     core.run_reply(SHAPER, tension, "")

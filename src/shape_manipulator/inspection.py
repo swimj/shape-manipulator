@@ -62,6 +62,7 @@ def public_config(home: Path) -> dict:
             policy[key] = value if type(value) in (int, float, bool) else "[redacted]"
     policy["notify_command_configured"] = bool(cfg.policy.get("notify_command"))
     policy["lesson_issue_repo"] = public_text(cfg.policy["lesson_issue_repo"], repo_slug)
+    settings = config.ImplementerSettings(cfg.implementer)
     return {
         "server": {"host": public_text(cfg.host, r"[\w.:\[\]-]+"), "port": cfg.port,
                    "db_path": public_text(str(cfg.db_path), local_path)},
@@ -71,7 +72,11 @@ def public_config(home: Path) -> dict:
                     "repo_path": public_text(cfg.project.get("repo_path"), local_path),
                     "worktree_root": public_text(cfg.project.get("worktree_root") or str(home / "worktrees"), local_path)},
         "agents": agents,
-        "implementer": {key: public_text(cfg.implementer.get(key)) for key in config.IMPLEMENTER_KEYS},
+        "implementer": {key: public_text(settings.values.get(key)) for key in config.IMPLEMENTER_KEYS},
+        "implementer_overrides": {
+            key: {"until": until.isoformat(), "pinned": public_text(settings.pins.get(key))}
+            for key, until in settings.expiries.items()
+        },
         "policy": policy,
         "timer_seconds": {role: job["StartInterval"] for role, job in job_templates(cfg).items()
                           if "StartInterval" in job},

@@ -141,6 +141,10 @@ Single-instance commands use `SM_HOME` (an explicit folder), else `sm -i <projec
 It accepts the merge policy, hand-off lane count and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
+For an implementer key, add `--until 23:59` for local time today or supply a future ISO
+datetime. Each read checks expiry. An active override appears as `fast (until 23:59, then default)`.
+Use `sm config <key> --clear-override` to restore the pin early, or set a new pin to replace
+the override. Both forms accept `--all-instances`.
 
 ## Execution modes
 
@@ -291,10 +295,10 @@ This repo is for working on the framework itself. **Live instances never run fro
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
-sm -i <project> config           # show pinned hand-off settings and their Codex catalog choices
+sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config implementer.reasoning_effort high
-sm config --all-instances implementer.service_tier fast  # check every instance, then set its tier
+sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
@@ -371,9 +375,9 @@ Codex app-server (the default implementer):
   hand-off pins missing values using an ephemeral `thread/start` in the project, without a
   model turn. When `reasoningEffort` is null, `model/list` supplies the model's
   `defaultReasoningEffort`. A null `serviceTier` uses standard speed, pinned as `default`.
-  `sm -i <project> config` shows the catalog's model IDs and the pinned model's supported
+  `sm -i <project> config` shows the catalog's model IDs and the effective model's supported
   efforts and service tiers. Set a value with `sm -i <project> config implementer.<key> <value>`.
-  A model switch requires a compatible pinned effort and tier. A rejection lists the choices
+  A model switch requires a compatible effort and tier, including as overrides expire. A rejection lists the choices
   for the target model. Tier choices include `default`, catalog tier IDs and advertised speed
   aliases such as `fast`. When the catalog omits tier metadata, sm checks the identifier's syntax.
   If Codex is unavailable, `sm -i <project> config --offline implementer.<key> <value>`

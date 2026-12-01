@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -641,18 +642,25 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         return _failure(args, 1, exc, "upgrade failed: ", "Could not complete the upgrade")
 
 
-def _config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOMLDocument | None) -> str | None:
-    """Stage one instance's edit and return its previous value for the report."""
+def _config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOMLDocument | None,
+                  until: datetime | None = None) -> tuple[str, str]:
+    """Read one value or stage an edit and report the before and after labels."""
     from . import implementer
 
     path = home / "config.toml"
     merge_policy = key in ("project.merge_policy", "merge_policy")
-    pin = key.removeprefix("implementer.")
+    if key.startswith("implementer."):
+        cfg = config.load(path)
+        pin = key.removeprefix("implementer.")
+        old = config.ImplementerSettings(cfg.implementer).label(pin)
+        if doc is None:
+            return old, old
+        settings, _, _ = implementer.configure_document(doc, cfg, home, key=pin, value=value, until=until)
+        return old, settings.label(pin)
     if doc is None:
         cfg = config.load(path)
-        if key == "policy.handoff_lanes":
-            return str(cfg.handoff_lanes)
-        return cfg.merge_policy if merge_policy else cfg.implementer.get(pin)
+        current = cfg.merge_policy if merge_policy else str(cfg.handoff_lanes)
+        return current, current
 
     assert value is not None
     old_policy = doc.get("project", {}).get("merge_policy", config.DEFAULT_MERGE_POLICY)
@@ -664,20 +672,15 @@ def _config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOMLDocu
             raise ValueError("policy.handoff_lanes must be a positive integer") from None
         config.validate_handoff_lanes(lanes, config.validate_merge_policy(old_policy))
         doc.setdefault("policy", {})["handoff_lanes"] = lanes
-        return str(old_lanes)
-    if merge_policy:
-        policy = config.validate_merge_policy(value)
-        config.validate_handoff_lanes(old_lanes, policy)
-        if old_policy != policy:
-            doc.setdefault("project", {})["merge_policy"] = policy
-        return old_policy
-
-    cfg = config.load(path)
-    implementer.configure_document(doc, cfg, home, updates={pin: value})
-    return cfg.implementer.get(pin)
+        return str(old_lanes), str(lanes)
+    policy = config.validate_merge_policy(value)
+    config.validate_handoff_lanes(old_lanes, policy)
+    if old_policy != policy:
+        doc.setdefault("project", {})["merge_policy"] = policy
+    return old_policy, policy
 
 
-def _config_all(args: argparse.Namespace) -> int:
+def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
     if args.instance is not None:
         return _failure(args, 2, "--all-instances cannot be combined with -i/--instance", "error: ")
     if args.key is None:
@@ -688,7 +691,8 @@ def _config_all(args: argparse.Namespace) -> int:
     if not homes:
         raise config.InstanceError(f"no instances under {config.root()}")
     paths = {home: (home / "config.toml").resolve() for home in homes}
-    old_values = {}
+    editing = args.value is not None or args.clear_override
+    reports = {}
     failures = []
     with ExitStack() as edits:
         # Symlinked configs can share a file or a directory lock.
@@ -696,13 +700,13 @@ def _config_all(args: argparse.Namespace) -> int:
         documents = {}
         for home, path in sorted(paths.items(), key=lambda item: item[1].parent):
             try:
-                if args.value is not None and path not in documents:
+                if editing and path not in documents:
                     if path.parent not in locked_dirs:
                         edits.enter_context(config.lock_config_directory(path.parent))
                         locked_dirs.add(path.parent)
                     documents[path] = edits.enter_context(config.edit_locked_config(path))
-                old = _config_value(home, args.key, args.value, documents.get(path))
-                old_values.setdefault(path, old)
+                labels = _config_value(home, args.key, args.value, documents.get(path), until)
+                reports.setdefault(path, labels)
             except (Exception, SystemExit) as exc:
                 # Report malformed settings and catalog responses per instance.
                 # config.load also raises SystemExit for obsolete role names.
@@ -710,26 +714,33 @@ def _config_all(args: argparse.Namespace) -> int:
         if failures:
             # An exception discards every staged edit as the contexts unwind.
             raise ValueError("\n".join(failures))
+        if until is not None and until <= config.implementer_now():
+            raise ValueError("--until must be in the future")
     for home, path in paths.items():
-        old = old_values[path]
-        label = "(unpinned)" if old is None else old
-        if args.value is None:
-            print(f"{home.name}: {args.key} = {label}")
-        elif args.value == old:
+        old, new = reports[path]
+        if not editing:
+            print(f"{home.name}: {args.key} = {new}")
+        elif new == old:
             print(f"{home.name}: {args.key} {old} (unchanged)")
         else:
-            print(f"{home.name}: {args.key} {label} -> {args.value}")
+            print(f"{home.name}: {args.key} {old} -> {new}")
     return 0
 
 
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
-    if args.offline and (args.value is None or not args.key.startswith("implementer.")):
+    implementer_key = args.key and args.key.startswith("implementer.")
+    if args.until is not None and (not implementer_key or args.value is None):
+        return _failure(args, 2, "--until requires an implementer key and value", "error: ")
+    if args.clear_override and (not implementer_key or args.value is not None):
+        return _failure(args, 2, "--clear-override requires an implementer key without a value", "error: ")
+    if args.offline and (args.value is None or not implementer_key):
         return _failure(args, 2, "--offline requires an implementer key and value", "error: ")
     try:
+        until = config.parse_until(args.until) if args.until is not None else None
         if args.all_instances:
-            return _config_all(args)
+            return _config_all(args, until)
         if args.key in (None, "project.merge_policy", "merge_policy", "policy.handoff_lanes"):
             home = config.home()
             if args.value is not None:
@@ -743,17 +754,17 @@ def cmd_config(args: argparse.Namespace) -> int:
             if args.key:
                 return 0
         key = args.key.removeprefix("implementer.") if args.key else None
-        updates = {key: args.value} if args.value is not None else {}
-        values, choices = implementer.configure(config.load(), config.home(), updates=updates,
-                                                show_choices=key is None, offline=args.offline)
+        edit_key = key if args.value is not None or args.clear_override else None
+        settings, choices = implementer.configure(config.load(), config.home(), key=edit_key, value=args.value,
+                                                  until=until, show_choices=key is None, offline=args.offline)
     except (ValueError, OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "instance settings: ", "Could not read or update instance settings")
     for name in (key,) if key else config.IMPLEMENTER_KEYS:
-        line = f"implementer.{name} = {values.get(name, '(unpinned)')}"
+        line = f"implementer.{name} = {settings.label(name)}"
         if key is None and choices:
             if name in choices:
                 line += f"  (choices: {', '.join(choices[name]) or '(none)'})"
-            elif values.get("model") not in choices["model"]:
+            elif settings.values.get("model") not in choices["model"]:
                 line += "  (configured model is missing from the catalog)"
             else:
                 line += "  (Codex omits tier choices, so only identifier syntax is checked)"
@@ -925,8 +936,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("config", help="show or set hand-off settings",
-                       description="Show pinned settings and Codex catalog choices. A model change must support "
-                                   "the pinned effort and tier. If the catalog omits tier information, "
+                       description="Show effective settings and Codex catalog choices. A model change must support "
+                                   "the selected effort and tier. If the catalog omits tier information, "
                                    "service_tier accepts a nonempty identifier without whitespace.")
     p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy", "policy.handoff_lanes",
                                               *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
@@ -936,6 +947,11 @@ def build_parser() -> argparse.ArgumentParser:
                        help="read one key in every instance or validate it everywhere before writing")
     scope.add_argument("--offline", action="store_true",
                        help="save an implementer value without contacting Codex or checking catalog choices")
+    override = p.add_mutually_exclusive_group()
+    override.add_argument("--until", metavar="TIME",
+                          help="override an implementer pin until local HH:MM today or an ISO datetime")
+    override.add_argument("--clear-override", action="store_true",
+                          help="cancel the named implementer override and restore its pin")
     p.set_defaults(func=cmd_config)
 
     status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume, lesson proposals and work that needs you."
@@ -1074,6 +1090,8 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _log_homes(args: argparse.Namespace) -> list[Path]:
+    if args.command == "config" and getattr(args, "all_instances", False) and args.instance is None:
+        return list(dict.fromkeys((config.root() / name).resolve() for name in config.instances()))
     if args.command == "upgrade":
         from . import upgrade
 
