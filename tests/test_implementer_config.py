@@ -1,10 +1,12 @@
 """The config CLI validates a whole edit before pinning anything."""
 
+import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import cli, codex_app, config
+from shape_manipulator import cli, codex_app, command_log, config
 
 
 @pytest.fixture
@@ -138,3 +140,111 @@ def test_app_server_unavailable_requires_explicit_override(catalog, capsys, pinn
         expected.update(reasoning_effort="high", service_tier="default")
     assert config.load(path).implementer == expected
     factory.assert_not_called()
+
+
+def pinned_instance(name, model="first", tier="default"):
+    path = config.root() / name / "config.toml"
+    config.init(path, project_name=name)
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": model, "reasoning_effort": "low", "service_tier": tier}
+    return path
+
+
+def test_bulk_tier_read_write_and_history(catalog, capsys, monkeypatch, tmp_path):
+    demo, factory, _ = catalog
+    alpha = pinned_instance("alpha", tier="fast")
+    beta = pinned_instance("beta")
+    monkeypatch.setenv("SM_INSTANCE", "alpha")
+    key = "implementer.service_tier"
+    command = ["config", "--all-instances", key]
+    before = demo.read_bytes()
+    assert cli.main(command) == 0
+    assert capsys.readouterr() == (
+        f"alpha: {key} = fast\nbeta: {key} = default\ndemo: {key} = (unpinned)\n", "")
+    assert demo.read_bytes() == before
+    factory.assert_not_called()
+
+    inode = alpha.stat().st_ino
+    assert cli.main([*command, "fast"]) == 0
+    assert capsys.readouterr() == (
+        f"alpha: {key} fast (unchanged)\nbeta: {key} default -> fast\ndemo: {key} (unpinned) -> fast\n", "")
+    assert alpha.stat().st_ino == inode
+    for path in (alpha, beta, demo):
+        assert config.load(path).implementer["service_tier"] == "fast"
+        assert path.stat().st_mode & 0o777 == 0o600
+        write, read = command_log.recent(path.parent, "config", 10)
+        assert write["args"] == {"all_instances": True, "key": key, "value": "fast"} and write["exit_code"] == 0
+        assert read["args"] == {"all_instances": True, "key": key} and read["exit_code"] == 0
+    assert [call.kwargs["cwd"] for call in factory.call_args_list] == [alpha.parent, beta.parent, tmp_path]
+
+
+def test_bulk_rejection_reports_every_incompatible_model_before_any_write(catalog, capsys):
+    demo, _, _ = catalog
+    paths = [demo, pinned_instance("another", model="second"), pinned_instance("third", model="second")]
+    before = [path.read_bytes() for path in paths]
+    assert cli.main(["config", "--all-instances", "implementer.service_tier", "fast"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    for name in ("another", "third"):
+        assert f"{name}: Unsupported implementer.service_tier 'fast' for model 'second'. Valid options: default." in err
+    assert "demo:" not in err
+    assert [path.read_bytes() for path in paths] == before
+    for path in paths:
+        row, = command_log.recent(path.parent, "config", 1)
+        assert row["args"]["all_instances"] and row["exit_code"] == 1
+
+
+def test_bulk_requires_explicit_scope_and_public_key(catalog, capsys):
+    demo, factory, _ = catalog
+    other = pinned_instance("other")
+    before = [path.read_bytes() for path in (demo, other)]
+    key = "implementer.service_tier"
+    assert cli.main(["config", key, "fast"]) != 0
+    assert "several instances" in capsys.readouterr().err
+    assert cli.main(["-i", "demo", "config", "--all-instances", key, "fast"]) == 2
+    assert "--all-instances cannot be combined with -i" in capsys.readouterr().err
+    assert cli.main(["config", "--all-instances"]) == 2
+    assert "requires a config key" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as offline:
+        cli.main(["config", "--all-instances", "--offline", key, "fast"])
+    assert offline.value.code == 2
+    for values in ([], ["private-new-value"]):
+        with pytest.raises(SystemExit) as rejected:
+            cli.main(["config", "--all-instances", "roles.chief", *values])
+        assert rejected.value.code == 2
+        out, err = capsys.readouterr()
+        assert not out and "invalid choice: 'roles.chief'" in err
+        assert "private-new-value" not in err
+    factory.assert_not_called()
+    assert [path.read_bytes() for path in (demo, other)] == before
+
+
+def test_bulk_merge_policy_supports_default_and_alias(catalog, capsys):
+    demo, factory, _ = catalog
+    other = pinned_instance("other")
+    assert cli.main(["-i", "other", "config", "project.merge_policy", "auto"]) == 0
+    capsys.readouterr()
+    assert cli.main(["config", "--all-instances", "merge_policy", "auto"]) == 0
+    assert capsys.readouterr() == ("demo: merge_policy review -> auto\nother: merge_policy auto (unchanged)\n", "")
+    assert cli.main(["config", "--all-instances", "project.merge_policy"]) == 0
+    assert capsys.readouterr() == ("demo: project.merge_policy = auto\nother: project.merge_policy = auto\n", "")
+    assert config.load(demo).merge_policy == config.load(other).merge_policy == "auto"
+    factory.assert_not_called()
+
+
+def test_bulk_edits_share_directory_lock_for_symlinked_configs(tmp_path):
+    shared = tmp_path / "configs"
+    shared.mkdir()
+    for name in ("a", "b"):
+        path = pinned_instance(name)
+        target = shared / f"{name}.toml"
+        path.rename(target)
+        path.symlink_to(target)
+    (config.root() / "alias").symlink_to(config.root() / "a", target_is_directory=True)
+
+    result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "config", "--all-instances",
+                             "merge_policy", "auto"], capture_output=True, text=True, timeout=10, check=True)
+    for name in ("a", "alias", "b"):
+        assert f"{name}: merge_policy review -> auto" in result.stdout.splitlines()
+        assert config.load(config.root() / name / "config.toml").merge_policy == "auto"
+        assert len(command_log.recent(config.root() / name, "config", 10)) == 1
