@@ -513,7 +513,11 @@ run's cost. Runs predating measurement still contribute to the other views.
 
 For a Codex hand-off, attach restores the thread with `thread/unarchive` if archived, then records the join. Archiving and joining take the same per-packet lock. If the join wins, sm skips the archive. If the archive wins, attach restores it before resuming. For Codex, attach runs `codex resume --no-daemon -c sandbox_workspace_write.network_access=true <thread-id>` in the same Codex home as dispatch. The resumed turn retains the worktree and Git writable roots. The network override preserves access for PR delivery. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
 
-The `run_joined` event records actor `human:attach`. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
+`sm -i <project> attach <handle-or-id> --app` restores the Codex thread if archived, records the join and prints the thread ID, `codex://threads/<id>` link, worktree path and restore route. It runs without a TTY or an interactive resume. sm first tries the Unix control socket `app-server-control/app-server-control.sock` under `$CODEX_HOME` and `~/.codex`. If neither daemon answers for the thread, sm uses its short-lived stdio app-server. The connection closes or the child exits before sm prints the link. A restore failure exits 2 before recording the join.
+
+An app join reports an active dispatcher for this packet, including a conflict-resolution turn. Another process that owns the thread can prevent the Codex app from opening it. Open the link again after the owner releases it.
+
+The `run_joined` event records actor `human:attach`. An app join adds `mode: "app"` and `restore_path` to the payload. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 

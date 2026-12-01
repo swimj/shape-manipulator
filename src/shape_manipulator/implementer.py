@@ -2,7 +2,8 @@
 
 import logging
 import sys
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,14 +21,24 @@ def app_server_argv(cfg: Config) -> list[str]:
     return cfg.agents["implementer"] if is_app_server(cfg) else DEFAULT_AGENTS["implementer"]
 
 
-def thread_lock(instance_dir: Path, packet_id: str) -> locked:
-    """Serialize archive and interactive join for this packet, outside SQLite."""
-    return locked(instance_dir, f"thread-{packet_id}", wait=True)
+def thread_lock(instance_dir: Path, packet_id: str, *, wait: bool = True) -> locked:
+    """Protect the worktree through a dispatcher-owned conflict turn."""
+    return locked(instance_dir, f"thread-{packet_id}", wait=wait)
+
+
+@contextmanager
+def join_lock(instance_dir: Path, packet_id: str, *, worktree: bool = True, wait: bool = True) -> Iterator[None]:
+    """Serialize join bookkeeping with archive and worktree operations."""
+    with ExitStack() as locks:
+        if worktree:
+            locks.enter_context(thread_lock(instance_dir, packet_id, wait=wait))
+        locks.enter_context(locked(instance_dir, f"join-{packet_id}", wait=wait))
+        yield
 
 
 def archive_finished_thread(cfg: Config, store: Store, instance_dir: Path, packet_id: str) -> None:
     try:
-        with thread_lock(instance_dir, packet_id):
+        with join_lock(instance_dir, packet_id):
             packet = store.query_one(
                 "SELECT thread_id FROM packets WHERE id=? AND execution='handoff' AND harness='codex'"
                 " AND joined=0 AND thread_id IS NOT NULL AND state IN ('pr_open','merge_blocked','merged','failed')",

@@ -825,8 +825,8 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
 RESUME_COMMANDS = {"codex": ("codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true")}
 
 
-def _join_thread(cfg: config.Config, store: Store, packet_ref: str) -> tuple[list[str], bool]:
-    from . import codex_app, implementer
+def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool) -> tuple[list[str] | None, bool]:
+    from . import agents, codex_app, implementer
     from .core import holds_handoff_lane
 
     packet = Core(store)._packet(packet_ref)
@@ -843,18 +843,36 @@ def _join_thread(cfg: config.Config, store: Store, packet_ref: str) -> tuple[lis
         raise ValueError(f"no resume command for the recorded harness {packet['harness']!r}")
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     worktree = Path(packet["worktree"]).resolve()
-    os.chdir(worktree)
-    if not shutil.which(command[0]):
-        raise ValueError(f"could not find the resume command {command[0]!r} on PATH")
+    if app:
+        if not worktree.is_dir():
+            raise ValueError(f"could not find the recorded worktree {worktree}")
+    else:
+        os.chdir(worktree)
+        if not shutil.which(command[0]):
+            raise ValueError(f"could not find the resume command {command[0]!r} on PATH")
+    thread_id = packet["thread_id"]
+    payload = {"thread_id": thread_id}
     with ExitStack() as locks:
-        if packet["execution"] == "handoff":
-            locks.enter_context(implementer.thread_lock(instance_dir, packet["id"]))
-            codex_app.set_thread_archived(implementer.app_server_argv(cfg), worktree, packet["thread_id"], archived=False)
+        if app or packet["execution"] == "handoff":
+            locks.enter_context(implementer.join_lock(instance_dir, packet["id"], worktree=not app))
+            argv = implementer.app_server_argv(cfg)
+            if app:
+                route = codex_app.restore_for_app(argv, worktree, thread_id)
+                payload.update(mode="app", restore_path=route)
+            else:
+                codex_app.set_thread_archived(argv, worktree, thread_id, archived=False)
         with store.transaction():
             held_lane = holds_handoff_lane(store, packet["id"])
-            store.append("run_joined", actor="human:attach", subject=packet["id"],
-                         payload={"thread_id": packet["thread_id"]})
-    return [*command, packet["thread_id"]], held_lane
+            store.append("run_joined", actor="human:attach", subject=packet["id"], payload=payload)
+    if app:
+        print(f"Thread: {thread_id}\ncodex://threads/{thread_id}\nWorktree: {worktree}\nRestore: {route}")
+        try:
+            with agents.locked(instance_dir, f"implementer-{packet['id']}"):
+                pass
+        except agents.LockBusy:
+            print("The dispatcher is still using this thread. The app may show it as in use until the turn ends.")
+        return None, held_lane
+    return [*command, thread_id], held_lane
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
@@ -865,10 +883,10 @@ def cmd_attach(args: argparse.Namespace) -> int:
     try:
         cfg = config.load()
         with closing(_store(cfg)) as store:
-            argv, held_lane = _join_thread(cfg, store, args.packet)
+            argv, held_lane = _join_thread(cfg, store, args.packet, app=args.app)
             if held_lane:
                 nudge_if_waiting(store, cfg.instance_dir or cfg.db_path.parent)
-        return _interactive(argv)
+        return _interactive(argv) if argv is not None else 0
     except (OSError, ValueError, AppServerError) as exc:
         return _failure(args, 2, exc, "error: ", "Could not join the packet thread")
 
@@ -1021,9 +1039,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_link)
 
     sub.add_parser("work", help="overview of open work").set_defaults(func=cmd_status, json=False)
-    attach_help = "Join a packet's recorded thread in its worktree. Restore an archived Codex hand-off before resuming."
+    attach_help = "Join a packet's recorded thread in its worktree or use --app for a Codex app link."
     p = sub.add_parser("attach", help=attach_help, description=attach_help)
     p.add_argument("packet", help="packet handle or full id")
+    p.add_argument("--app", action="store_true", help="restore the Codex thread and print its app link, ID and "
+                   "worktree without launching an interactive session. The app may show the thread as in use "
+                   "while another process owns it.")
     p.set_defaults(func=cmd_attach)
 
     sub.add_parser("record-chief", help="record new usage from chief transcripts").set_defaults(func=cmd_record_chief)

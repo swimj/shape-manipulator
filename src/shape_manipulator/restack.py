@@ -97,7 +97,7 @@ class Restack:
     def sync(self, pid: str, *, expected_head: str | None = None) -> str | None:
         """Caller holds the harvester lock. Serialize worktree changes with interactive joins."""
         try:
-            with agents.locked(self.home, f"thread-{pid}"), agents.locked(self.home, f"implementer-{pid}"):
+            with implementer.join_lock(self.home, pid, wait=False), agents.locked(self.home, f"implementer-{pid}"):
                 p = Core(self.store)._packet(pid)
                 if p["state"] not in OPEN_PR_STATES:
                     return None
@@ -415,7 +415,10 @@ class Restack:
                         raise CommandError("PR state, repository or target changed before the agent turn")
                     if self.clean_head(p) != job["lease"] or pr["headRefOid"] != job["lease"]:
                         raise CommandError("Packet HEAD differs from the recorded lease")
-                codex_app.set_thread_archived(plan.argv, wt, p["thread_id"], archived=False)
+                with implementer.join_lock(self.home, pid, worktree=False):
+                    if Core(self.store)._packet(pid)["joined"]:
+                        return f"{p['handle']}: restack deferred"
+                    codex_app.set_thread_archived(plan.argv, wt, p["thread_id"], archived=False)
                 if not job.get("previous_turn"):
                     turn = codex_app.latest_completed_turn(plan.argv, wt, p["thread_id"])
                     job = {**job, "previous_turn": turn}
