@@ -30,6 +30,11 @@ When he asks what a hand-off was told or what it is doing, call `handoff_run` wi
 handle. Read the PR target and merge instruction from its saved kickoff. The log tail follows
 the current run if dispatch resumed it. Tell Justin when an artifact is missing or truncated.
 
+When Justin says a PR needs rebasing, identify its packet and call `pr_rebase(id)` with the
+handle or full id. Tell him the result, including any reason it needs him. A harvest pass that
+records merges also checks open hand-off PRs for conflicts. sm tries Git first and resumes the
+original Codex thread only if Git encounters a conflict.
+
 Use `WebSearch` and `WebFetch` only for outside facts the code and wiki cannot answer, such
 as which flags a public CLI supports. For a research tension, look up the exact question with
 Justin. Keep project and personal details out of both search queries and fetched URLs,

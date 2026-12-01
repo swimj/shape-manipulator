@@ -63,12 +63,16 @@ def run_cmd(argv: list[str], cwd: Path | None = None, stdin: str | None = None) 
 Cmd = Callable[..., str]
 
 
-def push_destination(cwd: Path, cmd: Cmd) -> str:
-    """Persist an origin identity without storing credentials embedded in a URL."""
+def origin_push_url(cwd: Path, cmd: Cmd) -> str:
     urls = cmd(["git", "remote", "get-url", "--push", "--all", "origin"], cwd=cwd).splitlines()
     if len(urls) != 1:
-        raise CommandError("A managed stack branch needs a single origin push destination")
-    return hashlib.sha256(urls[0].encode()).hexdigest()
+        raise CommandError("A leased push needs a single origin push destination")
+    return urls[0]
+
+
+def push_destination(url: str) -> str:
+    """Persist an origin identity without storing credentials embedded in a URL."""
+    return hashlib.sha256(url.encode()).hexdigest()
 
 
 @dataclass
@@ -243,14 +247,15 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     found: dict[int, dict[str, Any]] = {}
     for query in queries:
         out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all",
-                   "--json", "number,url,state,body,title,headRefName,mergeStateStatus"], cwd=proj.repo)
+                   "--json", "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus"], cwd=proj.repo)
         for pr in json.loads(out or "[]"):
             found[pr.get("number", 0)] = pr
     return [found[n] for n in sorted(found)]
 
 
 def pr_fields(pr: dict) -> dict:
-    return {"pr_url": pr["url"], "branch": pr.get("headRefName"), "pr_state": pr["state"].upper()}
+    return {"pr_url": pr["url"], "branch": pr.get("headRefName"), "pr_head": pr.get("headRefOid"),
+            "pr_state": pr["state"].upper()}
 
 
 def open_pr_outcome(pr: dict, merge_policy: str | None, last_message: str = "") -> tuple[str, dict]:
@@ -361,10 +366,11 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 return DispatchClaim(packet, proj, amendment)
         if not amendment:
             conflict = _row(store.query_one(
-                "SELECT * FROM packets WHERE state='pr_open' AND joined=0 AND id NOT IN "
+                "SELECT * FROM packets AS candidate WHERE state IN ('pr_open','merge_blocked') AND joined=0 AND id NOT IN "
                 "(SELECT value FROM json_each(?)) AND (json_extract(restack_job,'$.stage')='agent' OR "
                 "(json_extract(restack_job,'$.stage')='conflict' AND NOT EXISTS "
-                f"(SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {HOLDS_HANDOFF_LANE}))) ORDER BY updated_seq LIMIT 1",
+                f"(SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE id != candidate.id AND {HOLDS_HANDOFF_LANE})))"
+                " ORDER BY updated_seq LIMIT 1",
                 (json.dumps(list(active)),)))
             if conflict:
                 try:
@@ -455,8 +461,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 worktree_setup: LockType) -> str:
     packet, proj, amendment = claim.packet, claim.project, claim.amendment
     if claim.restack:
-        from .restack import ReviewStack
-        result = ReviewStack(proj, store, instance_dir, cmd, actor).resolve(cfg, packet["id"], timeout)
+        from .restack import Restack
+        result = Restack(proj, store, instance_dir, cmd, actor).resolve(cfg, packet["id"], timeout)
         reconnecting = store.query_one("SELECT 1 FROM packets WHERE id=? AND json_extract(restack_job,'$.stage')='agent'",
                                        (packet["id"],))
         if not reconnecting:
@@ -535,7 +541,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             queued_seq = None
         if not amendment and packet.get("owned_branch"):
             ref = "refs/heads/" + packet["owned_branch"]
-            destination = push_destination(cwd, cmd)
+            destination = push_destination(origin_push_url(cwd, cmd))
             receipt = cmd(["git", "push", "--porcelain", f"--force-with-lease={ref}:", "origin",
                            f"{revision}:{ref}"], cwd=cwd)
             if not any(line.startswith("*\t") for line in receipt.splitlines()):
