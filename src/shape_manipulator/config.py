@@ -44,6 +44,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_quiet_minutes": 60,
     "shaper_min_spacing_minutes": 15,
     "harvest_interval_seconds": 60,
+    "handoff_lanes": 1,
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
     "lesson_issue_repo": "swimj/shape-manipulator",
@@ -99,6 +100,14 @@ class LockBusy(RuntimeError):
 def validate_merge_policy(value: str) -> str:
     if value not in ("review", "auto"):
         raise ValueError('project.merge_policy must be "auto" or "review"')
+    return value
+
+
+def validate_handoff_lanes(value: Any, merge_policy: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("policy.handoff_lanes must be a positive integer")
+    if value > 1 and merge_policy != "review":
+        raise ValueError('policy.handoff_lanes above 1 requires project.merge_policy = "review"')
     return value
 
 
@@ -178,6 +187,10 @@ class Config:
     @property
     def merge_policy(self) -> str:
         return validate_merge_policy(self.project.get("merge_policy", DEFAULT_MERGE_POLICY))
+
+    @property
+    def handoff_lanes(self) -> int:
+        return validate_handoff_lanes(self.policy.get("handoff_lanes", 1), self.merge_policy)
 
     @property
     def base_branch(self) -> str:
@@ -266,8 +279,9 @@ def load(path: Path | None = None) -> Config:
         )
     server = data.get("server", {})
     project = dict(data.get("project", {}))
-    validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
+    merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
+    validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
     # init used to write the three-hour default into every instance's config.
     old_interval = policy.pop("shaper_interval_hours", 3)
     if old_interval != 3:

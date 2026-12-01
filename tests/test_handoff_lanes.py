@@ -1,0 +1,284 @@
+"""Review lanes share a dispatcher. Each worker owns its checkout, turn and outcome."""
+
+import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from pathlib import Path
+from threading import Barrier, Event
+from unittest.mock import Mock
+
+import pytest
+
+from shape_manipulator import agents, cli, codex_app, config, dispatch, upgrade, upgrade_pending
+from shape_manipulator.overview import snapshot
+
+from test_dispatch_harvest import (
+    CHIEF, SHAPER, FakeGh, app_world, approve, ask_format, git, propose, queue_answer, work_on, world,
+)
+
+
+@pytest.mark.parametrize("invalid", [True, False, "2", 2.0, 0, -1])
+def test_load_rejects_invalid_lane_count(world, invalid):
+    _, _, home, _ = world
+    path = home / "config.toml"
+    with config.edit_config(path) as doc:
+        doc["policy"]["handoff_lanes"] = invalid
+    with pytest.raises(ValueError, match="policy.handoff_lanes must be a positive integer"):
+        config.load(path)
+
+
+def test_lane_policy_edits_are_validated_before_save(world, capsys):
+    _, core, home, _ = world
+    path = home / "config.toml"
+    with config.edit_config(path) as doc:
+        del doc["policy"]["handoff_lanes"]
+    assert core.config_view(CHIEF)["policy"]["handoff_lanes"] == 1
+    assert cli.main(["config", "policy.handoff_lanes", "3"]) == 0
+    assert core.config_view(CHIEF)["policy"]["handoff_lanes"] == 3
+    before = path.read_bytes()
+    for value in ("true", "1.0", '"2"', "-1", "0"):
+        assert cli.main(["config", "policy.handoff_lanes", value]) == 1
+        assert "positive integer" in capsys.readouterr().err
+        assert path.read_bytes() == before
+    error = 'policy.handoff_lanes above 1 requires project.merge_policy = "review"'
+    assert cli.main(["config", "merge_policy", "auto"]) == 1
+    assert error in capsys.readouterr().err and path.read_bytes() == before
+    assert cli.main(["config", "policy.handoff_lanes", "1"]) == 0
+    assert cli.main(["config", "merge_policy", "auto"]) == 0
+    before = path.read_bytes()
+    assert cli.main(["config", "policy.handoff_lanes", "2"]) == 1
+    assert error in capsys.readouterr().err and path.read_bytes() == before
+    with config.edit_config(path) as doc:
+        doc["policy"]["handoff_lanes"] = 2
+    with pytest.raises(ValueError, match=error):
+        config.load(path)
+
+
+def test_bulk_edits_and_upgrade_preserve_lane_policy(monkeypatch):
+    homes = [config.root() / name for name in ("a", "sm-dev")]
+    paths = [home / "config.toml" for home in homes]
+    for path in paths:
+        config.init(path)
+    assert cli.main(["-i", "a", "config", "merge_policy", "auto"]) == 0
+    before = [path.read_bytes() for path in paths]
+    assert cli.main(["config", "--all-instances", "policy.handoff_lanes", "2"]) == 1
+    assert [path.read_bytes() for path in paths] == before
+    assert cli.main(["-i", "sm-dev", "config", "policy.handoff_lanes", "3"]) == 0
+    before = [path.read_bytes() for path in paths]
+    assert cli.main(["config", "--all-instances", "merge_policy", "auto"]) == 1
+    assert [path.read_bytes() for path in paths] == before
+    monkeypatch.setattr(agents, "is_app_server", lambda cfg: False)
+    assert upgrade._prepare(homes[1], wait=True) == 0
+    assert config.load(paths[1]).merge_policy == "review"
+
+
+@pytest.fixture
+def lanes(world):
+    cfg, core, home, repo = app_world(world)
+    cfg.policy["handoff_lanes"] = 3
+    cfg.implementer = {"model": "test", "reasoning_effort": "low", "service_tier": "default"}
+    (home / "config.toml").write_text(config.render(cfg))
+    return cfg, core, home, repo
+
+
+def test_dispatch_fills_review_lanes_and_steers_each_turn(lanes, monkeypatch):
+    cfg, core, home, _ = lanes
+    gh = FakeGh()
+    # Creation order differs from go order. The first go is for a waiting child.
+    fourth, parent, first, third = [propose(core) for _ in range(4)]
+    child = propose(core, builds_on=parent)
+    order = [first, parent, third, fourth]
+    messages = {first: "Use the dark palette", parent: "Add the export switch"}
+    for pid in [child, *order]:
+        core.packet_decide(CHIEF, pid, "go", note=f"Guidance for {core._packet(pid)['handle']}")
+    started = {pid: Event() for pid in [*order, child]}
+    finish = {pid: Event() for pid in started}
+
+    def run_thread(argv, *, cwd, on_thread_started, steering, task, **kwargs):
+        pid = cwd.parent.name
+        thread, turn = f"thread-{pid}", f"turn-{pid}"
+        on_thread_started(thread, {})
+        steering.open(turn)
+        started[pid].set()
+        assert finish[pid].wait(15)
+        if pid in (first, parent):
+            # Request IDs are local to a connection and deliberately collide.
+            server = Mock()
+            server.start_request.return_value = 1
+            steering.poll(turn, server)
+            method, params = server.start_request.call_args.args
+            assert (method, params["threadId"], params["expectedTurnId"]) == ("turn/steer", thread, turn)
+            assert params["input"] == [{"type": "text", "text": messages[pid]}]
+            steering.acknowledge({"id": 1, "result": {"turnId": turn}})
+        steering.close("finished")
+        branch = core._packet(pid)["owned_branch"] or f"feature/{pid}"
+        if pid == child:
+            assert task.endswith(f"Open your PR against `feature/{parent}` and leave it for a human to review and merge.\n")
+        work_on(cwd, branch, name=f"{pid}.txt")
+        git("push", "origin", branch, cwd=cwd)
+        gh.open(branch)
+        return codex_app.ThreadResult(0, "Opened PR", 1, thread_id=thread, turn_id=turn)
+
+    monkeypatch.setattr(codex_app, "run_thread", run_thread)
+    monkeypatch.setattr(dispatch, "dispatch_once", partial(dispatch.dispatch_once, cmd=gh))
+    store = core.store
+    with ThreadPoolExecutor(1) as executor:
+        worker = executor.submit(cli.main, ["dispatch", "--once"])
+        try:
+            assert all(started[pid].wait(10) for pid in order[:3])
+            assert [e.subject for e in store.events(kinds=["packet_queued"])] == order[:3]
+            assert core._packet(child)["state"] == core._packet(fourth)["state"] == "approved"
+            for view in (snapshot(cfg)["packets"], core.status(CHIEF)["in_flight"]):
+                assert {p["id"] for p in view if p["state"] == "running"} == set(order[:3])
+            core.chief_steer(CHIEF, first, messages[first])
+            core.run_steer(SHAPER, parent, messages[parent])
+            finish[first].set()
+            assert started[fourth].wait(10) and core._packet(first)["state"] == "pr_open"
+            assert core._packet(child)["state"] == "approved"
+            finish[parent].set()
+            assert started[child].wait(10) and core._packet(parent)["state"] == "pr_open"
+        finally:
+            for signal in finish.values():
+                signal.set()
+        assert worker.result(timeout=20) == 0
+    assert [e.subject for e in store.events(kinds=["packet_queued"])] == [*order, child]
+    for pid in started:
+        p = core._packet(pid)
+        assert p["state"] == "pr_open" and Path(p["worktree"]).parent.name == pid
+        view = core.handoff_run(CHIEF, pid)
+        assert f"Guidance for {p['handle']}" in view["instructions"] and view["run_id"] == p["run_id"]
+        if pid in (first, parent):
+            steer, = core.packet_get(CHIEF, pid)["steers"]
+            assert (steer["turn_id"], steer["status"]) == (f"turn-{pid}", "delivered")
+    assert store.verify() == []
+
+
+def test_parallel_reply_and_conflict_claims_precede_urgent_go(lanes):
+    cfg, core, home, _ = lanes
+    store, gh = core.store, FakeGh()
+    a, b = approve(core), approve(core)
+    for _ in (a, b):
+        dispatch.dispatch_once(cfg, store, home, cmd=gh, run_agent=ask_format)
+    queue_answer(core, b)
+    queue_answer(core, a)
+    conflict = approve(core)
+    store.append("pr_opened", actor="dispatcher", subject=conflict, payload={"branch": "feature"})
+    store.append("pr_restack_pending", actor="harvester", subject=conflict,
+                 payload={"job": {"stage": "conflict", "base_branch": "main"}})
+    urgent = approve(core, urgent=True)
+    active, attempted = set(), set()
+    for pid in (b, a, conflict):
+        claim = dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted)
+        assert claim.packet["id"] == pid
+        active.add(pid)
+        if claim.amendment:
+            attempted.add(claim.amendment["seq"])
+    assert dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted) is None
+    store.append("run_blocked", actor="dispatcher", subject=a)
+    assert dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted).packet["id"] == urgent
+
+
+def test_restart_reconciles_all_interrupted_kickoffs(lanes, monkeypatch):
+    cfg, core, home, _ = lanes
+    gh, store = FakeGh(), core.store
+    first, second, live = [approve(core) for _ in range(3)]
+    barrier = Barrier(3)
+
+    def crash(argv, *, cwd, on_thread_started, **kwargs):
+        pid = cwd.parent.name
+        on_thread_started(pid, {})
+        if pid != second:
+            work_on(cwd, f"feature/{pid}", name=f"{pid}.txt")
+            gh.open(f"feature/{pid}")
+        barrier.wait(timeout=10)
+        raise RuntimeError("lost dispatcher")
+
+    monkeypatch.setattr(codex_app, "run_thread", crash)
+    with pytest.raises(RuntimeError, match="lost dispatcher"):
+        dispatch.dispatch_once(cfg, store, home, cmd=gh, drain=True)
+    assert all(core._packet(pid)["state"] == "running" for pid in (first, second, live))
+    server = Mock()
+    server.request.return_value = {"thread": {"turns": [{"id": "question", "status": "completed",
+        "items": [{"type": "agentMessage", "text": "Which default?"}]}]}}
+    monkeypatch.setattr(dispatch, "AppServer", lambda *args, **kw: server)
+    # A surviving worker keeps its original lane. Recovery must settle its
+    # peers and dispatch fresh work before that worker releases its lock.
+    fresh = approve(core)
+    new_turn = Event()
+    def run(_, plan):
+        assert plan.subject == fresh and core._packet(live)["state"] == "running"
+        new_turn.set()
+        return agents.RunResult(plan.run_id, 0, "Fresh question", 1)
+    with ThreadPoolExecutor(1) as workers:
+        with agents.locked(home, f"implementer-{live}"):
+            restarted = workers.submit(dispatch.dispatch_once, cfg, store, home, cmd=gh, run_agent=run, drain=True)
+            assert new_turn.wait(10)
+        restarted.result(timeout=10)
+    assert core._packet(first)["state"] == "pr_open"
+    assert core._packet(live)["branch"] == f"feature/{live}"
+    assert core._packet(second)["question"] == "Which default?"
+    server.request.assert_called_once_with("thread/read", {"threadId": second, "includeTurns": True})
+    assert len(store.events(kinds=["run_started"])) == 4 and store.verify() == []
+
+
+def test_upgrade_drains_every_active_lane(lanes):
+    cfg, core, home, _ = lanes
+    ids = [approve(core) for _ in range(4)]
+    barrier = Barrier(3, action=lambda: upgrade_pending.mark(home))
+    def run(_, plan):
+        barrier.wait(timeout=10)
+        return agents.RunResult(plan.run_id, 0, "Done?", 1)
+
+    result = dispatch.dispatch_once(cfg, core.store, home, cmd=FakeGh(), run_agent=run, drain=True)
+    assert result == upgrade_pending.PAUSED
+    assert [core._packet(pid)["state"] for pid in ids] == ["blocked", "blocked", "blocked", "approved"]
+
+
+def test_parallel_external_harnesses_find_their_own_anonymous_worktrees(world, tmp_path, monkeypatch):
+    cfg, core, home, _ = world
+    cfg.policy["handoff_lanes"] = 2
+    (home / "config.toml").write_text(config.render(cfg))
+    first, second = approve(core), approve(core)
+    gh, barrier = FakeGh(), Barrier(2)
+    paths = {first: tmp_path / "one", second: tmp_path / "two"}
+    # Both branches point to the very same commit. Each PR belongs to its own checkout.
+    for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(key, "2026-12-01T00:00:00Z")
+
+    def run(_, plan):
+        barrier.wait(timeout=10)  # both before-snapshots include only the project checkout
+        wt = paths[plan.subject]
+        subprocess.run(["git", "worktree", "add", "--detach", str(wt)], cwd=plan.cwd,
+                       env={**os.environ, **plan.env}, capture_output=True, check=True)
+        work_on(wt, wt.name)
+        gh.open(wt.name)
+        barrier.wait(timeout=10)  # both checkouts have commits and open PRs
+        return agents.RunResult(plan.run_id, 0, "PR opened", 1)
+
+    dispatch.dispatch_once(cfg, core.store, home, cmd=gh, run_agent=run, drain=True)
+    for pid, wt in paths.items():
+        p = core._packet(pid)
+        assert (p["state"], p["worktree"], p["branch"]) == ("pr_open", str(wt), wt.name)
+    assert not list((home / "runs").glob("*.worktrees"))
+
+
+def test_restart_recovers_only_as_many_queued_startups_as_fit(lanes):
+    cfg, core, home, _ = lanes
+    # The packet created last received the first go and was queued first.
+    fresh, third, second, first = [propose(core) for _ in range(4)]
+    for pid in (first, second, third, fresh):
+        core.packet_decide(CHIEF, pid, "go")
+    for pid in (first, second, third):
+        core.store.append("packet_queued", actor="dispatcher:stopped", subject=pid)
+    cfg.policy["handoff_lanes"] = 2
+    active = set()
+    for pid in (first, second):
+        claim = dispatch._claim_next(cfg, core.store, home, "dispatcher", active, ())
+        assert claim.packet["id"] == pid
+        active.add(pid)
+    assert dispatch._claim_next(cfg, core.store, home, "dispatcher", active, ()) is None
+    core.store.append("run_started", actor="dispatcher", subject=first)
+    assert dispatch._claim_next(cfg, core.store, home, "dispatcher", active, ()) is None
+    core.store.append("run_blocked", actor="dispatcher", subject=first)
+    assert dispatch._claim_next(cfg, core.store, home, "dispatcher", active, ()).packet["id"] == third

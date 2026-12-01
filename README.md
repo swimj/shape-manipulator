@@ -63,19 +63,22 @@ of at least 30, then run `sm -i <project> install-launchd`.
 `sm -i <project> config project.merge_policy auto` or `review`. The setting lives under
 `[project]` in `config.toml` and takes effect at the next hand-off kickoff.
 
-- **`review` (default)** — The agent opens its PR for human review and merge. Recording the PR frees the hand-off lane.
+- **`review` (default)** — The agent opens its PR for human review and merge. Recording the PR frees its lane.
 - **`auto`** — The agent merges its PR after checks pass using the repository's merge method. Once its PR is recorded, an unjoined hand-off holds the lane until harvest records the merge or closure.
 
-Under either policy, a hand-off that stops for a question frees the lane. When the shaper
-queues Justin’s reply, the dispatcher resumes the existing thread as soon as the lane is free.
+Run `sm -i <project> config policy.handoff_lanes 3` to allow three concurrent review hand-offs.
+The count defaults to 1 and must be a positive integer. Set it to 1 before switching to `auto`.
+
+Under either policy, a hand-off that stops for a question frees its lane. When the shaper
+queues Justin’s reply, the dispatcher resumes the existing thread as soon as a lane is free.
 Replies run in the order they were queued, ahead of fresh hand-offs including urgent ones.
-`sm status` and the Mac Work view show when an answered packet is waiting for the lane.
+`sm status` and the Mac Work view show when an answered packet is waiting for a lane.
 
 If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
 configured notification command receives both. Justin can fix the PR or join the thread
 with `sm -i <project> attach <handle>`. Joining releases the lane immediately. Harvest
 continues tracking the PR and records a failure if it closes unmerged. On upgrade, sm sets `sm-dev` to `auto`
-when that instance has no explicit policy.
+when that instance has no explicit policy and one lane.
 
 When sm records a PR or a failure for an unjoined Codex hand-off, it archives the thread in
 the same Codex home. Its history stays readable. Use `sm -i <project> attach <handle>` to
@@ -92,7 +95,7 @@ checks the other open, unjoined hand-off PRs for conflicts. If GitHub is still c
 answer, harvest checks that PR again on its next pass.
 
 If Git hits a conflict, sm aborts the rebase and restores the packet’s original Codex thread
-on the hand-off lane. The thread resolves the conflict and pushes to the same PR with the same
+in an available hand-off lane. The thread resolves the conflict and pushes to the same PR with the same
 lease. Under `review`, the PR awaits human review. Under `auto`, the thread follows its
 kickoff instruction to merge after checks pass. A mechanical rebase leaves the merge to the
 existing flow. Work shows progress, and a PR comment records the base and who resolved the rebase.
@@ -101,7 +104,7 @@ existing flow. Work shows progress, and a PR comment records the base and who re
 
 When one packet needs another packet’s code, the shaper sets `builds_on` to the parent’s handle or id on `packet_propose` or `packet_revise`. A revision keeps the parent when the field is omitted. Pass an empty string to remove the dependency.
 
-A child waits until a review parent has an open PR, then starts on its branch and targets that branch in its own PR. An auto parent must merge first. After harvest records a merge, the child starts on the freshly fetched project base. Waiting children leave the lane available for unrelated work. The parent’s kickoff policy governs the wait, and the child’s kickoff policy governs its merge.
+A child waits until a review parent has an open PR, then starts on its branch and targets that branch in its own PR. An auto parent must merge first. After harvest records a merge, the child starts on the freshly fetched project base. Waiting children leave lanes available for unrelated work. The parent’s kickoff policy governs the wait, and the child’s kickoff policy governs its merge.
 
 `sm status` and the Mac Work view group open PRs into chains such as `k7 → m2 → q9`. A waiting packet names its parent, and a failed, rejected or abandoned parent brings the child to Justin’s attention. For review hand-offs, sm creates the child's PR branch. Harvest rebases its commits whenever the parent changes, including after approval. Once the parent squash-merges, harvest moves the child onto the project base and retargets its PR. Work and a comment on the child PR show the target and whether Git or the child's Codex thread resolved the restack.
 
