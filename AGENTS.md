@@ -100,6 +100,7 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
+The Work view places Open questions immediately after Needs you, ahead of In progress.
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
 The app posts local notifications for arrivals in Needs you and for each brief revision.
 It keeps a revision cursor per SSH host and instance so it can catch up after a relaunch.
