@@ -325,40 +325,66 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
                   snapshot: dict[str, str] | None = None, *, continue_session: bool = False,
                   resume: str | None = None) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
-    from . import agents, chief_copy, chief_memory
+    from . import agents, chief_copy, chief_memory, chief_reads
 
     instance_dir = instance_dir.resolve()
     memory = instance_dir / "chief-memory"
     transition = bool(cfg.project.get("transition"))
+    code = chief_copy.current(instance_dir) if transition or cfg.project.get("repo_path") else None
+    allow_bash = allow_bash and transition
     if transition:
-        cwd = chief_copy.current(instance_dir).parent
+        cwd = code.parent
+        extra_dir = memory
         mode = agents.prompt("chief-transition.md")
         if snapshot:
             mode += f"\nAt launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).\n"
     else:
         cwd = memory
+        extra_dir = code.parent if code else None
         mode = agents.prompt("chief-wiki-only.md")
+        if code is None:
+            mode += "\nNo codeline is configured. Use the wiki, sm state and public sources.\n"
     prompt = agents.prompt("chief.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
     mcp_path = instance_dir / "mcp-chief.json"
     guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
+    read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
+                             "transition" if transition else "wiki", *([str(code)] if code else [])])
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
+        "env": {"CLAUDE_CODE_FORK_SUBAGENT": "0", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
-        "hooks": {"PreToolUse": [{"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]}]},
+        "hooks": {"PreToolUse": [
+            {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]},
+            {"matcher": "^(Read|Grep|Glob)$", "hooks": [{"type": "command", "command": read_guard}]},
+        ]},
     }
     web_tools = ["WebSearch", "WebFetch"]
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *web_tools]
     if allow_bash:
         tools.append("Bash")
+    read_handles = ("status", "packet_get", "packet_list", "item_get", "item_list", "tension_get", "tension_list",
+                    "wiki_read", "event_query", "handoff_run", "config_view", "command_history", "followup_list",
+                    "lesson_list", "lesson_proposal_list")
+    code_source = f"The code copy is at {code}." if code else "This instance has no code copy."
+    definitions = {
+        # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
+        "chief": {"description": "Interactive chief of staff", "prompt": "",
+                  "tools": ["Agent(investigator)", *tools, "mcp__sm__*"]},
+        "investigator": {"description": "Research a focused question about code, public facts or sm state.",
+                         "prompt": agents.prompt("investigator.md").replace("{code_source}", code_source),
+                         "model": "inherit", "omitClaudeMd": True,
+                         "tools": [*agents.READ_TOOLS, *web_tools, *(f"mcp__sm__{h}" for h in read_handles)]},
+    }
     argv = [
         "claude",
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
         *(["--permission-mode", "manual"] if allow_bash else []),
         "--settings", json.dumps(settings),
-        *(["--add-dir", str(memory)] if transition else []),
-        "--tools", ",".join(tools),
-        "--allowedTools", "mcp__sm", *web_tools,
+        *(["--add-dir", str(extra_dir)] if extra_dir else []),
+        "--agents", json.dumps(definitions), "--agent", "chief",
+        "--tools", ",".join(["Agent", *tools]),
+        "--allowedTools", "Agent(investigator)", "mcp__sm", *web_tools,
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", prompt,
     ]
@@ -392,6 +418,8 @@ def cmd_chief(args: argparse.Namespace) -> int:
 
     cfg = config.load()
     instance_dir = config.config_path().parent.resolve()
+    if args.allow_bash and not cfg.project.get("transition"):
+        return _failure(args, 2, "--allow-bash requires transition mode. Wiki-only code questions go to the investigator.")
     snapshot = None
     if not args.dry_run:
         try:
@@ -401,6 +429,12 @@ def cmd_chief(args: argparse.Namespace) -> int:
             if cfg.project.get("transition"):
                 snapshot = chief_copy.refresh(cfg, instance_dir)
                 print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
+            elif cfg.project.get("repo_path"):
+                # Register a stable working directory with Claude. chief_refresh publishes current/ on demand.
+                directory = chief_copy.current(instance_dir).parent
+                if directory.is_symlink():
+                    raise ValueError(f"Chief code must be an instance-owned directory: {directory}")
+                directory.mkdir(mode=0o700, exist_ok=True)
             memory.mkdir(mode=0o700, exist_ok=True)
         except (CommandError, OSError, ValueError) as exc:
             return _failure(args, 1, exc, "Could not start chief: ", "Could not prepare chief memory or checkout")
@@ -903,7 +937,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help="continue the most recent conversation in the chief's working directory")
     session.add_argument("--resume", metavar="SESSION_ID", help="resume a specific Claude Code conversation by ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
-    p.add_argument("--allow-bash", action="store_true", help="allow Bash (asks per command); denied by default")
+    p.add_argument("--allow-bash", action="store_true", help="allow Bash for the transition chief with its usual permission checks")
     p.set_defaults(func=cmd_chief)
 
     p = sub.add_parser("mcp-config", help="print an MCP client config for a role (contains its token)")

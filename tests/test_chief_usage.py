@@ -168,6 +168,32 @@ def test_only_chief_sessions_in_either_mode(instance):
     assert wiki["input_tokens"] == 100 and wiki["code_reads"] == 0
 
 
+@pytest.mark.parametrize("mode", ["chief-code", "chief-memory"])
+def test_investigator_transcript_counts_separately_in_chief_totals(instance, mode):
+    store, home, projects = instance
+    cwd = home / mode
+    path = transcript(projects, cwd)
+    append(path, response("chief", 1, cwd))
+    nested = path.with_suffix("") / "subagents"
+    nested.mkdir(parents=True)
+    sidechain = nested / "agent-123.jsonl"
+    read = tool("read", "Read", file_path=str(home / "chief-code/current/readme"))
+    append(sidechain, response("research", 2, cwd, read))
+    meta = sidechain.with_suffix(".meta.json")
+    meta.write_text("{")
+    assert chief_usage.record(store, home) == 1  # Metadata may appear after transcript lines.
+    meta.write_text(json.dumps({"agentType": "investigator"}))
+    assert chief_usage.record(store, home) == 1
+    e = store.events()[-1]
+    assert (e.subject, e.payload["role"], e.payload["transcript"]) == ("investigator", "chief", sidechain.name)
+    assert (e.payload["code_reads"], e.payload["input_tokens"], e.payload["num_turns"]) == (1, 100, 1)
+    append(sidechain, response("research", 3, cwd, read, output=25))
+    assert chief_usage.record(store, home) == 1 and chief_usage.record(store, home) == 0
+    total, = Core(store).status(Caller.for_role("chief"))["runs"]["totals_by_role"]
+    assert (total["input_tokens"], total["output_tokens"], total["code_reads"]) == (2 * (100 + 1000 + 30), 45, 1)
+    assert store.verify() == []
+
+
 def test_long_project_directory(instance):
     store, home, projects = instance
     home = home / ("a" * 180)

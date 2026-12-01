@@ -304,22 +304,55 @@ def test_mcp_config_name(capsys):
     assert list(json.loads(out)["mcpServers"]) == ["sm-demo"]
 
 
-def test_chief_dry_run_wiki_only(sm_home, capsys):
+@pytest.mark.parametrize("transition", [False, True])
+def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
+    from shape_manipulator import config
+    from shape_manipulator.core import HANDLES
+
+    cfg = config.load()
+    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
+    (sm_home / "config.toml").write_text(config.render(cfg))
     code, out, _ = run(capsys, "chief", "--dry-run")
     assert code == 0
-    assert out.splitlines()[0] == f"cd {sm_home / 'chief-memory'}"
+    copy, memory = sm_home / "chief-code", sm_home / "chief-memory"
+    assert out.splitlines()[0] == f"cd {copy if transition else memory}"
     argv = shlex.split(out.splitlines()[1])
-    assert "--strict-mcp-config" in argv and "--add-dir" not in argv
+    assert "--strict-mcp-config" in argv and argv[argv.index("--add-dir") + 1] == str(memory if transition else copy)
     assert set(argv[argv.index("--tools") + 1].split(",")) == {
-        "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
+        "Agent", "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
     }
+    assert argv[argv.index("--agent") + 1] == "chief"
+    definitions = json.loads(argv[argv.index("--agents") + 1])
+    assert set(definitions) == {"chief", "investigator"}
+    assert [t for t in definitions["chief"]["tools"] if t.startswith(("Agent", "Task"))] == ["Agent(investigator)"]
     allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
-    assert set(allowed) == {"mcp__sm", "WebSearch", "WebFetch"}
+    assert set(allowed) == {"Agent(investigator)", "mcp__sm", "WebSearch", "WebFetch"}
+    investigator = definitions["investigator"]
+    assert investigator["model"] == "inherit" and str(copy / "current") in investigator["prompt"]
+    reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
+    reads.remove("chief_refresh")  # Publishes a Git checkout.
+    assert set(investigator["tools"]) == {"Read", "Grep", "Glob", "WebFetch", "WebSearch", *("mcp__sm__" + h for h in reads)}
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert not copy.exists()
+
+
+def test_unconfigured_chief_can_delegate_without_a_checkout(capsys):
+    code, out, _ = run(capsys, "chief", "--dry-run")
+    assert code == 0 and "--add-dir" not in out
+    argv = shlex.split(out.splitlines()[1])
+    agent = json.loads(argv[argv.index("--agents") + 1])["investigator"]
+    assert "no code copy" in agent["prompt"] and "mcp__sm__status" in agent["tools"]
 
 
 @pytest.mark.parametrize("session_args", [["--continue"], ["--resume", "abc"]])
-@pytest.mark.parametrize("bash_args", [[], ["--allow-bash"]])
-def test_chief_dry_run_appends_session_args(capsys, session_args, bash_args):
+@pytest.mark.parametrize(("transition", "bash_args"), [(False, []), (True, []), (True, ["--allow-bash"])])
+def test_chief_dry_run_appends_session_args(sm_home, capsys, session_args, transition, bash_args):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    cfg.project.update(transition=transition, repo_path="/tmp/code")
+    (sm_home / "config.toml").write_text(config.render(cfg))
     code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
     assert code == 0
     assert "--continue" not in plain and "--resume" not in plain and "--system-prompt-snapshot" not in plain
@@ -335,9 +368,11 @@ def test_chief_continue_and_resume_are_mutually_exclusive(capsys):
     assert "argument --resume: not allowed with argument --continue" in capsys.readouterr().err
 
 
-def test_chief_transition_previews_its_copy_without_fetching(sm_home, tmp_path, capsys):
+def test_chief_bash_requires_transition_and_never_reaches_investigator(sm_home, tmp_path, capsys):
     from shape_manipulator import config
 
+    code, _, err = run(capsys, "chief", "--dry-run", "--allow-bash")
+    assert code == 2 and "requires transition" in err
     cfg = config.load(sm_home / "config.toml")
     cfg.project = {"name": "demo", "transition": True, "repo_path": str(tmp_path)}
     (sm_home / "config.toml").write_text(config.render(cfg))
@@ -345,8 +380,8 @@ def test_chief_transition_previews_its_copy_without_fetching(sm_home, tmp_path, 
     assert code == 0 and out.splitlines()[0] == f"cd {sm_home / 'chief-code'}"
     argv = shlex.split(out.splitlines()[1])
     assert {"Bash", "WebSearch", "WebFetch"} <= set(argv[argv.index("--tools") + 1].split(","))
-    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
-    assert set(allowed) == {"mcp__sm", "WebSearch", "WebFetch"}
+    definitions = json.loads(argv[argv.index("--agents") + 1])
+    assert "Bash" in definitions["chief"]["tools"] and "Bash" not in definitions["investigator"]["tools"]
     assert argv[argv.index("--permission-mode") + 1] == "manual"
     assert not (sm_home / "chief-code").exists()
 
@@ -363,8 +398,7 @@ def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path, transi
         memory = home / "chief-memory"
         memory.mkdir(parents=True)
         assert settings["autoMemoryEnabled"] and settings["autoMemoryDirectory"] == str(memory)
-        hook, = settings["hooks"]["PreToolUse"]
-        assert hook["matcher"] == "^(Edit|Write)$"
+        hook, = [h for h in settings["hooks"]["PreToolUse"] if h["matcher"] == "^(Edit|Write)$"]
         guard = shlex.split(hook["hooks"][0]["command"])
         (memory / "elsewhere").symlink_to(tmp_path, target_is_directory=True)
         for path, allowed in ((memory / "MEMORY.md", True), (memory / "elsewhere/file", False),
@@ -375,14 +409,57 @@ def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path, transi
             assert result.returncode == (0 if allowed else 2)
 
 
-def test_chief_prompt_renders(sm_home):
+@pytest.mark.parametrize("transition", [False, True])
+def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
+    cwd, argv, _ = cli.chief_command(cfg, sm_home)
+    memory, copy = sm_home / "chief-memory", sm_home / "chief-code/current"
+    slot = copy.parent / ".checkout-a"
+    slot.mkdir(parents=True)
+    copy.symlink_to(slot)
+    memory.mkdir()
+    (slot / "outside").symlink_to(memory)
+    rules = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"]
+    hook, = [r for r in rules if r["matcher"] == "^(Read|Grep|Glob)$"]
+    guard = shlex.split(hook["hooks"][0]["command"])
+
+    def check(agent, name, allowed, **args):
+        event = {"agent_type": agent, "cwd": str(cwd), "tool_name": name, "tool_input": args}
+        result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
+        assert result.returncode == (0 if allowed else 2), (event, result.stderr)
+
+    for name, args in [("Read", {"file_path": str(copy / "source")}), ("Grep", {"path": str(copy)}),
+                       ("Glob", {"path": str(copy), "pattern": "**/*.md"})]:
+        check("investigator", name, True, **args)
+        check("chief", name, transition, **args)
+    check("chief", "Read", True, file_path=str(memory / "prefs"))
+    check("investigator", "Read", False, file_path=str(copy / "outside/prefs"))
+    check("investigator", "Read", False, file_path=str(sm_home / "config.toml"))
+    check("investigator", "Grep", False)  # Default path is the session cwd.
+    check("investigator", "Glob", False, path=str(copy), pattern=str(memory / "*"))
+    check("investigator", "Glob", False, path=str(copy), pattern="../../chief-memory/*")
+    # An already running session follows publication switches and loses access to the standby slot.
+    new = copy.parent / ".checkout-b"
+    new.mkdir()
+    copy.unlink()
+    copy.symlink_to(new)
+    check("investigator", "Read", True, file_path=str(copy / "source"))
+    check("investigator", "Read", False, file_path=str(slot / "source"))
+
+
+@pytest.mark.parametrize("transition", [False, True])
+def test_chief_prompt_renders(sm_home, transition):
     from shape_manipulator import cli, config
 
     cfg = config.load(sm_home / "config.toml")
-    cfg.project = {"name": "demo", "transition": True, "repo_path": "/tmp"}
+    cfg.project = {"name": "demo", "transition": transition, "repo_path": "/tmp"}
     _, argv, _ = cli.chief_command(cfg, sm_home)
     prompt = argv[-1]
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
+    assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
 
 
 def test_work_and_status_show_the_board(capsys):

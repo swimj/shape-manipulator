@@ -138,7 +138,7 @@ def _timestamp(row: dict) -> datetime | None:
         return None
 
 
-def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, code: Path) -> int:
+def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, code: Path, subject: str) -> int:
     cursor = store.query_one("SELECT * FROM chief_transcript_cursors WHERE path = ?", (str(path),))
     owner = cursor["launch_cwd"] if cursor else None
     if owner and owner != str(launch_cwd):
@@ -185,7 +185,7 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
     with store.transaction() as conn:
         if delta.receipts:
             run_id = new_id("run")
-            store.append("run_recorded", actor=f"chief:{run_id}", subject="", payload={
+            store.append("run_recorded", actor=f"chief:{run_id}", subject=subject, payload={
                 "run_id": run_id, "role": "chief", "transcript": path.name,
                 "from_offset": start, "through_offset": offset, "receipts": delta.receipts,
                 "period_start": first.isoformat() if first else None, "period_end": last.isoformat() if last else None,
@@ -209,11 +209,19 @@ def record(store: Store, home: Path) -> int:
             slug = re.sub(r"[^a-zA-Z0-9]", "-", str(cwd))
             # Claude suffixes a truncated project name with a runtime-specific hash.
             pattern = slug if len(slug) <= 200 else slug[:200] + "-*"
-            for path in sorted(projects.glob(f"{pattern}/*.jsonl")):
+            transcripts = [(path, "") for path in sorted(projects.glob(f"{pattern}/*.jsonl"))]
+            for meta in sorted(projects.glob(f"{pattern}/*/subagents/agent-*.meta.json")):
+                try:
+                    info = json.loads(meta.read_bytes())
+                except (FileNotFoundError, ValueError):
+                    continue  # Pruned, or metadata still being written.
+                if isinstance(info, dict) and info.get("agentType") == "investigator":
+                    transcripts.append((meta.with_suffix("").with_suffix(".jsonl"), "investigator"))
+            for path, subject in transcripts:
                 try:
                     stream = path.open("rb")
                 except FileNotFoundError:
                     continue  # Claude pruned the session after discovery.
                 with stream:
-                    runs += _record_file(store, stream, path, cwd, code)
+                    runs += _record_file(store, stream, path, cwd, code, subject)
     return runs

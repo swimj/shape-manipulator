@@ -23,6 +23,8 @@ project codebases ("codelines") and manages the work that flows into them:
   `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It records his ideas, answers
   and decisions, including explicit requests to rebase a hand-off PR with `pr_rebase`.
+  It can delegate a focused code, web or sm question to a read-only investigator in its
+  session, cite the result and report missing wiki facts itself.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
@@ -45,8 +47,8 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - **Control plane vs data plane.** This repo and its store are the control plane. Codelines are
   the data plane. They meet only through two pipes: dispatch (approved packet out) and harvest
-  (merged PR back). In transition mode the chief reads a published copy of the fetched base and
-  the shaper can read the configured checkout.
+  (merged PR back). The investigator reads a published copy of the fetched base. In transition
+  mode the chief can read that copy directly and the shaper can read the configured checkout.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
@@ -85,8 +87,9 @@ src/shape_manipulator/
   harvest.py             # harvester: PR state, merges, follow-ups
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
-  chief_copy.py          # fetch and publish the transition chief's base checkout
+  chief_copy.py          # fetch and publish the base checkout for chief sessions
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
+  chief_reads.py         # per-agent scope for file reads in chief sessions
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
@@ -177,7 +180,8 @@ Tried first, written into `docs/spec.md` once they hold up:
   `prompts/chief.md` and the instance's chief MCP token. A transition chief reads
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
   refresh it from `origin/<base_branch>`. The chief can call `chief_refresh` for the latest commit
-  and check time. A wiki-only chief starts in its memory directory. After an `sm upgrade` that
+  and check time. A wiki-only chief starts in its memory directory and calls `chief_refresh`
+  before asking the investigator a code question. After an `sm upgrade` that
   changes the chief's tools or prompt, exit the chief and run `sm -i <project> chief --continue`
   to reopen the most recent conversation in that mode's working directory. Use
   `--resume <session-id>` to choose a specific conversation. On either resumed launch, sm adds
@@ -186,7 +190,7 @@ Tried first, written into `docs/spec.md` once they hold up:
 - **Chief memory** lives in `<instance>/chief-memory/` in both modes. Claude Code receives
   this path as `autoMemoryDirectory`. A PreToolUse hook confines Edit and Write to the memory
   directory. The built-in tool list includes Read, Grep, Glob and AskUserQuestion.
-  `--allow-bash` adds Bash with its usual permission checks.
+  `--allow-bash` adds Bash with its usual permission checks in transition mode.
 - **Chief web access.** Both modes pre-allow WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and
   fetched URLs and tells Justin what it looked up and which source it used.
@@ -277,7 +281,7 @@ sm -i <project> config implementer.reasoning_effort high
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
-sm -i <project> call chief_refresh  # fetch the transition chief's copy and report its commit
+sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
@@ -323,6 +327,25 @@ Claude Code `2.1.326`:
   repository across linked worktrees. On 2.1.332 a scratch session loaded the explicit memory
   index, wrote and edited a topic file and refused writes outside memory.
   [Claude Code auto memory](https://code.claude.com/docs/en/memory#storage-location)
+
+Claude Code `2.1.333` (chief research):
+
+- `sm chief` passes inline `--agents` JSON and selects `--agent chief`. The chief
+  definition has an empty prompt to keep its usual system prompt and appended guidance.
+  Its tool list includes `Agent(investigator)`. The investigator inherits the model and
+  lists each permitted built-in and MCP tool by name. sm disables fork mode and background
+  tasks in the session settings so the answer returns in the Agent call.
+- With a local model fixture the interactive CLI returned the investigator's report to
+  the chief in the Agent result. A print-mode run rejected a general-purpose Agent call.
+  Fresh, `--continue` and `--resume` runs exposed the investigator's scoped tools.
+  The investigator read the published copy and
+  called a fixture `mcp__sm__status`. Its `mcp__sm__intake_add` call was unavailable.
+  PreToolUse received `agent_type` for both chief and investigator. The hook blocked
+  a wiki-only chief read of code and an investigator read of chief memory.
+- The investigator's `<session>/subagents/agent-<id>.meta.json` recorded
+  `agentType: investigator` and `requestShape: foreground`. Its sibling JSONL held the
+  model responses and tool calls. `sm record-chief` recorded separate chief and
+  investigator intervals from these transcripts. [Claude Code subagents](https://code.claude.com/docs/en/sub-agents)
 
 Codex app-server (the default implementer):
 

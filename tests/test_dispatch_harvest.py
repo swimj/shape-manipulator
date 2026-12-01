@@ -307,6 +307,19 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     assert git("worktree", "list", cwd=repo) == worktrees
 
 
+def test_wiki_only_chief_can_publish_first_copy_for_investigator(world, monkeypatch):
+    cfg, _, instance, repo = world
+    cfg.project["transition"] = False
+    (instance / "config.toml").write_text(config.render(cfg))
+    copy = instance / "chief-code/current"
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
+    assert cli.main(["chief"]) == 0
+    assert Path.cwd() == instance / "chief-memory" and copy.parent.is_dir() and not copy.exists()
+    assert cli.main(["call", "chief_refresh"]) == 0
+    assert (copy / "README.md").read_text() == "hi\n"
+
+
 def test_failed_chief_checkout_keeps_published_files_readable(world, monkeypatch):
     from shape_manipulator import chief_copy
 

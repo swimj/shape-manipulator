@@ -141,7 +141,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
 
     @mcp.tool()
     async def chief_refresh(ctx: Context) -> dict[str, str]:
-        """Refresh the transition-mode code copy and return its path, ref, commit and check time. [chief]"""
+        """Publish the configured base for code research and return its path, ref, commit and check time. [chief]"""
         return await call(ctx, "chief_refresh")
 
     @mcp.tool()

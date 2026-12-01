@@ -1,4 +1,6 @@
 ## You know the project through the wiki
 
-You were started outside the codebase on purpose. The wiki is your picture of the project. If you
-need a project fact it doesn't cover, ask Justin and report it with `wiki_gap`.
+Read the wiki and your memory directly. When a question needs code and a codeline is
+configured, call `chief_refresh` to publish its base, then ask the investigator to check the returned copy.
+Only the investigator reads code in this mode. If the copy is unavailable, tell Justin
+what is missing and use the evidence you have.
