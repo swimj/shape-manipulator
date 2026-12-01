@@ -43,6 +43,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_custodial_interval_hours": 24,
     "shaper_quiet_minutes": 60,
     "shaper_min_spacing_minutes": 15,
+    "harvest_interval_seconds": 60,
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
     "lesson_issue_repo": "swimj/shape-manipulator",

@@ -11,7 +11,9 @@ sm -i csa install-launchd
 
 The command prints the installed plist paths. Each label includes the instance directory's name and a digest of its absolute path. The agents live in `~/Library/LaunchAgents/`. The server starts at login and restarts if it exits.
 
-A go wakes dispatch immediately, with a five-minute timer as fallback. Harvest runs every ten minutes. The shaper checks for signals every minute and after server writes. Its custodial pass runs daily. Upgrading an instance with the old three-hour default installs the daily job. A custom legacy interval carries over. Set `policy.shaper_custodial_interval_hours` to override it.
+A go wakes dispatch immediately, with a five-minute timer as fallback. Harvest runs every 60 seconds by default. To change it, set `harvest_interval_seconds` under `[policy]` in the instance's `config.toml` to a whole number of at least 30. Run `sm -i <project> install-launchd` to apply the setting. `sm upgrade --finish` also reloads a changed timer.
+
+The shaper checks for signals every minute and after server writes. Its custodial pass runs daily. Upgrading an instance with the old three-hour default installs the daily job. A custom legacy interval carries over. Set `policy.shaper_custodial_interval_hours` to override it.
 
 The compactor checks every ten minutes for a request, the batch threshold, or pending work due for the daily pass. A separate job runs the independent wiki comparison weekly. The instance's `runs/launchd-*.log` files hold job output.
 

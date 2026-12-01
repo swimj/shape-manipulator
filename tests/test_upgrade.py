@@ -266,6 +266,26 @@ def test_upgrade_replaces_old_shaper_timer(tmp_path, monkeypatch, launchctl, old
     assert installed["shaper-check"]["Label"] in loaded
 
 
+def test_upgrade_reloads_ten_minute_harvester(tmp_path, launchctl):
+    home = config.root() / "demo"
+    path = home / "config.toml"
+    cfg, _ = config.init(path, project_name="demo")
+    with config.edit_config(path) as doc:
+        del doc["policy"]["harvest_interval_seconds"]
+    cfg.policy["harvest_interval_seconds"] = 600
+    launchd.install(cfg, home)
+    _, actions = launchctl
+    actions.clear()
+
+    assert cli.main(["upgrade", "--finish"]) == 0
+    label = launchd.job_label(home, "harvester")
+    job = tmp_path / "Library" / "LaunchAgents" / f"{label}.plist"
+    assert plistlib.loads(job.read_bytes())["StartInterval"] == 60
+    domain = f"gui/{os.getuid()}"
+    assert [cmd for cmd in actions if cmd[0] in ("bootout", "bootstrap")] == [
+        ["bootout", f"{domain}/{label}"], ["bootstrap", domain, str(job)]]
+
+
 def test_upgrade_provisions_legacy_reviewer_job_and_private_token(launchctl):
     home = config.root() / "demo"
     path = home / "config.toml"

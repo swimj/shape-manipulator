@@ -60,7 +60,7 @@
 			<string>--once</string>
 		</array>
 		<key>StartInterval</key>
-		<integer>600</integer>
+		<integer>60</integer>
 	</dict>
 	<key>compactor</key>
 	<dict>

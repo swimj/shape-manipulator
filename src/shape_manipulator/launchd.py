@@ -81,6 +81,10 @@ def job_templates(cfg: Config) -> dict:
     if type(hours) not in (int, float) or not math.isfinite(hours) or hours * 3600 < 1:
         raise ValueError("shaper_custodial_interval_hours must give an interval of at least one second")
     jobs["shaper"]["StartInterval"] = int(hours * 3600)
+    seconds = cfg.policy["harvest_interval_seconds"]
+    if type(seconds) is not int or seconds < 30:
+        raise ValueError("policy.harvest_interval_seconds must be an integer of at least 30 seconds")
+    jobs["harvester"]["StartInterval"] = seconds
     return jobs
 
 
