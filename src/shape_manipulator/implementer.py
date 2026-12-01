@@ -3,6 +3,7 @@
 import logging
 import sys
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ import tomlkit
 
 from . import codex_app
 from .agents import is_app_server, locked
-from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, edit_config
+from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, edit_config
 from .store import Store
 
 
@@ -59,8 +60,8 @@ def _choices(catalog: list[dict[str, Any]], model: str | None) -> dict[str, list
     return choices
 
 
-def _validate_choices(values: dict[str, str], updates: dict[str, str], choices: dict[str, list[str]]) -> None:
-    keys = IMPLEMENTER_KEYS if "model" in updates else ("model", *updates)
+def _validate_choices(values: dict[str, str], edited_key: str, choices: dict[str, list[str]]) -> None:
+    keys = IMPLEMENTER_KEYS if edited_key == "model" else ("model", edited_key)
     for key in keys:
         options = choices.get(key)
         if options is not None and values[key] not in options:
@@ -70,17 +71,21 @@ def _validate_choices(values: dict[str, str], updates: dict[str, str], choices: 
 
 
 def configure_document(
-    doc: tomlkit.TOMLDocument, cfg: Config, instance_dir: Path, *, updates: dict[str, str] | None = None,
+    doc: tomlkit.TOMLDocument, cfg: Config, instance_dir: Path, *,
+    key: str | None = None, value: str | None = None, until: datetime | None = None,
     show_choices: bool = False, offline: bool = False, cwd: Path | None = None,
-) -> tuple[dict[str, str], dict[str, list[str]], bool]:
-    """Validate and stage pins in an open config edit."""
-    updates = updates or {}
-    include_catalog = show_choices or bool(updates)
+) -> tuple[ImplementerSettings, dict[str, list[str]], bool]:
+    """Stage one edit under the config lock. A key without a value clears its override."""
+    table = doc.get("implementer", {})
+    before = ImplementerSettings(table)
+    pins = before.pins.copy()
+    clear = key is not None and value is None
+    # Cancelling one of several overrides can expose a new model/effort or model/tier pair.
+    check_clear = clear and key in before.expiries and "model" in before.expiries and len(before.expiries) > 1
+    include_catalog = show_choices or value is not None or check_clear
     catalog = None
     choices = {}
-    table = doc.get("implementer", {})
-    values = {k: table[k] for k in IMPLEMENTER_KEYS if k in table}
-    bootstrap = any(k not in values for k in IMPLEMENTER_KEYS)
+    bootstrap = (not clear or check_clear) and any(k not in pins for k in IMPLEMENTER_KEYS)
     if not offline and (bootstrap or include_catalog):
         project = cwd or Path(cfg.project.get("repo_path") or instance_dir).expanduser()
         try:
@@ -90,40 +95,62 @@ def configure_document(
                     catalog = list(codex_app.model_entries(server))
                 if bootstrap:
                     # The pin being replaced may be invalid in a partial config.
-                    probe = {k: v for k, v in values.items() if k not in updates}
+                    probe = pins.copy()
+                    if value is not None and until is None:
+                        probe.pop(key, None)
                     _validate(probe)
-                    values = {**codex_app.discover_settings(server, project, probe, catalog), **values}
+                    pins = {**codex_app.discover_settings(server, project, probe, catalog), **pins}
         except (OSError, codex_app.AppServerError) as exc:
             message = f"Could not read settings from the Codex app-server: {exc}"
-            if updates:
+            if key is not None:
+                if check_clear:
+                    raise ValueError(message) from exc
                 raise ValueError(f"{message}. Use --offline on a single instance to save without catalog validation.") from exc
             if bootstrap and catalog is None:
                 raise
             print(message, file=sys.stderr)
-    values.update(updates)
+    if value is not None and until is None:
+        pins[key] = value
+    _validate(pins)
+    if any(table.get(k) != v for k, v in pins.items()):
+        table = doc.setdefault("implementer", tomlkit.table())
+        table.update(pins)
+    if until is not None:
+        table = doc.setdefault("implementer", tomlkit.table())
+        table.setdefault("overrides", {})[key] = {"value": value, "until": until}
+    elif key is not None and key in table.get("overrides", {}):
+        del table["overrides"][key]
+        if not table["overrides"]:
+            del table["overrides"]
+    settings = ImplementerSettings(table)
+    if until is not None and until <= settings.now:
+        raise ValueError("--until must be in the future")
+    _validate(settings.values)
     if catalog is not None:
-        choices = _choices(catalog, values.get("model"))
-        if updates:
-            _validate_choices(values, updates, choices)
-    _validate(values)
-    if any(table.get(k) != v for k, v in values.items()):
-        doc.setdefault("implementer", tomlkit.table()).update(values)
-    return values, choices, bootstrap
+        choices = _choices(catalog, settings.values.get("model"))
+        if key is not None:
+            _validate_choices(settings.values, key, choices)
+            # Check each distinct combination that will take effect as overrides expire.
+            for expiry in sorted(set(settings.expiries.values())):
+                future = ImplementerSettings(table, expiry).values
+                _validate_choices(future, key, _choices(catalog, future.get("model")))
+    return settings, choices, bootstrap
 
 
-def configure(cfg: Config, instance_dir: Path, *, updates: dict[str, str] | None = None,
-              show_choices: bool = False, offline: bool = False, cwd: Path | None = None,
-              wait: bool = True) -> tuple[dict[str, str], dict[str, list[str]]]:
+def configure(cfg: Config, instance_dir: Path, *, key: str | None = None, value: str | None = None,
+              until: datetime | None = None, show_choices: bool = False, offline: bool = False,
+              cwd: Path | None = None, wait: bool = True) -> tuple[ImplementerSettings, dict[str, list[str]]]:
     """Resolve, validate and commit against the same locked snapshot of the pins."""
     with edit_config(instance_dir / "config.toml", wait=wait) as doc:
-        values, choices, bootstrap = configure_document(
-            doc, cfg, instance_dir, updates=updates, show_choices=show_choices, offline=offline, cwd=cwd)
-    if bootstrap and not offline and all(k in values for k in IMPLEMENTER_KEYS):
-        print(f"{cfg.name}: pinned implementer " + ", ".join(f"{k}={values[k]}" for k in IMPLEMENTER_KEYS), flush=True)
-    return values, choices
+        settings, choices, bootstrap = configure_document(
+            doc, cfg, instance_dir, key=key, value=value, until=until,
+            show_choices=show_choices, offline=offline, cwd=cwd)
+    if bootstrap and not offline and all(k in settings.pins for k in IMPLEMENTER_KEYS):
+        print(f"{cfg.name}: pinned implementer " + ", ".join(f"{k}={v}" for k, v in settings.pins.items()), flush=True)
+    return settings, choices
 
 
 def settings(cfg: Config, instance_dir: Path, *, cwd: Path | None = None, wait: bool = True) -> dict[str, str]:
-    """Read the hand-off pins, resolving any missing defaults."""
-    values, _ = configure(cfg, instance_dir, cwd=cwd, wait=wait)
-    return values
+    """Resolve defaults and read effective settings for this hand-off."""
+    resolved, _ = configure(cfg, instance_dir, cwd=cwd, wait=wait)
+    return resolved.values

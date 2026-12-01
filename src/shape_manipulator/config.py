@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import secrets
 import shlex
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -166,6 +168,63 @@ def next_free_port() -> int:
     return port
 
 
+def implementer_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def parse_until(value: str) -> datetime:
+    now = implementer_now()
+    if re.fullmatch(r"[0-9]{2}:[0-9]{2}", value):
+        value = f"{now.astimezone().date()}T{value}"
+    try:
+        if not any(separator in value for separator in ("T", "t", " ")):
+            raise ValueError
+        local = datetime.fromisoformat(value)
+        until = local.astimezone(UTC)
+        if local.tzinfo is None and until.astimezone().replace(tzinfo=None) != local:
+            raise ValueError  # A local time skipped by a daylight-saving transition.
+    except (ValueError, OverflowError, OSError):
+        raise ValueError("--until requires a local HH:MM or an ISO datetime") from None
+    if until <= now:
+        raise ValueError("--until must be in the future")
+    return until
+
+
+class ImplementerSettings:
+    """The pins and effective settings at one instant, from the same TOML table."""
+
+    def __init__(self, table: dict, now: datetime | None = None):
+        self.now = now or implementer_now()
+        self.pins = {key: table[key] for key in IMPLEMENTER_KEYS if key in table}
+        self.values = self.pins.copy()
+        self.expiries: dict[str, datetime] = {}
+        overrides = table.get("overrides", {})
+        if not isinstance(overrides, dict):
+            raise ValueError("implementer.overrides must be a table")
+        for key, entry in overrides.items():
+            if key not in IMPLEMENTER_KEYS:
+                continue
+            if not isinstance(entry, dict) or not isinstance(entry.get("value"), str):
+                raise ValueError(f"implementer.overrides.{key} requires a value and an expiry")
+            until = entry.get("until")
+            if not isinstance(until, datetime) or until.tzinfo is None:
+                raise ValueError(f"implementer.overrides.{key}.until requires a datetime with a UTC offset")
+            if self.now < until:
+                self.values[key] = entry["value"]
+                self.expiries[key] = until
+
+    def label(self, key: str) -> str:
+        pin = self.pins.get(key, "(unpinned)")
+        if key not in self.expiries:
+            return pin
+        local = self.expiries[key].astimezone()
+        precision = "auto" if local.second or local.microsecond else "minutes"
+        when = local.time().isoformat(timespec=precision)
+        if local.date() != self.now.astimezone().date():
+            when = f"{local.date()} {when}"
+        return f"{self.values[key]} (until {when}, then {pin})"
+
+
 @dataclass
 class Config:
     host: str = "127.0.0.1"
@@ -177,7 +236,7 @@ class Config:
     policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_POLICY))
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
     instance_dir: Path | None = None
-    implementer: dict[str, str] = field(default_factory=dict)
+    implementer: dict[str, Any] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -334,7 +393,7 @@ def render(cfg: Config) -> str:
         "",
     ]
     if cfg.implementer:
-        lines += ["[implementer]", *(f"{k} = {_toml_value(v)}" for k, v in cfg.implementer.items()), ""]
+        lines += [tomlkit.dumps({"implementer": cfg.implementer}).rstrip(), ""]
     if cfg.project:
         lines.append("[project]")
         lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items())
