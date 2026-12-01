@@ -446,6 +446,8 @@ The laptop discovers projects on its configured SSH host with `sm instances`. It
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
+Work displays Needs you, Open questions, In progress, Queued, Recently merged and Recent activity in that order. It hides empty packet groups and hides Open questions when there are no open tensions.
+
 Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits, shaper steers and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
 
 For running Codex hand-offs, `sm status` and the snapshot include the effective `model`, `reasoning_effort` and `service_tier` recorded on `run_started`. Work displays the model and effort under the packet title and adds the tier for speeds other than `default`. Older events and snapshots can omit these fields.

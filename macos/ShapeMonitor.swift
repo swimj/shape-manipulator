@@ -717,7 +717,6 @@ private struct WorkSection<Content: View>: View {
 struct WorkView: View {
     let snapshot: Snapshot
     @ViewState private var expanded: Set<String> = []
-    private let groups = ["Needs you", "In progress", "Queued", "Recently merged"]
 
     private func activityTime(_ timestamp: String) -> String {
         snapshotDate(timestamp)?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? timestamp
@@ -768,22 +767,25 @@ struct WorkView: View {
         }
     }
 
+    @ViewBuilder
+    private func packetSection(_ name: String, units: [WorkUnit]) -> some View {
+        let section = units.filter { $0.group == name }
+        if !section.isEmpty {
+            WorkSection(name) {
+                ForEach(section) { unit in
+                    if let label = unit.stackLabel {
+                        Text(verbatim: label).font(.body.monospaced()).padding(.vertical, 5)
+                    }
+                    ForEach(unit.packets) { packet in packetRow(packet) }
+                }
+            }
+        }
+    }
+
     var body: some View {
         let units = snapshot.workUnits
         Sheet {
-            ForEach(groups, id: \.self) { name in
-                let section = units.filter { $0.group == name }
-                if !section.isEmpty {
-                    WorkSection(name) {
-                        ForEach(section) { unit in
-                            if let label = unit.stackLabel {
-                                Text(verbatim: label).font(.body.monospaced()).padding(.vertical, 5)
-                            }
-                            ForEach(unit.packets) { packet in packetRow(packet) }
-                        }
-                    }
-                }
-            }
+            packetSection("Needs you", units: units)
             if !snapshot.tensions.isEmpty {
                 WorkSection("Open questions") {
                     ForEach(snapshot.tensions) { tension in
@@ -791,6 +793,9 @@ struct WorkView: View {
                     }
                 }
             }
+            packetSection("In progress", units: units)
+            packetSection("Queued", units: units)
+            packetSection("Recently merged", units: units)
             if snapshot.packets.isEmpty && snapshot.tensions.isEmpty {
                 Text("No packets or open questions.").foregroundStyle(.secondary)
             }
