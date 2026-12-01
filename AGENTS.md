@@ -284,7 +284,7 @@ This repo is for working on the framework itself. **Live instances never run fro
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
-sm -i <project> config           # show the pinned Codex hand-off settings
+sm -i <project> config           # show pinned hand-off settings and their Codex catalog choices
 sm -i <project> config implementer.reasoning_effort high
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
@@ -362,7 +362,13 @@ Codex app-server (the default implementer):
   hand-off pins missing values using an ephemeral `thread/start` in the project, without a
   model turn. When `reasoningEffort` is null, `model/list` supplies the model's
   `defaultReasoningEffort`. A null `serviceTier` uses standard speed, pinned as `default`.
-  Set a value with `sm -i <project> config implementer.<key> <value>`.
+  `sm -i <project> config` shows the catalog's model IDs and the pinned model's supported
+  efforts and service tiers. Set a value with `sm -i <project> config implementer.<key> <value>`.
+  A model switch requires a compatible pinned effort and tier. A rejection lists the choices
+  for the target model. Tier choices include `default`, catalog tier IDs and advertised speed
+  aliases such as `fast`. When the catalog omits tier metadata, sm checks the identifier's syntax.
+  If Codex is unavailable, `sm -i <project> config --offline implementer.<key> <value>`
+  explicitly saves that identifier with only the syntax check.
 - On `thread/start` and `thread/resume`, sm sends top-level `model` and `serviceTier` plus
   `config.model_reasoning_effort`. The following `turn/start` inherits all three. A scratch
   provider received the selected model, effort and tier on both paths. Codex normalizes the

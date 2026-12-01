@@ -1404,7 +1404,9 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(w
             methods.append("probe")
             return defaults.copy()
         if method == "model/list":
-            return {"data": [{"model": "initial-model", "defaultReasoningEffort": "low"}]}
+            return {"data": [{"model": "initial-model", "defaultReasoningEffort": "low",
+                              "supportedReasoningEfforts": [{"reasoningEffort": "low"}],
+                              "serviceTiers": [{"id": "priority"}], "additionalSpeedTiers": ["fast"]}]}
         if method in ("thread/start", "thread/resume"):
             methods.append(method)
             cwd = instance / "worktrees" / pid / repo.name
@@ -1480,6 +1482,7 @@ def test_asked_question_hands_thread_to_justin(world, monkeypatch, archive_codex
 
 
 def test_first_handoff_with_unresolved_defaults_releases_lane(world, monkeypatch):
+    from unittest.mock import Mock
     from shape_manipulator import codex_app
 
     cfg, core, instance, _ = app_world(world)
@@ -1490,6 +1493,7 @@ def test_first_handoff_with_unresolved_defaults_releases_lane(world, monkeypatch
     def disconnected(*args):
         raise codex_app.AppServerDisconnected("lost settings probe")
 
+    monkeypatch.setattr(codex_app, "AppServer", Mock(spec=codex_app.AppServer))
     monkeypatch.setattr(codex_app, "discover_settings", disconnected)
     assert "run failed" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
     assert core._packet(pid)["state"] == "failed" and path.read_bytes() == before

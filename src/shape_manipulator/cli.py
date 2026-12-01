@@ -642,6 +642,8 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
+    if args.offline and (args.value is None or not args.key.startswith("implementer.")):
+        return _failure(args, 2, "--offline requires an implementer key and value", "error: ")
     try:
         if args.key in (None, "project.merge_policy", "merge_policy"):
             if args.value is not None:
@@ -655,11 +657,20 @@ def cmd_config(args: argparse.Namespace) -> int:
                 return 0
         key = args.key.removeprefix("implementer.") if args.key else None
         updates = {key: args.value} if args.value is not None else {}
-        values = implementer.settings(config.load(), config.home(), updates=updates)
+        values, choices = implementer.configure(config.load(), config.home(), updates=updates,
+                                                show_choices=key is None, offline=args.offline)
     except (ValueError, OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "instance settings: ", "Could not read or update instance settings")
     for name in (key,) if key else config.IMPLEMENTER_KEYS:
-        print(f"implementer.{name} = {values[name]}")
+        line = f"implementer.{name} = {values.get(name, '(unpinned)')}"
+        if key is None and choices:
+            if name in choices:
+                line += f"  (choices: {', '.join(choices[name]) or '(none)'})"
+            elif values.get("model") not in choices["model"]:
+                line += "  (configured model is missing from the catalog)"
+            else:
+                line += "  (Codex omits tier choices, so only identifier syntax is checked)"
+        print(line)
     return 0
 
 
@@ -826,10 +837,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
-    p = sub.add_parser("config", help="show or set this instance's hand-off settings")
+    p = sub.add_parser("config", help="show or set this instance's hand-off settings",
+                       description="Show pinned settings and Codex catalog choices. A model change must support "
+                                   "the pinned effort and tier. If the catalog omits tier information, "
+                                   "service_tier accepts a nonempty identifier without whitespace.")
     p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy",
                                               *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
     p.add_argument("value", nargs="?")
+    p.add_argument("--offline", action="store_true",
+                   help="save an implementer value without contacting Codex or checking catalog choices")
     p.set_defaults(func=cmd_config)
 
     status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume, lesson proposals and work that needs you."

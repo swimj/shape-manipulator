@@ -17,6 +17,7 @@ import queue
 import subprocess
 import threading
 import time
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -164,36 +165,42 @@ def _thread_options(settings: dict[str, str], config: dict[str, Any]) -> dict[st
     return options
 
 
-def _effective_settings(server: AppServer, response: dict[str, Any]) -> dict[str, str]:
+def model_entries(server: AppServer, provider: str | None = None) -> Iterator[dict[str, Any]]:
+    params = {"includeHidden": True, "modelProvider": provider}
+    while True:
+        page = server.request("model/list", params)
+        yield from page["data"]
+        if not page.get("nextCursor"):
+            return
+        params["cursor"] = page["nextCursor"]
+
+
+def _effective_settings(server: AppServer, response: dict[str, Any],
+                        models: Iterable[dict[str, Any]] | None = None) -> dict[str, str]:
     model = response.get("model")
     if not model:
         raise AppServerError("Codex did not report the thread model")
     effort = response.get("reasoningEffort")
     if effort is None:
         # An unset effort inherits the catalog entry for the resolved model/provider.
-        params = {"includeHidden": True, "modelProvider": response.get("modelProvider")}
-        while True:
-            page = server.request("model/list", params)
-            entry = next((m for m in page["data"] if m["model"] == model), None)
-            if entry:
-                effort = entry["defaultReasoningEffort"]
-                break
-            if not page.get("nextCursor"):
-                raise AppServerError(f"Codex reports no default reasoning effort for {model!r}. "
-                                     "Set it with sm config implementer.reasoning_effort <effort>.")
-            params["cursor"] = page["nextCursor"]
+        if models is None:
+            models = model_entries(server, response.get("modelProvider"))
+        entry = next((m for m in models if m["model"] == model), None)
+        if entry is None:
+            raise AppServerError(f"Codex reports no default reasoning effort for {model!r}. "
+                                 "Set it with sm config --offline implementer.reasoning_effort <effort>.")
+        effort = entry["defaultReasoningEffort"]
     return {"model": model, "reasoning_effort": effort, "service_tier": response.get("serviceTier") or "default"}
 
 
-def discover_settings(argv: list[str], cwd: Path, settings: dict[str, str]) -> dict[str, str]:
-    """Resolve defaults in the same project as dispatch, without starting a model turn."""
-    with closing(AppServer(argv, env={}, cwd=cwd)) as server:
-        server.initialize()
-        response = server.request("thread/start", {
-            "ephemeral": True, "cwd": str(cwd), "approvalPolicy": "never", "sandbox": "workspace-write",
-            **_thread_options(settings, {}),
-        })
-        return _effective_settings(server, response)
+def discover_settings(server: AppServer, cwd: Path, settings: dict[str, str],
+                      catalog: list[dict[str, Any]] | None = None) -> dict[str, str]:
+    """Resolve missing pins in the project without starting a model turn."""
+    response = server.request("thread/start", {
+        "ephemeral": True, "cwd": str(cwd), "approvalPolicy": "never", "sandbox": "workspace-write",
+        **_thread_options(settings, {}),
+    })
+    return _effective_settings(server, response, catalog)
 
 
 def latest_completed_turn(argv: list[str], cwd: Path, thread_id: str) -> str:
