@@ -140,7 +140,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("approved", None, "Approved, not dispatched yet", None if paused else f"start with `sm -i {name} dispatch --once`"),
         ("queued", None, "Queued for startup", None),
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
-        ("blocked", lambda p: p["reply_queued"], "Answered · waiting for the hand-off lane", None),
+        ("blocked", lambda p: p["reply_queued"], "Answered · waiting for a hand-off lane", None),
         ("blocked", lambda p: p["stop_reason"] == "parent_closed", "Needs you · parent PR closed", None),
         ("blocked", lambda p: p["stop_reason"] not in ("plan_ready", "parent_closed") and not p["reply_queued"],
          "Needs you: the agent stopped without a PR", None),
@@ -509,7 +509,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
     from .dispatch import pending_reply
 
     urgent = store.query_one("SELECT COUNT(*) FROM packets WHERE state = 'approved' AND urgent = 1")
-    if (urgent and urgent[0]) or pending_reply(store):
+    if (urgent and urgent[0]) or pending_reply(store, lanes=cfg.handoff_lanes):
         _dispatch(store, instance_dir)
     return result.exit_code
 
@@ -641,7 +641,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         return _failure(args, 1, exc, "upgrade failed: ", "Could not complete the upgrade")
 
 
-def _bulk_config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOMLDocument | None) -> str | None:
+def _config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOMLDocument | None) -> str | None:
     """Stage one instance's edit and return its previous value for the report."""
     from . import implementer
 
@@ -650,15 +650,27 @@ def _bulk_config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOM
     pin = key.removeprefix("implementer.")
     if doc is None:
         cfg = config.load(path)
+        if key == "policy.handoff_lanes":
+            return str(cfg.handoff_lanes)
         return cfg.merge_policy if merge_policy else cfg.implementer.get(pin)
 
     assert value is not None
+    old_policy = doc.get("project", {}).get("merge_policy", config.DEFAULT_MERGE_POLICY)
+    old_lanes = doc.get("policy", {}).get("handoff_lanes", 1)
+    if key == "policy.handoff_lanes":
+        try:
+            lanes = int(value)
+        except ValueError:
+            raise ValueError("policy.handoff_lanes must be a positive integer") from None
+        config.validate_handoff_lanes(lanes, config.validate_merge_policy(old_policy))
+        doc.setdefault("policy", {})["handoff_lanes"] = lanes
+        return str(old_lanes)
     if merge_policy:
-        old = doc.get("project", {}).get("merge_policy", config.DEFAULT_MERGE_POLICY)
         policy = config.validate_merge_policy(value)
-        if old != policy:
+        config.validate_handoff_lanes(old_lanes, policy)
+        if old_policy != policy:
             doc.setdefault("project", {})["merge_policy"] = policy
-        return old
+        return old_policy
 
     cfg = config.load(path)
     implementer.configure_document(doc, cfg, home, updates={pin: value})
@@ -689,7 +701,7 @@ def _config_all(args: argparse.Namespace) -> int:
                         edits.enter_context(config.lock_config_directory(path.parent))
                         locked_dirs.add(path.parent)
                     documents[path] = edits.enter_context(config.edit_locked_config(path))
-                old = _bulk_config_value(home, args.key, args.value, documents.get(path))
+                old = _config_value(home, args.key, args.value, documents.get(path))
                 old_values.setdefault(path, old)
             except (Exception, SystemExit) as exc:
                 # Report malformed settings and catalog responses per instance.
@@ -718,14 +730,16 @@ def cmd_config(args: argparse.Namespace) -> int:
     try:
         if args.all_instances:
             return _config_all(args)
-        if args.key in (None, "project.merge_policy", "merge_policy"):
+        if args.key in (None, "project.merge_policy", "merge_policy", "policy.handoff_lanes"):
+            home = config.home()
             if args.value is not None:
-                policy = config.validate_merge_policy(args.value)
-                with config.edit_config(config.config_path()) as doc:
-                    doc.setdefault("project", {})["merge_policy"] = policy
-            else:
-                policy = config.load().merge_policy
-            print(f"project.merge_policy = {policy}")
+                with config.edit_config(home / "config.toml") as doc:
+                    _config_value(home, args.key, args.value, doc)
+            cfg = config.load(home / "config.toml")
+            if args.key != "policy.handoff_lanes":
+                print(f"project.merge_policy = {cfg.merge_policy}")
+            if args.key in (None, "policy.handoff_lanes"):
+                print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             if args.key:
                 return 0
         key = args.key.removeprefix("implementer.") if args.key else None
@@ -914,7 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
                        description="Show pinned settings and Codex catalog choices. A model change must support "
                                    "the pinned effort and tier. If the catalog omits tier information, "
                                    "service_tier accepts a nonempty identifier without whitespace.")
-    p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy",
+    p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy", "policy.handoff_lanes",
                                               *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
@@ -961,7 +975,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
     sub.add_parser("heartbeat", help="latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
-    dispatch_help = ("Run one unjoined hand-off at a time. A blocked hand-off frees the lane. "
+    dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
                      "Queued replies resume before new hand-offs, including urgent ones. "
                      "Dispatch eligible approvals in go order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges. "

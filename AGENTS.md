@@ -138,18 +138,21 @@ The log keeps one rotated copy. The chief can filter the newest records by subco
 Single-instance commands use `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the public merge policy and implementer keys. Each instance validates an edit
+It accepts the merge policy, hand-off lane count and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 
 ## Execution modes
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. One unjoined hand-off holds the lane during eligible startup and while running.
-Blocking on a question frees the lane. Queued replies take the next free lane in reply order,
-ahead of fresh hand-offs. An auto hand-off with a recorded PR holds the lane through harvest.
-Joining releases the lane immediately. Attached packets can run concurrently with each other
-and with hand-offs. Each attached Codex thread reads the code and stops with its plan and questions.
+override it on go. Set `policy.handoff_lanes` to a positive integer (default 1).
+Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
+to `auto`. An unjoined hand-off occupies a lane during eligible startup and while running.
+Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
+with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
+replies in reply order, then rebase conflicts, then eligible approvals in urgent-first go order.
+Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
+thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
 
@@ -175,7 +178,7 @@ conflicts under either merge policy. Unknown mergeability carries over to the ne
 The chief’s `pr_rebase(id)` and `sm rebase <handle>` also bring a cleanly mergeable PR up to
 date on request. Ordinary PRs use their current base. A mechanical rebase in the packet
 worktree uses a SHA-pinned lease on its recorded branch. A real conflict queues the original
-Codex thread on the hand-off lane to resolve it and push with that lease. Harvest verifies
+Codex thread for a hand-off lane to resolve it and push with that lease. Harvest verifies
 the head and target and delivers the PR comment. The turn follows the run’s merge policy.
 
 ## Experiments (not in the spec yet)
@@ -261,7 +264,7 @@ Cut a release once Justin gives the go.
 4. Justin upgrades live installs and the laptop app himself.
 
 `sm upgrade` marks every managed instance as upgrade pending before reinstalling. Each
-dispatcher finishes its current run and leaves new packets and blocked-run replies for the
+dispatcher finishes all its active runs and leaves new packets and blocked-run replies for the
 new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
 an instance's LaunchAgents are refreshed and all five role locks are free, it restarts the
 server under those locks, clears that instance's mark and kicks its dispatcher. `sm status`
@@ -289,6 +292,7 @@ uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show pinned hand-off settings and their Codex catalog choices
+sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config implementer.reasoning_effort high
 sm config --all-instances implementer.service_tier fast  # check every instance, then set its tier
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges

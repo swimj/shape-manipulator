@@ -160,6 +160,7 @@ open question gets proposed, whatever its strategic timing.
 - When a packet needs code from another packet, pass its handle or id in `builds_on` on
   `packet_propose` or `packet_revise`. Independent edits can overlap and rebase. Leave
   `builds_on` unset for those. A revision keeps an omitted parent and clears it with an empty string.
+- When two packets clearly touch the same area, link them with `builds_on` so they run one after the other.
 - Every proposal cites its item ids and, in `wiki_refs`, the wiki pages it relied on.
 - `rationale` (for Justin, not the coder): why this grouping, why now, what you weighed.
 - **Execution:** propose with `execution="attached"` when Justin wants to stay involved or in the

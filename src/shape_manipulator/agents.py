@@ -357,7 +357,8 @@ def _log_harness_line(activity: RunActivity, line: str) -> None:
         activity.error(e.get("error") or e.get("message"))
 
 
-def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, str] | None = None) -> RunResult:
+def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, str] | None = None,
+            pass_fds: tuple[int, ...] = ()) -> RunResult:
     """Run the harness, writing a readable live log as it goes (`tail -f` it)."""
     import threading
 
@@ -379,7 +380,7 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
     try:
         proc = subprocess.Popen(
             plan.argv, cwd=plan.cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env={**os.environ, **plan.env, **(env or {})},
+            stderr=subprocess.PIPE, env={**os.environ, **plan.env, **(env or {})}, pass_fds=pass_fds,
         )
         err_thread = threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True)
         err_thread.start()

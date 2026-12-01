@@ -36,7 +36,7 @@ WAITING_REVIEW_CHILDREN = """
 """
 
 
-def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict) -> tuple[bool, bool]:
+def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict, lanes: int) -> tuple[bool, bool]:
     """Return whether we recorded the PR outcome and whether this change can wake waiting work."""
     with store.transaction():
         current = store.query_one("SELECT 1 FROM packets WHERE id = ? AND state = ?",
@@ -48,7 +48,7 @@ def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payloa
         if kind == "packet_merged":
             store.set_cursor("rebase-scan", event.seq)
             close_merged_lessons(store, packet["id"], payload["pr_url"], actor)
-        return True, dispatch_waiting(store, lane_freed=held_lane, parent=packet["id"])
+        return True, dispatch_waiting(store, lane_freed=held_lane, parent=packet["id"], lanes=lanes)
 
 
 def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_ref: str,
@@ -73,7 +73,7 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
             raise ValueError(f"GitHub returned no URL or head branch for PR {number}")
         if ref != number and ref.casefold() != url.casefold():
             raise ValueError(f"{pr_ref} does not match the project's PR {url}")
-        recorded, wake = _record_pr_outcome(store, packet, "pr_opened", "human:link", pr_fields(pr))
+        recorded, wake = _record_pr_outcome(store, packet, "pr_opened", "human:link", pr_fields(pr), cfg.handoff_lanes)
         if not recorded:
             raise ValueError(f"packet {packet['handle']} changed state during PR lookup")
     if wake:
@@ -260,7 +260,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             note = f"{pid}: PRs closed without merging"
         else:
             continue
-        recorded, wake = _record_pr_outcome(store, packet, kind, actor, payload)
+        recorded, wake = _record_pr_outcome(store, packet, kind, actor, payload, cfg.handoff_lanes)
         if recorded:
             notes.append(note)
             if packet["state"] in ("blocked", "running"):

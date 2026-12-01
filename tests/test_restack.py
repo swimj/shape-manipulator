@@ -221,7 +221,7 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
         commit_file(gh.repo, "child", "base update")
         git("push", "origin", "main", cwd=gh.repo)
         note = core.pr_rebase(CHIEF, child)["note"]
-        assert "waiting for the hand-off lane" in note
+        assert "waiting for a hand-off lane" in note
         assert "already pending" in core.pr_rebase(CHIEF, p["handle"])["note"]
         assert len(core.store.events(kinds=["pr_rebase_requested"])) == 1
     assert core._packet(child)["restack_job"]["stage"] == "conflict"

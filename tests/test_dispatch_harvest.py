@@ -883,7 +883,7 @@ def test_answer_waits_for_active_handoff_then_runs_before_urgent_go(world, answe
         assert dispatch.pending_reply(store) is None
         assert heartbeat(cfg)["needs_you"] == empty
         board = cli.board(cfg, store, instance)
-        assert "Answered · waiting for the hand-off lane" in board and "answer the shaper" not in board
+        assert "Answered · waiting for a hand-off lane" in board and "answer the shaper" not in board
         digest = core.status(CHIEF)
         assert [p["id"] for p in digest["awaiting_resume"]] == [first] and not digest["blocked"]
         assert next(p for p in snapshot(cfg)["packets"] if p["id"] == first)["reply_queued"] == 1

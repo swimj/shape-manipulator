@@ -277,7 +277,7 @@ class Restack:
             self.git(wt, "rebase", "--abort")
             can_resume = p["harness"] == "codex" and bool(p["thread_id"])
             stage = "conflict" if can_resume else "manual"
-            note = "waiting for the hand-off lane" if can_resume else "no resumable Codex thread"
+            note = "waiting for a hand-off lane" if can_resume else "no resumable Codex thread"
             pending(self.store, p, self.actor, {**job, "stage": stage},
                     f"Restack conflict onto {job['base_branch']} · {note}", attention=not can_resume)
             return None
