@@ -444,24 +444,31 @@ the active list and `thread/read` still returns its turns. An archive error goes
 **Terminal attach.** Use `sm -i <project> attach <handle-or-id>`. It restores an archived hand-off
 with `thread/unarchive`, records the join and resumes the recorded harness in the packet worktree.
 Codex 0.167.2 requires restoration before resume. An attached plan goes to Justin in that thread.
-Older runs with a thread ID default to Codex.
+Older runs with a thread ID default to Codex. Terminal attach uses this command in the same
+Codex home as dispatch.
+
+```sh
+codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
+  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' <thread-id>
+```
+
+sm resolves both absolute Git directories the same way as dispatch. The common directory
+holds objects and refs. The linked worktree's directory holds its index and HEAD.
 
 **App attach.** Run `sm -i <project> attach <handle-or-id> --app` on the mini to get the
 thread ID, `codex://threads/<id>` link and worktree for the mobile or desktop Codex app.
 sm checks the archive through the Codex home’s daemon socket or a short-lived app-server
 child and reports which it used. It records the app join and exits without an interactive
-resume. A running dispatcher turn is reported. If another process owns the thread,
+resume. Git writes may be blocked in the app. Use the printed terminal attach command for commits.
+`thread/unarchive` takes only the thread ID. On 0.167.2, roots supplied on a restore-time
+`thread/resume` were absent on a fresh client's resume. The app can also select permissions
+when it resumes the thread. [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server#unarchive-a-thread)
+
+A running dispatcher turn is reported. If another process owns the thread,
 the app may show it as in use until that process releases it.
 
-**CLI resume (0.167.2).** Run `codex resume <thread-id>` in the trusted packet worktree
-with the same `CODEX_HOME`. A scratch Linux run reopened its history and committed a file containing
-the previous turn's marker and its actual cwd. Resume retained `workspace-write`, write access
-to the common and worktree Git directories, and approval policy `never`. Network access defaulted
-off. Passing `-c sandbox_workspace_write.network_access=true` restored it. The mini's sandboxed
-test shell needed `--no-daemon` to reopen history and send a reply. macOS denied the nested
-sandbox before `pwd` ran, so a native terminal commit is still unverified.
-While the original app-server held the thread, the CLI showed history read-only. Closing the
-server and pressing `R` enabled continuation.
+**CLI resume (0.167.2).** While the original app-server holds the thread, the CLI can show
+its history read-only. Press `R` after that process releases the thread to continue.
 
 **Discovery (CLI 0.167.2).** A scratch rollout recorded source `vscode`, originator
 `shape-manipulator` and the worktree cwd. A second app-server's database-only `thread/list`

@@ -102,6 +102,14 @@ class Project:
              f"+refs/heads/{self.base}:{ref}"], cwd=self.repo)
         return cmd(["git", "rev-parse", "--verify", ref + "^{commit}"], cwd=self.repo).strip()
 
+    def git_writable_roots(self, worktree: Path, cmd: Cmd = run_cmd) -> list[str]:
+        """Codex needs explicit roots for shared refs and the worktree's own index."""
+        common_dir = cmd(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=self.repo).rstrip("\n")
+        worktree_dir = cmd(["git", "rev-parse", "--absolute-git-dir"], cwd=worktree).rstrip("\n")
+        if not Path(worktree_dir).is_relative_to(common_dir):
+            raise CommandError(f"worktree Git directory {worktree_dir} is outside {common_dir}")
+        return [common_dir, worktree_dir]
+
 
 def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd, *, revision: str | None = None,
                      trust: bool = True) -> Path:
@@ -675,11 +683,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             if run_agent:
                 result = run_agent(cfg, plan)
             elif before is None:
-                # If dispatch dies, keep a retry out until this app-server has exited.
-                common_dir = cmd(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=proj.repo).strip()
-                worktree_dir = cmd(["git", "rev-parse", "--absolute-git-dir"], cwd=plan.cwd).strip()
-                if not Path(worktree_dir).is_relative_to(common_dir):
-                    raise CommandError(f"worktree Git directory {worktree_dir} is outside {common_dir}")
+                git_dirs = proj.git_writable_roots(plan.cwd, cmd)
                 steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent)
                             if packet["execution"] == "handoff" else None)
                 settings = None
@@ -688,7 +692,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                     settings = {k: packet[k] for k in IMPLEMENTER_KEYS}
                 elif packet["execution"] == "handoff":
                     settings = implementer.settings(cfg, instance_dir, cwd=cwd)
-                result = agents.execute_app_thread(plan, git_dirs=[common_dir, worktree_dir],
+                # If dispatch dies, keep a retry out until this app-server has exited.
+                result = agents.execute_app_thread(plan, git_dirs=git_dirs,
                                                    pass_fds=(lock.f.fileno(),),
                                                    steering=steering, settings=settings, on_thread_started=record_start)
             else:

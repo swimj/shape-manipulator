@@ -530,10 +530,17 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_co
     from shape_manipulator import config
     from shape_manipulator.store import Store
 
-    store = Store(config.load().db_path)
+    cfg = config.load()
+    repo = tmp_path / 'project "🔧"'
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                    "commit", "-q", "--allow-empty", "-m", "base"], cwd=repo, check=True)
+    cfg.project["repo_path"] = str(repo)
+    (sm_home / "config.toml").write_text(config.render(cfg))
+    store = Store(cfg.db_path)
     pid = "pkt_x1"
     worktree = tmp_path / "working tree"
-    worktree.mkdir()
+    subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(worktree)], cwd=repo, check=True)
     store.append("packet_proposed", actor="shaper", subject=pid, payload={"execution": execution})
     # Missing harness is how pre-upgrade app-server runs appear in the event log.
     store.append("run_started", actor="dispatcher", subject=pid,
@@ -549,14 +556,41 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_co
     command = [sys.executable, "-m", "shape_manipulator.cli", "attach", pid if by_id else handle.upper()]
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [str(worktree), "resume", "--no-daemon", "-c",
-                                          "sandbox_workspace_write.network_access=true", "thread"]
+    git_dir = (worktree / ".git").read_text().removeprefix("gitdir: ").rstrip("\n")
+    roots = json.dumps([str(repo / ".git"), git_dir], ensure_ascii=False)
+    assert result.stdout.splitlines() == [
+        str(worktree), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+        "-c", f"sandbox_workspace_write.writable_roots={roots}", "thread",
+    ]
     assert (archive_codex / "calls").read_text().splitlines() == (
         ["thread/unarchive thread"] if state == "pr_open" else [])
     joined, = store.events(kinds=["run_joined"])
     assert (joined.subject, joined.actor) == (pid, "human:attach")
     assert store.query_one("SELECT state FROM packets")[0] == ("pr_open" if state == "pr_open" else "running")
     assert store.verify() == []
+
+
+def test_terminal_attach_rejects_git_dir_outside_project(sm_home, tmp_path, archive_codex):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    cfg = config.load()
+    repo, unrelated = tmp_path / "repo", tmp_path / "unrelated"
+    for path in (repo, unrelated):
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+    cfg.project["repo_path"] = str(repo)
+    (sm_home / "config.toml").write_text(config.render(cfg))
+    store = Store(cfg.db_path)
+    pid = "pkt_x1"
+    store.append("packet_proposed", actor="shaper", subject=pid)
+    store.append("run_started", actor="dispatcher", subject=pid,
+                 payload={"thread_id": "thread", "worktree": str(unrelated)})
+    archived = archive_codex / "archived" / "thread"
+    archived.touch()
+    result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
+                            capture_output=True, text=True)
+    assert result.returncode == 2 and f"{unrelated / '.git'} is outside {repo / '.git'}" in result.stderr
+    assert archived.exists() and not store.events(kinds=["run_joined"])
 
 
 @pytest.mark.parametrize(("transport", "fails"), [
@@ -638,8 +672,11 @@ def test_attach_app_restores_before_join(sm_home, tmp_path, archive_codex, monke
         assert store.query_one("SELECT state FROM packets")[0] == "failed"
     else:
         assert result.returncode == 0, result.stderr
+        handle = store.query_one("SELECT handle FROM packets")[0]
         assert result.stdout.splitlines() == [
-            f"Thread: {tid}", f"codex://threads/{tid}", f"Worktree: {wt}", f"Restore: {route}"]
+            f"Thread: {tid}", f"codex://threads/{tid}", f"Worktree: {wt}", f"Restore: {route}",
+            f"Git writes may be blocked in the app. For commits, run `sm -i demo attach {handle}` in a terminal.",
+        ]
         joined, = joins
         assert joined.actor == "human:attach" and joined.subject == pid
         assert joined.payload == {"thread_id": tid, "mode": "app", "restore_path": route}

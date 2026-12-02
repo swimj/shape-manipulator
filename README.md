@@ -88,6 +88,7 @@ harvest continues tracking the PR.
 
 To join from the Codex mobile or desktop app, run `sm -i <project> attach <handle> --app`
 on the mini and open the printed `codex://threads/<id>` link. sm records the join and exits.
+The app may block Git writes. Use terminal attach for commits and pushes.
 If the dispatcher or another client still owns the thread, open the link again once it finishes.
 
 ### Rebasing a hand-off PR
