@@ -149,7 +149,9 @@ the override. Both forms accept `--all-instances`.
 ## Execution modes
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. Set `policy.handoff_lanes` to a positive integer (default 1).
+override it on go. A hand-off turn runs until the agent finishes or stops, or the harness exits.
+This also applies when Codex resumes for a reply or a rebase conflict.
+Set `policy.handoff_lanes` to a positive integer (default 1).
 Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
 to `auto`. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off

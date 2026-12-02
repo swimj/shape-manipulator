@@ -377,7 +377,7 @@ class Restack:
             raise CommandError("Packet worktree has a Git operation in progress")
         return self.git(wt, "rev-parse", "HEAD")
 
-    def resolve(self, cfg: Config, pid: str, timeout: int) -> str:
+    def resolve(self, cfg: Config, pid: str) -> str:
         """Resume the original thread once, including after a dispatcher disconnect."""
         with implementer.thread_lock(self.home, pid) as thread, agents.locked(self.home, f"implementer-{pid}") as worker:
             p = Core(self.store)._packet(pid)
@@ -426,7 +426,7 @@ class Restack:
                 plan.reply = codex_app.ReplyTurn(p["thread_id"], job["previous_turn"], job["run_id"])
                 git_dirs = [self.git(wt, "rev-parse", "--path-format=absolute", flag)
                             for flag in ("--git-common-dir", "--git-dir")]
-                result = agents.execute_app_thread(plan, git_dirs=git_dirs, timeout=timeout,
+                result = agents.execute_app_thread(plan, git_dirs=git_dirs,
                                                    network_access=bool(job.get("agent_push")),
                                                    settings=implementer.settings(cfg, self.home, cwd=wt),
                                                    pass_fds=(worker.f.fileno(), thread.f.fileno()))

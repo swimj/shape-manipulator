@@ -318,7 +318,7 @@ def run_thread(
     task: str,
     config: dict[str, Any],
     log: TextIO,
-    timeout: float = 3600,
+    timeout: float | None = None,
     reply: ReplyTurn | None = None,
     defer_answer: str = DEFER_ANSWER,
     activity_path: Path | None = None,
@@ -373,19 +373,21 @@ def run_thread(
             result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
 
         previous_usage = {}
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout if timeout is not None else None
         next_poll = time.monotonic() + STEER_POLL_SECONDS
         if steering:
             steering.open(result.turn_id)
             steering_open = True
-        while time.monotonic() < deadline:
+        while deadline is None or time.monotonic() < deadline:
             wait = 5.0
             if steering:
                 if time.monotonic() >= next_poll:
                     steering.poll(result.turn_id, server)
                     next_poll = time.monotonic() + STEER_POLL_SECONDS
                 wait = max(0, next_poll - time.monotonic())
-            msg = server.next_message(timeout=min(wait, max(0, deadline - time.monotonic())))
+            if deadline is not None:
+                wait = min(wait, max(0, deadline - time.monotonic()))
+            msg = server.next_message(timeout=wait)
             if msg is None:
                 continue
             if steering and "method" not in msg:
