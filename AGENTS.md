@@ -210,7 +210,7 @@ Tried first, written into `docs/spec.md` once they hold up:
   and check time. A wiki-only chief starts in its memory directory and calls `chief_refresh`
   before asking the investigator a code question. After an `sm upgrade` that
   changes the chief's tools or prompt, exit the chief and run `sm -i <project> chief --continue`
-  to reopen the most recent conversation in that mode's working directory. Use
+  to reopen this instance's most recent chief conversation in the current mode. Use
   `--resume <session-id>` to choose a specific conversation. On either resumed launch, sm adds
   `--system-prompt-snapshot off` so new tools come with their current prompt guidance. A scratch
   conversation on Claude Code 2.1.332 verified that both flags preserve history and load the new prompt.
