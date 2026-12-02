@@ -20,6 +20,8 @@ from .ids import is_handle, short_handle
 if TYPE_CHECKING:
     from .store import Event
 
+OPEN_PACKET = "state NOT IN ('merged', 'rejected', 'abandoned', 'dismissed')"
+
 # Index a packet's own reasons for appearing in Needs you. Dependency reasons use packets_parent.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR (state = 'discuss' AND discussion_owner = 'human')
@@ -489,6 +491,11 @@ def _packet_discuss(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_no_go(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="rejected", decision_note=_str(e.payload.get("note")) or None)
     _reopen_items(conn, e)
+
+
+@_on("packet_dismissed")
+def _packet_dismissed(conn: sqlite3.Connection, e: Event) -> None:
+    _set_packet(conn, e, state="dismissed", decision_note=_str(e.payload.get("note")) or None)
 
 
 def _reopen_items(conn: sqlite3.Connection, e: Event) -> None:

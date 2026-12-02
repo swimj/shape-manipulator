@@ -57,10 +57,10 @@ def period_sizes(db: sqlite3.Connection, periods: list[Period]) -> Iterator[tupl
             while row and row["ts"][:10] <= cutoff:
                 projector.apply(scratch, Event.from_row(row))
                 row = next(events, None)
-            yield scratch.execute("""
+            yield scratch.execute(f"""
                 SELECT (SELECT coalesce(sum(length(CAST(content AS BLOB))),0) FROM wiki_pages),
                        (SELECT count(*) FROM items WHERE state IN ('open','held')),
-                       (SELECT count(*) FROM packets WHERE state NOT IN ('merged','rejected','abandoned')),
+                       (SELECT count(*) FROM packets WHERE {projector.OPEN_PACKET}),
                        (SELECT count(*) FROM tensions WHERE state='open')
             """).fetchone()
 

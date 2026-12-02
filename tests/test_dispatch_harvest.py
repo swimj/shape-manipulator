@@ -1703,24 +1703,30 @@ def test_abandon_blocked_packet_preserves_worktree(world, monkeypatch):
 
 
 @pytest.mark.parametrize("operation", ["link", "harvest"])
-def test_pr_lookup_cannot_revive_concurrently_abandoned_packet(world, operation):
+@pytest.mark.parametrize("outcome", ["abandoned", "dismissed"])
+def test_pr_lookup_cannot_revive_concurrently_closed_packet(world, operation, outcome):
     cfg, core, instance, _ = world
     pid = approve(core)
     gh = FakeGh()
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, open_pr=False))
+    if outcome == "dismissed":
+        core.store.append("run_failed", actor="harvester", subject=pid)
     gh.open("feature/done")
 
-    def abandon_during_lookup(argv, **kwargs):
+    def close_during_lookup(argv, **kwargs):
         if argv[0] == "gh":
-            core.packet_abandon(SHAPER, pid, "Justin ruled out this approach.")
+            if outcome == "abandoned":
+                core.packet_abandon(SHAPER, pid, "Justin ruled out this approach.")
+            else:
+                core.packet_dismiss(CHIEF, pid, "Another packet covers this.")
         return gh(argv, **kwargs)
 
     if operation == "link":
         with pytest.raises(ValueError, match="changed state"):
-            link_pr(cfg, core.store, instance, pid, "1", cmd=abandon_during_lookup)
+            link_pr(cfg, core.store, instance, pid, "1", cmd=close_during_lookup)
     else:
-        assert harvest_once(cfg, core.store, instance, cmd=abandon_during_lookup, write_completion=Writer()) == []
-    assert core._packet(pid)["state"] == "abandoned"
+        assert harvest_once(cfg, core.store, instance, cmd=close_during_lookup, write_completion=Writer()) == []
+    assert core._packet(pid)["state"] == outcome
     assert not core.store.events(kinds=["pr_opened"])
 
 
@@ -2058,7 +2064,7 @@ def test_dispatch_skips_waiting_child_in_go_order(world, parent_state):
     assert f"waiting on {core._packet(parent)['handle']}" in cli.board(cfg, core.store, instance)
 
 
-@pytest.mark.parametrize("parent_state", ["failed", "rejected", "abandoned"])
+@pytest.mark.parametrize("parent_state", ["failed", "rejected", "abandoned", "dismissed"])
 def test_stopped_dependency_needs_justin_and_can_be_revised(world, parent_state):
     from shape_manipulator.overview import heartbeat
 
@@ -2073,6 +2079,8 @@ def test_stopped_dependency_needs_justin_and_can_be_revised(world, parent_state)
         core.store.append("run_failed", actor="dispatcher", subject=parent)
         if parent_state == "abandoned":
             core.packet_abandon(SHAPER, parent, "replace the brief")
+        elif parent_state == "dismissed":
+            core.packet_dismiss(CHIEF, parent, "Work carried elsewhere")
     assert next_packet(core.store) is None
     board = cli.board(cfg, core.store, instance)
     assert "Needs you · dependency stopped" in board and f"waiting on {handle} · parent {parent_state}" in board

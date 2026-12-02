@@ -23,6 +23,9 @@ project codebases ("codelines") and manages the work that flows into them:
   `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It records his ideas, answers
   and decisions, including explicit requests to rebase a hand-off PR with `pr_rebase`.
+  When Justin explicitly confirms a failed packet's PR was closed on purpose, the chief
+  calls `packet_dismiss` with his reason. The packet enters the terminal `dismissed`
+  state and its intake items stay `in_packet`.
   On his word it can send his exact guidance to a running hand-off with `chief_steer`,
   including changes to the approved goal or acceptance.
   It can delegate a focused code, web or sm question to a read-only investigator in its
@@ -173,7 +176,7 @@ his amendments. A lost acknowledgement is checked against turn history without r
 The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
 Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR
 target. An auto parent must merge first. Once the parent merges, the child uses the fetched project
-base. A failed, rejected or abandoned parent surfaces the child under Needs you. Work and `sm status`
+base. A failed, rejected, abandoned or dismissed parent surfaces the child under Needs you. Work and `sm status`
 group open PR stacks in parent-first order. For stacked review hand-offs, dispatch creates the
 child branch on origin. Harvest rebases from the recorded parent commit when the parent moves
 or squash-merges. It pushes with a lease pinned to the observed child head. Joined packets and

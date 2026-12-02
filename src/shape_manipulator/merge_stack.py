@@ -9,6 +9,7 @@ from . import agents, implementer
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, find_prs, run_cmd
+from .projector import OPEN_PACKET
 from .restack import Restack
 from .store import Store
 
@@ -24,7 +25,7 @@ def _path(store: Store, ref: str, base: str) -> list[dict]:
         path.insert(0, parent)
     while True:
         children = store.query("SELECT id,handle FROM packets WHERE builds_on=? AND base_commit IS NOT NULL AND pr_url IS NOT NULL"
-                               " AND state NOT IN ('merged','abandoned','rejected') ORDER BY created_seq", (path[-1]["id"],))
+                               f" AND {OPEN_PACKET} ORDER BY created_seq", (path[-1]["id"],))
         if len(children) > 1:
             handles = ", ".join(child["handle"] for child in children)
             raise CommandError(f"Choose a child path through {handles}")

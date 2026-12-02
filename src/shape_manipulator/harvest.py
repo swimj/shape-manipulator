@@ -31,7 +31,7 @@ from .store import Store
 
 WAITING_REVIEW_CHILDREN = """
     SELECT p.* FROM packets p JOIN packets parent ON parent.id=p.builds_on WHERE p.execution='handoff'
-    AND p.state IN ('approved','queued') AND parent.state IN ('failed','abandoned')
+    AND p.state IN ('approved','queued') AND parent.state IN ('failed','abandoned','dismissed')
     AND parent.merge_policy IS NOT 'auto' AND parent.execution='handoff' AND parent.pr_url IS NOT NULL
 """
 

@@ -93,7 +93,7 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id"}.get(args.handle)
+    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id", "packet_dismiss": "id"}.get(args.handle)
     kwargs = json.loads(args.json) if args.json else _parse_kv(args.args, text_key=text_key)
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
 
@@ -106,13 +106,14 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
     from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows
     from .dependencies import PACKETS_WITH_PARENT, pr_stacks
+    from .projector import OPEN_PACKET
     from .steering import RECENT_STEERS
 
     name = cfg.name
     paused = upgrade_pending.is_pending(instance_dir)
     packets = _rows(store.query(
         f"SELECT p.*, ({REPLY_QUEUED}) AS reply_queued FROM {PACKETS_WITH_PARENT} p"
-        " WHERE state NOT IN ('merged', 'rejected', 'abandoned')"
+        f" WHERE {OPEN_PACKET}"
         " ORDER BY urgent DESC, created_seq"
     ))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))

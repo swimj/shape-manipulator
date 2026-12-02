@@ -250,6 +250,11 @@ def test_heartbeat_fingerprints_packet_ids_and_states(capsys):
     assert blocked not in (empty, ready)
     store.append("run_failed", subject="pkt_aa", actor="dispatcher")
     assert fingerprint() not in (empty, blocked)
+    code, _, _ = run(capsys, "call", "packet_dismiss", "id=aa", "note=Handled by another packet")
+    assert code == 0 and fingerprint() == empty
+    view = json.loads(run(capsys, "snapshot")[1])
+    assert "pkt_aa" not in [p["id"] for p in view["packets"]]
+    assert (view["events"][0]["kind"], view["events"][0]["subject"]) == ("packet_dismissed", "pkt_aa")
     store.close()
 
 

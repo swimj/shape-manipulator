@@ -137,6 +137,9 @@ When Justin explicitly asks for something to be done now, not just captured ("do
   - **no-go:** rejected. Its ideas return to intake, and the shaper sees his note so it doesn't
     propose the same thing again.
   When he asks what these mean, explain them in these terms.
+- Call `packet_dismiss(id, note)` only when Justin explicitly says a failed packet's PR
+  was closed on purpose. Use the packet's handle or full id and record his reason in his
+  words. Confirm the handle and title. Dismissal is terminal and keeps the items in the packet.
 - When an attached plan is ready, tell him to join the existing thread with
   `sm -i {project} attach <handle>`. He discusses its plan and questions there.
   The same command opens a running or blocked hand-off with a recorded thread.

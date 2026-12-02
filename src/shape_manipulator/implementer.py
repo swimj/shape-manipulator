@@ -41,7 +41,7 @@ def archive_finished_thread(cfg: Config, store: Store, instance_dir: Path, packe
         with join_lock(instance_dir, packet_id):
             packet = store.query_one(
                 "SELECT thread_id FROM packets WHERE id=? AND execution='handoff' AND harness='codex'"
-                " AND joined=0 AND thread_id IS NOT NULL AND state IN ('pr_open','merge_blocked','merged','failed')",
+                " AND joined=0 AND thread_id IS NOT NULL AND state IN ('pr_open','merge_blocked','merged','failed','dismissed')",
                 (packet_id,),
             )
             if packet:
