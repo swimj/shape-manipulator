@@ -31,6 +31,7 @@ SPEC_ROLES = {
     "packet_get": {"chief", "shaper", "compactor", "reviewer"},
     "packet_list": {"chief", "shaper", "compactor"},
     "packet_decide": {"chief"},
+    "packet_dismiss": {"chief"},
     "tension_resolve": {"chief", "shaper"},
     "item_list": {"chief", "shaper"},
     "item_get": {"chief", "shaper"},
@@ -85,6 +86,7 @@ EXAMPLE_ARGS = {
     "packet_get": {"id": "pkt_x"},
     "packet_list": {},
     "packet_decide": {"id": "pkt_x", "decision": "go"},
+    "packet_dismiss": {"id": "pkt_x", "note": "Covered elsewhere"},
     "tension_resolve": {"id": "ten_x", "resolution": "r"},
     "item_list": {},
     "item_get": {"id": "itm_x"},
@@ -501,6 +503,19 @@ def test_packet_propose_validation(core):
     assert core._packet(pkt)["wiki_refs"] == ["index.md"]
     with pytest.raises(HandleError):
         propose(core, [a])  # already in a packet: no duplicate proposals
+
+
+@pytest.mark.parametrize("event", [None, "packet_go", "packet_discuss", "packet_no_go", "packet_queued",
+                                   "run_started", "run_blocked", "pr_opened", "pr_merge_blocked",
+                                   "packet_merged", "packet_abandoned", "packet_dismissed"])
+def test_dismiss_refuses_every_state_except_failed(core, event):
+    pid = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    if event:
+        core.store.append(event, actor="test", subject=pid)
+    before = core.store.max_seq()
+    with pytest.raises(HandleError, match="only failed packets"):
+        core.packet_dismiss(CHIEF, pid, "Covered elsewhere")
+    assert core.store.max_seq() == before
 
 
 @pytest.mark.parametrize("event", [None, "packet_go", "packet_discuss", "packet_no_go", "packet_queued",

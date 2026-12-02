@@ -472,6 +472,16 @@ class Core:
         ev = self.store.append(DECISIONS[decision], actor=caller.actor, subject=id, payload=payload)
         return {"id": id, "handle": p["handle"], "title": p["title"], "state": self._packet(id)["state"], "seq": ev.seq}
 
+    @handle("chief", writes=True)
+    def packet_dismiss(self, caller: Caller, id: str, note: str) -> dict[str, Any]:
+        _nonempty(note, "note")
+        with self.store.transaction():
+            p = self._packet(id)
+            _require(p["state"] == "failed",
+                     f"packet {p['handle']} is {p['state']}; only failed packets can be dismissed")
+            ev = self.store.append("packet_dismissed", actor=caller.actor, subject=p["id"], payload={"note": note})
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "dismissed", "seq": ev.seq}
+
     # -- reading intake and tensions ---------------------------------------------
     # Roles are limited on writes, not reads: the chief sees the whole
     # control plane so it can judge new ideas and work through open questions.

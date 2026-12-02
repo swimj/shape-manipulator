@@ -9,7 +9,7 @@ from .activity import recent_activity
 from .config import Config
 from .core import LESSONS_BY_STATE, REPLY_QUEUED
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
-from .projector import NEEDS_YOU
+from .projector import NEEDS_YOU, OPEN_PACKET
 from .steering import RECENT_STEERS
 from .store import open_reader
 
@@ -111,7 +111,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
         packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
                        f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
                        f" FROM {source} p"
-                       " WHERE state NOT IN ('merged','rejected','abandoned') ORDER BY urgent DESC,created_seq")
+                       f" WHERE {OPEN_PACKET} ORDER BY urgent DESC,created_seq")
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
             if packet["thread_id"] and packet["worktree"]:

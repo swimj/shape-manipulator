@@ -56,6 +56,7 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "packet_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_no_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_discuss": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
+        "packet_dismissed": st.fixed_dictionaries({"note": text}),
         "run_started": st.fixed_dictionaries({"run_id": text, "branch": text}, optional={"worktree": text, "thread_id": text}),
         "run_blocked": st.fixed_dictionaries({"question": text, "thread_id": text, "turn_id": text}),
         "run_resumed": st.fixed_dictionaries({"run_id": text}),

@@ -74,7 +74,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | --- | --- | --- |
 | intake | item_added | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
-| decision | packet_go, packet_no_go, packet_discuss | chief, on the human's word only |
+| decision | packet_go, packet_no_go, packet_discuss, packet_dismissed | chief, on the human's word only |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_branch_created, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked and run_failed), chief or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief and shaper for gaps |
@@ -168,9 +168,12 @@ stateDiagram-v2
   pr_open --> merged: PR merged
   pr_open --> failed: PR closed
   failed --> abandoned: shaper abandons with reason
+  failed --> dismissed: chief records deliberate PR closure
 ```
 
 Go, no-go and discuss are your decisions, recorded through the chief. The shaper can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` first. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
+
+When you explicitly confirm that a failed packet’s PR was closed deliberately, the chief calls `packet_dismiss` with your reason. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. Its intake items stay `in_packet`. The original `run_failed` event and failure reason remain available.
 
 After go, the shaper can revise an approved or queued packet up to the atomic `run_started` claim. A change within the existing goal and acceptance records `packet_revised_after_go`. The packet stays approved with its original approval sequence and decision note. A change to scope or acceptance records `packet_reproposed_after_go`, clears the approval sequence and returns the revised proposal to “Needs you” for a fresh decision. Either revision releases a queued claim. Dispatch selects again before sending a brief. If the run started first, the shaper follows the `run_steer` path for an active Codex hand-off.
 
@@ -178,7 +181,7 @@ Both execution modes start on dispatch after go. With the Codex app-server imple
 
 A shaper can set `builds_on` on a proposal or revision when its code needs another packet. The tool resolves a parent handle or full id and stores its full id. Unknown parents, self-references and cycles are refused. Omitting the field on a revision keeps the parent. An empty string clears it.
 
-An approved child in either execution mode waits until its parent merges or has an open review PR with a recorded head branch. While it waits it holds no lane, and dispatch continues in go order among eligible packets. A failed, rejected or abandoned parent puts the child in “Needs you” with the parent handle and state. A recovered parent or a revised dependency can make the child eligible again.
+An approved child in either execution mode waits until its parent merges or has an open review PR with a recorded head branch. While it waits it holds no lane, and dispatch continues in go order among eligible packets. A failed, rejected, abandoned or dismissed parent puts the child in “Needs you” with the parent handle and state. A recovered parent or a revised dependency can make the child eligible again.
 
 For a parent with a review PR, dispatch fetches the PR head from origin and starts the child there. A hand-off targets that branch in its PR. For an auto parent, the child waits through PR open and merge blockage, including after Justin joins. Once harvest records a merge, dispatch fetches the project base for the child. The parent's recorded policy determines when its code is available. The child's own kickoff policy determines who merges its PR. Each stacked run records its target branch and starting commit so harvest can exclude inherited branches even after the parent branch disappears. For a review hand-off stacked on another review hand-off, dispatch creates a fresh remote head at the inherited commit, records its ownership and names the head in the brief.
 
@@ -271,8 +274,9 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
-| `packet_list(state?)` | chief, shaper, compactor | list packet summaries |
+| `packet_list(state?)` | chief, shaper, compactor | list packet summaries in any state, including dismissed packets and their decision notes |
 | `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
+| `packet_dismiss(id, note)` | chief | On Justin’s explicit word that the PR was closed deliberately, append packet_dismissed with his nonblank reason. Accepts only failed packets. |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | records premature_delegation and returns the active lesson's ID |
 | `lesson_close(id, outcome, note)` | chief | records lesson_integrated or lesson_dropped on Justin's decision |
@@ -473,7 +477,9 @@ While the app runs, it also polls `sm -i <instance> heartbeat` over SSH about ev
 
 When Justin sends a packet back with `discuss`, Work shows it under Queued with “Waiting on shaper” and his decision note, if any. The shaper's revision returns it to “Needs you” as a proposal. A fast-lane packet flagged by the shaper needs Justin's input on the review concern.
 
-The first snapshot after launch or a host or project switch sets the baseline for Work's “Needs you” group. Each later refresh compares packet IDs with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs, blocked runs, attached plans ready to join, open auto PRs needing a merge and children of failed, rejected or abandoned packets.
+Dismissed packets leave the snapshot’s work list and the “Needs you” group. Recent activity shows the dismissal event.
+
+The first snapshot after launch or a host or project switch sets the baseline for Work's “Needs you” group. Each later refresh compares packet IDs with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs, blocked runs, attached plans ready to join, open auto PRs needing a merge and children of failed, rejected, abandoned or dismissed packets.
 
 The app also notifies once per brief revision. The alert names the handle and title, distinguishes revisions before and after go, and calls for a fresh decision when the revision withdrew go. A revision that brings the packet into Needs you supplies the arrival alert. Clicking any alert brings the window forward. The app asks for permission on the first alert and continues refreshing if permission is denied.
 
@@ -505,7 +511,7 @@ whose subject is that packet. Every merged packet counts, including those with z
 attributed spend.
 
 The size table replays the log through each period end. It pairs spend with wiki content
-bytes, open and held intake, packets outside merged/rejected/abandoned, and open tensions.
+bytes, open and held intake, packets outside the merged, rejected, abandoned and dismissed states, and open tensions.
 Ratios show USD per KiB or per entry. The shaper table pairs measured inputs with each
 run's cost. Runs predating measurement still contribute to the other views.
 

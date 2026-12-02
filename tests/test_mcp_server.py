@@ -333,6 +333,39 @@ def test_handle_errors_surface_as_tool_errors(server):
     assert result.is_error and "no packet" in result.content[0].text
 
 
+def test_chief_dismissal_keeps_failed_packet_items_closed_after_replay(server):
+    cfg, core = server
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    items = [core.intake_add(chief, text)["id"] for text in ("Export notes", "Include dates")]
+    packet = core.packet_propose(shaper, "Export", "S", "Export dated notes.", items, "Requested")
+    pid = packet["id"]
+    core.packet_decide(chief, pid, "go")
+    failure = core.store.append("run_failed", actor="harvester", subject=pid,
+                                payload={"reason": "all PRs closed without merging"})
+    args = {"id": packet["handle"], "note": "The new export already includes dates."}
+    for invalid in ({"id": pid}, {**args, "note": "  "}, {**args, "note": None}):
+        assert call(cfg, "chief", "packet_dismiss", invalid).is_error
+    assert call(cfg, "shaper", "packet_dismiss", args).is_error
+    result = payload(call(cfg, "chief", "packet_dismiss", args))
+    event, = core.store.events(after=failure.seq)
+    assert (event.kind, event.actor, event.subject, event.payload) == (
+        "packet_dismissed", "human:chief", pid, {"note": args["note"]})
+    assert result["seq"] == event.seq and result["state"] == "dismissed"
+
+    detail = core.packet_get(chief, pid)
+    assert (detail["state"], detail["decision_note"], detail["failure"]) == (
+        "dismissed", args["note"], failure.payload["reason"])
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    assert core.packet_get(chief, pid) == detail
+    for item_id in items:
+        item = core.item_get(chief, item_id)
+        assert (item["state"], item["packet_id"]) == ("in_packet", pid)
+    assert pid in [p["id"] for p in core.packet_list(chief, state="dismissed")]
+    assert pid not in [p["id"] for p in core.packet_list(chief, state="failed")]
+    assert pid not in [p["id"] for p in core.status(chief)["failed"]]
+
+
 def test_shaper_abandons_and_reproposes_over_mcp(server):
     cfg, core = server
     item = payload(call(cfg, "chief", "intake_add", {"text": "Export my notes"}))["id"]

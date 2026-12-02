@@ -3,7 +3,7 @@
 # Read the parent's recorded kickoff policy. A PR without a recorded policy is human-reviewed.
 STACKABLE = """parent.state = 'pr_open' AND parent.merge_policy IS NOT 'auto'
     AND coalesce(parent.pr_state, 'OPEN') = 'OPEN' AND parent.branch IS NOT NULL"""
-STOPPED_PARENT = "parent.state IN ('failed', 'rejected', 'abandoned')"
+STOPPED_PARENT = "parent.state IN ('failed', 'rejected', 'abandoned', 'dismissed')"
 BEFORE_START = "p.state IN ('approved', 'queued', 'proposed', 'discuss')"
 PACKETS_WITH_PARENT = f"""(
     SELECT p.*,

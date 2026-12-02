@@ -170,7 +170,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def packet_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
         """Packet summaries, optionally filtered by state (proposed, discuss, approved, queued,
-        running, blocked, pr_open, merged, failed, rejected, abandoned). [chief, shaper, compactor]"""
+        running, blocked, pr_open, merge_blocked, merged, failed, rejected, abandoned, dismissed). [chief, shaper, compactor]"""
         return await call(ctx, "packet_list", state=state)
 
     @mcp.tool()
@@ -183,6 +183,12 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         On go, execution may override how it runs: handoff (an agent does it unattended) or
         attached (a worktree is prepared and Justin works alongside an agent). [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution)
+
+    @mcp.tool()
+    async def packet_dismiss(ctx: Context, id: str, note: str) -> dict[str, Any]:
+        """Resolve a failed packet by handle or full id only when Justin explicitly says the PR
+        was closed deliberately. Record his reason in note. Its items stay in the packet. [chief]"""
+        return await call(ctx, "packet_dismiss", id=id, note=note)
 
     @mcp.tool()
     async def fast_track(
