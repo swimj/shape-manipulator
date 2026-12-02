@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import Carbon.HIToolbox
 #if SM_UPDATES
 import Combine
 import Sparkle
@@ -120,6 +121,51 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, UNUse
     }
 }
 
+private struct ProjectSelection: FocusedValueKey {
+    typealias Value = ProjectSelection
+    let projects: [String]
+    let selection: Binding<String>
+
+    func cycle(by step: Int) {
+        guard projects.count > 1, let index = projects.firstIndex(of: selection.wrappedValue) else { return }
+        selection.wrappedValue = projects[(index + step + projects.count) % projects.count]
+    }
+
+    var picker: some View {
+        Picker("Project", selection: selection) {
+            ForEach(projects, id: \.self) { Text($0).tag($0) }
+        }
+        .pickerStyle(.inline)
+    }
+}
+
+private extension FocusedValues {
+    var projectSelection: ProjectSelection? {
+        get { self[ProjectSelection.self] }
+        set { self[ProjectSelection.self] = newValue }
+    }
+}
+
+private struct ProjectCommands: Commands {
+    @FocusedValue(\.projectSelection) private var selection
+
+    var body: some Commands {
+        CommandMenu("Project") {
+            Group {
+                Button("Next Project") { selection?.cycle(by: 1) }
+                    .keyboardShortcut(.tab, modifiers: .control)
+                Button("Previous Project") { selection?.cycle(by: -1) }
+                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+            }
+            .disabled((selection?.projects.count ?? 0) < 2)
+            if let selection, !selection.projects.isEmpty {
+                Divider()
+                selection.picker
+            }
+        }
+    }
+}
+
 @main
 struct ShapeMonitor: App {
     @NSApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
@@ -137,14 +183,15 @@ struct ShapeMonitor: App {
         }
         .defaultSize(width: 740, height: 580)
         .windowToolbarStyle(.unified(showsTitle: false))
-        #if SM_UPDATES
         .commands {
+            ProjectCommands()
+            #if SM_UPDATES
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…", action: updates.checkForUpdates)
                     .disabled(!updates.canCheck)
             }
+            #endif
         }
-        #endif
     }
 }
 
@@ -157,6 +204,7 @@ private struct Overview: View {
     @AppStorage("smInstance") private var instance = ""
     @AppStorage("snapshotRefreshInterval") private var refreshInterval = RefreshInterval.fiveMinutes
     @ViewState private var projects: [String] = []
+    @ViewState private var projectKeyMonitor: Any?
     @ViewState private var discoveryError: String?
     @ViewState private var snapshot: Snapshot?
     @ViewState private var error: String?
@@ -194,6 +242,7 @@ private struct Overview: View {
         }
         .frame(minWidth: 520, minHeight: 360)
         .navigationTitle(projectTitle)
+        .focusedSceneValue(\.projectSelection, projectSelection)
         .toolbar {
             if #available(macOS 26, *) {
                 projectMenu.sharedBackgroundVisibility(.hidden)
@@ -218,7 +267,14 @@ private struct Overview: View {
                 refresh()
             }
         }
-        .onAppear { if !host.isEmpty { refresh() } }
+        .onAppear {
+            monitorProjectShortcuts()
+            if !host.isEmpty { refresh() }
+        }
+        .onDisappear {
+            if let projectKeyMonitor { NSEvent.removeMonitor(projectKeyMonitor) }
+            projectKeyMonitor = nil
+        }
         .task(id: nextRefresh) { [nextRefresh] in await autoRefresh(at: nextRefresh) }
         .task(id: connection) { [connection] in
             await refreshes.pollHeartbeats(connection) { seq in
@@ -272,19 +328,37 @@ private struct Overview: View {
 
     private var projectTitle: String { snapshot?.project ?? (instance.isEmpty ? "Shape Manipulator" : instance) }
 
+    private var projectSelection: ProjectSelection {
+        ProjectSelection(projects: projects, selection: Binding(get: { instance }, set: { project in
+            guard project != instance else { return }
+            select(project)
+            refresh(discoverProjects: false)
+        }))
+    }
+
+    private func monitorProjectShortcuts() {
+        // Handle these before AppKit uses Control-Tab to move focus out of a list or text view.
+        guard projectKeyMonitor == nil else { return }
+        projectKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == kVK_Tab, projects.count > 1,
+                  let window = event.window, window.isMainWindow, window.isKeyWindow,
+                  window.attachedSheet == nil else { return event }
+            let modifiers = event.modifierFlags.intersection([.control, .shift, .option, .command, .function])
+            switch modifiers {
+            case .control: projectSelection.cycle(by: 1)
+            case [.control, .shift]: projectSelection.cycle(by: -1)
+            default: return event
+            }
+            return nil
+        }
+    }
+
     private var projectMenu: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             VStack(alignment: .leading, spacing: 1) {
                 Menu {
                     if !projects.isEmpty {
-                        Picker("Project", selection: Binding(get: { instance }, set: { selected in
-                            guard selected != instance else { return }
-                            select(selected)
-                            refresh(discoverProjects: false)
-                        })) {
-                            ForEach(projects, id: \.self) { Text($0).tag($0) }
-                        }
-                        .pickerStyle(.inline)
+                        projectSelection.picker
                         Divider()
                     }
                     Button("Connection Settings…") { settings = true }

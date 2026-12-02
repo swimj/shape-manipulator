@@ -102,6 +102,9 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
+The toolbar picker and the **Project** menu share the same selection and snapshot refresh.
+Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
+
 The Work view places Open questions immediately after Needs you, ahead of In progress.
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
 The app posts local notifications for arrivals in Needs you and for each brief revision.

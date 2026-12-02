@@ -445,7 +445,9 @@ Claude returns a JSON object with a `pages` array. Each entry contains a unique 
 
 ### Read-only native Mac client
 
-The laptop discovers projects on its configured SSH host with `sm instances`. Its title-bar project menu selects an instance for Work, Backlog and Wiki and remembers the selection across launches. Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. A slider beside Refresh selects 15 seconds, 1 minute, 5 minutes or 20 minutes and remembers the choice across launches. Manual refresh and connection changes restart the countdown. Only one SSH read runs at a time.
+The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. Each switch loads the selected instance’s snapshot for Work, Backlog and Wiki. The app remembers the selection across launches.
+
+Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. A slider beside Refresh selects 15 seconds, 1 minute, 5 minutes or 20 minutes and remembers the choice across launches. Manual refresh and connection changes restart the countdown. Only one SSH read runs at a time.
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
