@@ -821,13 +821,10 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     return 0
 
 
-# Resume keeps the thread's Git roots. Codex needs the network override again to push PRs.
-RESUME_COMMANDS = {"codex": ("codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true")}
-
-
 def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool) -> tuple[list[str] | None, bool]:
     from . import agents, codex_app, implementer
     from .core import holds_handoff_lane
+    from .dispatch import Project
 
     packet = Core(store)._packet(packet_ref)
     if not packet["thread_id"]:
@@ -838,19 +835,22 @@ def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool
         raise ValueError(f"{packet['handle']} has no recorded thread. {reason}")
     if not packet["worktree"]:
         raise ValueError(f"{packet['handle']} has no recorded worktree for its thread")
-    command = RESUME_COMMANDS.get(packet["harness"])
-    if not command:
+    if packet["harness"] != "codex":
         raise ValueError(f"no resume command for the recorded harness {packet['harness']!r}")
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     worktree = Path(packet["worktree"]).resolve()
+    thread_id = packet["thread_id"]
+    resume_argv = None
     if app:
         if not worktree.is_dir():
             raise ValueError(f"could not find the recorded worktree {worktree}")
     else:
+        if not shutil.which("codex"):
+            raise ValueError("could not find the resume command 'codex' on PATH")
+        roots = Project.from_config(cfg, instance_dir).git_writable_roots(worktree)
+        resume_argv = ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+                       "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}", thread_id]
         os.chdir(worktree)
-        if not shutil.which(command[0]):
-            raise ValueError(f"could not find the resume command {command[0]!r} on PATH")
-    thread_id = packet["thread_id"]
     payload = {"thread_id": thread_id}
     with ExitStack() as locks:
         if app or packet["execution"] == "handoff":
@@ -866,19 +866,20 @@ def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool
             store.append("run_joined", actor="human:attach", subject=packet["id"], payload=payload)
     if app:
         print(f"Thread: {thread_id}\ncodex://threads/{thread_id}\nWorktree: {worktree}\nRestore: {route}")
+        print("Git writes may be blocked in the app. For commits, run "
+              f"`{cfg.attach_command(packet['handle'])}` in a terminal.")
         try:
             with agents.locked(instance_dir, f"implementer-{packet['id']}"):
                 pass
         except agents.LockBusy:
             print("The dispatcher is still using this thread. The app may show it as in use until the turn ends.")
-        return None, held_lane
-    return [*command, thread_id], held_lane
+    return resume_argv, held_lane
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
     from contextlib import closing
     from .codex_app import AppServerError
-    from .dispatch import nudge_if_waiting
+    from .dispatch import CommandError, nudge_if_waiting
 
     try:
         cfg = config.load()
@@ -887,7 +888,7 @@ def cmd_attach(args: argparse.Namespace) -> int:
             if held_lane:
                 nudge_if_waiting(store, cfg.instance_dir or cfg.db_path.parent)
         return _interactive(argv) if argv is not None else 0
-    except (OSError, ValueError, AppServerError) as exc:
+    except (OSError, ValueError, AppServerError, CommandError) as exc:
         return _failure(args, 2, exc, "error: ", "Could not join the packet thread")
 
 

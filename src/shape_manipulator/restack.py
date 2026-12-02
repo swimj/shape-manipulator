@@ -424,8 +424,7 @@ class Restack:
                     job = {**job, "previous_turn": turn}
                     pending(self.store, p, self.actor, job, p["restack_note"])
                 plan.reply = codex_app.ReplyTurn(p["thread_id"], job["previous_turn"], job["run_id"])
-                git_dirs = [self.git(wt, "rev-parse", "--path-format=absolute", flag)
-                            for flag in ("--git-common-dir", "--git-dir")]
+                git_dirs = self.project.git_writable_roots(wt, self.cmd)
                 result = agents.execute_app_thread(plan, git_dirs=git_dirs,
                                                    network_access=bool(job.get("agent_push")),
                                                    settings=implementer.settings(cfg, self.home, cwd=wt),
