@@ -589,7 +589,7 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
   and each newly harvested merge also refresh the copy. A failed fetch leaves the published
   revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
 - After an `sm upgrade` that changes the chief's tools or prompt, exit the chief and run
-  `sm chief --continue` to reopen the most recent conversation in the chief's working directory,
+  `sm chief --continue` to reopen this instance's most recent chief conversation in the current mode,
   or `sm chief --resume <session-id>` to choose a specific conversation. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
   prompt guidance for its tools. `--dry-run` shows the launch arguments, including the agent definitions.

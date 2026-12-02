@@ -925,25 +925,35 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sm", description="shape-manipulator control plane")
-    parser.add_argument("-i", "--instance", help="project instance to act on (or set SM_INSTANCE)")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("-i", "--instance", metavar="PROJECT",
+                        help="select one instance by project name. If omitted, sm uses SM_INSTANCE or the sole "
+                             "instance. SM_HOME, when set, takes precedence.")
+    sub = parser.add_subparsers(title="commands (default scope in brackets)", metavar="COMMAND",
+                                dest="command", required=True)
 
-    sub.add_parser("instances", help="list instances and their ports").set_defaults(func=cmd_instances)
+    def command(name: str, scope: str, summary: str, *, description: str | None = None) -> argparse.ArgumentParser:
+        selection = ("Uses the selected instance by default. Pass -i PROJECT before the command, set SM_INSTANCE, "
+                     "or let sm select the sole instance. SM_HOME, when set, takes precedence.")
+        return sub.add_parser(name, help=f"[{scope}] {summary}", description=description or summary,
+                              epilog=selection if scope == "one instance" else None)
 
-    p = sub.add_parser("init", help="create an instance for one project: config, role tokens, database")
+    command("instances", "all instances", "list all instances and their ports").set_defaults(func=cmd_instances)
+
+    p = command("init", "no instance required", "create an instance for the named project",
+                description="Create the config, role tokens and database for the named project.")
     p.add_argument("--force", action="store_true", help="overwrite config and regenerate tokens")
     p.add_argument("project", help="name of the one project (codeline) this instance manages")
     p.add_argument("--port", type=int, help=f"MCP port; give each instance its own (default {config.DEFAULT_PORT})")
     p.set_defaults(func=cmd_init)
 
-    sub.add_parser("rebuild-index", help="drop the index and replay the log").set_defaults(
+    command("rebuild-index", "one instance", "drop the index and replay the log").set_defaults(
         func=cmd_rebuild_index
     )
-    sub.add_parser("verify", help="compare the live index with a replay of the log").set_defaults(
+    command("verify", "one instance", "compare the live index with a replay of the log").set_defaults(
         func=cmd_verify
     )
 
-    p = sub.add_parser("call", help="call any handle as a role, e.g. sm call packet_list state=proposed")
+    p = command("call", "one instance", "call any handle as a role, e.g. sm call packet_list state=proposed")
     p.add_argument("handle", choices=sorted(HANDLES))
     p.add_argument("args", nargs="*", help="key=value arguments. Use builds_on=<parent handle or id> with "
                                           "packet_propose or packet_revise. Values are parsed as JSON if possible.")
@@ -951,20 +961,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", help="arguments as one JSON object instead of key=value pairs")
     p.set_defaults(func=cmd_call)
 
-    p = sub.add_parser("add", help="add an intake item (chief role)")
+    p = command("add", "one instance", "add an intake item (chief role)")
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
-    p = sub.add_parser("config", help="show or set hand-off settings",
-                       description="Show effective settings and Codex catalog choices. A model change must support "
-                                   "the selected effort and tier. If the catalog omits tier information, "
-                                   "service_tier accepts a nonempty identifier without whitespace.")
+    p = command("config", "one instance", "show or set hand-off settings (all instances with --all-instances)",
+                description="Show effective settings and Codex catalog choices. A model change must support "
+                            "the selected effort and tier. If the catalog omits tier information, "
+                            "service_tier accepts a nonempty identifier without whitespace.")
     p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy", "policy.handoff_lanes",
                                               *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
-                       help="read one key in every instance or validate it everywhere before writing")
+                       help="read a key for every instance listed by 'sm instances', or validate it for all before writing")
     scope.add_argument("--offline", action="store_true",
                        help="save an implementer value without contacting Codex or checking catalog choices")
     override = p.add_mutually_exclusive_group()
@@ -975,28 +985,30 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_config)
 
     status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume, lesson proposals and work that needs you."
-    p = sub.add_parser("status", help=status_help, description=status_help)
+    p = command("status", "one instance", "show open work and what needs you", description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("events", help="print the event log")
+    p = command("events", "one instance", "print the event log")
     p.add_argument("--after", type=int, help="print events after this seq")
     p.add_argument("--last", type=int, default=30, help="print the last N events (default 30)")
     p.add_argument("--payload", action="store_true", help="also print payloads")
     p.set_defaults(func=cmd_events)
 
-    p = sub.add_parser("serve", help="run the MCP server (streamable HTTP, localhost only)")
+    p = command("serve", "one instance", "run the MCP server (streamable HTTP, localhost only)")
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("install-launchd", help="install this instance's server and timer jobs at login")
+    p = command("install-launchd", "one instance", "install this instance's server and timer jobs at login")
     p.add_argument("--render-only", type=Path, metavar="DIR", help="write plists to DIR for inspection")
     p.set_defaults(func=cmd_install_launchd)
-    p = sub.add_parser("upgrade", help="install the newest release if newer, then refresh LaunchAgents and restart servers")
+    p = command("upgrade", "all instances", "upgrade sm and restart managed instances",
+                description="Install the newest release if newer, then refresh LaunchAgents and restart servers "
+                            "for every managed instance.")
     p.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_upgrade)
-    p = sub.add_parser("wiki-rebuild", help="compare a fresh wiki rebuild or apply it after review",
-                       description="Build a candidate wiki and record the comparison. By default the command only compares.")
+    p = command("wiki-rebuild", "one instance", "compare a fresh wiki rebuild or apply it after review",
+                description="Build a candidate wiki and record the comparison. By default the command only compares.")
     p.add_argument("--apply", action="store_true", help="show the full diff and confirm replacement, including page removals")
     p.add_argument("--yes", action="store_true", help="confirm --apply without a prompt (required for noninteractive use)")
     p.add_argument("--allow-removals", action="store_true",
@@ -1004,67 +1016,67 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=1800)
     p.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_wiki_rebuild)
-    p = sub.add_parser("wiki-unwrap", help="unpack a wiki page map stored in index.md",
-                       description="If index.md contains a wiki page map, show the diff and confirm publishing its pages.")
+    p = command("wiki-unwrap", "one instance", "unpack a wiki page map stored in index.md",
+                description="If index.md contains a wiki page map, show the diff and confirm publishing its pages.")
     p.add_argument("--yes", action="store_true", help="confirm the repair without a prompt")
     p.set_defaults(func=cmd_wiki_unwrap)
-    sub.add_parser("snapshot", help="read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
-    sub.add_parser("heartbeat", help="latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
+    command("snapshot", "one instance", "read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
+    command("heartbeat", "one instance", "latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
     dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
                      "Queued replies resume before new hand-offs, including urgent ones. "
                      "Dispatch eligible approvals in go order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges. "
                      "Archive an unjoined Codex hand-off thread when its PR is recorded or its run fails.")
-    p = sub.add_parser("dispatch", help=dispatch_help, description=dispatch_help)
+    p = command("dispatch", "one instance", "dispatch eligible hand-offs and queued replies", description=dispatch_help)
     p.add_argument("--once", action="store_true", help="finish active runs and exit when no eligible work remains (default)")
     p.set_defaults(func=cmd_dispatch)
 
-    p = sub.add_parser("harvest", help="record PR outcomes, restack review children and check hand-off PRs for conflicts after merges")
+    p = command("harvest", "one instance", "record PR outcomes, restack review children and check hand-off PRs for conflicts after merges")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
 
     rebase_help = "Rebase an unjoined hand-off PR onto its current base. Its original thread resolves Git conflicts."
-    p = sub.add_parser("rebase", help=rebase_help, description=rebase_help)
+    p = command("rebase", "one instance", rebase_help)
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_rebase)
 
     stack_help = ("Squash-merge a review PR stack parent first, restacking each child onto the project base. "
                   "Wait for checks and stop at a conflict or failed check. Choose a child to select a fork.")
-    p = sub.add_parser("merge-stack", help=stack_help, description=stack_help)
+    p = command("merge-stack", "one instance", "squash-merge a review PR stack parent first", description=stack_help)
     p.add_argument("packet", help="packet handle or full id in the stack")
     p.set_defaults(func=cmd_merge_stack)
 
-    p = sub.add_parser("link", help="link a blocked or failed packet to its pull request")
+    p = command("link", "one instance", "link a blocked or failed packet to its pull request")
     p.add_argument("packet", help="packet handle or full id")
     p.add_argument("pr", help="pull request number or URL")
     p.set_defaults(func=cmd_link)
 
-    sub.add_parser("work", help="overview of open work").set_defaults(func=cmd_status, json=False)
+    command("work", "one instance", "overview of open work").set_defaults(func=cmd_status, json=False)
     attach_help = "Join a packet's recorded thread in its worktree or use --app for a Codex app link."
-    p = sub.add_parser("attach", help=attach_help, description=attach_help)
+    p = command("attach", "one instance", attach_help)
     p.add_argument("packet", help="packet handle or full id")
     p.add_argument("--app", action="store_true", help="restore the Codex thread and print its app link, ID and "
                    "worktree without launching an interactive session. The app may show the thread as in use "
                    "while another process owns it.")
     p.set_defaults(func=cmd_attach)
 
-    sub.add_parser("record-chief", help="record new usage from chief transcripts").set_defaults(func=cmd_record_chief)
+    command("record-chief", "one instance", "record new usage from chief transcripts").set_defaults(func=cmd_record_chief)
 
-    p = sub.add_parser("runs", help="recent runs with tokens, cost and chief code reads")
+    p = command("runs", "one instance", "recent runs with tokens, cost and chief code reads")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
 
-    p = sub.add_parser("spend", help="Claude spend trends, cost per merge, cache hits and shaper context",
-                       description="Show recorded Claude spend by role, merge efficiency, cache hits and context size.")
+    p = command("spend", "one instance", "Claude spend trends, cost per merge, cache hits and shaper context",
+                description="Show recorded Claude spend by role, merge efficiency, cache hits and context size.")
     p.add_argument("--days", type=int, default=30, metavar="N", help="UTC calendar days including today (default 30)")
     p.add_argument("--by", choices=("day", "week"), default="day", help="group by day (default) or Monday-start week")
     p.set_defaults(func=cmd_spend)
 
-    sub.add_parser("check-shaper", help="wake the shaper if a pass is due").set_defaults(func=cmd_check_shaper)
+    command("check-shaper", "one instance", "wake the shaper if a pass is due").set_defaults(func=cmd_check_shaper)
 
     tick_help = "Run a shaper, wiki compactor or weekly lesson reviewer pass when work is due."
-    p = sub.add_parser("tick", help=tick_help, description=tick_help)
+    p = command("tick", "one instance", tick_help)
     p.add_argument("role", choices=["shaper", "compactor", "reviewer"])
     p.add_argument("--scheduled", action="store_true", help="apply the compactor interval and batch threshold")
     p.add_argument("--custodial", action="store_true", help="shape any new external events on the daily pass")
@@ -1073,19 +1085,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")
     p.set_defaults(func=cmd_tick)
 
-    p = sub.add_parser("chief", help="start an interactive chief Claude session for this instance",
-                       description="After an sm upgrade that changes the chief's tools or prompt, exit the chief "
-                                   "and use --continue or --resume to keep the conversation with the current tools "
-                                   "and prompt.")
+    p = command("chief", "one instance", "start an interactive chief Claude session",
+                description="After an sm upgrade that changes the chief's tools or prompt, exit the chief "
+                            "and use --continue or --resume to keep the conversation with the current tools "
+                            "and prompt.")
     session = p.add_mutually_exclusive_group()
     session.add_argument("--continue", dest="continue_session", action="store_true",
-                         help="continue the most recent conversation in the chief's working directory")
-    session.add_argument("--resume", metavar="SESSION_ID", help="resume a specific Claude Code conversation by ID")
+                         help="continue this instance's most recent chief conversation in the current mode")
+    session.add_argument("--resume", metavar="SESSION_ID", help="resume a chief conversation by session ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--allow-bash", action="store_true", help="allow Bash for the transition chief with its usual permission checks")
     p.set_defaults(func=cmd_chief)
 
-    p = sub.add_parser("mcp-config", help="print an MCP client config for a role (contains its token)")
+    p = command("mcp-config", "one instance", "print an MCP client config for a role (contains its token)")
     p.add_argument("role", choices=config.ROLES)
     p.add_argument("--run-id", help="sent as X-SM-Run so events record <role>:<run id>")
     p.add_argument("--name", default="sm", help="MCP server name (default sm; use sm-<project> when a "

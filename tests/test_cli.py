@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -28,6 +29,39 @@ def run(capsys, *argv) -> tuple[int, str, str]:
     code = cli.main(list(argv))
     out = capsys.readouterr()
     return code, out.out, out.err
+
+
+def test_help_classifies_every_registered_command(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "100")
+    parser = cli.build_parser()
+    commands = next(action.choices for action in parser._actions if action.dest == "command")
+    exceptions = {"init": "no instance required", "instances": "all instances", "upgrade": "all instances"}
+    expected = {name: exceptions.get(name, "one instance") for name in commands}
+    help_text = parser.format_help()
+    labels = re.findall(r"^ +([\w-]+)\s+\[([^\]\n]+)\]", help_text, re.MULTILINE)
+    assert sorted(labels) == sorted(expected.items())
+    for name, subparser in commands.items():
+        if expected[name] == "one instance":
+            detail = " ".join(subparser.format_help().split())
+            for term in ("selected instance", "-i PROJECT", "SM_INSTANCE", "sole instance"):
+                assert term in detail, name
+
+
+def test_help_explains_selection_bulk_config_and_chief_sessions(capsys):
+    def help_for(*command):
+        with pytest.raises(SystemExit) as exc:
+            cli.main([*command, "--help"])
+        assert exc.value.code == 0
+        return " ".join(capsys.readouterr().out.split())
+
+    top = help_for()
+    assert "If omitted, sm uses SM_INSTANCE or the sole instance" in top
+    assert "all instances with --all-instances" in top
+    assert "--all-instances read a key for every instance listed by 'sm instances'" in help_for("config")
+    chief = help_for("chief")
+    assert "--continue continue this instance's most recent chief conversation" in chief
+    assert "--resume SESSION_ID resume a chief conversation by session ID" in chief
+    assert "working directory" not in chief
 
 
 def test_init_writes_private_config(sm_home):
