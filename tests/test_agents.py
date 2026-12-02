@@ -198,6 +198,13 @@ def test_live_log_streams_harness_output(tmp_path):
     assert result.exit_code == 0 and not plan.mcp_path.exists()
 
 
+def test_headless_role_still_times_out(tmp_path):
+    c = cfg()
+    plan = agents.plan_shaper(c, tmp_path)
+    plan.argv = ["sleep", "2"]
+    assert agents.execute(c, plan, timeout=0).exit_code == 124
+
+
 def test_stop_message_and_notify(monkeypatch):
     assert agents.stop_message(agents.RunResult("r", 0, "  which one?\n", 1.0)) == "which one?"
     assert agents.stop_message(agents.RunResult("r", 0, "x", 1.0, asked=["a?", "b?"])) == "a? | b?"

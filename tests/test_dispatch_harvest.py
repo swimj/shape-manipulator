@@ -14,6 +14,8 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from threading import Event, Lock
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -398,16 +400,20 @@ def test_run_without_pr_needs_justin(world, monkeypatch):
     assert core.store.verify() == []
 
 
-def test_crashed_run_fails(world):
-    cfg, core, instance, _ = world
+def test_external_handoff_crash_records_failure_without_a_kill_timer(world, monkeypatch):
+    cfg, core, instance, repo = world
     pid = approve(core)
     gh = FakeGh()
-    msg = dispatch_once(cfg, core.store, instance, cmd=gh,
-                        run_agent=fake_implementer(gh, "timed out", open_pr=False, exit_code=124))
-    assert "run failed" in msg
+    timer = Mock()
+    monkeypatch.setattr("threading.Timer", timer)
+    cfg.agents["implementer"] = [
+        "sh", "-ec", "cat >/dev/null\ngit worktree add -qb feature/done ../worker\nkill -TERM $$",
+    ]
+    dispatch_once(cfg, core.store, instance, cmd=gh)
+    timer.assert_not_called()
     p = core._packet(pid)
-    assert p["state"] == "failed" and p["failure"] == "exit 124: timed out"
-    assert p["worktree"] == str(plan_worktrees[-1])
+    assert p["state"] == "failed" and p["failure"].startswith("exit -15:")
+    assert p["worktree"] == str(repo.parent / "worker")
 
     gh.open("feature/done")  # rescued by hand: the harvester still follows it
     harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
@@ -821,6 +827,49 @@ def app_world(world):
     cfg.agents["implementer"] = ["codex", "app-server", "--listen", "stdio://"]
     (instance / "config.toml").write_text(config.render(cfg))
     return cfg, core, instance, repo
+
+
+@pytest.mark.parametrize(("execution", "last_method", "exit_code"), [
+    ("handoff", "turn/completed", 0),
+    ("handoff", "__closed__", 1),
+    ("attached", "turn/completed", 124),
+])
+def test_dispatch_waits_for_handoff_outcome_past_one_hour(world, monkeypatch, execution, last_method, exit_code):
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, _ = app_world(world)
+    pid = approve(core, execution)
+    server = Mock(spec=codex_app.AppServer)
+    server.request.side_effect = lambda method, params, **kw: {
+        "thread/start": {"thread": {"id": "thread"}, "model": "test", "reasoningEffort": "low"},
+        "turn/start": {"turn": {"id": "turn"}},
+    }.get(method, {})
+    monkeypatch.setattr(codex_app, "AppServer", lambda *args, **kwargs: server)
+    elapsed = 0
+    monkeypatch.setattr(codex_app, "time", SimpleNamespace(monotonic=lambda: elapsed))
+
+    def next_message(timeout):
+        nonlocal elapsed
+        if execution == "handoff":
+            assert 0 < timeout <= codex_app.STEER_POLL_SECONDS
+        if elapsed == 0:
+            elapsed = 3601
+            return None
+        return {"method": last_method, "params": {"turn": {"status": "completed"}}}
+
+    server.next_message.side_effect = next_message
+    dispatch_once(cfg, core.store, instance, cmd=FakeGh())
+    recorded, = core.store.events(kinds=["run_recorded"])
+    assert (recorded.payload["duration_s"], recorded.payload["exit_code"]) == (3601, exit_code)
+    packet = core._packet(pid)
+    if exit_code == 0:
+        assert packet["state"] == "blocked"  # completed without a PR
+        assert not core.store.events(kinds=["run_failed"])
+    else:
+        failed, = core.store.events(kinds=["run_failed"])
+        assert packet["state"] == "failed"
+        if last_method == "__closed__":
+            assert "app-server exited before the turn completed" in failed.payload["reason"]
 
 
 def queue_answer(core, pid):

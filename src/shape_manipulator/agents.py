@@ -64,6 +64,7 @@ class RunPlan:
     defer_answer: str = DEFER_ANSWER
     app_server_config: dict[str, Any] = field(default_factory=dict)
     revision_note: str | None = None
+    turn_timeout: int | None = None
 
 
 @dataclass
@@ -195,7 +196,9 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     task = amendment["reply"] if amendment else packet_task(packet)
     defer_answer = DEFER_ANSWER
     app_server_config = {}
+    turn_timeout = None
     if packet.get("execution") == "attached":
+        turn_timeout = 3600
         task = prompt("implementer-attached.md").replace("{packet}", task.rstrip())
         defer_answer = "Justin will join this thread. End this turn with your plan and questions. Leave the worktree untouched."
     else:
@@ -217,7 +220,7 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
         instance_dir / "runs" / f"{run_id}.log",
         mcp_path, subject=packet["id"], last_message_path=last_message,
         thread_name=f"sm: {packet['title']}", use_mcp=False, defer_answer=defer_answer,
-        app_server_config=app_server_config,
+        app_server_config=app_server_config, turn_timeout=turn_timeout,
         revision_note=packet["rationale"] if not amendment and packet.get("revision_kept_go") else None,
         reply=ReplyTurn(packet["thread_id"], packet["blocked_turn_id"], run_id) if amendment else None,
     )
@@ -229,7 +232,7 @@ def is_app_server(cfg: Config) -> bool:
     return bool(argv) and Path(argv[0]).name == "codex" and "app-server" in argv
 
 
-def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 3600, network_access: bool = True,
+def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bool = True,
                        pass_fds: tuple[int, ...] = (), settings: dict[str, str] | None = None,
                        on_thread_started: Callable[[str, dict[str, str]], None] | None = None,
                        steering: Steering | None = None) -> RunResult:
@@ -246,7 +249,7 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], timeout: int = 360
         if plan.revision_note:
             RunActivity(log, plan.log_path.with_suffix(".activity.jsonl"), plan.cwd).record("revision", plan.revision_note)
         r = run_thread(plan.argv, cwd=plan.cwd, env=plan.env, name=plan.thread_name,
-                       task=plan.task, config=config, log=log, timeout=timeout, reply=plan.reply,
+                       task=plan.task, config=config, log=log, timeout=plan.turn_timeout, reply=plan.reply,
                        defer_answer=plan.defer_answer, steering=steering, settings=settings,
                        activity_path=plan.log_path.with_suffix(".activity.jsonl"), on_thread_started=on_thread_started,
                        server_factory=partial(AppServer, pass_fds=pass_fds))
@@ -357,7 +360,7 @@ def _log_harness_line(activity: RunActivity, line: str) -> None:
         activity.error(e.get("error") or e.get("message"))
 
 
-def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, str] | None = None,
+def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict[str, str] | None = None,
             pass_fds: tuple[int, ...] = ()) -> RunResult:
     """Run the harness, writing a readable live log as it goes (`tail -f` it)."""
     import threading
@@ -387,16 +390,21 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int = 1800, env: dict[str, s
         assert proc.stdin and proc.stdout
         proc.stdin.write(plan.task)
         proc.stdin.close()
-        timer = threading.Timer(timeout, proc.kill)
-        timer.start()
+        if timeout is None and plan.role != "implementer":
+            timeout = 1800
+        timer = None
+        if timeout is not None:
+            timer = threading.Timer(timeout, proc.kill)
+            timer.start()
         for line in proc.stdout:
             out_lines.append(line)
             _log_harness_line(activity, line)
         code = proc.wait()
-        timer.cancel()
+        if timer is not None:
+            timer.cancel()
+            if code < 0:
+                code = 124  # killed on timeout
         err_thread.join(timeout=5)
-        if code < 0:
-            code = 124  # killed on timeout
     finally:
         plan.mcp_path.unlink(missing_ok=True)  # it holds the role token
     duration = round(time.monotonic() - started, 1)

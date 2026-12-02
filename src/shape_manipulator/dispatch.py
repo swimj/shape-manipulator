@@ -500,7 +500,6 @@ def dispatch_once(
     *,
     cmd: Cmd = run_cmd,
     run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None = None,
-    timeout: int = 3600,
     drain: bool = False,
 ) -> str:
     if upgrade_pending.is_pending(instance_dir):
@@ -508,7 +507,7 @@ def dispatch_once(
     actor = f"dispatcher:{new_id('run')}"
     _recover_steers(cfg, store, instance_dir, actor)
     run = partial(_run_packet, store=store, instance_dir=instance_dir, actor=actor, cmd=cmd,
-                  run_agent=run_agent, timeout=timeout, worktree_setup=Lock())
+                  run_agent=run_agent, worktree_setup=Lock())
     active: dict[Future[str], str] = {}
     attempted: set[int] = set()
     retry_later: set[str] = set()
@@ -563,12 +562,12 @@ def dispatch_once(
 
 
 def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: Path, actor: str, cmd: Cmd,
-                run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None, timeout: int,
+                run_agent: Callable[[Config, agents.RunPlan], agents.RunResult] | None,
                 worktree_setup: LockType) -> str:
     packet, proj, amendment = claim.packet, claim.project, claim.amendment
     if claim.restack:
         from .restack import Restack
-        result = Restack(proj, store, instance_dir, cmd, actor).resolve(cfg, packet["id"], timeout)
+        result = Restack(proj, store, instance_dir, cmd, actor).resolve(cfg, packet["id"])
         reconnecting = store.query_one("SELECT 1 FROM packets WHERE id=? AND json_extract(restack_job,'$.stage')='agent'",
                                        (packet["id"],))
         if not reconnecting:
@@ -690,10 +689,10 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 elif packet["execution"] == "handoff":
                     settings = implementer.settings(cfg, instance_dir, cwd=cwd)
                 result = agents.execute_app_thread(plan, git_dirs=[common_dir, worktree_dir],
-                                                   timeout=timeout, pass_fds=(lock.f.fileno(),),
+                                                   pass_fds=(lock.f.fileno(),),
                                                    steering=steering, settings=settings, on_thread_started=record_start)
             else:
-                result = agents.execute(cfg, plan, timeout=timeout, pass_fds=(lock.f.fileno(),))
+                result = agents.execute(cfg, plan, pass_fds=(lock.f.fileno(),))
     except AppServerDisconnected as exc:
         if amendment:
             return f"{packet['id']}: will check the thread for the reply on the next dispatch: {exc}"
