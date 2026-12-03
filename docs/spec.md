@@ -461,7 +461,7 @@ Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time 
 
 For running Codex hand-offs, `sm status` and the snapshot include the effective `model`, `reasoning_effort` and `service_tier` recorded on `run_started`. Work displays the model and effort under the packet title and adds the tier for speeds other than `default`. Older events and snapshots can omit these fields.
 
-The run log and activity feed distinguish Justin’s guidance via the chief from the shaper’s steers and show their delivery outcomes. `sm status`, the snapshot and Work’s Recent activity list the author, message and delivery state of the latest 20 steers across runs, including stopped packets.
+The run log and activity feed distinguish Justin’s guidance via the chief from the shaper’s steers and show their delivery outcomes. `sm status`, the snapshot and Work’s Recent activity list the author, message and delivery state of the 20 most recently updated steers on open packets. Failed packets remain open. Merging, dismissing, abandoning or rejecting a packet removes its steers from this list.
 
 Recent activity also shows up to 40 snapshot events, newest first. The snapshot excludes `run_steering_opened` and `run_steering_closed` before applying that limit. Steer requests, sends and results count toward the limit.
 

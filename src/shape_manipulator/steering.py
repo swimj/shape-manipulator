@@ -9,6 +9,7 @@ from sqlite3 import Row
 from typing import TYPE_CHECKING, Any
 
 from .activity import RunActivity
+from .projector import OPEN_PACKET
 from .store import Store
 
 if TYPE_CHECKING:
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 STEERS_WITH_ACTOR = "(SELECT s.*, e.actor FROM run_steers s JOIN events e ON e.seq=s.seq)"
 RECENT_STEERS = f"""SELECT s.seq, s.packet_id, p.handle, s.run_id, s.actor, s.message, s.status, s.reason
                     FROM {STEERS_WITH_ACTOR} s JOIN packets p ON p.id=s.packet_id
+                    WHERE {OPEN_PACKET}
                     ORDER BY s.updated_seq DESC LIMIT 20"""
 
 

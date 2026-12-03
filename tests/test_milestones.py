@@ -267,6 +267,36 @@ def test_snapshot_shows_packet_handles(tmp_path):
     assert view["events"][1]["handle"] is None  # an intake event has no packet handle
 
 
+def test_snapshot_recent_steers_follow_packet_state(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    outcomes = {"failed": "run_failed", "merged": "packet_merged", "dismissed": "packet_dismissed",
+                "abandoned": "packet_abandoned", "rejected": "packet_no_go"}
+    for packet in ["running", *outcomes]:
+        store.append("packet_proposed", actor="shaper", subject=packet)
+        store.append("run_started", actor="dispatcher", subject=packet)
+        store.append("run_steer_requested", actor="human:chief", subject=packet)
+    for packet, outcome in outcomes.items():
+        store.append(outcome, actor="test", subject=packet)
+
+    view = snapshot(cfg)
+    assert [s["packet_id"] for s in view["recent_steers"]] == ["failed", "running"]
+    assert {e["subject"] for e in view["events"] if e["kind"] == "run_steer_requested"} == {"running", *outcomes}
+
+
+def test_snapshot_limits_recent_steers_after_filtering(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    for packet in ("open", "closed"):
+        store.append("packet_proposed", actor="shaper", subject=packet)
+        store.append("run_started", actor="dispatcher", subject=packet)
+    open_steers = [store.append("run_steer_requested", actor="shaper", subject="open").seq for _ in range(21)]
+    store.append("run_steer_requested", actor="shaper", subject="closed")
+    store.append("packet_merged", actor="harvester", subject="closed")
+
+    assert [s["seq"] for s in snapshot(cfg)["recent_steers"]] == list(reversed(open_steers[1:]))
+
+
 def test_snapshot_running_handoff_reads_only_current_run_activity(tmp_path):
     cfg, _ = config.init(tmp_path / "instance" / "config.toml", project_name="demo")
     cfg.db_path = tmp_path / "elsewhere" / "state.db"
