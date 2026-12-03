@@ -10,6 +10,7 @@ struct Packet: Decodable, Identifiable {
     let question, pr_url, pr_state, failure: String?
     let builds_on, waiting_on, dependency_issue: String?
     let stop_reason, attach_command, restack_note: String?
+    let feedback_stage, feedback_question: String?
     let restack_attention: Int?
     let reply_queued: Int?
     let run_id, run_started_at: String?
@@ -25,6 +26,8 @@ struct Packet: Decodable, Identifiable {
     }
 
     var group: String {
+        if feedback_stage != nil { return "In progress" }
+        if feedback_question != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
         if dependency_issue != nil || (state == "pr_open" && restack_attention == 1) { return "Needs you" }
         switch state {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
@@ -46,6 +49,7 @@ struct Packet: Decodable, Identifiable {
     }
 
     var attentionReason: String {
+        if let feedback_question, ["pr_open", "merge_blocked"].contains(state) { return feedback_question }
         if restack_attention == 1, let restack_note { return restack_note }
         if let dependencyNote { return dependencyNote }
         switch state {

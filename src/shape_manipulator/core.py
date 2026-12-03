@@ -119,6 +119,13 @@ def holds_handoff_lane(store: Store, packet_id: str) -> bool:
     return store.query_one(f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE id = ? AND {HOLDS_HANDOFF_LANE}", (packet_id,)) is not None
 
 
+def feedback_stage(p: dict) -> str | None:
+    job = p.get("restack_job") or {}
+    if p["state"] in ("pr_open", "merge_blocked") and not p["joined"] and job.get("kind") == "feedback":
+        return job["stage"]
+    return None
+
+
 def packet_amendments(store: Store, packet_id: str) -> list[dict[str, Any]]:
     return _rows(store.query("SELECT seq, tension_id, answer, reply FROM packet_amendments"
                              " WHERE packet_id = ? ORDER BY seq", (packet_id,)))
@@ -211,6 +218,7 @@ class Core:
         on_lane_freed: Callable[[], None] | None = None,
         on_reply_queued: Callable[[], None] | None = None,
         rebase_pr: Callable[[str, str], str] | None = None,
+        feedback_pr: Callable[[str, str, str], dict] | None = None,
         refresh_chief_copy: Callable[[], dict[str, str]] | None = None,
     ):
         self.store = store
@@ -221,6 +229,7 @@ class Core:
         self.on_lane_freed = on_lane_freed
         self.on_reply_queued = on_reply_queued
         self.rebase_pr = rebase_pr
+        self.feedback_pr = feedback_pr
         self.refresh_chief_copy = refresh_chief_copy
 
     def call(self, caller: Caller, name: str, **kwargs: Any) -> Any:
@@ -296,9 +305,9 @@ class Core:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
-            "model", "reasoning_effort", "service_tier", "restack_note",
+            "model", "reasoning_effort", "service_tier", "restack_note", "feedback_question",
         )
-        return {k: p.get(k) for k in keys}
+        return {**{k: p.get(k) for k in keys}, "feedback_stage": feedback_stage(p)}
 
     # -- chief -----------------------------------------------------------
 
@@ -349,6 +358,17 @@ class Core:
         except (RuntimeError, ValueError, OSError) as exc:
             raise HandleError(str(exc)) from exc
         return {"handle": packet["handle"], "note": note}
+
+    @handle("chief", writes=True)
+    def pr_feedback(self, caller: Caller, id: str, message: str) -> dict[str, Any]:
+        _nonempty(message, "message")
+        _require(not SM_ID.search(message), "feedback message must not cite sm ids")
+        if self.feedback_pr is None:
+            raise HandleError("No codeline configured for PR feedback")
+        try:
+            return self.feedback_pr(id, message, caller.actor)
+        except (RuntimeError, ValueError, OSError) as exc:
+            raise HandleError(str(exc)) from exc
 
     @handle("chief")
     def chief_refresh(self, caller: Caller) -> dict[str, str]:

@@ -140,6 +140,11 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "pr_rebase", id=id)
 
     @mcp.tool()
+    async def pr_feedback(ctx: Context, id: str, message: str) -> dict[str, Any]:
+        """Queue Justin's exact feedback for an unjoined Codex hand-off's open PR. Chief only."""
+        return await call(ctx, "pr_feedback", id=id, message=message)
+
+    @mcp.tool()
     async def chief_steer(ctx: Context, packet_id: str, message: str) -> dict[str, Any]:
         """Queue Justin's exact words for an active Codex hand-off by packet id or handle, even when
         they change the brief. Use packet_get to check delivery by the returned sequence. [chief]"""

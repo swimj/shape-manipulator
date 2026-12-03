@@ -20,7 +20,7 @@ from tempfile import TemporaryFile
 from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, holds_handoff_lane, packet_amendments, packet_steers
-from . import chief_copy, completion as completion_mod, implementer, launchd
+from . import chief_copy, completion as completion_mod, implementer, launchd, pr_feedback
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
 from .ids import new_id
@@ -194,15 +194,17 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
     joined_conflicts = set()
     for packet in candidates:
         pid = packet["id"]
-        stage = (packet["restack_job"] or {}).get("stage")
+        job = packet["restack_job"] or {}
+        stage = job.get("stage")
+        feedback = job.get("kind") == "feedback"
         if stage == "agent" and not packet["joined"]:
             continue  # The turn can merge its own PR. Verify its push before harvesting the merge.
-        if stage == "verify" and not packet["joined"]:
+        if (stage == "verify" and not packet["joined"]) or (feedback and packet["joined"]):
             note = stacks.sync(pid)
             if note:
                 notes.append(f"{pid}: {note}")
             packet = Core(store)._packet(pid)
-            if (packet["restack_job"] or {}).get("stage") == "verify":
+            if packet["restack_job"] and (feedback or packet["restack_job"]["stage"] == "verify"):
                 continue  # Retry a busy worktree, delayed PR head or unavailable GitHub next pass.
         if (packet["execution"] == "handoff" and packet["state"] == "running"
                 and packet["thread_id"] and not packet["joined"]):
@@ -233,6 +235,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             first = next((pr for pr in open_prs if pr["url"] == packet["pr_url"]), open_prs[0])
             if packet["joined"] and first.get("mergeStateStatus") == "DIRTY":
                 joined_conflicts.add(pid)
+            if feedback and stage == "queued" and first["url"] == packet["pr_url"]:
+                continue  # Keep its original head until the queued turn validates it.
             if packet["state"] == "merge_blocked":
                 continue
             if (packet["state"] == "pr_open" and packet["merge_policy"] != "auto"
@@ -244,6 +248,11 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         elif merged:
             packet["amendments"] = packet_amendments(store, pid)
             packet["steers"] = packet_steers(store, pid)
+            packet["pr_feedback"] = _rows(store.query(
+                "SELECT e.seq,json_extract(e.payload,'$.message') AS message FROM events e"
+                " JOIN events d ON d.subject=e.subject AND json_extract(d.payload,'$.request_seq')=e.seq"
+                " WHERE e.subject=? AND e.kind='pr_feedback_requested' AND d.kind='pr_feedback_delivered' ORDER BY e.seq",
+                (pid,)))
             c = write_completion(packet, merged)
             record = {
                 "summary": c["summary"], "changes": c["changes"], "decisions": c["decisions"],
@@ -260,6 +269,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             note = f"{pid}: PRs closed without merging"
         else:
             continue
+        if feedback and stage == "queued" and not packet["joined"] and kind in ("packet_merged", "run_failed"):
+            pr_feedback.finish(stacks, packet, job, reason="The PR closed before dispatch delivered the feedback")
         recorded, wake = _record_pr_outcome(store, packet, kind, actor, payload, cfg.handoff_lanes)
         if recorded:
             notes.append(note)
@@ -281,6 +292,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 notes.append(f"{p['handle']}: could not check closed parent: {exc}")
     jobs = store.query(
         "SELECT id FROM packets WHERE state IN ('pr_open','merge_blocked') AND execution='handoff'"
+        " AND coalesce(json_extract(restack_job,'$.kind'),'') != 'feedback'"
         " AND (joined=1 OR coalesce(json_extract(restack_job,'$.stage'),'') != 'verify')"
         " AND (restack_job IS NOT NULL OR (merge_policy='review' AND builds_on IS NOT NULL"
         " AND base_commit IS NOT NULL AND base_branch != ?)) ORDER BY created_seq", (proj.base,))
@@ -290,5 +302,5 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             notes.append(f"{row['id']}: {note}")
     notes.extend(stacks.post_comments())
     wake_dispatcher |= bool(store.query_one("SELECT 1 FROM packets WHERE state IN ('pr_open','merge_blocked') AND joined=0"
-                                            " AND json_extract(restack_job,'$.stage')='conflict' LIMIT 1"))
+                                            " AND json_extract(restack_job,'$.stage') IN ('conflict','queued') LIMIT 1"))
     return notes, wake_dispatcher, finished

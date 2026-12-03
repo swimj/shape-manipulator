@@ -588,10 +588,10 @@ private struct PacketTitle: View {
             if packet.waitingOnShaper {
                 Text("Waiting on shaper").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
-            if packet.state == "pr_open" {
+            if packet.state == "pr_open", packet.feedback_stage == nil {
                 Text(["MERGED", "CLOSED"].contains(packet.pr_state ?? "") ? "Awaiting harvest" : "PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
-            if packet.state == "merge_blocked" {
+            if packet.state == "merge_blocked", packet.feedback_stage == nil {
                 Text("PR needs merge").font(.caption).foregroundStyle(.secondary)
             }
             if packet.state == "blocked", packet.stop_reason == "plan_ready" {
@@ -802,7 +802,7 @@ struct WorkView: View {
         if packet.state == "merged" {
             MergedPacketRow(packet: packet)
         } else {
-            let started = packet.state == "running" && packet.activity != nil
+            let started = packet.activity != nil
                 ? packet.run_started_at.flatMap(snapshotDate) : nil
             Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -812,6 +812,9 @@ struct WorkView: View {
                     }
                     if let note = packet.restack_note {
                         Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let question = packet.feedback_question, ["pr_open", "merge_blocked"].contains(packet.state) {
+                        Markdown.inline(question).font(.callout)
                     }
                     if let settings = packet.handoffSettings {
                         Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)

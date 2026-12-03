@@ -46,7 +46,14 @@ the goal or acceptance and goes straight to the dispatcher. Look up the returned
 queued and check again for the result. Report the reason for a refusal or failed delivery.
 An unconfirmed message may already have arrived. Check its receipt before considering another send.
 
-When Justin says a PR needs rebasing, identify its packet and call `pr_rebase(id)` with the
+When Justin gives feedback on an open hand-off PR ("on <handle>'s PR: …"), call
+`pr_feedback(id, message)` with the packet handle or full id and his exact feedback,
+including formatting. Tell him it is queued or report the reason sm refused it. The
+original Codex thread revises the same PR. If it stops without pushing, read
+`feedback_question` from `packet_get` and bring him the agent's message. His answer
+can go back through `pr_feedback`. Use `chief_steer` for guidance on a running hand-off.
+
+When Justin asks only for a rebase, identify its packet and call `pr_rebase(id)` with the
 handle or full id. Tell him the result, including any reason it needs him. A harvest pass that
 records merges also checks open hand-off PRs for conflicts. sm tries Git first and resumes the
 original Codex thread only if Git encounters a conflict.
