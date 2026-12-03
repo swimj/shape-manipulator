@@ -822,6 +822,24 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     return 0
 
 
+def _codex_resume_settings(cfg: config.Config, store: Store, packet_id: str) -> list[str]:
+    # A pending reply clears the packet's settings until its next run_started.
+    latest = store.query_one("SELECT payload FROM events WHERE subject=? AND kind='run_started'"
+                             " ORDER BY seq DESC LIMIT 1", (packet_id,))
+    settings = json.loads(latest["payload"]) if latest else {}
+    if not any(settings.get(key) for key in config.IMPLEMENTER_KEYS):
+        settings = config.ImplementerSettings(cfg.implementer).values
+
+    args = []
+    for key in config.IMPLEMENTER_KEYS:
+        value = settings.get(key)
+        if not value or (key == "service_tier" and value == "default"):
+            continue
+        cli_key = "model_reasoning_effort" if key == "reasoning_effort" else key
+        args.extend(["-c", f"{cli_key}={tomlkit.item(value).as_string()}"])
+    return args
+
+
 def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool) -> tuple[list[str] | None, bool]:
     from . import agents, codex_app, implementer
     from .core import holds_handoff_lane
@@ -850,7 +868,7 @@ def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool
             raise ValueError("could not find the resume command 'codex' on PATH")
         roots = Project.from_config(cfg, instance_dir).git_writable_roots(worktree)
         resume_argv = ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-                       "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}", thread_id]
+                       "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}"]
         os.chdir(worktree)
     payload = {"thread_id": thread_id}
     with ExitStack() as locks:
@@ -863,6 +881,9 @@ def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool
             else:
                 codex_app.set_thread_archived(argv, worktree, thread_id, archived=False)
         with store.transaction():
+            if resume_argv is not None:
+                resume_argv.extend(_codex_resume_settings(cfg, store, packet["id"]))
+                resume_argv.append(thread_id)
             held_lane = holds_handoff_lane(store, packet["id"])
             store.append("run_joined", actor="human:attach", subject=packet["id"], payload=payload)
     if app:

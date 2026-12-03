@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 from contextlib import ExitStack
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -607,6 +608,47 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_co
     assert (joined.subject, joined.actor) == (pid, "human:attach")
     assert store.query_one("SELECT state FROM packets")[0] == ("pr_open" if state == "pr_open" else "running")
     assert store.verify() == []
+
+
+@pytest.mark.parametrize(("recorded", "expected"), [
+    pytest.param({"model": 'run-"model"', "reasoning_effort": "xhigh", "service_tier": "priority"},
+                 ["-c", 'model="run-\\"model\\""', "-c", 'model_reasoning_effort="xhigh"',
+                  "-c", 'service_tier="priority"'], id="recorded"),
+    pytest.param({}, ["-c", 'model="instance-model"', "-c", 'model_reasoning_effort="low"',
+                      "-c", 'service_tier="fast"'], id="legacy-with-active-override"),
+    pytest.param({"model": "", "reasoning_effort": "high", "service_tier": "default"},
+                 ["-c", 'model_reasoning_effort="high"'], id="partial-record-with-default-tier"),
+])
+def test_terminal_attach_uses_latest_run_settings(sm_home, tmp_path, archive_codex, recorded, expected):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    cfg = config.load()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    cfg.project["repo_path"] = str(repo)
+    cfg.implementer = {
+        "model": "instance-model", "reasoning_effort": "low", "service_tier": "default",
+        "overrides": {"service_tier": {"value": "fast", "until": datetime.now(UTC) + timedelta(hours=1)}},
+    }
+    (sm_home / "config.toml").write_text(config.render(cfg))
+    store = Store(cfg.db_path)
+    pid = "pkt_x1"
+    store.append("packet_proposed", actor="shaper", subject=pid)
+    store.append("run_started", actor="dispatcher", subject=pid,
+                 payload={"worktree": str(repo), "thread_id": "thread", "model": "earlier-model"})
+    store.append("run_started", actor="dispatcher", subject=pid, payload={"resumed": True, **recorded})
+    # A reply claim clears the packet projection before Codex reports the next turn's settings.
+    store.append("run_resumed", actor="dispatcher", subject=pid, payload={"run_id": "reply"})
+
+    result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    roots = json.dumps([str(repo / ".git")] * 2)
+    assert result.stdout.splitlines() == [
+        str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+        "-c", f"sandbox_workspace_write.writable_roots={roots}", *expected, "thread",
+    ]
 
 
 def test_terminal_attach_rejects_git_dir_outside_project(sm_home, tmp_path, archive_codex):

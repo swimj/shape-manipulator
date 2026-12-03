@@ -453,11 +453,15 @@ Codex home as dispatch.
 
 ```sh
 codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
-  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' <thread-id>
+  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' \
+  -c 'model="<model>"' -c 'model_reasoning_effort="<effort>"' -c 'service_tier="<tier>"' <thread-id>
 ```
 
 sm resolves both absolute Git directories the same way as dispatch. The common directory
 holds objects and refs. The linked worktree's directory holds its index and HEAD.
+The packet's latest `run_started` supplies the model, reasoning effort and service tier.
+If it recorded none of them, sm reads the instance's effective implementer settings,
+including active overrides. sm omits missing values and the `default` service tier.
 
 **App attach.** Run `sm -i <project> attach <handle-or-id> --app` on the mini to get the
 thread ID, `codex://threads/<id>` link and worktree for the mobile or desktop Codex app.

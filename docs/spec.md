@@ -523,8 +523,11 @@ For a Codex hand-off, attach restores the thread with `thread/unarchive` if arch
 
 ```sh
 codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
-  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' <thread-id>
+  -c 'sandbox_workspace_write.writable_roots=["<common-git-dir>", "<worktree-git-dir>"]' \
+  -c 'model="<model>"' -c 'model_reasoning_effort="<effort>"' -c 'service_tier="<tier>"' <thread-id>
 ```
+
+Terminal attach uses the model, reasoning effort and service tier from the packet's latest `run_started` event. If that event recorded none of them, attach reads the instance's current implementer settings, including active time-boxed overrides. It omits missing values and the `default` service tier.
 
 sm uses dispatch's lookup to supply the two absolute Git directories. This lets the resumed session commit, create branches and push. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
 
@@ -570,7 +573,7 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
 ### Agent configuration
 
 - On upgrade, sm pins missing hand-off settings for each Codex app-server instance and prints the values. The first `sm config` or app-server hand-off also bootstraps them. An ephemeral thread resolves the existing Codex settings in the project without starting a model turn. If Codex returns a null effort, sm looks up the resolved model's default effort in its provider's catalog. At each hand-off start or resume, sm reads the pins and applies any active overrides. Expiry takes effect on the next read and requires no scheduled job. A running turn keeps the settings it started with.
-- On hand-off thread start and resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. Attached planning and interactive joins use their existing harness settings.
+- On hand-off thread start and resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. Attached planning uses the harness settings. For interactive joins, see “Joining implementation work”.
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` with their role token, via an MCP config file (`sm mcp-config <role>`) passed to `claude -p`.
 - The chief and the shaper run with `--model opus --effort medium`; the compactor and reviewer use the CLI's default model.
 - Headless Claude runs allow only the instance's MCP tools; the wiki-only shaper, weekly reviewer and incremental compactor need no shell or file access: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
