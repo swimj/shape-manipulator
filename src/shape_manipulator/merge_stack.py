@@ -121,7 +121,10 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
                 raise CommandError(f"PR is {pr['state']}")
             if _ready(pr) and not submitted:
                 with implementer.join_lock(stack.home, p["id"], wait=False):
-                    if Core(stack.store)._packet(p["id"])["joined"]:
+                    current = Core(stack.store)._packet(p["id"])
+                    if (current["restack_job"] or {}).get("kind") == "feedback":
+                        raise CommandError("PR feedback is pending on this PR")
+                    if current["joined"]:
                         raise CommandError("You joined this packet")
                     stack.gh(p["pr_url"], "merge", "--squash", "--match-head-commit", expected)
                 submitted = True

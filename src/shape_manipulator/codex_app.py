@@ -56,6 +56,8 @@ class ReplyTurn:
     thread_id: str
     blocked_turn_id: str | None
     client_id: str  # stable across dispatch retries, outside the text sent to the model
+    before_send: Callable[[], None] | None = None
+    on_receipt: Callable[[str], None] | None = None
 
 
 class AppServerError(RuntimeError):
@@ -357,13 +359,12 @@ def run_thread(
             for item in existing["items"]:
                 if item.get("type") == "agentMessage":
                     result.text = item["text"]
-            if existing["status"] != "inProgress":
-                _finish_turn(result, existing)
-                return result
         else:
             if on_thread_started:
                 on_thread_started(result.thread_id, _effective_settings(server, response) if settings else {})
             if reply:
+                if reply.before_send:
+                    reply.before_send()
                 turn_params["clientUserMessageId"] = reply.client_id
             else:
                 try:
@@ -371,6 +372,12 @@ def run_thread(
                 except AppServerError:
                     pass  # a name is a convenience
             result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
+
+        if reply and reply.on_receipt:
+            reply.on_receipt(result.turn_id)
+        if existing and existing["status"] != "inProgress":
+            _finish_turn(result, existing)
+            return result
 
         previous_usage = {}
         deadline = time.monotonic() + timeout if timeout is not None else None

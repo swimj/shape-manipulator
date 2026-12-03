@@ -94,7 +94,12 @@ on the mini and open the printed `codex://threads/<id>` link. sm records the joi
 The app may block Git writes. Use terminal attach for commits and pushes.
 If the dispatcher or another client still owns the thread, open the link again once it finishes.
 
-### Rebasing a hand-off PR
+### Revising or rebasing a hand-off PR
+
+To revise an open hand-off PR, tell the chief “on k7’s PR: change the label to Apply” or run
+`sm -i <project> feedback k7 "change the label to Apply"`. Dispatch sends your exact words to
+the original Codex thread. Work and `sm status` show the revision. If the agent asks a
+question without pushing, Needs you shows its message and you can answer the same way.
 
 Tell the chief “this PR needs rebasing” or run `sm -i <project> rebase <handle>`. sm fetches
 the PR’s current base, rebases the packet’s branch and pushes with a lease pinned to its

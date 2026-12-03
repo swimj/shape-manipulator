@@ -27,7 +27,8 @@ project codebases ("codelines") and manages the work that flows into them:
   calls `packet_dismiss` with his reason. The packet enters the terminal `dismissed`
   state and its intake items stay `in_packet`.
   On his word it can send his exact guidance to a running hand-off with `chief_steer`,
-  including changes to the approved goal or acceptance.
+  including changes to the approved goal or acceptance. For feedback on an open PR,
+  `pr_feedback` resumes the original Codex hand-off with his exact words.
   It can delegate a focused code, web or sm question to a read-only investigator in its
   session, cite the result and report missing wiki facts itself.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
@@ -90,6 +91,7 @@ src/shape_manipulator/
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
   harvest.py             # harvester: PR state, merges, follow-ups
+  pr_feedback.py         # feedback requests, PR identity and verified revision outcomes
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # fetch and publish the base checkout for chief sessions
@@ -157,13 +159,13 @@ the override. Both forms accept `--all-instances`.
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
 override it on go. A hand-off turn runs until the agent finishes or stops, or the harness exits.
-This also applies when Codex resumes for a reply or a rebase conflict.
+This also applies when Codex resumes for a reply, PR feedback or a rebase conflict.
 Set `policy.handoff_lanes` to a positive integer (default 1).
 Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
 to `auto`. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
-replies in reply order, then rebase conflicts, then eligible approvals in urgent-first go order.
+replies in reply order, then PR feedback and rebase conflicts, then eligible approvals in urgent-first go order.
 Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
 thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
@@ -171,7 +173,7 @@ PRs from the same worktree after he joins.
 
 The chief's `chief_steer` and the shaper's in-brief `run_steer` share a queue for the
 dispatcher-owned Codex app-server turn. The packet, run log and Mac activity show the
-author and delivery state. The completion pass reads Justin's delivered steers alongside
+author and delivery state. The completion pass reads Justin's delivered steers and PR feedback alongside
 his amendments. A lost acknowledgement is checked against turn history without resending.
 
 The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
@@ -193,6 +195,13 @@ date on request. Ordinary PRs use their current base. A mechanical rebase in the
 worktree uses a SHA-pinned lease on its recorded branch. A real conflict queues the original
 Codex thread for a hand-off lane to resolve it and push with that lease. Harvest verifies
 the head and target and delivers the PR comment. The turn follows the run’s merge policy.
+
+Justin can ask the chief to revise an open Codex hand-off PR or run `sm feedback <handle> "<message>"`.
+One feedback or rebase job can be pending per PR. The dispatcher restores the unjoined
+thread, checks its receipt across restarts and sends Justin’s exact feedback with the run’s
+merge instruction. Work and `sm status` show the revision and its run activity. Harvest
+verifies the pushed head. If the agent leaves the head unchanged, Needs you shows its last
+message. Justin can give further feedback on the open PR.
 
 ## Experiments (not in the spec yet)
 
@@ -309,6 +318,7 @@ sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review h
 sm -i <project> config implementer.reasoning_effort high
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
+sm -i <project> feedback <handle> "<message>"  # revise the open PR in its original thread
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit

@@ -29,7 +29,7 @@ def _store(cfg: config.Config) -> Store:
 
 
 def _core(cfg: config.Config) -> Core:
-    from . import chief_copy, restack
+    from . import chief_copy, pr_feedback, restack
     from .dispatch import nudge_if_waiting
 
     store = _store(cfg)
@@ -40,6 +40,7 @@ def _core(cfg: config.Config) -> Core:
 
     return Core(store, policy=cfg.policy, project=cfg.project, instance_dir=instance_dir,
                 rebase_pr=lambda ref, actor: restack.request_rebase(cfg, store, instance_dir, ref, actor),
+                feedback_pr=lambda ref, message, actor: pr_feedback.request(cfg, store, instance_dir, ref, message, actor),
                 refresh_chief_copy=lambda: chief_copy.refresh(cfg, instance_dir),
                 on_lane_freed=nudge_dispatcher, on_reply_queued=nudge_dispatcher)
 
@@ -48,14 +49,14 @@ def _print(value: Any) -> None:
     print(json.dumps(value, indent=2, ensure_ascii=False, default=str))
 
 
-def _parse_kv(pairs: list[str], *, text_key: str | None = None) -> dict[str, Any]:
+def _parse_kv(pairs: list[str], *, text_key: str | None = None, verbatim: str | None = None) -> dict[str, Any]:
     """key=value pairs; values are parsed as JSON when they parse, else kept as strings."""
     out: dict[str, Any] = {}
     for pair in pairs:
         key, sep, raw = pair.partition("=")
         if not sep:
             raise SystemExit(f"expected key=value, got {pair!r}")
-        if (key == text_key and not raw.startswith('"')) or (key == "builds_on" and is_handle(raw.lower())):
+        if key == verbatim or (key == text_key and not raw.startswith('"')) or (key == "builds_on" and is_handle(raw.lower())):
             out[key] = raw
             continue
         try:
@@ -93,8 +94,9 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id", "packet_dismiss": "id"}.get(args.handle)
-    kwargs = json.loads(args.json) if args.json else _parse_kv(args.args, text_key=text_key)
+    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id", "pr_feedback": "id", "packet_dismiss": "id"}.get(args.handle)
+    kwargs = json.loads(args.json) if args.json else _parse_kv(
+        args.args, text_key=text_key, verbatim="message" if args.handle == "pr_feedback" else None)
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
 
 
@@ -104,7 +106,7 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
-    from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows
+    from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
     from .dependencies import PACKETS_WITH_PARENT, pr_stacks
     from .projector import OPEN_PACKET
     from .steering import RECENT_STEERS
@@ -164,9 +166,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     restack_attention = [p for p in packets if p["state"] in ("pr_open", "merge_blocked") and p["restack_attention"]]
     stopped = [p for p in packets if p["dependency_issue"]]
     waiting = [p for p in packets if p["state"] in ("approved", "queued") and p["waiting_on"] and not p["dependency_issue"]]
-    grouped = stacked.union(p["id"] for p in stopped + waiting + restack_attention)
+    revising = [p for p in packets if feedback_stage(p)]
+    feedback_stopped = [p for p in packets if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
+    grouped = stacked.union(p["id"] for p in stopped + waiting + restack_attention + revising + feedback_stopped)
     single = [p for p in packets if p["id"] not in grouped]
-    sections = [("Needs you · restack pending", None, [p for p in restack_attention if p["id"] not in stacked]),
+    sections = [("Needs you · PR feedback", None, [p for p in feedback_stopped if p["id"] not in stacked]),
+                ("Revising PR", None, [p for p in revising if p["id"] not in stacked]),
+                ("Needs you · restack pending", None, [p for p in restack_attention if p["id"] not in stacked]),
                 ("Needs you · dependency stopped", None, stopped), ("Waiting for parent", None, waiting)]
     for state, pred, heading, hint in groups:
         rows = [p for p in single if p["state"] == state and (pred is None or pred(p))]
@@ -184,7 +190,12 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if p["waiting_on"]:
                 reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
-            if state == "merge_blocked" and p["id"] in stacked:
+            if p in feedback_stopped:
+                out.append(f"      Needs you · {p['feedback_question']}")
+            if feedback_stage(p) == "agent":
+                log = instance_dir / "runs" / f"{p['restack_job']['run_id']}.log"
+                out.append(f"      watch: tail -f {log}")
+            if state == "merge_blocked" and p["id"] in stacked and p not in revising:
                 out.append("      Needs you · hand-off PR still open")
             if p["restack_attention"] and p["id"] in stacked:
                 out.append("      Needs you · restack pending")
@@ -215,7 +226,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 out.append(f"      {p['pr_url']}")
             if p.get("worktree") and state in ("pr_open", "merge_blocked", "failed"):
                 out.append(f"      worktree: {p['worktree']}")
-            if state in ("merge_blocked", "failed") and p.get("failure"):
+            if state in ("merge_blocked", "failed") and p.get("failure") and p not in revising:
                 out.append(f"      {p['failure'][:200]}")
         out.append("")
     if not packets:
@@ -554,6 +565,10 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     elif sys.stdout.isatty():
         print("nothing to harvest")
     return 0
+
+
+def cmd_feedback(args: argparse.Namespace) -> int:
+    return _invoke(args, config.load(), "chief", "pr_feedback", {"id": args.packet, "message": args.message})
 
 
 def cmd_rebase(args: argparse.Namespace) -> int:
@@ -1045,7 +1060,7 @@ def build_parser() -> argparse.ArgumentParser:
     command("heartbeat", "one instance", "latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
     dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
-                     "Queued replies resume before new hand-offs, including urgent ones. "
+                     "Queued replies resume first, then PR feedback and rebase conflicts, then new hand-offs. "
                      "Dispatch eligible approvals in go order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges. "
                      "Archive an unjoined Codex hand-off thread when its PR is recorded or its run fails.")
@@ -1056,6 +1071,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("harvest", "one instance", "record PR outcomes, restack review children and check hand-off PRs for conflicts after merges")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
+
+    p = command("feedback", "one instance", "resume an unjoined Codex hand-off to revise its open PR")
+    p.add_argument("packet", help="packet handle or full id")
+    p.add_argument("message", help="Justin's exact feedback, quoted as one argument")
+    p.set_defaults(func=cmd_feedback)
 
     rebase_help = "Rebase an unjoined hand-off PR onto its current base. Its original thread resolves Git conflicts."
     p = command("rebase", "one instance", rebase_help)

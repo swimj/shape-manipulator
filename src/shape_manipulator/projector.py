@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS packets (
     owned_remote  TEXT,                  -- fingerprint of the single origin push URL
     restack_job   TEXT,                  -- JSON, pinned lease, target and progress
     restack_note  TEXT,
+    feedback_question TEXT,              -- unresolved feedback outcome on an open PR
     restack_attention INTEGER NOT NULL DEFAULT 0,
     base_branch   TEXT,                  -- current PR target
     base_commit   TEXT,                  -- inherited history of a stacked checkout
@@ -210,7 +211,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 24
+INDEX_VERSION = 25
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -578,7 +579,30 @@ def _pr_branch_created(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, owned_branch=_str(e.payload.get("branch")), owned_remote=_str(e.payload.get("destination")))
 
 
-@_on("pr_rebase_requested", "pr_restack_pending")
+@_on("pr_feedback_requested")
+def _feedback_requested(conn: sqlite3.Connection, e: Event) -> None:
+    job = e.payload.get("job")
+    if isinstance(job, dict):
+        _set_packet(conn, e, restack_job=_json({**job, "request_seq": e.seq}),
+                    restack_note="Revising PR · Justin's feedback · waiting for a lane", restack_attention=0,
+                    feedback_question=None)
+
+
+@_on("pr_feedback_delivered")
+def _feedback_delivered(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE packets SET restack_job=json_set(restack_job,'$.turn_id',?), updated_seq=?"
+                 " WHERE id=? AND json_extract(restack_job,'$.request_seq')=?",
+                 (_str(e.payload.get("turn_id")), e.seq, e.subject, _seq(e.payload.get("request_seq"))))
+
+
+@_on("pr_feedback_finished")
+def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
+    head = _str(e.payload.get("result"))
+    _set_packet(conn, e, restack_job=None, restack_note=None, restack_attention=0,
+                feedback_question=_str(e.payload.get("reason")) or None, **({"pr_head": head} if head else {}))
+
+
+@_on("pr_rebase_requested", "pr_restack_pending", "pr_feedback_progress")
 def _restack_pending(conn: sqlite3.Connection, e: Event) -> None:
     job = e.payload.get("job")
     _set_packet(conn, e, restack_job=_json(job) if isinstance(job, dict) else None,

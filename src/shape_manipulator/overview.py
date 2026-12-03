@@ -7,7 +7,7 @@ from contextlib import closing
 
 from .activity import recent_activity
 from .config import Config
-from .core import LESSONS_BY_STATE, REPLY_QUEUED
+from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
 from .projector import NEEDS_YOU, OPEN_PACKET
 from .steering import RECENT_STEERS
@@ -35,6 +35,9 @@ def heartbeat(cfg: Config) -> dict:
         needing_you = f"SELECT id, state FROM {_packet_source(version)} p WHERE ({NEEDS_YOU})"
         if version >= 7:  # packet amendments identify the stop they answer
             needing_you += f" AND NOT ({REPLY_QUEUED})"
+        if version >= 25:
+            needing_you += " AND NOT (state='merge_blocked' AND joined=0 AND json_extract(restack_job,'$.kind') IS 'feedback')"
+            needing_you += " UNION SELECT id,state FROM packets WHERE state='pr_open' AND feedback_question IS NOT NULL"
         if version >= 20:
             needing_you += f""" UNION SELECT p.id, p.state FROM packets parent
                 JOIN packets p ON p.builds_on = parent.id WHERE {STOPPED_PARENT} AND {BEFORE_START}"""
@@ -108,15 +111,24 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             run_fields += ",builds_on,waiting_on,dependency_issue,pr_state"
         if index_version >= 23:
             run_fields += ",restack_note,restack_attention"
-        packets = rows("SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
-                       f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
-                       f" FROM {source} p"
-                       f" WHERE {OPEN_PACKET} ORDER BY urgent DESC,created_seq")
+        if index_version >= 25:
+            run_fields += ",feedback_question,restack_job"
+        packets = _rows(db.execute(
+            "SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
+            f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
+            f" FROM {source} p WHERE {OPEN_PACKET} ORDER BY urgent DESC,created_seq"))
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
-            if packet["state"] == "running" and not packet["joined"] and packet["run_id"] != "attached":
+            stage = feedback_stage(packet)
+            job = packet.pop("restack_job", None)
+            if stage:
+                packet["feedback_stage"] = stage
+            if stage == "agent":
+                packet.update(run_id=job["run_id"], run_started_at=job["started_at"])
+            running = packet["state"] == "running" or stage == "agent"
+            if running and not packet["joined"] and packet["run_id"] != "attached":
                 packet["activity"] = recent_activity(runs_dir, packet["run_id"])
         completed = rows(f"""
             SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,{revision_flag},
@@ -150,7 +162,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             "active_lessons": active_lessons,
             "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],
             "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle,"
-                           " CASE WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail FROM events e"
+                           " CASE WHEN e.kind='pr_feedback_requested' THEN 'Justin via chief · PR feedback requested'"
+                           " WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail FROM events e"
                            " LEFT JOIN packets p ON p.id=e.subject"
                            " WHERE e.kind NOT IN ('run_steering_opened','run_steering_closed')"
                            " ORDER BY e.seq DESC LIMIT 40"),
