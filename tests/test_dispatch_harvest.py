@@ -236,8 +236,11 @@ def test_harvest_publishes_remote_base_for_a_running_chief(world, offline_at_mer
     def harvest():
         return harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
 
-    harvest()  # first tick, no packets
     copy = instance / "chief-code/current"
+    memory = copy.parent / "memory/MEMORY.md"
+    memory.parent.mkdir(parents=True)
+    memory.write_text("preferences")
+    harvest()  # first tick, no packets
     old = git("rev-parse", "HEAD", cwd=copy)
     contributor = repo.parent / "contributor"
     git("clone", "-q", "-b", "release", str(origin), str(contributor), cwd=repo)
@@ -273,6 +276,7 @@ def test_harvest_publishes_remote_base_for_a_running_chief(world, offline_at_mer
     assert not git("branch", "--show-current", cwd=copy).strip()
     assert harvest() == [] and len(writer.calls) == 1
     assert personal_checkout() == before
+    assert memory.read_text() == "preferences"
     assert core.store.verify() == []
 
 
@@ -287,6 +291,9 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     worktrees = git("worktree", "list", cwd=repo)
     copy = instance / "chief-code/current"
 
+    legacy = instance / "chief-memory"
+    legacy.mkdir()
+    (legacy / "MEMORY.md").write_text("preferences")
     assert upgrade.prepare_instances() == 0
     assert (copy / "README.md").read_text() == "hi\n"
     stable = copy.readlink()
@@ -298,6 +305,9 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     monkeypatch.chdir(repo)  # pytest restores the original cwd after sm changes it
     monkeypatch.setattr(cli, "_interactive", lambda argv: cmd.extend(argv) or 0)
     assert cli.main(["chief", *session_args]) == 0
+    assert "--add-dir" not in cmd and not legacy.exists()
+    memory = copy.parent / "memory/MEMORY.md"
+    assert memory.read_text() == "preferences"
     prompt_index = cmd.index("--append-system-prompt") + 1
     assert Path.cwd() == copy.parent and revision in cmd[prompt_index] and revision in capsys.readouterr().out
     expected_suffix = [*session_args, "--system-prompt-snapshot", "off"] if session_args else []
@@ -308,6 +318,7 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     assert cli.main(["call", "chief_refresh"]) == 0
     assert git("rev-parse", "HEAD", cwd=copy).strip() == revision
     assert git("worktree", "list", cwd=repo) == worktrees
+    assert memory.read_text() == "preferences"
 
 
 def test_wiki_only_chief_can_publish_first_copy_for_investigator(world, monkeypatch):
@@ -318,9 +329,12 @@ def test_wiki_only_chief_can_publish_first_copy_for_investigator(world, monkeypa
     monkeypatch.chdir(repo)
     monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
     assert cli.main(["chief"]) == 0
-    assert Path.cwd() == instance / "chief-memory" and copy.parent.is_dir() and not copy.exists()
+    assert Path.cwd() == copy.parent and not copy.exists()
+    memory = copy.parent / "memory/MEMORY.md"
+    memory.write_text("preferences")
     assert cli.main(["call", "chief_refresh"]) == 0
     assert (copy / "README.md").read_text() == "hi\n"
+    assert memory.read_text() == "preferences"
 
 
 def test_failed_chief_checkout_keeps_published_files_readable(world, monkeypatch):

@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sqlite3
 
@@ -48,7 +49,7 @@ def response(id, second, cwd, *blocks, output=20, model="claude-opus-5-5"):
 
 def test_hourly_chief_runs_and_resumed_transcript(instance, capsys):
     store, home, projects = instance
-    cwd, memory = home / "chief-code", home / "chief-memory"
+    cwd, memory = home / "chief-code", home / "chief-code/memory"
     slot = cwd / ".checkout-a"
     slot.mkdir(parents=True)
     memory.mkdir()
@@ -62,7 +63,7 @@ def test_hourly_chief_runs_and_resumed_transcript(instance, capsys):
            first, response("m1", 5, cwd, tool("search", "Grep", path=str(cwd / "current")),
                            tool("default", "Glob"), tool("memory", "Read", file_path=str(memory / "é.md")),
                            tool("link", "Read", file_path="current/notes/é.md"),
-                           tool("escape", "Grep", path="../chief-memory"), tool("wiki", "mcp__sm__wiki_read")))
+                           tool("memory-search", "Grep", path="memory"), tool("wiki", "mcp__sm__wiki_read")))
     original = path.read_bytes()
     assert cli.main(["record-chief"]) == 0
     event, = store.events()
@@ -166,6 +167,35 @@ def test_only_chief_sessions_in_either_mode(instance):
     wiki = store.events()[-1].payload
     assert wiki["cost_usd"] is None and wiki["cost_source"] == "unknown_model"
     assert wiki["input_tokens"] == 100 and wiki["code_reads"] == 0
+
+
+def test_wiki_continue_across_memory_migration(instance):
+    _, home, projects = instance
+    legacy, workspace = home / "chief-memory", home / "chief-code"
+    cfg = config.load()
+
+    def session(cwd, name, stamp, entrypoint="cli"):
+        path = transcript(projects, cwd, name)
+        append(path, {"type": "agent-setting", "agentSetting": "chief"},
+               {"type": "user", "cwd": str(cwd), "entrypoint": entrypoint})
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def launch(**kwargs):
+        _, argv, _ = cli.chief_command(cfg, home, **kwargs)
+        return argv[argv.index("--append-system-prompt") + 2:]
+
+    old = session(legacy, "wiki", 20)
+    session(legacy, "noninteractive", 30, entrypoint="sdk-cli")
+    session(home.parent / "two-words/chief-memory", "other-instance", 40)  # Same Claude project slug.
+    current = session(workspace, "recent", 10)
+    assert launch(continue_session=True) == ["--resume", str(old), "--system-prompt-snapshot", "off"]
+    assert launch(resume="specific") == ["--resume", "specific", "--system-prompt-snapshot", "off"]
+    cfg.project["transition"] = True
+    assert launch(continue_session=True) == ["--continue", "--system-prompt-snapshot", "off"]
+    cfg.project["transition"] = False
+    os.utime(current, (50, 50))
+    assert launch(continue_session=True) == ["--continue", "--system-prompt-snapshot", "off"]
 
 
 @pytest.mark.parametrize("mode", ["chief-code", "chief-memory"])

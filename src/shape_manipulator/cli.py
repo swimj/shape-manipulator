@@ -344,22 +344,18 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
                   snapshot: dict[str, str] | None = None, *, continue_session: bool = False,
                   resume: str | None = None) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
-    from . import agents, chief_copy, chief_memory, chief_reads
+    from . import agents, chief_copy, chief_memory, chief_reads, chief_usage
 
     instance_dir = instance_dir.resolve()
-    memory = instance_dir / "chief-memory"
+    memory = chief_copy.memory_dir(instance_dir)
     transition = bool(cfg.project.get("transition"))
     code = chief_copy.current(instance_dir) if transition or cfg.project.get("repo_path") else None
     allow_bash = allow_bash and transition
     if transition:
-        cwd = code.parent
-        extra_dir = memory
         mode = agents.prompt("chief-transition.md")
         if snapshot:
             mode += f"\nAt launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).\n"
     else:
-        cwd = memory
-        extra_dir = code.parent if code else None
         mode = agents.prompt("chief-wiki-only.md")
         if code is None:
             mode += "\nNo codeline is configured. Use the wiki, sm state and public sources.\n"
@@ -400,7 +396,6 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
         *(["--permission-mode", "manual"] if allow_bash else []),
         "--settings", json.dumps(settings),
-        *(["--add-dir", str(extra_dir)] if extra_dir else []),
         "--agents", json.dumps(definitions), "--agent", "chief",
         "--tools", ",".join(["Agent", *tools]),
         "--allowedTools", "Agent(investigator)", "mcp__sm", *web_tools,
@@ -408,9 +403,13 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "--append-system-prompt", prompt,
     ]
     if continue_session or resume is not None:
+        if continue_session and not transition:
+            legacy = chief_usage.legacy_continuation(instance_dir)
+            if legacy:
+                resume = str(legacy)
         argv.extend(["--resume", resume] if resume is not None else ["--continue"])
         argv.extend(["--system-prompt-snapshot", "off"])
-    return cwd, argv, mcp_path
+    return memory.parent, argv, mcp_path
 
 
 def _interactive(argv: list[str]) -> int:
@@ -442,19 +441,13 @@ def cmd_chief(args: argparse.Namespace) -> int:
     snapshot = None
     if not args.dry_run:
         try:
-            memory = instance_dir / "chief-memory"
-            if memory.is_symlink():
-                raise ValueError(f"Chief memory must be an instance-owned directory: {memory}")
+            imported = chief_copy.prepare_memory(instance_dir)
+            if imported:
+                print(f"Both chief memory directories contained files. Imported chief-memory/ into {imported}.",
+                      file=sys.stderr, flush=True)
             if cfg.project.get("transition"):
                 snapshot = chief_copy.refresh(cfg, instance_dir)
                 print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
-            elif cfg.project.get("repo_path"):
-                # Register a stable working directory with Claude. chief_refresh publishes current/ on demand.
-                directory = chief_copy.current(instance_dir).parent
-                if directory.is_symlink():
-                    raise ValueError(f"Chief code must be an instance-owned directory: {directory}")
-                directory.mkdir(mode=0o700, exist_ok=True)
-            memory.mkdir(mode=0o700, exist_ok=True)
         except (CommandError, OSError, ValueError) as exc:
             return _failure(args, 1, exc, "Could not start chief: ", "Could not prepare chief memory or checkout")
     cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot,
@@ -1139,7 +1132,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "and prompt.")
     session = p.add_mutually_exclusive_group()
     session.add_argument("--continue", dest="continue_session", action="store_true",
-                         help="continue this instance's most recent chief conversation in the current mode")
+                         help="continue this instance's most recent chief conversation")
     session.add_argument("--resume", metavar="SESSION_ID", help="resume a chief conversation by session ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--allow-bash", action="store_true", help="allow Bash for the transition chief with its usual permission checks")

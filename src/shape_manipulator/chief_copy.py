@@ -1,8 +1,9 @@
-"""Publish a complete detached checkout for readers in a long-lived chief session."""
+"""Prepare the chief's workspace and publish a detached checkout for code reads."""
 
 from __future__ import annotations
 
 import shutil
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +16,42 @@ CHECKOUT_SLOTS = (Path(".checkout-a"), Path(".checkout-b"))
 
 def current(home: Path) -> Path:
     return home.resolve() / "chief-code" / "current"
+
+
+def memory_dir(home: Path) -> Path:
+    return current(home).parent / "memory"
+
+
+def _ensure_root(root: Path) -> None:
+    if root.is_symlink():
+        raise ValueError(f"Chief workspace must be an instance-owned directory: {root}")
+    root.mkdir(mode=0o700, exist_ok=True)
+
+
+def prepare_memory(home: Path) -> Path | None:
+    """Move legacy memory on launch. Return its import folder if both trees had content."""
+    memory = memory_dir(home)
+    legacy = home / "chief-memory"
+    with locked(home, "chief-copy", wait=True):
+        _ensure_root(memory.parent)
+        for path in (memory, legacy):
+            if path.is_symlink() or (path.exists() and not path.is_dir()):
+                raise ValueError(f"Chief memory must be an instance-owned directory: {path}")
+        if not legacy.exists():
+            memory.mkdir(mode=0o700, exist_ok=True)
+        elif not memory.exists() or not any(memory.iterdir()):
+            legacy.rename(memory)  # Atomic even when replacing an empty directory.
+        elif not any(legacy.iterdir()):
+            legacy.rmdir()
+        else:
+            imported = Path(tempfile.mkdtemp(prefix="imported-chief-memory-", dir=memory))
+            try:
+                legacy.rename(imported)
+            except OSError:
+                imported.rmdir()  # Discard the empty reservation so the next launch can retry.
+                raise
+            return imported
+    return None
 
 
 def _remove(path: Path) -> None:
@@ -71,9 +108,7 @@ def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
     with locked(home, "chief-copy", wait=wait):
         revision = project.fetch_base()
         checked_at = datetime.now(UTC).isoformat(timespec="seconds")
-        if root.is_symlink() or (root.exists() and not root.is_dir()):
-            _remove(root)
-        root.mkdir(mode=0o700, exist_ok=True)
+        _ensure_root(root)
         active = link.readlink() if link.is_symlink() else None
         if active not in CHECKOUT_SLOTS or not _clean_checkout(root / active, revision):
             slot = CHECKOUT_SLOTS[1] if active == CHECKOUT_SLOTS[0] else CHECKOUT_SLOTS[0]

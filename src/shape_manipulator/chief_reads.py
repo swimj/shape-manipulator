@@ -30,7 +30,7 @@ def permitted(event: dict, memory: Path, code: Path | None, transition: bool) ->
     if code is None:
         return False
     published = code.resolve(strict=True)
-    return published.parent == code.parent and target.is_relative_to(published)
+    return published.parent == code.parent and not published.samefile(memory) and target.is_relative_to(published)
 
 
 def main() -> int:

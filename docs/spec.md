@@ -618,17 +618,20 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback and rebase-conflict turns, and to external implementers such as `codex exec` and `claude -p`.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
-- Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/` and `chief-memory/` working directories under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`). It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
+- Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/` workspace under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces one `run_recorded` event with role `chief`. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
 - `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the transition working directory includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
-- `sm chief` connects to one instance with its chief token. In transition mode it starts in
-  `<instance>/chief-code/` and reads `current/`. sm fetches the configured `origin/<base_branch>`
-  on launch and gives the chief the commit and UTC check time. `sm upgrade`, the first harvest
+- `sm chief` connects to one instance with its chief token. Both modes launch in
+  `<instance>/chief-code/`. In transition mode the chief reads `current/`. sm fetches the
+  configured `origin/<base_branch>` on launch and gives the chief the commit and UTC check time. `sm upgrade`, the first harvest
   and each newly harvested merge also refresh the copy. A failed fetch leaves the published
   revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
 - After an `sm upgrade` that changes the chief's tools or prompt, exit the chief and run
-  `sm chief --continue` to reopen this instance's most recent chief conversation in the current mode,
-  or `sm chief --resume <session-id>` to choose a specific conversation. sm adds
+  `sm chief --continue` to reopen the most recent conversation in this instance's chief workspace.
+  In wiki-only mode, if the most recently updated interactive transcript belongs to
+  the instance's `chief-memory/` launch directory, sm resumes it by path.
+  Use `sm chief --resume <session-id>` to choose a specific conversation, including wiki-only
+  sessions started from `chief-memory/`. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
   prompt guidance for its tools. `--dry-run` shows the launch arguments, including the agent definitions.
 - Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
@@ -636,8 +639,11 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty
   or broken copy. The chief calls `chief_refresh` when a judgment needs the latest base.
   Justin can run `sm -i <project> call chief_refresh` from a terminal.
-- Each instance supplies its own `<instance>/chief-memory/` as Claude Code's `autoMemoryDirectory`.
-  Both chief modes use it for Justin's durable working preferences. Wiki-only sessions start there.
+- Each instance supplies `<instance>/chief-code/memory/` as Claude Code's `autoMemoryDirectory`.
+  The launch directory's persistent trust covers memory in both modes. Checkout refreshes
+  operate on sibling paths. On launch, sm moves an existing `<instance>/chief-memory/` tree
+  into place. If both directories contain files, the destination keeps its index and sm
+  prints the unique `memory/imported-chief-memory-*/` folder containing the entire imported tree.
   An explicit built-in tool list permits code reading in transition mode, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
   the memory directory. The transition chief can use Bash when Justin passes `--allow-bash` at launch.
