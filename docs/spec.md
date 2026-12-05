@@ -482,7 +482,9 @@ Claude returns a JSON object with a `pages` array. Each entry contains a unique 
 
 ### Read-only native Mac client
 
-The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. Each switch loads the selected instance’s snapshot for Work, Backlog and Wiki. The app remembers the selection across launches.
+The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
+
+The app keeps each host and instance’s last successful snapshot and fetch time in memory. Switching projects immediately displays that snapshot and its “Updated” time while a fresh snapshot loads. A first visit shows the loading indicator. If the read fails, the error appears alongside any cached snapshot. Switching away during a read discards its result.
 
 Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. A slider beside Refresh selects 15 seconds, 1 minute, 5 minutes or 20 minutes and remembers the choice across launches. Manual refresh and connection changes restart the countdown. Only one SSH read runs at a time.
 
@@ -512,7 +514,7 @@ When Justin sends a packet back with `discuss`, Work shows it under Queued with 
 
 Dismissed packets leave the snapshot’s work list and the “Needs you” group. Recent activity shows the dismissal event.
 
-The first snapshot after launch or a host or project switch sets the baseline for Work's “Needs you” group. Each later refresh compares packet IDs with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs, blocked runs, attached plans ready to join, open auto PRs needing a merge and children of failed, rejected, abandoned or dismissed packets.
+Displaying a cached snapshot is silent. The first successful fetch after launch or a host or project switch sets the baseline for Work's “Needs you” group. Each later refresh compares packet IDs with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs, blocked runs, attached plans ready to join, open auto PRs needing a merge and children of failed, rejected, abandoned or dismissed packets.
 
 The app also notifies once per brief revision. The alert names the handle and title, distinguishes revisions before and after go, and calls for a fresh decision when the revision withdrew go. A revision that brings the packet into Needs you supplies the arrival alert. Clicking any alert brings the window forward. The app asks for permission on the first alert and continues refreshing if permission is denied.
 

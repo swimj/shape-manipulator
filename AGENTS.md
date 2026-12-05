@@ -113,6 +113,8 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 The toolbar picker and the **Project** menu share the same selection and snapshot refresh.
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
+On a switch, the app immediately shows the last snapshot and fetch time cached in memory
+for that SSH host and instance. The first successful fetch sets the “Needs you” alert baseline.
 
 The Work view places Open questions immediately after Needs you, ahead of In progress.
 Deferred packets appear in their own section after Queued, collapsed by default.

@@ -137,7 +137,7 @@ In a laptop terminal, connect to the mini once using your normal SSH host or ali
 ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 ```
 
-Open Connection Settings in the app, enter the same SSH host, and connect. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order. Switching projects loads the selected instance’s snapshot.
+Open Connection Settings in the app, enter the same SSH host, and connect. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order. When you return to a project during the same session, its last snapshot and “Updated” time appear immediately while the app refreshes. If the refresh fails, the snapshot stays visible alongside the error.
 
 The app discovers new projects and refreshes the selected snapshot every 5 minutes by default. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Press ⌘R to refresh immediately and restart the countdown. Role tokens stay on the mini.
 
