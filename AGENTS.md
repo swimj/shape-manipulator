@@ -99,6 +99,7 @@ src/shape_manipulator/
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # fetch and publish the base checkout for chief sessions
+  chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file reads in chief sessions
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
@@ -224,13 +225,15 @@ Tried first, written into `docs/spec.md` once they hold up:
   `prompts/chief.md` and the instance's chief MCP token. A transition chief reads
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
   refresh it from `origin/<base_branch>`. The chief can call `chief_refresh` for the latest commit
-  and check time. A wiki-only chief calls `chief_refresh`
-  before asking the investigator a code question. After an `sm upgrade` that
-  changes the chief's tools or prompt, exit the chief and run `sm -i <project> chief --continue`
-  to reopen the most recent conversation in this instance's chief workspace. Use
-  `--resume <session-id>` to choose a specific conversation. On either resumed launch, sm adds
-  `--system-prompt-snapshot off` so new tools come with their current prompt guidance. A scratch
-  conversation on Claude Code 2.1.332 verified that both flags preserve history and load the new prompt.
+  and check time. A wiki-only chief calls `chief_refresh` before asking the investigator
+  a code question. After an `sm upgrade`, `status` compares the guidance version the chief
+  received with the current one. The chief calls `chief_reload` on a mismatch,
+  tells Justin briefly and uses the returned version. Startup and reload share one
+  builder for the prompt and server instructions. A separate hash covers the chief’s
+  MCP tool names, descriptions and schemas. When these change, or the session predates
+  reload support, the chief asks Justin to exit and run `sm -i <project> chief --continue`.
+  Use `--resume <session-id>` for a specific conversation. Both resumed launches pass
+  `--system-prompt-snapshot off` to load the current prompt alongside the current tools.
 - **Chief memory** lives in `<instance>/chief-code/memory/`. Both modes launch in
   `<instance>/chief-code/`, so workspace trust covers memory. Refresh rotates the checkout
   slots beside it. On launch, sm moves `<instance>/chief-memory/` into place. If both

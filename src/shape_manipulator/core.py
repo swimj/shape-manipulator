@@ -385,6 +385,22 @@ class Core:
         except (RuntimeError, ValueError, OSError) as exc:
             raise HandleError(f"Could not refresh chief copy: {exc}") from exc
 
+    @handle("chief")
+    def chief_reload(self, caller: Caller, tools_version: str) -> dict[str, Any]:
+        from . import chief_guidance
+
+        guidance = chief_guidance.build(self.project)
+        result = {
+            "notice": "These chief instructions supersede the chief prompt and sm server instructions "
+                      "you started with, and any earlier reload, wherever they conflict.",
+            "prompt": guidance.prompt,
+            "instructions": guidance.instructions,
+            "guidance_version": guidance.version,
+        }
+        if notice := guidance.restart_notice(self.instance_dir.name, tools_version):
+            result["tools_require_restart"] = notice
+        return result
+
     @handle("chief", writes=True)
     def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None) -> dict[str, Any]:
         _nonempty(text, "text")
@@ -397,7 +413,8 @@ class Core:
         return {"id": item_id, "seq": ev.seq}
 
     @handle("chief", "shaper")
-    def status(self, caller: Caller) -> dict[str, Any]:
+    def status(self, caller: Caller, guidance_version: str | None = None,
+               tools_version: str | None = None) -> dict[str, Any]:
         cursor_role = f"{caller.role}:status"
         last_look = self.store.get_cursor(cursor_role)
         completions = [
@@ -424,7 +441,7 @@ class Core:
             f"SELECT id, handle, title, state, builds_on, waiting_on, dependency_issue FROM {PACKETS_WITH_PARENT}"
             " WHERE waiting_on IS NOT NULL ORDER BY created_seq"
         ))
-        return {
+        result = {
             "waiting_on_parent": dependencies,
             "pr_stacks": pr_stacks(self._packets(("pr_open", "merge_blocked"))),
             "awaiting_decision": [
@@ -459,6 +476,15 @@ class Core:
             "transition": self._transition(),
             "through_seq": through,
         }
+        if caller.role == "chief" and guidance_version is not None:
+            from . import chief_guidance
+
+            guidance = chief_guidance.build(self.project)
+            if notice := guidance.restart_notice(self.instance_dir.name, tools_version or ""):
+                result["chief_guidance_stale"] = notice
+            elif guidance_version != guidance.version:
+                result["chief_guidance_stale"] = "Call chief_reload now and use the returned guidance version."
+        return result
 
     @handle(*ALL_ROLES)
     def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:

@@ -398,7 +398,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     investigator = definitions["investigator"]
     assert investigator["model"] == "inherit" and str(copy / "current") in investigator["prompt"]
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
-    reads.remove("chief_refresh")  # Publishes a Git checkout.
+    reads -= {"chief_refresh", "chief_reload"}  # Publishing the copy and reloading belong to the chief.
     assert set(investigator["tools"]) == {"Read", "Grep", "Glob", "WebFetch", "WebSearch", *("mcp__sm__" + h for h in reads)}
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert settings["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
@@ -470,6 +470,8 @@ def test_chief_dry_run_appends_session_args(sm_home, capsys, session_args, trans
     (sm_home / "config.toml").write_text(config.render(cfg))
     code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
     assert code == 0
+    _, argv, _ = cli.chief_command(cfg, sm_home)
+    assert argv[-1].splitlines()[-1] in plain
     assert "--add-dir" not in plain
     assert "--continue" not in plain and "--resume" not in plain and "--system-prompt-snapshot" not in plain
     code, resumed, _ = run(capsys, "chief", "--dry-run", *bash_args, *session_args)
@@ -582,6 +584,8 @@ def test_chief_prompt_renders(sm_home, transition):
     cfg.project = {"name": "demo", "transition": transition, "repo_path": "/tmp"}
     _, argv, _ = cli.chief_command(cfg, sm_home)
     prompt = argv[-1]
+    stamp = prompt.splitlines()[-1]
+    assert re.fullmatch(r"sm chief guidance version: [0-9a-f]{64}", stamp)
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
 

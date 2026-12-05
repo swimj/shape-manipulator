@@ -17,7 +17,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
-from shape_manipulator import agents, cli, config, launchd
+from shape_manipulator import agents, cli, config, launchd, mcp_server
 from shape_manipulator.config import Config
 from shape_manipulator.core import HANDLES, Caller, Core
 from shape_manipulator.mcp_server import http_app
@@ -66,6 +66,8 @@ async def _call(cfg: Config, role: str | None, tool: str, args: dict | None = No
         headers["X-SM-Run"] = run_id
     transport = streamable_http_client(cfg.mcp_url, http_client=create_mcp_http_client(headers=headers))
     async with Client(transport) as client:
+        if tool == "__instructions__":
+            return client.instructions
         if tool == "__list__":
             return await client.list_tools()
         return await client.call_tool(tool, args or {})
@@ -96,6 +98,73 @@ def test_lists_every_handle(server):
     cfg, _ = server
     tools = call(cfg, "shaper", "__list__")
     assert {t.name for t in tools.tools} == set(HANDLES)
+
+
+@pytest.mark.parametrize("change", ["chief prompt", "server instructions", "tool schema", "tool description", "removed tool"])
+def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
+    home = tmp_path / "demo"
+    cfg, _ = config.init(home / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+
+    def launch_prompt():
+        _, argv, _ = cli.chief_command(cfg, home)
+        return argv[argv.index("--append-system-prompt") + 1]
+
+    def text_version(prompt):
+        return prompt.splitlines()[-1].removeprefix("sm chief guidance version: ")
+
+    # Keep the versions the conversation actually received when the server is replaced.
+    with serving(cfg, core):
+        launch_instructions = call(cfg, "chief", "__instructions__")
+        original_prompt = launch_prompt()
+        assert original_prompt.splitlines()[-2] == launch_instructions.splitlines()[-2]
+        session = {"guidance_version": text_version(original_prompt),
+                   "tools_version": launch_instructions.splitlines()[-1].removeprefix("sm chief tools version: ")}
+        assert "chief_guidance_stale" not in payload(call(cfg, "chief", "status", session))
+
+    if change == "chief prompt":
+        prompt = agents.prompt
+        monkeypatch.setattr(agents, "prompt", lambda name: prompt(name) + ("\nNew guidance." if name == "chief.md" else ""))
+    elif change == "server instructions":
+        monkeypatch.setattr(mcp_server, "INSTRUCTIONS", mcp_server.INSTRUCTIONS + "\nNew server guidance.")
+    elif change == "removed tool":
+        current = [t for t in mcp_server.registered_tools() if t.name != "handoff_run"]
+        monkeypatch.setattr(mcp_server, "registered_tools", lambda: current)
+    else:
+        tool = next(t for t in mcp_server.registered_tools() if t.name == "packet_get")
+        if change == "tool schema":
+            monkeypatch.setattr(tool, "parameters", {**tool.parameters, "additionalProperties": False})
+        else:
+            monkeypatch.setattr(tool, "description", tool.description + " New tool documentation.")
+
+    with serving(cfg, core):
+        stale = payload(call(cfg, "chief", "status", session))["chief_guidance_stale"]
+        args = {"tools_version": session["tools_version"]}
+        loaded = payload(call(cfg, "chief", "chief_reload", args))
+        assert loaded["prompt"] == launch_prompt()
+        assert loaded["instructions"] == call(cfg, "chief", "__instructions__")
+        if change == "server instructions":
+            assert loaded["prompt"].splitlines()[-2] != launch_instructions.splitlines()[-2]
+        assert "supersede" in loaded["notice"] and "conflict" in loaded["notice"]
+        assert loaded["guidance_version"] == text_version(loaded["prompt"])
+        result = payload(call(cfg, "chief", "status", {**session, "guidance_version": loaded["guidance_version"]}))
+        if change in {"tool schema", "tool description", "removed tool"}:
+            assert loaded["guidance_version"] == session["guidance_version"]
+            assert loaded["instructions"] != launch_instructions
+            assert "sm -i demo chief --continue" in stale
+            assert result["chief_guidance_stale"] == loaded["tools_require_restart"] == stale
+            fresh = loaded["instructions"].splitlines()[-1].removeprefix("sm chief tools version: ")
+            assert "chief_guidance_stale" not in payload(call(cfg, "chief", "status", {**session, "tools_version": fresh}))
+        else:
+            assert "chief_reload" in stale and "--continue" not in stale
+            assert loaded["guidance_version"] != session["guidance_version"]
+            assert "tools_require_restart" not in loaded and "chief_guidance_stale" not in result
+            assert payload(call(cfg, "chief", "status", session))["chief_guidance_stale"] == stale
+        assert "sm -i demo chief --continue" in payload(call(cfg, "chief", "status"))["chief_guidance_stale"]
+        assert "chief_guidance_stale" not in payload(call(cfg, "shaper", "status"))
+        for role in ("shaper", "compactor", "reviewer"):
+            denied = call(cfg, role, "chief_reload", args)
+            assert denied.is_error and "refused" in denied.content[0].text
 
 
 def test_chief_inspection_over_mcp(tmp_path, monkeypatch):

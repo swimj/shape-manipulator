@@ -12,18 +12,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
+from functools import cache
 from typing import Any
 
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.tools import Tool, ToolManager
 
-from . import agents, launchd
+from . import agents, chief_guidance, launchd
 from .config import Config
 from .core import HANDLES, Caller, Core, HandleError, RoleError
 
 log = logging.getLogger(__name__)
+
 
 INSTRUCTIONS = """\
 shape-manipulator control plane for ONE project: intake, shaping, packet decisions and its wiki.
@@ -56,21 +60,6 @@ def _bearer(headers: Any) -> str | None:
 
 
 def build_server(core: Core, cfg: Config) -> MCPServer:
-    base = f"http://{cfg.host}:{cfg.port}"
-    mcp = MCPServer(
-        name=f"sm-{cfg.name}",
-        instructions=INSTRUCTIONS,
-        token_verifier=RoleTokenVerifier(cfg),
-        # Role tokens are static and ours; the verifier is the authority, not an audience claim.
-        auth=AuthSettings(issuer_url=base, resource_server_url=f"{base}/mcp", validate_token_resource=False),
-    )
-
-    @mcp.custom_route("/healthz", methods=["GET"])
-    async def healthz(request: Any) -> Any:
-        from starlette.responses import JSONResponse
-
-        return JSONResponse({"ok": True, "through_seq": core.store.max_seq()})
-
     def caller_for(ctx: Context) -> Caller:
         headers = ctx.headers
         token = _bearer(headers)
@@ -109,76 +98,116 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         except HandleError as exc:
             raise ToolError(str(exc)) from exc
 
+    base = f"http://{cfg.host}:{cfg.port}"
+
+    @asynccontextmanager
+    async def lifespan(server: MCPServer):
+        yield call
+
+    mcp = MCPServer(
+        name=f"sm-{cfg.name}",
+        instructions=chief_guidance.build(cfg.project).instructions,
+        tools=registered_tools(),
+        lifespan=lifespan,
+        token_verifier=RoleTokenVerifier(cfg),
+        # Role tokens are static and ours; the verifier is the authority, not an audience claim.
+        auth=AuthSettings(issuer_url=base, resource_server_url=f"{base}/mcp", validate_token_resource=False),
+    )
+
+    @mcp.custom_route("/healthz", methods=["GET"])
+    async def healthz(request: Any) -> Any:
+        from starlette.responses import JSONResponse
+
+        return JSONResponse({"ok": True, "through_seq": core.store.max_seq()})
+
+    return mcp
+
+
+@cache
+def registered_tools() -> list[Tool]:
+    """Use the same SDK tool definitions for registration and versioning."""
+    registry = ToolManager()
+
+    async def call(ctx: Context, name: str, **kwargs: Any) -> Any:
+        dispatch = ctx.request_context.lifespan_context
+        return await dispatch(ctx, name, **kwargs)
+
     # -- chief ---------------------------------------------------------------
 
-    @mcp.tool()
+    @registry.add_tool
     async def config_view(ctx: Context) -> dict[str, Any]:
         """Read effective instance settings, agent models, policy and configured timer intervals. [chief]"""
         return await call(ctx, "config_view")
 
-    @mcp.tool()
+    @registry.add_tool
     async def command_history(ctx: Context, command: str | None = None, limit: int = 20) -> list[dict]:
         """Read the last 1–50 sm CLI completions, newest first. Optionally filter by exact subcommand. [chief]"""
         return await call(ctx, "command_history", command=command, limit=limit)
 
-    @mcp.tool()
+    @registry.add_tool
     async def event_query(ctx: Context, kinds: str | list[str] | None = None, subject: str | None = None,
                           after: int = 0, limit: int = 20) -> dict[str, Any]:
         """Read events in sequence order. Filter by kind(s) and/or exact subject (including a packet handle).
         Pass next_after as after for the next page. Limit 1–50. Large payloads return a marked preview. [chief]"""
         return await call(ctx, "event_query", kinds=kinds, subject=subject, after=after, limit=limit)
 
-    @mcp.tool()
+    @registry.add_tool
     async def handoff_run(ctx: Context, id: str, lines: int = 40) -> dict[str, Any]:
         """Read a packet's original hand-off kickoff and current run's last 1–200 log lines by id or handle.
         Missing artifacts are null. Each artifact has a truncation flag. [chief]"""
         return await call(ctx, "handoff_run", id=id, lines=lines)
 
-    @mcp.tool()
+    @registry.add_tool
     async def pr_rebase(ctx: Context, id: str) -> dict[str, str]:
         """Rebase an open hand-off PR by packet handle or id when Justin requests it. [chief]"""
         return await call(ctx, "pr_rebase", id=id)
 
-    @mcp.tool()
+    @registry.add_tool
     async def pr_feedback(ctx: Context, id: str, message: str) -> dict[str, Any]:
         """Queue Justin's exact feedback for an unjoined Codex hand-off's open PR. Chief only."""
         return await call(ctx, "pr_feedback", id=id, message=message)
 
-    @mcp.tool()
+    @registry.add_tool
     async def chief_steer(ctx: Context, packet_id: str, message: str) -> dict[str, Any]:
         """Queue Justin's exact words for an active Codex hand-off by packet id or handle, even when
         they change the brief. Use packet_get to check delivery by the returned sequence. [chief]"""
         return await call(ctx, "chief_steer", packet_id=packet_id, message=message)
 
-    @mcp.tool()
+    @registry.add_tool
     async def chief_refresh(ctx: Context) -> dict[str, str]:
         """Publish the configured base for code research and return its path, ref, commit and check time. [chief]"""
         return await call(ctx, "chief_refresh")
 
-    @mcp.tool()
+    @registry.add_tool
+    async def chief_reload(ctx: Context, tools_version: str) -> dict[str, Any]:
+        """Reload the current chief guidance. Pass the tools_version received at MCP initialization. [chief]"""
+        return await call(ctx, "chief_reload", tools_version=tools_version)
+
+    @registry.add_tool
     async def intake_add(ctx: Context, text: str, refs: list[str] | None = None) -> dict[str, Any]:
         """Capture an idea as an intake item. Cheap and unstructured; no shaping needed. [chief]"""
         return await call(ctx, "intake_add", text=text, refs=refs)
 
-    @mcp.tool()
-    async def status(ctx: Context) -> dict[str, Any]:
+    @registry.add_tool
+    async def status(ctx: Context, guidance_version: str = "", tools_version: str = "") -> dict[str, Any]:
         """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
-        active lessons, lesson proposals, and completions since this role last looked. [chief, shaper]"""
-        return await call(ctx, "status")
+        active lessons, lesson proposals, and completions since this role last looked. Chiefs pass their current
+        guidance_version and the tools_version from MCP initialization. [chief, shaper]"""
+        return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version)
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
         """Read a packet by id or handle, including its body, items, amendments and steers
         with their authors and delivery states. [all roles]"""
         return await call(ctx, "packet_get", id=id)
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
         """Packet summaries, optionally filtered by state (proposed, discuss, deferred, approved, queued,
         running, blocked, pr_open, merge_blocked, merged, failed, rejected, abandoned, dismissed). [chief, shaper, compactor]"""
         return await call(ctx, "packet_list", state=state)
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_decide(
         ctx: Context, id: str, decision: str, note: str | None = None, execution: str | None = None
     ) -> dict[str, Any]:
@@ -190,13 +219,13 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         attached (a worktree is prepared and Justin works alongside an agent). [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution)
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_dismiss(ctx: Context, id: str, note: str) -> dict[str, Any]:
         """Resolve a failed packet by handle or full id only when Justin explicitly says the PR
         was closed deliberately. Record his reason in note. Its items stay in the packet. [chief]"""
         return await call(ctx, "packet_dismiss", id=id, note=note)
 
-    @mcp.tool()
+    @registry.add_tool
     async def fast_track(
         ctx: Context, text: str, title: str, size: str, body_md: str, execution: str = "handoff"
     ) -> dict[str, Any]:
@@ -207,7 +236,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
             ctx, "fast_track", text=text, title=title, size=size, body_md=body_md, execution=execution
         )
 
-    @mcp.tool()
+    @registry.add_tool
     async def tension_resolve(
         ctx: Context, id: str, resolution: str, follow_ups: list[str] | None = None
     ) -> dict[str, Any]:
@@ -217,32 +246,32 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         wakes the shaper when run spacing permits. [chief, shaper]"""
         return await call(ctx, "tension_resolve", id=id, resolution=resolution, follow_ups=follow_ups)
 
-    @mcp.tool()
+    @registry.add_tool
     async def item_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
         """Intake items with text, refs, state and note (hold reason or subsume rationale), and the
         open tensions each belongs to. Omit state for open and held items; else open, held,
         in_packet or subsumed. [chief, shaper]"""
         return await call(ctx, "item_list", state=state)
 
-    @mcp.tool()
+    @registry.add_tool
     async def item_get(ctx: Context, id: str) -> dict[str, Any]:
         """One intake item with its packet, the item that subsumed it, its tensions, and later
         items that refer to it. [chief, shaper]"""
         return await call(ctx, "item_get", id=id)
 
-    @mcp.tool()
+    @registry.add_tool
     async def tension_list(ctx: Context, state: str | None = "open") -> list[dict[str, Any]]:
         """Tensions with their full question (body) and resolution. state: open (default),
         resolved, or null for all. [chief, shaper]"""
         return await call(ctx, "tension_list", state=state)
 
-    @mcp.tool()
+    @registry.add_tool
     async def tension_get(ctx: Context, id: str) -> dict[str, Any]:
         """One tension: the shaper's question, the full text of its items, its resolution, and
         follow-up items linked to it. [chief, shaper]"""
         return await call(ctx, "tension_get", id=id)
 
-    @mcp.tool()
+    @registry.add_tool
     async def intervention_log(
         ctx: Context, packet_id: str, what_happened: str, why_premature: str
     ) -> dict[str, Any]:
@@ -251,49 +280,49 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
             ctx, "intervention_log", packet_id=packet_id, what_happened=what_happened, why_premature=why_premature
         )
 
-    @mcp.tool()
+    @registry.add_tool
     async def lesson_list(ctx: Context, state: str = "active") -> list[dict[str, Any]]:
         """List active, integrated or dropped lessons, with the note and actor for closures. [chief, shaper]"""
         return await call(ctx, "lesson_list", state=state)
 
-    @mcp.tool()
+    @registry.add_tool
     async def lesson_close(ctx: Context, id: int, outcome: str, note: str) -> dict[str, Any]:
         """On Justin's explicit decision, close an active lesson by ID. For integrated, name where it went in
         the project or sm. For dropped, give his reason. [chief]"""
         return await call(ctx, "lesson_close", id=id, outcome=outcome, note=note)
 
-    @mcp.tool()
+    @registry.add_tool
     async def followup_list(ctx: Context, limit: int = 50) -> list[dict[str, Any]]:
         """Follow-ups banked from merged work, newest first, by packet with its PRs. They are not
         in intake; add the ones Justin wants with intake_add, in his words. [chief]"""
         return await call(ctx, "followup_list", limit=limit)
 
-    @mcp.tool()
+    @registry.add_tool
     async def lesson_proposal_list(ctx: Context) -> list[dict[str, Any]]:
         """Read full pending drafts and approved issues awaiting filing. [chief]"""
         return await call(ctx, "lesson_proposal_list")
 
-    @mcp.tool()
+    @registry.add_tool
     async def lesson_decide(ctx: Context, proposal_id: int, decision: str, note: str | None = None) -> dict[str, Any]:
         """Approve or decline a specific proposal only on Justin's word. Repeat approve to retry filing. [chief]"""
         return await call(ctx, "lesson_decide", proposal_id=proposal_id, decision=decision, note=note)
 
-    @mcp.tool()
+    @registry.add_tool
     async def review_context(ctx: Context) -> dict[str, Any]:
         """List eligible lessons, prior declines, the history boundary and available sm guidance files. [reviewer]"""
         return await call(ctx, "review_context")
 
-    @mcp.tool()
+    @registry.add_tool
     async def review_history(ctx: Context, after: int, through: int) -> dict[str, Any]:
         """Read later interventions, decisions and work outcomes. Continue with next_after until null. [reviewer]"""
         return await call(ctx, "review_history", after=after, through=through)
 
-    @mcp.tool()
+    @registry.add_tool
     async def review_guidance(ctx: Context, filename: str) -> str:
         """Read an installed sm role prompt named in review_context. [reviewer]"""
         return await call(ctx, "review_guidance", filename=filename)
 
-    @mcp.tool()
+    @registry.add_tool
     async def lesson_propose(ctx: Context, id: int, outcome: str, rationale: str, draft: str,
                              issue_title: str | None = None) -> dict[str, Any]:
         """Draft one integrate-into-sm, integrate-into-project or drop proposal for a lesson. Give a short
@@ -301,25 +330,25 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "lesson_propose", id=id, outcome=outcome, rationale=rationale,
                           draft=draft, issue_title=issue_title)
 
-    @mcp.tool()
+    @registry.add_tool
     async def request_shape(ctx: Context) -> dict[str, Any]:
         """Ask for a shaper run before the next timer. [chief]"""
         return await call(ctx, "request_shape")
 
-    @mcp.tool()
+    @registry.add_tool
     async def request_compact(ctx: Context) -> dict[str, Any]:
         """Ask for a wiki compactor run before the next timer. [chief]"""
         return await call(ctx, "request_compact")
 
     # -- shaper -------------------------------------------------------------------
 
-    @mcp.tool()
+    @registry.add_tool
     async def shaper_context(ctx: Context) -> dict[str, Any]:
         """Everything a shaper run needs: new events since its cursor, open and held items with ages,
         active and deferred packets, open tensions, the wiki index, every active lesson, policy. [shaper]"""
         return await call(ctx, "shaper_context")
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_propose(
         ctx: Context,
         title: str,
@@ -342,19 +371,19 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
             rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes, builds_on=builds_on,
         )
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_abandon(ctx: Context, id: str, reason: str) -> dict[str, Any]:
         """Abandon a blocked or failed packet and reopen its intake. Explain how Justin's
         recorded answer changes the brief or rules out the work done. [shaper]"""
         return await call(ctx, "packet_abandon", id=id, reason=reason)
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_review(ctx: Context, id: str, verdict: str, note: str) -> dict[str, Any]:
         """Review an urgent fast-lane packet: verdict "clear" (Justin's go stands and it runs) or
         "flag" (it returns to him as discuss), with a note saying what you checked. [shaper]"""
         return await call(ctx, "packet_review", id=id, verdict=verdict, note=note)
 
-    @mcp.tool()
+    @registry.add_tool
     async def packet_revise(
         ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
         minor: bool | None = None, builds_on: str | None = None,
@@ -368,7 +397,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale,
                           item_ids=item_ids, minor=minor, builds_on=builds_on)
 
-    @mcp.tool()
+    @registry.add_tool
     async def tension_open(ctx: Context, title: str, body: str | None = None, item_ids: list[str] | None = None,
                            packet_id: str | None = None, suggested_reply: str | None = None) -> dict[str, Any]:
         """Open a tension on items or a blocked packet. Supply body for an item tension.
@@ -376,57 +405,57 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "tension_open", title=title, body=body, item_ids=item_ids,
                           packet_id=packet_id, suggested_reply=suggested_reply)
 
-    @mcp.tool()
+    @registry.add_tool
     async def run_steer(ctx: Context, packet_id: str, message: str) -> dict[str, Any]:
         """Send a short factual correction or clarification within a running hand-off's approved goal
         and acceptance. Open a tension for scope changes. [shaper]"""
         return await call(ctx, "run_steer", packet_id=packet_id, message=message)
 
-    @mcp.tool()
+    @registry.add_tool
     async def restack_onto_base(ctx: Context, tension_id: str) -> dict[str, Any]:
         """Restack a child onto the project base after Justin chooses this in its closed-parent tension. [shaper]"""
         return await call(ctx, "restack_onto_base", tension_id=tension_id)
 
-    @mcp.tool()
+    @registry.add_tool
     async def run_reply(ctx: Context, tension_id: str, context: str = "") -> dict[str, Any]:
         """Queue an in-scope answer for the blocked run. Supply only supporting context.
         The server prepends the chief's recorded resolution verbatim. [shaper]"""
         return await call(ctx, "run_reply", tension_id=tension_id, context=context)
 
-    @mcp.tool()
+    @registry.add_tool
     async def run_reply_defer(ctx: Context, tension_id: str, reason: str) -> dict[str, Any]:
         """Leave the packet blocked when Justin's answer changes its goal or acceptance.
         Explain the change for the chief. [shaper]"""
         return await call(ctx, "run_reply_defer", tension_id=tension_id, reason=reason)
 
-    @mcp.tool()
+    @registry.add_tool
     async def item_hold(ctx: Context, id: str, reason: str) -> dict[str, Any]:
         """Hold an item that needs more time or context, with the reason. [shaper]"""
         return await call(ctx, "item_hold", id=id, reason=reason)
 
-    @mcp.tool()
+    @registry.add_tool
     async def item_subsume(ctx: Context, id: str, by: str, rationale: str) -> dict[str, Any]:
         """Retire an older item that a newer item covers. [shaper]"""
         return await call(ctx, "item_subsume", id=id, by=by, rationale=rationale)
 
-    @mcp.tool()
+    @registry.add_tool
     async def run_complete(ctx: Context, role: str, through_seq: int) -> dict[str, Any]:
         """Finish a run: advance this role's cursor to through_seq (from shaper_context). [shaper, compactor]"""
         return await call(ctx, "run_complete", role=role, through_seq=through_seq)
 
     # -- wiki ---------------------------------------------------------------------
 
-    @mcp.tool()
+    @registry.add_tool
     async def wiki_read(ctx: Context, path: str | None = None) -> dict[str, Any]:
         """Read a wiki page; with no path, the index page. [all roles]"""
         return await call(ctx, "wiki_read", path=path)
 
-    @mcp.tool()
+    @registry.add_tool
     async def wiki_pending(ctx: Context, through_seq: int | None = None) -> dict[str, Any]:
         """Completion deltas and reported wiki gaps not yet ingested. [compactor]"""
         return await call(ctx, "wiki_pending", through_seq=through_seq)
 
-    @mcp.tool()
+    @registry.add_tool
     async def wiki_publish(ctx: Context, through_seq: int, pages: list[dict[str, Any]], seqs: list[int],
                            summary: str, delete_paths: list[str] | None = None) -> dict[str, Any]:
         """Publish this compaction. Each changed page has path, complete content and source_seqs.
@@ -436,23 +465,23 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         return await call(ctx, "wiki_publish", through_seq=through_seq, pages=pages, seqs=seqs,
                           summary=summary, delete_paths=delete_paths)
 
-    @mcp.tool()
+    @registry.add_tool
     async def wiki_write(ctx: Context, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
         """Write a whole wiki page, citing the event seqs it reflects. [compactor]"""
         return await call(ctx, "wiki_write", path=path, content=content, source_seqs=source_seqs)
 
-    @mcp.tool()
+    @registry.add_tool
     async def wiki_gap(ctx: Context, missing: str, found_at: str, page: str | None = None) -> dict[str, Any]:
         """Report a fact you needed that the wiki lacked: what was missing, where you found it
         (file path or doc section), and the page that should hold it. [chief, shaper]"""
         return await call(ctx, "wiki_gap", missing=missing, found_at=found_at, page=page)
 
-    @mcp.tool()
+    @registry.add_tool
     async def wiki_mark_ingested(ctx: Context, seqs: list[int]) -> dict[str, Any]:
         """Mark pending deltas and gaps (by their event seq) as ingested into the wiki. [compactor]"""
         return await call(ctx, "wiki_mark_ingested", seqs=seqs)
 
-    return mcp
+    return registry.list_tools()
 
 
 def http_app(core: Core, cfg: Config):

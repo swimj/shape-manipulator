@@ -295,6 +295,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
+| `chief_reload(tools_version)` | chief | Return the current chief prompt, MCP instructions and guidance version with a supersession notice. Compare the tools version from launch and report when Justin must reopen the session. |
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
 | `config_view()` | chief | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
@@ -303,7 +304,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
 | `intake_add(text, refs?)` | chief | item_added; returns the item id |
-| `status()` | chief, shaper | proposals awaiting a decision, deferred packets, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?)` | chief, shaper | For the chief, report stale instructions or tools. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
@@ -623,17 +624,27 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
 - `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the transition working directory includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
 - `sm chief` connects to one instance with its chief token. Both modes launch in
   `<instance>/chief-code/`. In transition mode the chief reads `current/`. sm fetches the
-  configured `origin/<base_branch>` on launch and gives the chief the commit and UTC check time. `sm upgrade`, the first harvest
-  and each newly harvested merge also refresh the copy. A failed fetch leaves the published
+  configured `origin/<base_branch>` on launch. A SessionStart hook gives the chief the commit and UTC check time.
+  `sm upgrade`, the first harvest and each newly harvested merge also refresh the copy. A failed fetch leaves the published
   revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
-- After an `sm upgrade` that changes the chief's tools or prompt, exit the chief and run
-  `sm chief --continue` to reopen the most recent conversation in this instance's chief workspace.
+- Chief launch and `chief_reload` share one builder for the instance’s rendered prompt and
+  MCP server instructions. sm hashes the two instruction texts before adding their version
+  stamps. The launch prompt carries that guidance version. Both sources identify the server
+  text they used, so a chief connecting across two installed versions can reload immediately.
+  MCP initialization supplies a
+  separate hash of chief-callable tool names, descriptions, input schemas and output schemas.
+  The chief echoes both on `status`. A text change prompts it to call `chief_reload` and tell
+  Justin briefly. The returned instructions supersede earlier sm guidance wherever they
+  conflict. The chief echoes the new guidance version and retains its launch tools version.
+- If the tools version differs, both `status` and `chief_reload` ask Justin to exit the chief
+  and run `sm -i <project> chief --continue` to reopen the conversation with current tools.
+  A session that received no launch tools version also needs a resumed launch.
   In wiki-only mode, if the most recently updated interactive transcript belongs to
   the instance's `chief-memory/` launch directory, sm resumes it by path.
   Use `sm chief --resume <session-id>` to choose a specific conversation, including wiki-only
   sessions started from `chief-memory/`. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
-  prompt guidance for its tools. `--dry-run` shows the launch arguments, including the agent definitions.
+  prompt guidance for its tools. `--dry-run` shows the guidance version and agent definitions.
 - Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
   Git objects, then atomically points `current/` at it. Existing chief sessions use the same
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty
