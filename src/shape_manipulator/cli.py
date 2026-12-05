@@ -344,22 +344,13 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
                   snapshot: dict[str, str] | None = None, *, continue_session: bool = False,
                   resume: str | None = None) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
-    from . import agents, chief_copy, chief_memory, chief_reads, chief_usage
+    from . import agents, chief_copy, chief_guidance, chief_memory, chief_reads, chief_usage
 
     instance_dir = instance_dir.resolve()
     memory = chief_copy.memory_dir(instance_dir)
     transition = bool(cfg.project.get("transition"))
     code = chief_copy.current(instance_dir) if transition or cfg.project.get("repo_path") else None
     allow_bash = allow_bash and transition
-    if transition:
-        mode = agents.prompt("chief-transition.md")
-        if snapshot:
-            mode += f"\nAt launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).\n"
-    else:
-        mode = agents.prompt("chief-wiki-only.md")
-        if code is None:
-            mode += "\nNo codeline is configured. Use the wiki, sm state and public sources.\n"
-    prompt = agents.prompt("chief.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
     mcp_path = instance_dir / "mcp-chief.json"
     guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
@@ -374,6 +365,11 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
             {"matcher": "^(Read|Grep|Glob)$", "hooks": [{"type": "command", "command": read_guard}]},
         ]},
     }
+    if snapshot:
+        fact = f"At launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']})."
+        settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": [
+            {"type": "command", "command": shlex.join(["printf", "%s\\n", fact])},
+        ]}]
     web_tools = ["WebSearch", "WebFetch"]
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *web_tools]
     if allow_bash:
@@ -400,7 +396,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "--tools", ",".join(["Agent", *tools]),
         "--allowedTools", "Agent(investigator)", "mcp__sm", *web_tools,
         *config.JUDGMENT_MODEL,
-        "--append-system-prompt", prompt,
+        "--append-system-prompt", chief_guidance.build(cfg.project).prompt,
     ]
     if continue_session or resume is not None:
         if continue_session and not transition:
@@ -455,7 +451,8 @@ def cmd_chief(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(f"cd {shlex.quote(str(cwd))}")
         prompt_index = argv.index("--append-system-prompt") + 1
-        print(shlex.join(argv[:prompt_index]), "<chief prompt>", *map(shlex.quote, argv[prompt_index + 1:]))
+        stamp = argv[prompt_index].splitlines()[-1]
+        print(shlex.join([*argv[:prompt_index], f"<chief prompt> {stamp}", *argv[prompt_index + 1:]]))
         return 0
     fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:

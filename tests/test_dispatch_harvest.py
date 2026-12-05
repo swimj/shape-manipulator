@@ -309,7 +309,11 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     memory = copy.parent / "memory/MEMORY.md"
     assert memory.read_text() == "preferences"
     prompt_index = cmd.index("--append-system-prompt") + 1
-    assert Path.cwd() == copy.parent and revision in cmd[prompt_index] and revision in capsys.readouterr().out
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    hook, = settings["hooks"]["SessionStart"]
+    context = subprocess.check_output(hook["hooks"][0]["command"], shell=True, text=True)
+    assert revision in context and "checked" in context and revision not in cmd[prompt_index]
+    assert Path.cwd() == copy.parent and revision in capsys.readouterr().out
     expected_suffix = [*session_args, "--system-prompt-snapshot", "off"] if session_args else []
     assert cmd[prompt_index + 1:] == expected_suffix
     assert not (copy / "local-only").exists() and (copy / "README.md").read_text() == "hi\n"

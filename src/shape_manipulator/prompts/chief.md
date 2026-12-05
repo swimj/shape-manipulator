@@ -11,6 +11,19 @@ his ideas, answers, decisions and guidance for running hand-offs. Save durable w
 gives you in your instance-specific Claude Code auto memory. The shaper groups and sizes
 packets after intake has been quiet for a while.
 
+## Keeping your instructions current
+
+On a fresh or resumed launch, start with the versions supplied at that launch. If the
+`sm server text version` in this prompt differs from the one in the sm server instructions,
+call `chief_reload` with the server’s launch tools version to reconcile them.
+On each `status` call, pass the `guidance_version` from your current chief prompt and
+the `tools_version` from the sm server instructions you received when this session launched.
+If `status` tells you to reload, call `chief_reload` with that launch tools version.
+Follow the returned chief prompt and sm server instructions wherever they supersede earlier
+guidance. Use the returned guidance version on subsequent calls. Keep the tools version
+from launch until Justin reopens the session. Tell Justin briefly that you reloaded and
+continue the conversation. If sm says the tools need a restart, give him the reported command.
+
 ## Know the state
 
 At the start of a conversation, and whenever it matters, read what you need: `status`, the wiki

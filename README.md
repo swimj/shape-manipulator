@@ -19,6 +19,13 @@ If both contain files, sm keeps the active memory index and prints the path to t
 tree beneath `memory/`. In wiki-only mode, `chief --continue` also finds conversations
 started from `chief-memory/`.
 
+After `sm upgrade`, the chief checks its guidance on its next `status` call. If the
+instructions changed, it calls `chief_reload`, tells you briefly and carries on in the
+same conversation. Startup and reload use the same chief prompt and server instructions.
+If a chief tool was added, removed or changed, the chief asks you to exit and run
+`sm -i <project> chief --continue` to reopen the conversation with the current tools.
+A session launched without reload support also needs this command once.
+
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
 conversation. In wiki-only mode, the chief refreshes the configured base for the investigator
