@@ -18,7 +18,11 @@ project codebases ("codelines") and manages the work that flows into them:
   it opens a research tension with the exact question for the chief to look up with Justin.
 - **Chief**: the one Claude session Justin talks to, his chief of staff. It reads all
   control state, captures ideas against it, works through the shaper's questions with him, and
-  records his go/no-go on shaped packets. It reads effective settings with `config_view`,
+  records his go, no-go, discuss or defer on shaped packets. Defer parks a proposed or
+  discuss packet with its brief and items intact and frees its proposal slot. On Justin's
+  word the chief can decide it directly or use `undefer` to restore it to proposed even
+  when the cap is full. The shaper sees deferred packets to avoid duplicating their work.
+  The chief reads effective settings with `config_view`,
   looks up control events with `event_query`, checks recent CLI commands with
   `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It records his ideas, answers
@@ -111,6 +115,7 @@ The toolbar picker and the **Project** menu share the same selection and snapsho
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
 
 The Work view places Open questions immediately after Needs you, ahead of In progress.
+Deferred packets appear in their own section after Queued, collapsed by default.
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
 Its Hand-off steers group and `sm status` show the 20 most recently updated steers on open packets, including failed packets.
 The app posts local notifications for arrivals in Needs you and for each brief revision.

@@ -26,7 +26,7 @@ from .core import HANDLES, Caller, Core, HandleError, RoleError
 log = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
-shape-manipulator control plane for ONE project: intake, shaping, go/no-go decisions and its wiki.
+shape-manipulator control plane for ONE project: intake, shaping, packet decisions and its wiki.
 Each project has its own instance; check which one you are connected to before adding intake.
 All state changes go through these tools; your role token limits which ones you may call.
 packet_decide and lesson_decide record Justin's decisions: call them only on his explicit word, never on your own judgment.
@@ -162,7 +162,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
 
     @mcp.tool()
     async def status(ctx: Context) -> dict[str, Any]:
-        """Digest: proposals awaiting a decision, open tensions, in-flight and failed packets,
+        """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
         active lessons, lesson proposals, and completions since this role last looked. [chief, shaper]"""
         return await call(ctx, "status")
 
@@ -174,7 +174,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
 
     @mcp.tool()
     async def packet_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
-        """Packet summaries, optionally filtered by state (proposed, discuss, approved, queued,
+        """Packet summaries, optionally filtered by state (proposed, discuss, deferred, approved, queued,
         running, blocked, pr_open, merge_blocked, merged, failed, rejected, abandoned, dismissed). [chief, shaper, compactor]"""
         return await call(ctx, "packet_list", state=state)
 
@@ -182,7 +182,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     async def packet_decide(
         ctx: Context, id: str, decision: str, note: str | None = None, execution: str | None = None
     ) -> dict[str, Any]:
-        """Record Justin's go / no_go / discuss on a proposed packet. Only on his explicit word.
+        """Record Justin's explicit decision. Use go, no_go or discuss on a proposed or deferred packet.
+        Use defer to park a proposed or discuss packet unchanged. Use undefer to bring it back as proposed.
         id: the packet's handle as he said it, or its full id; matched exactly, never guessed.
         Returns the packet's handle and title: repeat them back to him.
         On go, execution may override how it runs: handoff (an agent does it unattended) or
@@ -315,7 +316,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     @mcp.tool()
     async def shaper_context(ctx: Context) -> dict[str, Any]:
         """Everything a shaper run needs: new events since its cursor, open and held items with ages,
-        active packets, open tensions, the wiki index, every active lesson, policy. [shaper]"""
+        active and deferred packets, open tensions, the wiki index, every active lesson, policy. [shaper]"""
         return await call(ctx, "shaper_context")
 
     @mcp.tool()

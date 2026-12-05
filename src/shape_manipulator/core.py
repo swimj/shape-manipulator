@@ -25,7 +25,7 @@ from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Store
 
 ALL_ROLES = ROLES
-ACTIVE_PACKET_STATES = ("proposed", "discuss", "approved", "queued", "running", "pr_open")
+ACTIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
     state IN ('running', 'merge_blocked') OR
@@ -37,7 +37,13 @@ REPLY_QUEUED = """p.state = 'blocked' AND EXISTS (
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 PACKET_SIZES = ("S", "M", "L")
-DECISIONS = {"go": "packet_go", "no_go": "packet_no_go", "discuss": "packet_discuss"}
+DECISIONS = {
+    "go": ("packet_go", ("proposed", "deferred")),
+    "no_go": ("packet_no_go", ("proposed", "deferred")),
+    "discuss": ("packet_discuss", ("proposed", "deferred")),
+    "defer": ("packet_deferred", ("proposed", "discuss")),
+    "undefer": ("packet_undeferred", ("deferred",)),
+}
 LESSON_OUTCOMES = ("integrated", "dropped")
 LESSONS_BY_STATE = """
     SELECT i.seq AS id, i.packet_id, p.handle, i.what_happened, i.why_premature, i.state, i.note, i.closed_by
@@ -424,6 +430,7 @@ class Core:
             "awaiting_decision": [
                 self._summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
             ],
+            "deferred": [self._summary(p) for p in self._packets(("deferred",))],
             "fast_lane_in_review": [
                 self._summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
@@ -482,15 +489,18 @@ class Core:
     ) -> dict[str, Any]:
         decision = decision.replace("-", "_").lower() if isinstance(decision, str) else decision
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
-        p = self._packet(id)
-        id = p["id"]
-        _require(p["state"] == "proposed", f"packet {p['handle']} is {p['state']}; only proposed packets can be decided")
         _require(execution is None or execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         payload: dict[str, Any] = {"note": note}
         if execution and decision == "go":
             payload["execution"] = execution
-        ev = self.store.append(DECISIONS[decision], actor=caller.actor, subject=id, payload=payload)
-        return {"id": id, "handle": p["handle"], "title": p["title"], "state": self._packet(id)["state"], "seq": ev.seq}
+        kind, allowed_states = DECISIONS[decision]
+        with self.store.transaction():
+            p = self._packet(id)
+            _require(p["state"] in allowed_states,
+                     f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
+            ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
+            state = self._packet(p["id"])["state"]
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
 
     @handle("chief", writes=True)
     def packet_dismiss(self, caller: Caller, id: str, note: str) -> dict[str, Any]:
@@ -872,7 +882,8 @@ class Core:
                          "and acceptance, or false to request a fresh decision")
                 kind = "packet_revised_after_go" if minor else "packet_reproposed_after_go"
             else:
-                _require(p["state"] in AWAITING_DECISION_STATES, f"packet {p['handle']} is {p['state']}")
+                _require(p["state"] in AWAITING_DECISION_STATES,
+                         f"packet {p['handle']} is {p['state']} and cannot be revised")
                 _require(minor is None, f"packet {p['handle']} is {p['state']}. Omit minor for a pending proposal")
                 kind = "packet_revised"
             held_lane = holds_handoff_lane(self.store, p["id"])
@@ -1073,13 +1084,14 @@ class Core:
     def packet_review(self, caller: Caller, id: str, verdict: str, note: str) -> dict[str, Any]:
         _require(verdict in ("clear", "flag"), "verdict must be clear or flag")
         _nonempty(note, "note")
-        p = self._packet(id)
-        id = p["id"]
-        _require(bool(p["urgent"]), f"packet {p['handle']} is not a fast-lane packet")
-        _require(p["state"] == "proposed", f"packet {p['handle']} is {p['state']}; only proposed packets are reviewed")
-        kind = "packet_cleared" if verdict == "clear" else "packet_flagged"
-        ev = self.store.append(kind, actor=caller.actor, subject=id, payload={"note": note})
-        return {"id": id, "handle": p["handle"], "state": self._packet(id)["state"], "seq": ev.seq}
+        with self.store.transaction():
+            p = self._packet(id)
+            _require(p["state"] == "proposed" and p["go_on_clear"],
+                     f"packet {p['handle']} is {p['state']} and has no pending fast-lane review")
+            kind = "packet_cleared" if verdict == "clear" else "packet_flagged"
+            ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload={"note": note})
+            state = self._packet(p["id"])["state"]
+        return {"id": p["id"], "handle": p["handle"], "state": state, "seq": ev.seq}
 
     def _run_stats(self) -> dict[str, Any]:
         recent = _rows(self.store.query("SELECT * FROM runs ORDER BY recorded_seq DESC LIMIT 5"))

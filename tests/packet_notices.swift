@@ -22,6 +22,9 @@ func view(_ seq: Int, _ packet: [String: Any]? = nil, revisions: [[String: Any]]
 
 let empty = try view(0)
 let proposed = try view(1, packet("proposed"))
+let deferred = try view(2, packet("deferred"))
+assert(deferred.workUnits.map(\.group) == ["Deferred"])
+assert(deferred.packetNotices(since: proposed, revisionsAfter: 1).isEmpty)
 let discussed = try view(2, packet("discuss"))
 let before = revision(3, "packet_revised")
 let revised = try view(3, packet("proposed", revised: 3), revisions: [before])

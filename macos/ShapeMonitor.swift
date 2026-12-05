@@ -819,7 +819,7 @@ struct WorkView: View {
                     if let settings = packet.handoffSettings {
                         Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
                     }
-                    if packet.waitingOnShaper, let note = packet.decision_note {
+                    if packet.waitingOnShaper || packet.state == "deferred", let note = packet.decision_note {
                         Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
                             .lineLimit(expanded.contains(packet.id) ? nil : 2)
                     }
@@ -846,10 +846,10 @@ struct WorkView: View {
     }
 
     @ViewBuilder
-    private func packetSection(_ name: String, units: [WorkUnit]) -> some View {
+    private func packetSection(_ name: String, units: [WorkUnit], initiallyExpanded: Bool = true) -> some View {
         let section = units.filter { $0.group == name }
         if !section.isEmpty {
-            WorkSection(name) {
+            WorkSection(name, initiallyExpanded: initiallyExpanded) {
                 ForEach(section) { unit in
                     if let label = unit.stackLabel {
                         Text(verbatim: label).font(.body.monospaced()).padding(.vertical, 5)
@@ -873,6 +873,7 @@ struct WorkView: View {
             }
             packetSection("In progress", units: units)
             packetSection("Queued", units: units)
+            packetSection("Deferred", units: units, initiallyExpanded: false)
             packetSection("Recently merged", units: units)
             if snapshot.packets.isEmpty && snapshot.tensions.isEmpty {
                 Text("No packets or open questions.").foregroundStyle(.secondary)

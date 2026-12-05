@@ -273,14 +273,37 @@ def test_packet_get_and_list(core):
 
 
 @pytest.mark.parametrize("decision,state", [("go", "approved"), ("no-go", "rejected"), ("discuss", "discuss")])
-def test_packet_decide(core, decision, state):
+@pytest.mark.parametrize("deferred", [False, True])
+def test_packet_decide(core, decision, state, deferred):
     a = core.intake_add(CHIEF, "a")["id"]
     pkt = propose(core, [a])
-    assert core.packet_decide(CHIEF, pkt, decision, note="n")["state"] == state
+    if deferred:
+        core.packet_decide(CHIEF, pkt, "defer", note="Later")
+    result = core.packet_decide(CHIEF, pkt, decision, note="n", execution="attached")
+    assert result["state"] == state
+    p = core.packet_get(CHIEF, pkt)
+    assert p["decision_note"] == "n"
+    if decision == "go":
+        assert (p["execution"], p["approved_seq"]) == ("attached", result["seq"])
+    if decision == "discuss":
+        assert p["discussion_owner"] == "shaper"
+    assert core._item(a)["state"] == ("open" if decision == "no-go" else "in_packet")
     with pytest.raises(HandleError):
-        core.packet_decide(CHIEF, pkt, "go")  # no longer proposed
-    if decision == "no-go":
-        assert core._item(a)["state"] == "open"  # back to intake
+        core.packet_decide(CHIEF, pkt, "go")
+
+
+@pytest.mark.parametrize("event,state", [
+    ("packet_deferred", "deferred"), ("packet_go", "approved"), ("packet_queued", "queued"),
+    ("run_started", "running"), ("run_blocked", "blocked"), ("pr_opened", "pr_open"),
+    ("pr_merge_blocked", "merge_blocked"), ("run_failed", "failed"), ("packet_merged", "merged"),
+    ("packet_no_go", "rejected"), ("packet_abandoned", "abandoned"), ("packet_dismissed", "dismissed"),
+])
+def test_defer_refuses_other_states_without_writing(core, event, state):
+    pkt = propose(core, [core.intake_add(CHIEF, "a")["id"]])
+    last = core.store.append(event, subject=pkt, actor="test")
+    with pytest.raises(HandleError, match=f"{state}.*defer requires proposed or discuss"):
+        core.packet_decide(CHIEF, pkt, "defer")
+    assert core.store.max_seq() == last.seq
 
 
 def test_packet_decide_rejects_bad_decision(core):
@@ -573,6 +596,64 @@ def test_max_pending_proposals(core):
     assert core.shaper_context(SHAPER)["policy"]["may_propose"] is False
     with pytest.raises(HandleError, match="max_pending_proposals"):
         propose(core, [items[2]])
+
+
+def test_defer_frees_slot_and_undefer_restores_the_brief_at_capacity(core):
+    items = [core.intake_add(CHIEF, str(i))["id"] for i in range(6)]
+    proposals = [propose(core, [item]) for item in items[:4]]
+    pkt = propose(core, [items[4]], builds_on=proposals[0], wiki_refs=["export.md"], execution="attached")
+    original = core.packet_get(CHIEF, pkt)
+    assert core.shaper_context(SHAPER)["policy"]["may_propose"] is False
+    with pytest.raises(HandleError, match="max_pending_proposals"):
+        propose(core, [items[5]])
+
+    parked = core.packet_decide(CHIEF, original["handle"], "defer", "After launch")
+    event = core.store.events()[-1]
+    assert (event.seq, event.ledger, event.kind, event.actor, event.subject, event.payload) == (
+        parked["seq"], "decision", "packet_deferred", CHIEF.actor, pkt, {"note": "After launch"})
+    ctx = core.shaper_context(SHAPER)
+    packet, = [p for p in ctx["packets"] if p["state"] == "deferred"]
+    assert packet["id"] == pkt and packet["decision_note"] == "After launch"
+    assert ctx["policy"]["pending_proposals"] == 4 and ctx["policy"]["may_propose"]
+    assert core.packet_get(CHIEF, pkt) == {**original, "state": "deferred", "decision_note": "After launch",
+                                          "updated_seq": parked["seq"]}
+    assert packet["item_ids"] == [items[4]] and core.item_get(CHIEF, items[4])["state"] == "in_packet"
+    assert core.store.verify() == []
+    before = core.store.max_seq()
+    with pytest.raises(HandleError, match="deferred.*cannot be revised"):
+        core.packet_revise(SHAPER, pkt, "New brief", "Edit", [items[5]])
+    with pytest.raises(HandleError, match="deferred"):
+        core.packet_abandon(SHAPER, pkt, "Retire it")
+    assert core.store.max_seq() == before
+
+    propose(core, [items[5]])
+    assert core.shaper_context(SHAPER)["policy"]["may_propose"] is False
+    restored = core.packet_decide(CHIEF, original["handle"], "undefer")
+    assert restored["state"] == "proposed"
+    assert core.store.events()[-1].kind == "packet_undeferred"
+    assert core.shaper_context(SHAPER)["policy"]["pending_proposals"] == 6
+    assert core.packet_get(CHIEF, pkt) == {**original, "updated_seq": restored["seq"]}
+    with pytest.raises(HandleError, match="undefer requires deferred"):
+        core.packet_decide(CHIEF, pkt, "undefer")
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("before_defer", ["proposed", "discuss", "flagged"])
+def test_deferred_fast_lane_returns_for_justins_decision(core, before_defer):
+    pkt = core.fast_track(CHIEF, "Export now", "Export", "S", "Export notes.")["packet_id"]
+    if before_defer == "discuss":
+        core.packet_decide(CHIEF, pkt, "discuss", "Which format?")
+    elif before_defer == "flagged":
+        core.packet_review(SHAPER, pkt, "flag", "Which format?")
+    assert core.packet_decide(CHIEF, pkt, "defer")["state"] == "deferred"
+    status = core.status(CHIEF)
+    assert [p["id"] for p in status["deferred"]] == [pkt]
+    assert not any(status[k] for k in ("awaiting_decision", "with_shaper", "in_discussion", "fast_lane_in_review"))
+    core.packet_decide(CHIEF, pkt, "undefer")
+    assert [p["id"] for p in core.status(CHIEF)["awaiting_decision"]] == [pkt]
+    assert core.shaper_context(SHAPER)["urgent_to_review"] == []
+    with pytest.raises(HandleError, match="no pending fast-lane review"):
+        core.packet_review(SHAPER, pkt, "flag", "Stale review")
 
 
 @pytest.mark.parametrize("discuss", [False, True])
