@@ -12,6 +12,13 @@ To install a release on the mini, pin its tag explicitly. For example, `uv tool 
 
 The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
+`sm -i <project> chief` starts in `<instance>/chief-code/` in both modes. Trust this folder
+once. It contains the chief's durable `memory/` and, when sm publishes a code checkout,
+the `current/` link to that checkout. On launch, sm moves an existing `chief-memory/` into `chief-code/memory/`.
+If both contain files, sm keeps the active memory index and prints the path to the imported
+tree beneath `memory/`. In wiki-only mode, `chief --continue` also finds conversations
+started from `chief-memory/`.
+
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
 conversation. In wiki-only mode, the chief refreshes the configured base for the investigator

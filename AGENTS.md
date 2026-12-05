@@ -224,16 +224,20 @@ Tried first, written into `docs/spec.md` once they hold up:
   `prompts/chief.md` and the instance's chief MCP token. A transition chief reads
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
   refresh it from `origin/<base_branch>`. The chief can call `chief_refresh` for the latest commit
-  and check time. A wiki-only chief starts in its memory directory and calls `chief_refresh`
+  and check time. A wiki-only chief calls `chief_refresh`
   before asking the investigator a code question. After an `sm upgrade` that
   changes the chief's tools or prompt, exit the chief and run `sm -i <project> chief --continue`
-  to reopen this instance's most recent chief conversation in the current mode. Use
+  to reopen the most recent conversation in this instance's chief workspace. Use
   `--resume <session-id>` to choose a specific conversation. On either resumed launch, sm adds
   `--system-prompt-snapshot off` so new tools come with their current prompt guidance. A scratch
   conversation on Claude Code 2.1.332 verified that both flags preserve history and load the new prompt.
-- **Chief memory** lives in `<instance>/chief-memory/` in both modes. Claude Code receives
-  this path as `autoMemoryDirectory`. A PreToolUse hook confines Edit and Write to the memory
-  directory. The built-in tool list includes Read, Grep, Glob and AskUserQuestion.
+- **Chief memory** lives in `<instance>/chief-code/memory/`. Both modes launch in
+  `<instance>/chief-code/`, so workspace trust covers memory. Refresh rotates the checkout
+  slots beside it. On launch, sm moves `<instance>/chief-memory/` into place. If both
+  directories contain files, sm imports that tree into a unique subdirectory of `memory/`
+  and prints the path. Claude Code receives `memory/`'s absolute path as `autoMemoryDirectory`.
+  A PreToolUse hook confines Edit and Write to memory. The built-in tool list includes
+  Read, Grep, Glob and AskUserQuestion.
   `--allow-bash` adds Bash with its usual permission checks in transition mode.
 - **Chief web access.** Both modes pre-allow WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and

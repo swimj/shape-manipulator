@@ -382,10 +382,10 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     (sm_home / "config.toml").write_text(config.render(cfg))
     code, out, _ = run(capsys, "chief", "--dry-run")
     assert code == 0
-    copy, memory = sm_home / "chief-code", sm_home / "chief-memory"
-    assert out.splitlines()[0] == f"cd {copy if transition else memory}"
+    copy = sm_home / "chief-code"
+    assert out.splitlines()[0] == f"cd {copy}"
     argv = shlex.split(out.splitlines()[1])
-    assert "--strict-mcp-config" in argv and argv[argv.index("--add-dir") + 1] == str(memory if transition else copy)
+    assert "--strict-mcp-config" in argv and "--add-dir" not in argv
     assert set(argv[argv.index("--tools") + 1].split(",")) == {
         "Agent", "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
     }
@@ -413,6 +413,53 @@ def test_unconfigured_chief_can_delegate_without_a_checkout(capsys):
     assert "no code copy" in agent["prompt"] and "mcp__sm__status" in agent["tools"]
 
 
+@pytest.mark.parametrize(("old_files", "new_files"), [(True, False), (False, True), (True, True)])
+def test_chief_launch_migrates_memory_once(sm_home, monkeypatch, capsys, old_files, new_files):
+    legacy, memory = sm_home / "chief-memory", sm_home / "chief-code/memory"
+    legacy.mkdir()
+    memory.mkdir(parents=True)
+    if old_files:
+        (legacy / "MEMORY.md").write_text("old index")
+        (legacy / ".topics").mkdir()
+        (legacy / ".topics/notes.md").write_text("old topic")
+    if new_files:
+        (memory / "MEMORY.md").write_text("new index")
+    monkeypatch.chdir(sm_home)
+    launches = []
+    monkeypatch.setattr(cli, "_interactive", lambda argv: launches.append((Path.cwd(), argv)) or 0)
+    assert run(capsys, "chief", "--dry-run")[0] == 0 and legacy.exists()
+    code, _, err = run(capsys, "chief")
+    assert code == 0 and not legacy.exists()
+    if old_files and new_files:
+        imported, = memory.glob("imported-chief-memory-*")
+        assert str(imported) in err
+    else:
+        imported = memory
+    if old_files:
+        assert (imported / "MEMORY.md").read_text() == "old index"
+        assert (imported / ".topics/notes.md").read_text() == "old topic"
+    if new_files:
+        assert (memory / "MEMORY.md").read_text() == "new index"
+    before = set(memory.rglob("*"))
+    assert run(capsys, "chief", "--continue") == (0, "", "")
+    assert set(memory.rglob("*")) == before and not legacy.exists()
+    assert len(launches) == 2
+    assert all(cwd == memory.parent and "--add-dir" not in argv for cwd, argv in launches)
+
+
+@pytest.mark.parametrize("linked", ["chief-memory", "chief-code", "chief-code/memory"])
+def test_chief_refuses_linked_memory_paths(sm_home, tmp_path, capsys, linked):
+    outside = tmp_path / "other"
+    outside.mkdir()
+    (outside / "note").write_text("other memory")
+    path = sm_home / linked
+    path.parent.mkdir(exist_ok=True)
+    path.symlink_to(outside, target_is_directory=True)
+    code, _, err = run(capsys, "chief")
+    assert code == 1 and str(path) in err
+    assert path.is_symlink() and list(outside.iterdir()) == [outside / "note"]
+
+
 @pytest.mark.parametrize("session_args", [["--continue"], ["--resume", "abc"]])
 @pytest.mark.parametrize(("transition", "bash_args"), [(False, []), (True, []), (True, ["--allow-bash"])])
 def test_chief_dry_run_appends_session_args(sm_home, capsys, session_args, transition, bash_args):
@@ -423,6 +470,7 @@ def test_chief_dry_run_appends_session_args(sm_home, capsys, session_args, trans
     (sm_home / "config.toml").write_text(config.render(cfg))
     code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
     assert code == 0
+    assert "--add-dir" not in plain
     assert "--continue" not in plain and "--resume" not in plain and "--system-prompt-snapshot" not in plain
     code, resumed, _ = run(capsys, "chief", "--dry-run", *bash_args, *session_args)
     assert code == 0
@@ -463,14 +511,15 @@ def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path, transi
     for home in (sm_home, tmp_path / "second chief's instance"):
         cwd, argv, _ = cli.chief_command(cfg, home)
         settings = json.loads(argv[argv.index("--settings") + 1])
-        memory = home / "chief-memory"
+        memory = home / "chief-code/memory"
         memory.mkdir(parents=True)
         assert settings["autoMemoryEnabled"] and settings["autoMemoryDirectory"] == str(memory)
         hook, = [h for h in settings["hooks"]["PreToolUse"] if h["matcher"] == "^(Edit|Write)$"]
         guard = shlex.split(hook["hooks"][0]["command"])
         (memory / "elsewhere").symlink_to(tmp_path, target_is_directory=True)
         for path, allowed in ((memory / "MEMORY.md", True), (memory / "elsewhere/file", False),
-                              (memory / "../config.toml", False), (home / "chief-code/current/README.md", False),
+                              (home / "chief-memory/old.md", False), (memory / "../current/README.md", False),
+                              (home / "chief-code/current/README.md", False),
                               (tmp_path / "ordinary repo/note", False), ("~/note.md", False)):
             event = {"cwd": str(cwd), "tool_input": {"file_path": str(path)}}
             result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
@@ -484,7 +533,7 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     cfg = config.load()
     cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
     cwd, argv, _ = cli.chief_command(cfg, sm_home)
-    memory, copy = sm_home / "chief-memory", sm_home / "chief-code/current"
+    memory, copy = sm_home / "chief-code/memory", sm_home / "chief-code/current"
     slot = copy.parent / ".checkout-a"
     slot.mkdir(parents=True)
     copy.symlink_to(slot)
@@ -504,11 +553,15 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
         check("investigator", name, True, **args)
         check("chief", name, transition, **args)
     check("chief", "Read", True, file_path=str(memory / "prefs"))
+    check("chief", "Grep", True, path="memory")
+    check("chief", "Glob", True, path="memory", pattern="*.md")
+    check("chief", "Grep", transition)
+    check("investigator", "Read", False, file_path=str(memory / "prefs"))
     check("investigator", "Read", False, file_path=str(copy / "outside/prefs"))
     check("investigator", "Read", False, file_path=str(sm_home / "config.toml"))
     check("investigator", "Grep", False)  # Default path is the session cwd.
     check("investigator", "Glob", False, path=str(copy), pattern=str(memory / "*"))
-    check("investigator", "Glob", False, path=str(copy), pattern="../../chief-memory/*")
+    check("investigator", "Glob", False, path=str(copy), pattern="../memory/*")
     # An already running session follows publication switches and loses access to the standby slot.
     new = copy.parent / ".checkout-b"
     new.mkdir()
@@ -516,6 +569,9 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     copy.symlink_to(new)
     check("investigator", "Read", True, file_path=str(copy / "source"))
     check("investigator", "Read", False, file_path=str(slot / "source"))
+    copy.unlink()
+    copy.symlink_to(memory)
+    check("investigator", "Read", False, file_path=str(copy / "prefs"))
 
 
 @pytest.mark.parametrize("transition", [False, True])

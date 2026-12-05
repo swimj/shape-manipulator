@@ -1,4 +1,4 @@
-"""Record usage from complete lines of the interactive chief's Claude Code transcripts."""
+"""Locate the interactive chief's Claude Code transcripts and record their usage."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -199,18 +200,51 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
     return int(bool(delta.receipts))
 
 
-def record(store: Store, home: Path) -> int:
-    """Harvest both chief working directories, including sessions from the other mode."""
+def _transcripts(cwd: Path, pattern: str) -> Iterator[Path]:
     projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser() / "projects"
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(cwd))
+    # Claude suffixes a truncated project name with a runtime-specific hash.
+    directory = slug if len(slug) <= 200 else slug[:200] + "-*"
+    return projects.glob(f"{directory}/{pattern}")
+
+
+def legacy_continuation(home: Path) -> Path | None:
+    """Claude --continue only searches its cwd. Resume by path if the latest wiki session lives elsewhere."""
+    legacy = home.resolve() / "chief-memory"
+    paths = [(path, legacy) for path in _transcripts(legacy, "*.jsonl")]
+    if not paths:
+        return None
+    workspace = chief_copy.current(home).parent
+    paths.extend((path, workspace) for path in _transcripts(workspace, "*.jsonl"))
+    candidates = []
+    for path, cwd in paths:
+        try:
+            candidates.append((path.stat().st_mtime_ns, path, cwd))
+        except OSError:
+            continue  # Unreadable or pruned after discovery.
+    for _, path, cwd in sorted(candidates, reverse=True):
+        try:
+            with path.open("rb") as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    if isinstance(row, dict) and row.get("type") == "user":
+                        # Project slugs can collide. Check the first user message's actual launch directory.
+                        if row.get("cwd") == str(cwd) and row.get("entrypoint", "cli") == "cli":
+                            return path if cwd == legacy else None
+                        break
+        except (OSError, ValueError, RecursionError):
+            continue
+    return None
+
+
+def record(store: Store, home: Path) -> int:
+    """Include sessions launched from the legacy wiki-only working directory."""
     code = chief_copy.current(home)
     runs = 0
     with agents.locked(home, "chief-usage"):
         for cwd in (code.parent, home.resolve() / "chief-memory"):
-            slug = re.sub(r"[^a-zA-Z0-9]", "-", str(cwd))
-            # Claude suffixes a truncated project name with a runtime-specific hash.
-            pattern = slug if len(slug) <= 200 else slug[:200] + "-*"
-            transcripts = [(path, "") for path in sorted(projects.glob(f"{pattern}/*.jsonl"))]
-            for meta in sorted(projects.glob(f"{pattern}/*/subagents/agent-*.meta.json")):
+            transcripts = [(path, "") for path in sorted(_transcripts(cwd, "*.jsonl"))]
+            for meta in sorted(_transcripts(cwd, "*/subagents/agent-*.meta.json")):
                 try:
                     info = json.loads(meta.read_bytes())
                 except (FileNotFoundError, ValueError):
