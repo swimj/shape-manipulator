@@ -154,6 +154,29 @@ def test_add_status_call_events_verify(capsys):
     assert run(capsys, "verify")[0] == 0
 
 
+def test_deferred_packet_group_and_snapshot(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    empty_digest = json.loads(run(capsys, "heartbeat")[1])["needs_you"]
+    store = Store(config.load().db_path)
+    store.append("packet_proposed", actor="shaper", subject="pkt_later",
+                 payload={"handle": "42", "title": "Export notes", "body_md": "Include the date."})
+    assert run(capsys, "call", "packet_decide", "id=42", "decision=defer", "note=After launch")[0] == 0
+    code, board, _ = run(capsys, "status")
+    assert code == 0 and "Deferred\n" in board and "Export notes" in board and "After launch" in board
+    assert "Waiting for your decision" not in board
+    status = json.loads(run(capsys, "status", "--json")[1])
+    parked, = status["deferred"]
+    assert parked["handle"] == "42" and status["awaiting_decision"] == []
+    snap = json.loads(run(capsys, "snapshot")[1])
+    packet, = snap["packets"]
+    assert (snap["version"], packet["state"], packet["body_md"]) == (1, "deferred", "Include the date.")
+    assert json.loads(run(capsys, "heartbeat")[1])["needs_you"] == empty_digest
+    assert run(capsys, "call", "packet_decide", "id=42", "decision=undefer")[0] == 0
+    assert "Waiting for your decision" in run(capsys, "status")[1]
+
+
 def test_heartbeat_reports_committed_seq_and_open_tensions(capsys):
     from shape_manipulator import config
     from shape_manipulator.store import Store

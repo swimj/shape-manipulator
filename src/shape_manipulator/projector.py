@@ -211,7 +211,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 25
+INDEX_VERSION = 26
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -486,6 +486,13 @@ def _packet_flagged(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_discuss")
 def _packet_discuss(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="discuss", discussion_owner="shaper", decision_note=_str(e.payload.get("note")) or None)
+
+
+@_on("packet_deferred", "packet_undeferred")
+def _packet_deferral(conn: sqlite3.Connection, e: Event) -> None:
+    state = "deferred" if e.kind == "packet_deferred" else "proposed"
+    _set_packet(conn, e, state=state, decision_note=_str(e.payload.get("note")) or None,
+                discussion_owner=None, go_on_clear=0)
 
 
 @_on("packet_no_go")

@@ -2036,6 +2036,20 @@ def test_dispatch_recovers_steer_receipts_without_resending(world, monkeypatch):
     assert store.verify() == []
 
 
+def test_dispatch_leaves_deferred_packet_and_its_approved_child_waiting(world):
+    cfg, core, instance, _ = world
+    parent = propose(core)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    core.packet_decide(CHIEF, parent, "defer")
+    assert dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=pytest.fail) == "nothing to dispatch"
+    assert not core.store.events(kinds=["packet_queued", "run_started"])
+    assert core._packet(parent)["state"] == "deferred"
+    waiting, = core.status(CHIEF)["waiting_on_parent"]
+    assert (waiting["id"], waiting["state"], waiting["builds_on"], waiting["dependency_issue"]) == (
+        child, "approved", parent, None)
+
+
 @pytest.mark.parametrize("parent_state", ["proposed", "discuss", "approved", "queued", "running", "blocked", "merge_blocked"])
 def test_dispatch_skips_waiting_child_in_go_order(world, parent_state):
     cfg, core, instance, _ = world

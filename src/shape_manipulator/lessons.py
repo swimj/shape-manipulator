@@ -10,7 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from .ids import new_id
-from .store import Store
+from .store import LEDGER_KINDS, Store
 
 SM = "integrate-into-sm"
 PROJECT = "integrate-into-project"
@@ -47,8 +47,8 @@ def review_context(store: Store) -> dict:
 
 
 def review_history(store: Store, after: int, through: int) -> dict:
-    kinds = ["premature_delegation", "packet_go", "packet_no_go", "packet_discuss", "run_failed",
-             "packet_abandoned", "packet_dismissed", "run_blocked", "packet_merged", "tension_resolved"]
+    kinds = [*LEDGER_KINDS["decision"], "premature_delegation", "run_failed", "packet_abandoned",
+             "run_blocked", "packet_merged", "tension_resolved"]
     events = store.events(after=after, through=through, kinds=kinds, limit=26)
     entries = []
     for ev in events[:25]:

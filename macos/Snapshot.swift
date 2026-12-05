@@ -32,6 +32,7 @@ struct Packet: Decodable, Identifiable {
         switch state {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
         case "discuss": return waitingOnShaper ? "Queued" : "Needs you"
+        case "deferred": return "Deferred"
         case "blocked" where reply_queued == 1: return "Queued"
         case "blocked", "merge_blocked", "failed": return "Needs you"
         case "approved", "queued": return "Queued"

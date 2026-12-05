@@ -94,7 +94,8 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id", "pr_feedback": "id", "packet_dismiss": "id"}.get(args.handle)
+    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id", "pr_feedback": "id",
+                "packet_decide": "id", "packet_dismiss": "id"}.get(args.handle)
     kwargs = json.loads(args.json) if args.json else _parse_kv(
         args.args, text_key=text_key, verbatim="message" if args.handle == "pr_feedback" else None)
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
@@ -137,7 +138,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
 
     groups = [
         ("proposed", lambda p: not p["go_on_clear"], "Waiting for your decision",
-         f"decide in `sm -i {name} chief`: go (optionally attached), discuss, or no-go"),
+         f"decide in `sm -i {name} chief`: go (optionally attached), no-go, discuss, or defer"),
         ("proposed", lambda p: p["go_on_clear"], "Fast lane, in shaper review", "runs as soon as the shaper clears it"),
         ("discuss", lambda p: p["discussion_owner"] == "human", "Flagged by the shaper for your input", None),
         ("discuss", lambda p: p["discussion_owner"] == "shaper", "Waiting on shaper", None),
@@ -153,6 +154,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("pr_open", lambda p: p["merge_policy"] == "auto" or p["pr_state"] in ("CLOSED", "MERGED"), "PR waiting for harvest", None),
         ("pr_open", lambda p: p["merge_policy"] != "auto" and p["pr_state"] in (None, "OPEN"), "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
         ("failed", None, "Failed", None),
+        ("deferred", None, "Deferred", None),
     ]
     def n(count: int, word: str) -> str:
         return f"{count} {word}" + ("" if count == 1 else "s")
@@ -187,6 +189,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             state = p["state"]
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
+            if state == "deferred" and p["decision_note"]:
+                out.append(f"      {p['decision_note']}")
             if p["waiting_on"]:
                 reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
@@ -862,7 +866,7 @@ def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool
 
     packet = Core(store)._packet(packet_ref)
     if not packet["thread_id"]:
-        if packet["state"] in ("proposed", "discuss", "approved", "queued", "rejected"):
+        if packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued", "rejected"):
             raise ValueError(f"{packet['handle']} has no recorded thread. Its implementer has not started yet.")
         reason = ("This legacy run or harness did not record a thread ID." if packet["run_id"]
                   else "The run ended before a thread was recorded.")
@@ -992,7 +996,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("call", "one instance", "call any handle as a role, e.g. sm call packet_list state=proposed")
     p.add_argument("handle", choices=sorted(HANDLES))
     p.add_argument("args", nargs="*", help="key=value arguments. Use builds_on=<parent handle or id> with "
-                                          "packet_propose or packet_revise. Values are parsed as JSON if possible.")
+                                          "packet_propose or packet_revise. With packet_decide, use id=<handle> "
+                                          "and decision=go, no_go, discuss, or defer. Use decision=undefer to "
+                                          "return a deferred packet to proposed. Values are parsed as JSON if possible.")
     p.add_argument("--role", default="chief", choices=config.ROLES)
     p.add_argument("--json", help="arguments as one JSON object instead of key=value pairs")
     p.set_defaults(func=cmd_call)
@@ -1020,7 +1026,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="cancel the named implementer override and restore its pin")
     p.set_defaults(func=cmd_config)
 
-    status_help = "Show open PR stacks, waiting dependencies, answered hand-offs waiting to resume, lesson proposals and work that needs you."
+    status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "
+                   "answered hand-offs waiting to resume and lesson proposals.")
     p = command("status", "one instance", "show open work and what needs you", description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)

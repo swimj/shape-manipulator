@@ -74,7 +74,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | --- | --- | --- |
 | intake | item_added | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
-| decision | packet_go, packet_no_go, packet_discuss, packet_dismissed | chief, on the human's word only |
+| decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed | chief, on the human's word only |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked and run_failed), chief for PR feedback, chief or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief and shaper for gaps |
@@ -147,6 +147,12 @@ stateDiagram-v2
   proposed --> proposed: revised
   discuss --> proposed: revised
   proposed --> rejected: no-go
+  proposed --> deferred: defer
+  discuss --> deferred: defer
+  deferred --> proposed: undefer
+  deferred --> approved: go
+  deferred --> rejected: no-go
+  deferred --> discuss: discuss
   approved --> queued: picked up
   approved --> approved: minor revision
   queued --> approved: minor revision before start
@@ -171,7 +177,9 @@ stateDiagram-v2
   failed --> dismissed: chief records deliberate PR closure
 ```
 
-Go, no-go and discuss are your decisions, recorded through the chief. The shaper can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` first. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
+Go, no-go, discuss and defer are your decisions, recorded through the chief. Defer parks a proposed or discuss packet under the same handle. Its brief, rationale and parent stay intact, and its items stay `in_packet`. The decision records your optional note. Deferring a fast-lane packet also withdraws its conditional go. A deferred packet stays parked until you act. You can give it a go, no-go or discuss directly, or use `undefer` to return it to proposed for a decision, even when the shaper's proposal cap is full. Dispatch skips deferred packets. An approved child of a deferred parent keeps waiting.
+
+The shaper sees deferred packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
 
 When you explicitly confirm that a failed packet’s PR was closed deliberately, the chief calls `packet_dismiss` with your reason. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. Its intake items stay `in_packet`. The original `run_failed` event and failure reason remain available.
 
@@ -295,12 +303,12 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
 | `intake_add(text, refs?)` | chief | item_added; returns the item id |
-| `status()` | chief, shaper | proposals awaiting a decision, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status()` | chief, shaper | proposals awaiting a decision, deferred packets, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?)` / `item_get(id)` | chief, shaper | read intake: text, refs, state, hold reason or subsume rationale, its packet and tensions, later items that refer to it. With no state, open and held items |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
 | `packet_list(state?)` | chief, shaper, compactor | list packet summaries in any state, including dismissed packets and their decision notes |
-| `packet_decide(id, decision, note?)` | chief | packet_go, packet_no_go or packet_discuss. Only on the human's explicit word. Returns the packet's handle and title, which the chief repeats back |
+| `packet_decide(id, decision, note?, execution?)` | chief | On Justin's explicit word, record `go`, `no_go` or `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override. Returns the packet's handle and title, which the chief repeats back |
 | `packet_dismiss(id, note)` | chief | On Justin’s explicit word that the PR was closed deliberately, append packet_dismissed with his nonblank reason. Accepts only failed packets. |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | records premature_delegation and returns the active lesson's ID |
@@ -401,7 +409,7 @@ The bias to build: an item sized S that has been open for at least `build_bias_h
 
 Guardrails (all in config):
 
-- the shaper can propose new packets while fewer than `max_pending_proposals` (default 5) await a decision. At the limit it can still revise existing packets, including returning an approved packet for a fresh decision, open tensions, hold and subsume
+- the shaper can propose new packets while fewer than `max_pending_proposals` (default 5) are in `proposed` or `discuss`. Deferring a packet frees its slot. At the limit the shaper can still revise eligible packets, including returning an approved packet for a fresh decision, open tensions, hold and subsume
 - prefer small packets; an L packet must say why it can't be split
 - every proposal cites its item ids and the wiki pages it relied on
 
@@ -480,7 +488,7 @@ Refreshing discovers new instances and reloads the selected project's snapshot. 
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
-Work displays Needs you, Open questions, In progress, Queued, Recently merged and Recent activity in that order. It hides empty packet groups and hides Open questions when there are no open tensions.
+Work displays Needs you, Open questions, In progress, Queued, Deferred, Recently merged and Recent activity in that order. The Deferred section starts collapsed and uses the packet's `deferred` state from snapshot version 1. It also has its own group in `sm status`. Work hides empty packet groups and hides Open questions when there are no open tensions.
 
 Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits, steers and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
 
