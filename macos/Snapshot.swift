@@ -248,7 +248,7 @@ enum ConnectionError: LocalizedError {
     }
 }
 
-struct Connection: Equatable {
+struct Connection: Hashable {
     let host: String
     let instance: String
 

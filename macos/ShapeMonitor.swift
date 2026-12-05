@@ -206,14 +206,15 @@ private struct Overview: View {
     @ViewState private var projects: [String] = []
     @ViewState private var projectKeyMonitor: Any?
     @ViewState private var discoveryError: String?
-    @ViewState private var snapshot: Snapshot?
+    @ViewState private var snapshots: [Connection: (snapshot: Snapshot, fetchedAt: Date)] = [:]
+    @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
     @ViewState private var settings = false
     @ViewState private var tab = "Work"
-    @ViewState private var lastRefresh: Date?
     @ViewState private var selectionID = UUID()
     @ViewState private var notificationDelivery: Task<Void, Never>?
     private var connection: Connection { Connection(host: host, instance: instance) }
+    private var snapshot: Snapshot? { snapshots[connection]?.snapshot }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -221,9 +222,12 @@ private struct Overview: View {
                 Text(error).foregroundStyle(.red).textSelection(.enabled).padding()
             }
             if let snapshot {
-                if tab == "Work" { WorkView(snapshot: snapshot) }
-                else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
-                else { WikiView(snapshot: snapshot) }
+                Group {
+                    if tab == "Work" { WorkView(snapshot: snapshot) }
+                    else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
+                    else { WikiView(snapshot: snapshot) }
+                }
+                .id(connection)
             } else if refreshes.loading {
                 ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if host.isEmpty {
@@ -368,8 +372,8 @@ private struct Overview: View {
                 .menuStyle(.borderlessButton).fixedSize()
                 .accessibilityLabel("Switch project, " + projectTitle)
                 .help("Switch project")
-                if let lastRefresh {
-                    Text("Updated " + lastRefresh.formatted(date: .omitted, time: .shortened))
+                if let fetchedAt = snapshots[connection]?.fetchedAt {
+                    Text("Updated " + fetchedAt.formatted(date: .omitted, time: .shortened))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -391,9 +395,8 @@ private struct Overview: View {
 
     private func select(_ project: String) {
         selectionID = UUID()
+        arrivalBaseline = nil
         instance = project
-        snapshot = nil
-        lastRefresh = nil
     }
 
     @MainActor
@@ -418,19 +421,19 @@ private struct Overview: View {
             let cursor = UserDefaults.standard.object(forKey: selected.revisionCursorKey) as? Int
             do {
                 let next = try await Task.detached { try selected.read(revisionsAfter: cursor) }.value
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, selected == connection else { return }
                 if let cursor, cursor <= next.through_seq {
-                    let notices = next.packetNotices(since: snapshot, revisionsAfter: cursor)
+                    let notices = next.packetNotices(since: arrivalBaseline, revisionsAfter: cursor)
                     notify(notices, connection: selected, through: next.through_seq)
                 } else {
                     // First connection, or the instance's event log has been replaced.
                     selectionID = UUID()
                     UserDefaults.standard.set(next.through_seq, forKey: selected.revisionCursorKey)
                 }
-                snapshot = next
-                lastRefresh = Date()
+                snapshots[selected] = (next, Date())
+                arrivalBaseline = next
             } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                if !Task.isCancelled, selected == connection { self.error = error.localizedDescription }
             }
         }
     }
