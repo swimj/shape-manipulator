@@ -607,6 +607,45 @@ private struct PacketTitle: View {
     }
 }
 
+private struct AttachCommandButton: View {
+    let command: String
+    @ViewState private var hovering = false
+    @ViewState private var copiedUntil: ContinuousClock.Instant?
+
+    var body: some View {
+        Button {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            if pasteboard.setString(command, forType: .string) {
+                copiedUntil = .now + .milliseconds(1500)
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: command).font(.body.monospaced())
+                Group {
+                    if copiedUntil != nil {
+                        Text("Copied")
+                    } else {
+                        Image(systemName: "doc.on.doc")
+                    }
+                }
+                .font(.caption).foregroundStyle(hovering ? .primary : .secondary)
+                .fixedSize()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Click to copy")
+        .accessibilityLabel("Copy \(command)")
+        .task(id: copiedUntil) { [copiedUntil] in
+            guard let copiedUntil else { return }
+            do { try await Task.sleep(until: copiedUntil, clock: .continuous) } catch { return }
+            if self.copiedUntil == copiedUntil { self.copiedUntil = nil }
+        }
+    }
+}
+
 private struct RunActivityRow: View {
     let started: Date
     let entries: [ActivityEntry]
@@ -832,8 +871,7 @@ struct WorkView: View {
                     Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
                         .font(.caption).foregroundStyle(.secondary)
                     if let command = packet.attach_command {
-                        Text(verbatim: command)
-                            .font(.body.monospaced()).textSelection(.enabled)
+                        AttachCommandButton(command: command).id(command)
                     }
                     if let message = packet.question ?? packet.failure { Markdown(message).bold() }
                     Markdown(packet.body_md)
