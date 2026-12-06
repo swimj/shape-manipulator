@@ -122,6 +122,7 @@ for that SSH host and instance. The first successful fetch sets the “Needs you
 
 The Work view places Open questions immediately after Needs you, ahead of In progress.
 Deferred packets appear in their own section after Queued, collapsed by default.
+Clicking an attach command in an expanded packet row copies it and briefly shows “Copied” beside it.
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
 Its Hand-off steers group and `sm status` show the 20 most recently updated steers on open packets, including failed packets.
 The app posts local notifications for arrivals in Needs you and for each brief revision.
