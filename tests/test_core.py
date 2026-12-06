@@ -29,6 +29,7 @@ SPEC_ROLES = {
     "pr_feedback": {"chief"},
     "chief_steer": {"chief"},
     "intake_add": {"chief"},
+    "item_label": {"chief"},
     "status": {"chief", "shaper"},
     "packet_get": {"chief", "shaper", "compactor", "reviewer"},
     "packet_list": {"chief", "shaper", "compactor"},
@@ -85,6 +86,7 @@ EXAMPLE_ARGS = {
     "pr_feedback": {"id": "pkt_x", "message": "Change the label."},
     "chief_steer": {"packet_id": "pkt_x", "message": "Also update the export."},
     "intake_add": {"text": "x"},
+    "item_label": {"id": "itm_x", "add": ["long-term"]},
     "status": {},
     "followup_list": {},
     "packet_get": {"id": "pkt_x"},
@@ -333,12 +335,46 @@ def test_chief_reads_items_and_tensions(core):
     assert [i["id"] for i in core.item_list(CHIEF, state="held")] == [b]
     with pytest.raises(HandleError):
         core.item_list(CHIEF, state="bogus")
-    assert core.status(CHIEF)["held_items"] == [{"id": b, "text": "later idea", "reason": "waiting on the sync rewrite"}]
+    assert core.status(CHIEF)["held_items"] == [
+        {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": []}
+    ]
 
     got = core.tension_get(CHIEF, t)
     assert got["body"].startswith("On conflict") and got["items"][0]["text"] == "sync offline edits"
     assert [x["id"] for x in core.tension_list(CHIEF)] == [t]
     assert core.item_get(CHIEF, a)["tensions"] == [{"id": t, "title": "Merge or overwrite?", "state": "open"}]
+
+
+def test_label_edits_on_subsumed_and_packet_items(core):
+    older = core.intake_add(CHIEF, "First idea")["id"]
+    newer = core.intake_add(CHIEF, "Refined idea")["id"]
+    core.item_subsume(SHAPER, older, by=newer, rationale="Refinement")
+    packet = propose(core, [newer])
+    for item, state in [(older, "subsumed"), (newer, "in_packet")]:
+        core.item_label(CHIEF, item, add=["Design notes"])
+        match, = core.item_list(CHIEF, state=state, label="design notes")
+        assert match["id"] == item and match["labels"] == ["design notes"]
+    assert core.item_list(CHIEF, label="design notes") == []
+    assert core.packet_get(CHIEF, packet)["items"][0]["labels"] == ["design notes"]
+    assert core.item_get(CHIEF, older)["subsumed_by_item"]["labels"] == ["design notes"]
+
+
+def test_label_validation_is_atomic(core):
+    item = core.intake_add(CHIEF, "Idea", labels=["kept"])
+    for bad in (["  "], ["x" * 65], [1], "tag"):
+        with pytest.raises(HandleError):
+            core.intake_add(CHIEF, "Other", labels=bad)
+        with pytest.raises(HandleError):
+            core.item_label(CHIEF, item["id"], add=["valid"], remove=bad)
+    for args in ({}, {"add": ["A"], "remove": [" a "]}):
+        with pytest.raises(HandleError):
+            core.item_label(CHIEF, item["id"], **args)
+    with pytest.raises(HandleError, match="no item"):
+        core.item_label(CHIEF, "unknown", add=["valid"])
+    with pytest.raises(HandleError):
+        core.item_list(CHIEF, label="  ")
+    assert core.item_get(CHIEF, item["id"])["labels"] == ["kept"]
+    assert core.store.max_seq() == item["seq"]
 
 
 def test_chief_resolve_adds_linked_follow_ups(core):

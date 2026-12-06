@@ -12,7 +12,10 @@ mapping tables a reader must replay. Always remove superseded wording; git histo
 shape-manipulator is a personal **control plane** for agentic development. It sits beside real
 project codebases ("codelines") and manages the work that flows into them:
 
-- **Intake**: ideas captured cheaply, in any order.
+- **Intake**: ideas captured cheaply, in any order. On Justin's request the chief can
+  include free-form labels such as `long-term` at capture or add and remove them in
+  any state with `item_label`. `item_list` can filter by label. The shaper continues
+  to see every open and held item, including its labels.
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
