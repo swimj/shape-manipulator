@@ -30,7 +30,9 @@ seqs = st.lists(st.integers(min_value=1, max_value=60), max_size=4)
 
 def payload_for(kind: str) -> st.SearchStrategy[dict]:
     p = {
-        "item_added": st.fixed_dictionaries({"text": text, "refs": st.lists(text, max_size=2)}),
+        "item_added": st.fixed_dictionaries({"text": text, "refs": st.lists(text, max_size=2)},
+                                            optional={"labels": st.lists(text, max_size=2)}),
+        "item_labels_changed": st.fixed_dictionaries({"added": st.lists(text, max_size=2), "removed": st.lists(text, max_size=2)}),
         "packet_proposed": st.fixed_dictionaries(
             {
                 "title": text,
@@ -99,7 +101,7 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
 
 
 def subject_for(kind: str) -> st.SearchStrategy[str]:
-    if kind in ("item_added", "item_held", "item_subsumed"):
+    if kind.startswith("item_"):
         return st.sampled_from(ITEMS)
     if kind.startswith("tension"):
         return st.sampled_from(TENSIONS)
@@ -322,7 +324,7 @@ def test_old_index_version_rebuilds_on_open(tmp_path):
     store.conn.execute("DROP TABLE interventions")
     store.close()
     reopened = Store(path)
-    assert reopened.query_one("SELECT text FROM items WHERE id = 'itm_1'")[0] == "x"
+    assert tuple(reopened.query_one("SELECT text, labels FROM items WHERE id = 'itm_1'")) == ("x", "[]")
     assert tuple(reopened.query_one("SELECT body_md, item_ids, revised_seq FROM packets")) == (
         "legacy edit", '["itm_1"]', revision.seq,
     )

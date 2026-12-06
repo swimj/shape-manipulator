@@ -50,7 +50,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"restack_job", "refs", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
+JSON_COLUMNS = {"restack_job", "refs", "labels", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 
 
@@ -162,6 +162,17 @@ def _require(cond: bool, message: str) -> None:
 def _nonempty(value: str | None, name: str) -> str:
     _require(isinstance(value, str) and value.strip() != "", f"{name} must be a non-empty string")
     return value  # type: ignore[return-value]
+
+
+def _label(value: str) -> str:
+    label = _nonempty(value, "label").strip().lower()
+    _require(len(label) <= 64, "label must be at most 64 characters")
+    return label
+
+
+def _labels(values: list[str] | None) -> set[str]:
+    _require(values is None or isinstance(values, list), "labels must be a list of strings")
+    return {_label(value) for value in values or []}
 
 
 SM_ID = re.compile(r"\b(?:itm|pkt|ten|run)_[0-9A-HJKMNP-TV-Z]{26}\b")
@@ -402,15 +413,33 @@ class Core:
         return result
 
     @handle("chief", writes=True)
-    def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None) -> dict[str, Any]:
+    def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None,
+                   labels: list[str] | None = None) -> dict[str, Any]:
         _nonempty(text, "text")
         refs = refs or []
         _require(isinstance(refs, list) and all(isinstance(r, str) for r in refs), "refs must be a list of strings")
         item_id = new_id("itm")
-        ev = self.store.append(
-            "item_added", actor=caller.actor, subject=item_id, payload={"text": text, "refs": refs}
-        )
+        payload = {"text": text, "refs": refs}
+        if normalized := _labels(labels):
+            payload["labels"] = sorted(normalized)
+        ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
         return {"id": item_id, "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def item_label(self, caller: Caller, id: str, add: list[str] | None = None,
+                   remove: list[str] | None = None) -> dict[str, Any]:
+        add_labels, remove_labels = _labels(add), _labels(remove)
+        _require(bool(add_labels or remove_labels), "supply labels to add or remove")
+        _require(add_labels.isdisjoint(remove_labels), "a label cannot be both added and removed")
+        with self.store.transaction():
+            current = self._item(id)["labels"]
+            added = sorted(add_labels.difference(current))
+            removed = sorted(remove_labels.intersection(current))
+            if not added and not removed:
+                return {"id": id, "labels": current, "seq": None}
+            ev = self.store.append("item_labels_changed", actor=caller.actor, subject=id,
+                                   payload={"added": added, "removed": removed})
+            return {"id": id, "labels": self._item(id)["labels"], "seq": ev.seq}
 
     @handle("chief", "shaper")
     def status(self, caller: Caller, guidance_version: str | None = None,
@@ -457,7 +486,7 @@ class Core:
             "in_discussion": [self._summary(p) for p in discussions if p["discussion_owner"] == "human"],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids", "packet_id")} for t in self._open_tensions()],
             "held_items": [
-                {"id": i["id"], "text": i["text"], "reason": i["note"]}
+                {"id": i["id"], "text": i["text"], "reason": i["note"], "labels": i["labels"]}
                 for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
             ],
             "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
@@ -492,7 +521,7 @@ class Core:
         p["amendments"] = packet_amendments(self.store, p["id"])
         p["steers"] = packet_steers(self.store, p["id"])
         p["items"] = [
-            {k: i[k] for k in ("id", "text", "state", "refs")}
+            {k: i[k] for k in ("id", "text", "state", "refs", "labels")}
             for i in _rows(
                 self.store.query(
                     f"SELECT * FROM items WHERE id IN ({_placeholders(p['item_ids'])})", p["item_ids"]
@@ -543,7 +572,7 @@ class Core:
     # control plane so it can judge new ideas and work through open questions.
 
     def _item_view(self, item: dict[str, Any]) -> dict[str, Any]:
-        out = {k: item[k] for k in ("id", "text", "refs", "state", "packet_id", "subsumed_by", "note")}
+        out = {k: item[k] for k in ("id", "text", "refs", "labels", "state", "packet_id", "subsumed_by", "note")}
         out["age_hours"] = self._age_hours(item["created_seq"])
         return out
 
@@ -562,15 +591,18 @@ class Core:
         ]
 
     @handle("chief", "shaper")
-    def item_list(self, caller: Caller, state: str | None = None) -> list[dict[str, Any]]:
+    def item_list(self, caller: Caller, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
         if state is None:
             states: tuple[str, ...] = ("open", "held")
         else:
             _require(state in ITEM_STATES, f"state must be one of {ITEM_STATES}")
             states = (state,)
-        rows = _rows(self.store.query(
-            f"SELECT * FROM items WHERE state IN ({_placeholders(states)}) ORDER BY created_seq", list(states)
-        ))
+        sql = f"SELECT * FROM items WHERE state IN ({_placeholders(states)})"
+        params = list(states)
+        if label is not None:
+            sql += " AND EXISTS (SELECT 1 FROM json_each(items.labels) WHERE value = ?)"
+            params.append(_label(label))
+        rows = _rows(self.store.query(sql + " ORDER BY created_seq", params))
         out = []
         for item in rows:
             view = self._item_view(item)

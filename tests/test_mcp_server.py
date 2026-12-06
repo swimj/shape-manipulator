@@ -254,6 +254,51 @@ def test_compactor_publishes_summary_over_mcp(server):
     assert core.store.verify() == []
 
 
+def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
+    monkeypatch.setenv("SM_HOME", str(tmp_path))
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
+    cfg.policy["shape_on_request"] = False
+    core = cli._core(cfg)
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    with serving(cfg, core):
+        captured = payload(call(cfg, "chief", "intake_add", {
+            "text": "Offline sync", "labels": [" Long-Term ", "Research", "long-term"],
+        }))
+        idea = captured["id"]
+        held = core.intake_add(chief, "Offline maps", labels=["long-term planning"])["id"]
+        hold = core.item_hold(shaper, held, "Wait for tiles")
+        listed = payload(call(cfg, "chief", "item_list", {"label": " LONG-TERM "}))
+        assert [(i["id"], i["labels"]) for i in listed] == [(idea, ["long-term", "research"])]
+        assert core.item_get(chief, idea)["labels"] == ["long-term", "research"]
+
+        args = {"id": held, "add": ["Long-term", "LONG-TERM"]}
+        refused = call(cfg, "shaper", "item_label", args)
+        assert refused.is_error and "refused" in refused.content[0].text
+        added = payload(call(cfg, "chief", "item_label", args))
+        assert payload(call(cfg, "chief", "item_label", args))["seq"] is None
+        items = core.shaper_context(shaper)["open_items"]
+        assert [(i["id"], i["labels"], i["updated_seq"]) for i in items] == [
+            (idea, ["long-term", "research"], captured["seq"]),
+            (held, ["long-term", "long-term planning"], hold["seq"]),
+        ]
+        assert [i["id"] for i in core.item_list(chief, state="held", label="long-term")] == [held]
+        removed = payload(call(cfg, "chief", "item_label", {
+            "id": held, "remove": [" LONG-term", "unused"], "add": ["MAPS"],
+        }))
+        assert removed["labels"] == ["long-term planning", "maps"]
+
+    edits = core.store.events(kinds=["item_labels_changed"])
+    assert [(e.seq, e.subject, e.payload) for e in edits] == [
+        (added["seq"], held, {"added": ["long-term"], "removed": []}),
+        (removed["seq"], held, {"added": ["maps"], "removed": ["long-term"]}),
+    ]
+    assert cli.main(["rebuild-index"]) == 0
+    assert cli.main(["verify"]) == 0
+    item = core.item_get(chief, held)
+    assert (item["labels"], item["note"], item["state"]) == (removed["labels"], "Wait for tiles", "held")
+    assert [i["id"] for i in core.item_list(chief, label="long-term")] == [idea]
+
+
 def test_chief_can_add_intake_and_read_status(server):
     cfg, core = server
     out = payload(call(cfg, "chief", "intake_add", {"text": "try a dark mode toggle"}))

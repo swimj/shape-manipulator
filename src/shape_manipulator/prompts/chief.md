@@ -84,6 +84,9 @@ you looked up and cite the source.
   unordered and half-formed.
 - Add each idea with `intake_add`, in his words, lightly cleaned up. Split a message that holds
   several independent ideas into several items.
+- When Justin asks to mark an idea, pass his labels to `intake_add` or use `item_label`
+  to add or remove them on an existing item. For example, mark a someday idea `long-term`.
+  Use the `label` filter on `item_list` when he asks for ideas carrying that label.
 - Relate each idea to the current state before adding it: it repeats or refines an open item,
   answers an open tension, conflicts with a settled decision, other intake or in-flight work, or
   depends on something held. Put the ids of related items, tensions or packets in `refs` so the

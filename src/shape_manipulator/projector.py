@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS items (
     id          TEXT PRIMARY KEY,
     text        TEXT NOT NULL,
     refs        TEXT NOT NULL,           -- JSON list
+    labels      TEXT NOT NULL,           -- sorted JSON list
     state       TEXT NOT NULL,           -- open | held | in_packet | subsumed
     packet_id   TEXT,
     subsumed_by TEXT,
@@ -211,7 +212,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 26
+INDEX_VERSION = 27
 
 INDEX_TABLES: dict[str, str] = {
     "items": "id",
@@ -285,14 +286,31 @@ def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, **cols: Any) -> 
     )
 
 
+def _label_set(value: Any) -> set[str]:
+    return {label for label in _list(value) if isinstance(label, str)}
+
+
 @_on("item_added")
 def _item_added(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
+    labels = sorted(_label_set(p.get("labels")))
     conn.execute(
-        "INSERT OR IGNORE INTO items (id, text, refs, state, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, 'open', ?, ?)",
-        (e.subject, _str(p.get("text")), _json(_list(p.get("refs"))), e.seq, e.seq),
+        "INSERT OR IGNORE INTO items (id, text, refs, labels, state, created_seq, updated_seq)"
+        " VALUES (?, ?, ?, ?, 'open', ?, ?)",
+        (e.subject, _str(p.get("text")), _json(_list(p.get("refs"))), _json(labels), e.seq, e.seq),
     )
+
+
+@_on("item_labels_changed")
+def _item_labels_changed(conn: sqlite3.Connection, e: Event) -> None:
+    row = conn.execute("SELECT labels FROM items WHERE id = ?", (e.subject,)).fetchone()
+    if row is None:
+        return
+    labels = set(json.loads(row[0]))
+    labels.update(_label_set(e.payload.get("added")))
+    labels.difference_update(_label_set(e.payload.get("removed")))
+    # updated_seq drives the shaper's idle clock. A label edit is metadata only.
+    conn.execute("UPDATE items SET labels = ? WHERE id = ?", (_json(sorted(labels)), e.subject))
 
 
 @_on("packet_proposed")

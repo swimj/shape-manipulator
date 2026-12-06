@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from . import projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
-    "intake": frozenset({"item_added"}),
+    "intake": frozenset({"item_added", "item_labels_changed"}),
     "shaping": frozenset(
         {
             "packet_proposed",

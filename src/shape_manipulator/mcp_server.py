@@ -184,9 +184,17 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "chief_reload", tools_version=tools_version)
 
     @registry.add_tool
-    async def intake_add(ctx: Context, text: str, refs: list[str] | None = None) -> dict[str, Any]:
-        """Capture an idea as an intake item. Cheap and unstructured; no shaping needed. [chief]"""
-        return await call(ctx, "intake_add", text=text, refs=refs)
+    async def intake_add(ctx: Context, text: str, refs: list[str] | None = None,
+                         labels: list[str] | None = None) -> dict[str, Any]:
+        """Capture an idea as an intake item with optional refs and free-form labels. [chief]"""
+        return await call(ctx, "intake_add", text=text, refs=refs, labels=labels)
+
+    @registry.add_tool
+    async def item_label(ctx: Context, id: str, add: list[str] | None = None,
+                         remove: list[str] | None = None) -> dict[str, Any]:
+        """Add or remove labels on an intake item in any state. Each label is trimmed,
+        lowercased, and must be 1 to 64 characters. [chief]"""
+        return await call(ctx, "item_label", id=id, add=add, remove=remove)
 
     @registry.add_tool
     async def status(ctx: Context, guidance_version: str = "", tools_version: str = "") -> dict[str, Any]:
@@ -247,11 +255,11 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "tension_resolve", id=id, resolution=resolution, follow_ups=follow_ups)
 
     @registry.add_tool
-    async def item_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
-        """Intake items with text, refs, state and note (hold reason or subsume rationale), and the
-        open tensions each belongs to. Omit state for open and held items; else open, held,
-        in_packet or subsumed. [chief, shaper]"""
-        return await call(ctx, "item_list", state=state)
+    async def item_list(ctx: Context, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
+        """List intake items with text, refs, labels, state, hold reason or subsume rationale,
+        and open tensions. Omit state for open and held items, or choose open, held, in_packet
+        or subsumed. Supply a label for an exact match after normalization. [chief, shaper]"""
+        return await call(ctx, "item_list", state=state, label=label)
 
     @registry.add_tool
     async def item_get(ctx: Context, id: str) -> dict[str, Any]:
