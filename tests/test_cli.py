@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -21,6 +22,7 @@ from shape_manipulator import cli
 
 @pytest.fixture(autouse=True)
 def sm_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("SM_HOME", str(tmp_path / "home"))
     assert cli.main(["init", "demo"]) == 0
     return tmp_path / "home"
@@ -410,8 +412,12 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     assert "mcpServers" not in definitions["chief"] and packet_files.isdisjoint(definitions["chief"]["tools"])
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert settings["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    session_id = argv[argv.index("--session-id") + 1]
+    assert str(UUID(session_id)) == session_id
     assert settings["permissions"] == {"blockReadsOutsideWorkingDirectories": True,
-                                       "blockWritesOutsideWorkingDirectories": True}
+                                       "blockWritesOutsideWorkingDirectories": True,
+                                       "deny": ["Edit(~/.claude/uploads/**)"],
+                                       "additionalDirectories": [str(Path.home() / ".claude/uploads" / session_id)]}
     assert not copy.exists()
 
 
@@ -455,6 +461,9 @@ def test_chief_launch_migrates_memory_once(sm_home, monkeypatch, capsys, old_fil
     assert set(memory.rglob("*")) == before and not legacy.exists()
     assert len(launches) == 2
     assert all(cwd == memory.parent and "--add-dir" not in argv for cwd, argv in launches)
+    for _, argv in launches:
+        session_id = argv[argv.index("--session-id") + 1]
+        assert list((Path.home() / ".claude/uploads" / session_id).iterdir()) == []
 
 
 @pytest.mark.parametrize("linked", ["chief-memory", "chief-code", "chief-code/memory"])
@@ -470,12 +479,20 @@ def test_chief_refuses_linked_memory_paths(sm_home, tmp_path, capsys, linked):
     assert path.is_symlink() and list(outside.iterdir()) == [outside / "note"]
 
 
-@pytest.mark.parametrize("session_args", [["--continue"], ["--resume", "abc"]])
+@pytest.mark.parametrize("resume", [False, True])
 @pytest.mark.parametrize(("transition", "bash_args"), [(False, []), (True, []), (True, ["--allow-bash"])])
-def test_chief_dry_run_appends_session_args(sm_home, capsys, session_args, transition, bash_args):
+def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, transition, bash_args):
     from shape_manipulator import config
 
     cfg = config.load()
+    sid = str(uuid4())
+    workspace = sm_home / "chief-code"
+    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(workspace))
+    projects = Path.home() / ".claude/projects"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(projects.parent))
+    transcript = projects / slug / f"{sid}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"type": "user", "cwd": str(workspace)}) + "\n")
     cfg.project.update(transition=transition, repo_path="/tmp/code")
     (sm_home / "config.toml").write_text(config.render(cfg))
     code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
@@ -484,9 +501,19 @@ def test_chief_dry_run_appends_session_args(sm_home, capsys, session_args, trans
     assert argv[-1].splitlines()[-1] in plain
     assert "--add-dir" not in plain
     assert "--continue" not in plain and "--resume" not in plain and "--system-prompt-snapshot" not in plain
+    session_args = ["--resume", sid] if resume else ["--continue"]
     code, resumed, _ = run(capsys, "chief", "--dry-run", *bash_args, *session_args)
     assert code == 0
-    assert resumed == plain.rstrip("\n") + " " + shlex.join(session_args) + " --system-prompt-snapshot off\n"
+    resumed_cmd = shlex.split(resumed.splitlines()[1])
+    assert resumed_cmd[-4:] == ["--resume", sid if resume else str(transcript), "--system-prompt-snapshot", "off"]
+    assert "--session-id" not in resumed_cmd and "--add-dir" not in resumed_cmd
+    settings = json.loads(resumed_cmd[resumed_cmd.index("--settings") + 1])
+    uploads = Path.home() / ".claude/uploads" / sid
+    assert settings["permissions"]["additionalDirectories"] == [str(uploads)]
+    start, = settings["hooks"]["SessionStart"]
+    assert str(uploads) in subprocess.check_output(shlex.split(start["hooks"][0]["command"]), text=True)
+    assert not uploads.parent.exists()
+    assert argv[-1].splitlines()[-1] in resumed
 
 
 def test_chief_continue_and_resume_are_mutually_exclusive(capsys):
@@ -511,6 +538,8 @@ def test_chief_bash_requires_transition_and_never_reaches_investigator(sm_home, 
     definitions = json.loads(argv[argv.index("--agents") + 1])
     assert "Bash" in definitions["chief"]["tools"] and "Bash" not in definitions["investigator"]["tools"]
     assert argv[argv.index("--permission-mode") + 1] == "manual"
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["sandbox"]["filesystem"]["denyWrite"] == ["~/.claude/uploads"]
     assert not (sm_home / "chief-code").exists()
 
 
@@ -544,12 +573,70 @@ def chief_read_check(cfg, home):
     hook, = [r for r in rules if re.fullmatch(r["matcher"], "Read") and re.fullmatch(r["matcher"], "mcp__sm__pr_read")]
     guard = shlex.split(hook["hooks"][0]["command"])
 
-    def check(agent, name, allowed, **args):
+    def check(agent, name, allowed, *, session_id=None, agent_id=None, **args):
         event = {"agent_type": agent, "cwd": str(cwd), "tool_name": name, "tool_input": args}
+        if session_id is not None:
+            event["session_id"] = session_id
+        if agent_id is not None:
+            event["agent_id"] = agent_id
         result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
         assert result.returncode == (0 if allowed else 2), (event, result.stderr)
 
     return check
+
+
+@pytest.mark.parametrize("transition", [False, True])
+def test_chief_session_uploads(sm_home, transition):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    cfg.project.update(transition=transition)
+    (sm_home / "chief-code/memory").mkdir(parents=True)
+    check = chief_read_check(cfg, sm_home)
+    sid = str(uuid4())
+    uploads = Path.home() / ".claude/uploads"
+    own, other = uploads / sid, uploads / str(uuid4())
+    # Missing uploads are a normal file-tool lookup, including before the folder exists.
+    check("chief", "Read", True, session_id=sid, file_path=f"~/.claude/uploads/{sid}/missing")
+    assert not own.exists()
+    own.mkdir(parents=True)
+    other.mkdir()
+    (own / "note").write_text("attached")
+    (own / "link").symlink_to(other, target_is_directory=True)
+    for tool, key, args in (("Read", "file_path", {}), ("Grep", "path", {"pattern": "note"}),
+                            ("Glob", "path", {"pattern": "*.md"})):
+        suffix = "note" if tool == "Read" else ""
+        valid = {key: str(own / suffix), **args}
+        check("chief", tool, True, session_id=sid, **valid)
+        check("investigator", tool, False, session_id=sid, **valid)
+        check("chief", tool, False, session_id=sid, agent_id="child", **valid)
+        for invalid in (None, "", ".", "..", str(own), other.name):
+            check("chief", tool, False, session_id=invalid, **valid)
+        for outside in (other / suffix, uploads, own / ".." / other.name / suffix, own / "link" / suffix):
+            check("chief", tool, False, session_id=sid, **{key: str(outside), **args})
+    for pattern in (str(other / "*"), "../*", "~/.claude/uploads/*"):
+        check("chief", "Glob", False, session_id=sid, path=str(own), pattern=pattern)
+        check("chief", "Grep", False, session_id=sid, path=str(own), pattern="note", glob=pattern)
+    check("chief", "Glob", False, session_id=sid, path=str(own), pattern="link/*.md")
+    own.rename(uploads / "original")
+    own.symlink_to(other, target_is_directory=True)
+    check("chief", "Read", False, session_id=sid, file_path=str(own / "note"))
+
+
+@pytest.mark.parametrize("linked", [".claude", "uploads", "session"])
+def test_chief_launch_skips_linked_upload_directories(sm_home, tmp_path, linked):
+    from shape_manipulator import config
+
+    sid = str(uuid4())
+    claude = Path.home() / ".claude"
+    directory = {".claude": claude, "uploads": claude / "uploads", "session": claude / "uploads" / sid}[linked]
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    directory.symlink_to(outside, target_is_directory=True)
+    _, argv, _ = cli.chief_command(config.load(), sm_home, resume=sid, prepare_uploads=True)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert "additionalDirectories" not in settings["permissions"] and not list(outside.iterdir())
 
 
 @pytest.mark.parametrize("transition", [False, True])
@@ -644,6 +731,7 @@ def test_chief_prompt_renders(sm_home, transition):
     assert re.fullmatch(r"sm chief guidance version: [0-9a-f]{64}", stamp)
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
+    assert "~/.claude/uploads/<session-id>/" in prompt
 
 
 def test_work_and_status_show_the_board(capsys):

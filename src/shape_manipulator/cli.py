@@ -15,6 +15,7 @@ from contextlib import ExitStack, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import tomlkit
 
@@ -342,13 +343,22 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = False,
                   snapshot: dict[str, str] | None = None, *, continue_session: bool = False,
-                  resume: str | None = None) -> tuple[Path, list[str], Path]:
+                  resume: str | None = None, prepare_uploads: bool = False) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
     from . import agents, chief_copy, chief_guidance, chief_memory, chief_reads, chief_usage
 
     instance_dir = instance_dir.resolve()
     memory = chief_copy.memory_dir(instance_dir)
     transition = bool(cfg.project.get("transition"))
+    session_id = resume
+    if continue_session:
+        transcript = chief_usage.latest_conversation(instance_dir, include_legacy=not transition)
+        if transcript:
+            resume = str(transcript)
+            session_id = transcript.stem
+    if resume is None:
+        session_id = str(uuid4())
+    uploads = chief_reads.session_uploads(session_id, prepare=prepare_uploads)
     code = chief_copy.current(instance_dir) if transition or cfg.project.get("repo_path") else None
     allow_bash = allow_bash and transition
     db = str(cfg.db_path.resolve())
@@ -366,10 +376,20 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
             {"matcher": "^(Read|Grep|Glob|mcp__sm__pr_read)$", "hooks": [{"type": "command", "command": read_guard}]},
         ]},
     }
+    facts = []
     if snapshot:
-        fact = f"At launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']})."
+        facts.append(f"At launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).")
+    if uploads is not None:
+        # Claude's outside-read block also applies to hook approvals. Its directory
+        # grants are loaded at startup and skip directories that don't exist yet.
+        settings["permissions"]["additionalDirectories"] = [str(uploads)]
+        settings["permissions"]["deny"] = ["Edit(~/.claude/uploads/**)"]
+        if allow_bash:
+            settings["sandbox"] = {"filesystem": {"denyWrite": ["~/.claude/uploads"]}}
+        facts.append(f"This chat's attachment directory is {uploads}.")
+    if facts:
         settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": [
-            {"type": "command", "command": shlex.join(["printf", "%s\\n", fact])},
+            {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])},
         ]}]
     web_tools = ["WebSearch", "WebFetch"]
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *web_tools]
@@ -396,6 +416,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     }
     argv = [
         "claude",
+        *(["--session-id", session_id] if resume is None else []),
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
         *(["--permission-mode", "manual"] if allow_bash else []),
         "--settings", json.dumps(settings),
@@ -405,12 +426,9 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", chief_guidance.build(cfg.project).prompt,
     ]
+    if resume is not None:
+        argv.extend(["--resume", resume])
     if continue_session or resume is not None:
-        if continue_session and not transition:
-            legacy = chief_usage.legacy_continuation(instance_dir)
-            if legacy:
-                resume = str(legacy)
-        argv.extend(["--resume", resume] if resume is not None else ["--continue"])
         argv.extend(["--system-prompt-snapshot", "off"])
     return memory.parent, argv, mcp_path
 
@@ -453,8 +471,12 @@ def cmd_chief(args: argparse.Namespace) -> int:
                 print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
         except (CommandError, OSError, ValueError) as exc:
             return _failure(args, 1, exc, "Could not start chief: ", "Could not prepare chief memory or checkout")
-    cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot,
-                                        continue_session=args.continue_session, resume=args.resume)
+    try:
+        cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot,
+                                            continue_session=args.continue_session, resume=args.resume,
+                                            prepare_uploads=not args.dry_run)
+    except (OSError, RuntimeError) as exc:
+        return _failure(args, 1, exc, "Could not prepare chief session: ")
     if args.dry_run:
         print(f"cd {shlex.quote(str(cwd))}")
         prompt_index = argv.index("--append-system-prompt") + 1

@@ -303,6 +303,7 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     (copy / "local-only").touch()
     cmd = []
     monkeypatch.chdir(repo)  # pytest restores the original cwd after sm changes it
+    monkeypatch.setenv("HOME", str(instance))
     monkeypatch.setattr(cli, "_interactive", lambda argv: cmd.extend(argv) or 0)
     assert cli.main(["chief", *session_args]) == 0
     assert "--add-dir" not in cmd and not legacy.exists()
@@ -314,7 +315,9 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     context = subprocess.check_output(hook["hooks"][0]["command"], shell=True, text=True)
     assert revision in context and "checked" in context and revision not in cmd[prompt_index]
     assert Path.cwd() == copy.parent and revision in capsys.readouterr().out
-    expected_suffix = [*session_args, "--system-prompt-snapshot", "off"] if session_args else []
+    expected_suffix = ["--system-prompt-snapshot", "off"] if session_args else []
+    if "--resume" in session_args:
+        expected_suffix = session_args + expected_suffix
     assert cmd[prompt_index + 1:] == expected_suffix
     assert not (copy / "local-only").exists() and (copy / "README.md").read_text() == "hi\n"
 
@@ -331,6 +334,7 @@ def test_wiki_only_chief_can_publish_first_copy_for_investigator(world, monkeypa
     (instance / "config.toml").write_text(config.render(cfg))
     copy = instance / "chief-code/current"
     monkeypatch.chdir(repo)
+    monkeypatch.setenv("HOME", str(instance))
     monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
     assert cli.main(["chief"]) == 0
     assert Path.cwd() == copy.parent and not copy.exists()

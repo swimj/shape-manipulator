@@ -250,7 +250,10 @@ Tried first, written into `docs/spec.md` once they hold up:
   directories contain files, sm imports that tree into a unique subdirectory of `memory/`
   and prints the path. Claude Code receives `memory/`'s absolute path as `autoMemoryDirectory`.
   A PreToolUse hook confines Edit and Write to memory. The built-in tool list includes
-  Read, Grep, Glob and AskUserQuestion.
+  Read, Grep, Glob and AskUserQuestion. In either mode the chief can open Justin's
+  chat attachments under `~/.claude/uploads/<session-id>/` without a prompt. sm
+  prepares and grants that one directory for the selected conversation. The read
+  hook checks the session ID on each call and reserves attachments for the main chief.
   `--allow-bash` adds Bash with its usual permission checks in transition mode.
 - **Chief web access.** Both modes pre-allow WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and
