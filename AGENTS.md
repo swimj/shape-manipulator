@@ -36,8 +36,10 @@ project codebases ("codelines") and manages the work that flows into them:
   On his word it can send his exact guidance to a running hand-off with `chief_steer`,
   including changes to the approved goal or acceptance. For feedback on an open PR,
   `pr_feedback` resumes the original Codex hand-off with his exact words.
-  It can delegate a focused code, web or sm question to a read-only investigator in its
-  session, cite the result and report missing wiki facts itself.
+  It delegates questions about open PRs to its read-only investigator. The investigator
+  uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
+  file at the PR head. The chief can also delegate focused code, web or sm questions,
+  cite the result and report missing wiki facts itself.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
@@ -61,8 +63,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - **Control plane vs data plane.** This repo and its store are the control plane. Codelines are
   the data plane. They meet only through two pipes: dispatch (approved packet out) and harvest
   (merged PR back). The investigator reads a published copy of the fetched base and the
-  recorded worktrees of running, blocked, pr_open and merge_blocked packets. Both chief
-  modes delegate worktree questions. In transition mode the chief can read the published
+  recorded worktrees of running, blocked, pr_open and merge_blocked packets. Its PR reads
+  are scoped to PRs recorded on the instance's packets in the project repository. Both chief
+  modes delegate worktree and open-PR questions. In transition mode the chief can read the published
   copy directly and the shaper can read the configured checkout.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
@@ -106,7 +109,7 @@ src/shape_manipulator/
   chief_copy.py          # fetch and publish the base checkout for chief sessions
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
-  chief_reads.py         # per-agent scope for file reads in chief sessions
+  chief_reads.py         # per-agent scope for file and PR reads in chief sessions
   investigator_files.py  # investigator-only worktree reads and searches
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge

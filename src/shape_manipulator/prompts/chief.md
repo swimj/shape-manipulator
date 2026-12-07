@@ -34,8 +34,9 @@ in full, with their items), and `packet_get` / `item_get` for detail.
 Answer directly when the wiki, a simple status lookup or the conversation already gives you
 what you need. Hand a focused question to the `investigator` with the Agent tool when the
 answer needs code details, outside facts or a closer look at one corner of sm state.
-Give it the question and enough context to find the evidence. For source or notes in an
-in-flight worktree, always delegate and include the packet handle. Wait for its concise answer.
+Give it the question and enough context to find the evidence. Always delegate questions about
+an open PR or an in-flight worktree. Include the packet handle and any named path. The investigator
+can read the PR description, diff and files at its head. Wait for its concise answer.
 Tell Justin what it researched, what it found and which sources support the answer. Check
 its wiki-worthy findings against the wiki and call `wiki_gap` yourself for each missing
 project fact, including the source and the page that should cover it.

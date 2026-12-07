@@ -94,10 +94,10 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    text_key = {"event_query": "subject", "handoff_run": "id", "pr_rebase": "id", "pr_feedback": "id",
+    text_key = {"event_query": "subject", "handoff_run": "id", "pr_read": "id", "pr_rebase": "id", "pr_feedback": "id",
                 "packet_decide": "id", "packet_dismiss": "id"}.get(args.handle)
     kwargs = json.loads(args.json) if args.json else _parse_kv(
-        args.args, text_key=text_key, verbatim="message" if args.handle == "pr_feedback" else None)
+        args.args, text_key=text_key, verbatim={"pr_feedback": "message", "pr_read": "path"}.get(args.handle))
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
 
 
@@ -363,7 +363,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [
             {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]},
-            {"matcher": "^(Read|Grep|Glob)$", "hooks": [{"type": "command", "command": read_guard}]},
+            {"matcher": "^(Read|Grep|Glob|mcp__sm__pr_read)$", "hooks": [{"type": "command", "command": read_guard}]},
         ]},
     }
     if snapshot:
@@ -377,7 +377,8 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         tools.append("Bash")
     read_handles = ("status", "packet_get", "packet_list", "item_get", "item_list", "tension_get", "tension_list",
                     "wiki_read", "event_query", "handoff_run", "config_view", "command_history", "followup_list",
-                    "lesson_list", "lesson_proposal_list")
+                    "lesson_list", "lesson_proposal_list", "pr_read")
+    chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
     code_source = f"The code copy is at {code}." if code else "This instance has no code copy."
     file_tools = ["mcp__packet_files__read", "mcp__packet_files__search"]
     # A session-wide directory grant would also open the worktrees to the chief's optional Bash.
@@ -386,7 +387,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
         "chief": {"description": "Interactive chief of staff", "prompt": "",
-                  "tools": ["Agent(investigator)", *tools, "mcp__sm__*"]},
+                  "tools": ["Agent(investigator)", *tools, *chief_tools]},
         "investigator": {"description": "Research a focused question about code, public facts or sm state.",
                          "prompt": agents.prompt("investigator.md").replace("{code_source}", code_source),
                          "model": "inherit", "omitClaudeMd": True,

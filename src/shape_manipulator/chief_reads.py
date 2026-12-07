@@ -1,4 +1,4 @@
-"""Claude Code PreToolUse hook for Read, Grep and Glob in a chief session."""
+"""Claude Code PreToolUse hook for code and PR reads in a chief session."""
 
 import json
 import sqlite3
@@ -38,6 +38,8 @@ def relative_glob(pattern: str) -> bool:
 
 
 def permitted(event: dict, memory: Path, code: Path | None, transition: bool, db: Path | None = None) -> bool:
+    if event["tool_name"] == "mcp__sm__pr_read":
+        return event.get("agent_type") == "investigator"
     chief = event.get("agent_type") == "chief" and not event.get("agent_id")
     if not chief and event.get("agent_type") != "investigator":
         return False
@@ -75,7 +77,7 @@ def main() -> int:
             return 0
     except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         pass
-    print("Read outside this agent's permitted directory. Use an explicit search path and relative glob.", file=sys.stderr)
+    print("Read outside this agent's scope. Delegate packet reads to the investigator and use explicit paths.", file=sys.stderr)
     return 2
 
 

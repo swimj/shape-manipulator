@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import codecs
 import json
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Any
 
 from . import config
@@ -16,6 +20,7 @@ MAX_EVENTS = 50
 PAYLOAD_BYTES = 2048
 MAX_LINES = 200
 ARTIFACT_BYTES = 16 * 1024
+TOKEN_PATTERN = r"(?<!\w)(?:gh[pousr]_|github_pat_|sk[-_]|xox[baprs]-|AKIA)[A-Za-z0-9_-]{12,}"
 
 
 def public_config(home: Path) -> dict:
@@ -28,7 +33,7 @@ def public_config(home: Path) -> dict:
             return None
         if (not isinstance(value, str) or len(value) > 1024 or not re.fullmatch(pattern, value)
                 or any(token and token in value for token in cfg.tokens.values())
-                or re.search(r"(?<!\w)(?:gh[pousr]_|github_pat_|sk[-_]|xox[baprs]-|AKIA)[A-Za-z0-9_-]{12,}", value)):
+                or re.search(TOKEN_PATTERN, value)):
             return "[redacted]"
         return value
 
@@ -170,3 +175,132 @@ def handoff_run(store: Store, home: Path, packet: dict, lines: int) -> dict:
     finally:
         os.close(directory)
     return view
+
+
+class PRReadError(ValueError):
+    """Safe to return to an investigator or print at the CLI."""
+
+
+def _gh_read(args: list[str], *, cwd: Path | None = None, limit: int = -1) -> bytes:
+    # gh authenticates itself. Its diagnostics can contain headers or remote response bodies.
+    operation = " ".join(args[:2]) if args[0] != "api" else "api"
+    env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
+    try:
+        with TemporaryFile() as output:
+            result = subprocess.run(["gh", *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=subprocess.DEVNULL, timeout=45)
+            if result.returncode:
+                raise PRReadError(f"gh {operation} failed (exit {result.returncode})")
+            output.seek(0)
+            return output.read(limit)
+    except subprocess.TimeoutExpired:
+        raise PRReadError(f"gh {operation} timed out") from None
+    except OSError:
+        raise PRReadError("Could not start gh for the project") from None
+
+
+def _project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
+    pr = re.fullmatch(r"https://([\w.-]+)/([\w.-]+)/([\w.-]+)/pull/([1-9][0-9]*)", url, re.ASCII)
+    if not pr or any(part in (".", "..") for part in pr.groups()):
+        raise PRReadError("Invalid recorded PR URL")
+    host, owner, repo, number = pr.groups()
+    github = cfg.project.get("github")
+    if github:
+        if not isinstance(github, str):
+            raise PRReadError("Invalid project GitHub repository")
+        project_url = "https://" + (github if github.count("/") == 2 else f"github.com/{github}")
+    elif cfg.project.get("repo_path"):
+        checkout = Path(cfg.project["repo_path"]).expanduser()
+        project_url = _gh_read(["repo", "view", "--json", "url", "--jq", ".url"], cwd=checkout).decode().strip()
+    else:
+        raise PRReadError("No GitHub repository configured for this project")
+    if project_url.casefold() != f"https://{host}/{owner}/{repo}".casefold():
+        raise PRReadError("The recorded PR is outside the project repository")
+
+    return host, owner, repo, number
+
+
+def _file_at_head(host: str, owner: str, repo: str, head: str, path: str, limit: int) -> bytes:
+    api = ["api", "--hostname", host]
+    # An immutable git blob distinguishes a file from a tree and reads symlinks as stored.
+    query = ("query($owner:String!,$repo:String!,$expr:String!){repository(owner:$owner,name:$repo)"
+             "{object(expression:$expr){__typename oid}}}")
+    lookup = json.loads(_gh_read([*api, "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                                  "-f", "repo=" + repo, "-f", f"expr={head}:{path}"]))
+    blob = lookup["data"]["repository"]["object"]
+    if not blob or blob["__typename"] != "Blob":
+        raise PRReadError("File not found at the PR head")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", blob["oid"]):
+        raise PRReadError("GitHub returned an invalid file object")
+    return _gh_read([*api, f"repos/{owner}/{repo}/git/blobs/{blob['oid']}",
+                     "-H", "Accept: application/vnd.github.raw+json", "--allow-escape-sequences"], limit=limit)
+
+
+def _file_excerpt(content: bytes, truncated: bool) -> dict:
+    truncated = truncated or len(content) > ARTIFACT_BYTES
+    try:
+        text = codecs.getincrementaldecoder("utf-8")().decode(content[:ARTIFACT_BYTES], final=not truncated)
+        return {"content": text, "encoding": "utf-8", "content_truncated": truncated}
+    except UnicodeDecodeError:
+        raw_limit = ARTIFACT_BYTES // 4 * 3
+        return {"content": base64.b64encode(content[:raw_limit]).decode("ascii"), "encoding": "base64",
+                "content_truncated": truncated or len(content) > raw_limit}
+
+
+def pr_read(home: Path, url: str, path: str | None, diff: bool) -> dict:
+    if path is not None and (not isinstance(path, str) or any(p in ("", ".", "..") for p in path.split("/"))
+                             or len(path.encode()) > 4096 or "\\" in path or any(ord(c) < 32 for c in path)):
+        raise PRReadError("path must be a repository-relative file path without traversal")
+    cfg = config.load(home / "config.toml")
+    host, owner, repo, number = _project_pr(cfg, url)
+    view = ["pr", "view", number, "--repo", f"{host}/{owner}/{repo}", "--json"]
+    meta = json.loads(_gh_read([*view, "url,title,body,state,headRefOid,baseRefName,baseRefOid,changedFiles,files"]))
+    if not isinstance(meta["url"], str) or meta["url"].casefold() != url.casefold():
+        raise PRReadError("GitHub returned a different PR from the one recorded")
+    head = meta["headRefOid"]
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+        raise PRReadError("GitHub returned no valid PR head SHA")
+
+    gh_tokens = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+    secrets = [s.encode() for s in (*cfg.tokens.values(), *(os.getenv(k) for k in gh_tokens)) if s]
+
+    def redact(data: bytes) -> bytes:
+        for secret in secrets:
+            data = data.replace(secret, b"[redacted]")
+        data = re.sub(TOKEN_PATTERN.encode(), b"[redacted]", data)
+        return re.sub(rb"(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]+", rb"\1[redacted]", data)
+
+    def clean(value: str) -> str:
+        return redact(value.encode()).decode()
+
+    body = redact(meta["body"].encode())
+    paths = []
+    remaining = ARTIFACT_BYTES // 2
+    for file in meta["files"]:
+        name = clean(file["path"])
+        cost = len(json.dumps(name, ensure_ascii=False).encode()) + 1
+        if cost > remaining:
+            break
+        paths.append(name)
+        remaining -= cost
+    result = {"url": clean(url), "title": clean(meta["title"]), "state": meta["state"], "head_sha": head,
+              "base": clean(meta["baseRefName"]), "body": body[:ARTIFACT_BYTES // 2].decode("utf-8", "ignore"),
+              "body_truncated": len(body) > ARTIFACT_BYTES // 2,
+              "files": paths, "files_truncated": len(paths) < meta["changedFiles"], "changed_files": meta["changedFiles"]}
+
+    # Read beyond the excerpt so a credential straddling its edge is still recognized.
+    limit = ARTIFACT_BYTES + max([256, *map(len, secrets)])
+    if path is not None:
+        data = _file_at_head(host, owner, repo, head, path, limit)
+        result["path"] = clean(path)
+        result.update(_file_excerpt(redact(data), len(data) == limit))
+    elif diff:
+        data = _gh_read(["pr", "diff", url, "--color", "never"], limit=limit)
+        # The PR diff endpoint follows the live PR, so verify both tips before citing it.
+        tips = json.loads(_gh_read([*view, "headRefOid,baseRefOid"]))
+        if any(tips[key] != meta[key] for key in ("headRefOid", "baseRefOid")):
+            raise PRReadError("The PR changed while reading its diff. Retry pr_read.")
+        content = redact(data).decode("utf-8", "replace").encode()
+        result["diff"] = content[:ARTIFACT_BYTES].decode("utf-8", "ignore")
+        result["diff_truncated"] = len(content) > ARTIFACT_BYTES or len(data) == limit
+    return result
