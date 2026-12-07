@@ -205,8 +205,8 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
-        """Read a packet by id or handle, including its body, items, amendments and steers
-        with their authors and delivery states. [all roles]"""
+        """Read a packet by id or handle, including its state, recorded worktree path, body,
+        items, amendments and steers with their authors and delivery states. [all roles]"""
         return await call(ctx, "packet_get", id=id)
 
     @registry.add_tool

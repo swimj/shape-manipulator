@@ -394,14 +394,21 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     assert set(definitions) == {"chief", "investigator"}
     assert [t for t in definitions["chief"]["tools"] if t.startswith(("Agent", "Task"))] == ["Agent(investigator)"]
     allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
-    assert set(allowed) == {"Agent(investigator)", "mcp__sm", "WebSearch", "WebFetch"}
+    packet_files = {"mcp__packet_files__read", "mcp__packet_files__search"}
+    assert set(allowed) == {"Agent(investigator)", "mcp__sm", "WebSearch", "WebFetch", *packet_files}
     investigator = definitions["investigator"]
     assert investigator["model"] == "inherit" and str(copy / "current") in investigator["prompt"]
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
     reads -= {"chief_refresh", "chief_reload"}  # Publishing the copy and reloading belong to the chief.
-    assert set(investigator["tools"]) == {"Read", "Grep", "Glob", "WebFetch", "WebSearch", *("mcp__sm__" + h for h in reads)}
+    assert set(investigator["tools"]) == {
+        "Read", "Grep", "Glob", "WebFetch", "WebSearch", *packet_files, *("mcp__sm__" + h for h in reads),
+    }
+    assert set(investigator["mcpServers"][0]) == {"packet_files"}
+    assert "mcpServers" not in definitions["chief"] and packet_files.isdisjoint(definitions["chief"]["tools"])
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert settings["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert settings["permissions"] == {"blockReadsOutsideWorkingDirectories": True,
+                                       "blockWritesOutsideWorkingDirectories": True}
     assert not copy.exists()
 
 
@@ -528,19 +535,8 @@ def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path, transi
             assert result.returncode == (0 if allowed else 2)
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
-    from shape_manipulator import config
-
-    cfg = config.load()
-    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
-    cwd, argv, _ = cli.chief_command(cfg, sm_home)
-    memory, copy = sm_home / "chief-code/memory", sm_home / "chief-code/current"
-    slot = copy.parent / ".checkout-a"
-    slot.mkdir(parents=True)
-    copy.symlink_to(slot)
-    memory.mkdir()
-    (slot / "outside").symlink_to(memory)
+def chief_read_check(cfg, home):
+    cwd, argv, _ = cli.chief_command(cfg, home)
     rules = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"]
     hook, = [r for r in rules if r["matcher"] == "^(Read|Grep|Glob)$"]
     guard = shlex.split(hook["hooks"][0]["command"])
@@ -550,6 +546,22 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
         result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
         assert result.returncode == (0 if allowed else 2), (event, result.stderr)
 
+    return check
+
+
+@pytest.mark.parametrize("transition", [False, True])
+def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
+    check = chief_read_check(cfg, sm_home)
+    memory, copy = sm_home / "chief-code/memory", sm_home / "chief-code/current"
+    slot = copy.parent / ".checkout-a"
+    slot.mkdir(parents=True)
+    copy.symlink_to(slot)
+    memory.mkdir()
+    (slot / "outside").symlink_to(memory)
     for name, args in [("Read", {"file_path": str(copy / "source")}), ("Grep", {"path": str(copy)}),
                        ("Glob", {"path": str(copy), "pattern": "**/*.md"})]:
         check("investigator", name, True, **args)
@@ -574,6 +586,45 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     copy.unlink()
     copy.symlink_to(memory)
     check("investigator", "Read", False, file_path=str(copy / "prefs"))
+
+
+@pytest.mark.parametrize("transition", [False, True])
+def test_worktree_read_hook_follows_live_packets(sm_home, tmp_path, transition):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    cfg = config.load()
+    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
+    cfg.db_path = tmp_path / "project state.sqlite"
+    check = chief_read_check(cfg, sm_home)
+    memory = sm_home / "chief-code/memory"
+    memory.mkdir(parents=True)
+    db = Store(cfg.db_path)
+    tree = sm_home / "worktrees/pkt_example/repo"
+    tree.mkdir(parents=True)
+    note = tree / "spike.md"
+    note.touch()
+    (tree / "other").symlink_to(sm_home)
+    unknown = tree.parent / "unknown"
+    unknown.mkdir()
+    (unknown / "spike.md").touch()
+    db.append("packet_proposed", subject="pkt_example", actor="test", payload={"execution": "attached"})
+    db.append("run_started", subject="pkt_example", actor="test", payload={"worktree": str(tree)})
+    for name, args in [("Read", {"file_path": str(note)}), ("Grep", {"path": str(tree)}),
+                       ("Glob", {"path": str(tree), "pattern": "**/*.md"})]:
+        check("investigator", name, True, **args)
+        check("chief", name, False, **args)
+    check("investigator", "Read", False, file_path=str(unknown / "spike.md"))
+    check("investigator", "Read", False, file_path=str(tree / "../repo/spike.md"))
+    check("investigator", "Grep", False, path=str(tree / "other"))
+    check("investigator", "Glob", False, path=str(tree), pattern=str(memory / "*"))
+    check("investigator", "Glob", False, path=str(tree), pattern="../*")
+    for kind in ("run_blocked", "run_joined", "pr_opened", "pr_merge_blocked"):
+        db.append(kind, subject="pkt_example", actor="test")
+        check("investigator", "Read", True, file_path=str(note))
+    db.append("packet_merged" if transition else "packet_abandoned", subject="pkt_example", actor="test")
+    check("investigator", "Read", False, file_path=str(note))
+    db.close()
 
 
 @pytest.mark.parametrize("transition", [False, True])

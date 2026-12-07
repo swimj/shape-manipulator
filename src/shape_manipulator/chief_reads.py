@@ -1,14 +1,44 @@
 """Claude Code PreToolUse hook for Read, Grep and Glob in a chief session."""
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
+from shape_manipulator.store import open_reader
 
-def permitted(event: dict, memory: Path, code: Path | None, transition: bool) -> bool:
+
+def active_worktree_path(db: Path, path: Path) -> Path | None:
+    """Check the recorded checkout at the time of this read. Return its canonical target."""
+    if not path.is_absolute() or ".." in path.parts:
+        return None
+    with closing(open_reader(db)) as conn:
+        rows = conn.execute(
+            "SELECT worktree FROM packets WHERE state IN ('running', 'blocked', 'pr_open', 'merge_blocked')"
+            " AND worktree IS NOT NULL AND worktree != ''"
+        )
+        for (worktree,) in rows:
+            root = Path(worktree)
+            if not path.is_relative_to(root):
+                continue
+            # Dispatch records the canonical worktree. Never follow a replacement
+            # symlink at that root, or a link inside it pointing at another checkout.
+            target = path.resolve()
+            if target.is_relative_to(root):
+                parts = path.relative_to(root).parts + target.relative_to(root).parts
+                if all(part.casefold() != ".git" for part in parts):
+                    return target
+    return None
+
+
+def relative_glob(pattern: str) -> bool:
+    path = Path(pattern)
+    return bool(pattern) and not (path.is_absolute() or ".." in path.parts or pattern.startswith("~"))
+
+
+def permitted(event: dict, memory: Path, code: Path | None, transition: bool, db: Path | None = None) -> bool:
     chief = event.get("agent_type") == "chief" and not event.get("agent_id")
-    if chief and transition:
-        return True  # Claude already confines the transition chief to its working directories.
     if not chief and event.get("agent_type") != "investigator":
         return False
     tool = event["tool_name"]
@@ -16,29 +46,34 @@ def permitted(event: dict, memory: Path, code: Path | None, transition: bool) ->
     cwd = Path(event["cwd"])
     if not cwd.is_absolute():
         return False
-    if tool == "Glob":
-        # Claude can take its search root from an absolute pattern even with path set.
-        pattern = Path(args["pattern"])
-        if pattern.is_absolute() or ".." in pattern.parts or args["pattern"].startswith("~"):
-            return False
-    path = args["file_path"] if tool == "Read" else args.get("path", ".")
-    if ".." in Path(path).parts:
+    if tool == "Glob" and not relative_glob(args["pattern"]):
         return False
-    target = (cwd / Path(path).expanduser()).resolve()
+    if tool == "Grep" and args.get("glob") and not relative_glob(args["glob"]):
+        return False
+    path = cwd / Path(args["file_path"] if tool == "Read" else args.get("path", ".")).expanduser()
+    if ".." in path.parts:
+        return False
+    target = path.resolve()
     if chief:
-        return memory.resolve(strict=True) == memory and target.is_relative_to(memory)
-    if code is None:
-        return False
-    published = code.resolve(strict=True)
-    return published.parent == code.parent and not published.samefile(memory) and target.is_relative_to(published)
+        root = memory.parent if transition else memory
+        return root.resolve(strict=True) == root and path.is_relative_to(root) and target.is_relative_to(root)
+    if code is not None and code.is_dir():
+        published = code.resolve(strict=True)
+        if published.parent == code.parent and not published.samefile(memory):
+            if (path.is_relative_to(code) or path.is_relative_to(published)) and target.is_relative_to(published):
+                return True
+    return db is not None and active_worktree_path(db, path) is not None
 
 
 def main() -> int:
-    memory, mode, *copy = sys.argv[1:]
+    memory, mode, *paths = sys.argv[1:]
     try:
-        if permitted(json.load(sys.stdin), Path(memory), Path(copy[0]) if copy else None, mode == "transition"):
+        # Earlier chief launches pass just memory, mode and the optional code copy.
+        code = Path(paths[0]) if paths and paths[0] else None
+        db = Path(paths[1]) if len(paths) == 2 else None
+        if permitted(json.load(sys.stdin), Path(memory), code, mode == "transition", db):
             return 0
-    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         pass
     print("Read outside this agent's permitted directory. Use an explicit search path and relative glob.", file=sys.stderr)
     return 2
