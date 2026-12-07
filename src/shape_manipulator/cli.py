@@ -351,10 +351,11 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     transition = bool(cfg.project.get("transition"))
     code = chief_copy.current(instance_dir) if transition or cfg.project.get("repo_path") else None
     allow_bash = allow_bash and transition
+    db = str(cfg.db_path.resolve())
     mcp_path = instance_dir / "mcp-chief.json"
     guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
-                             "transition" if transition else "wiki", *([str(code)] if code else [])])
+                             "transition" if transition else "wiki", str(code) if code else "", db])
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
@@ -378,6 +379,10 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
                     "wiki_read", "event_query", "handoff_run", "config_view", "command_history", "followup_list",
                     "lesson_list", "lesson_proposal_list")
     code_source = f"The code copy is at {code}." if code else "This instance has no code copy."
+    file_tools = ["mcp__packet_files__read", "mcp__packet_files__search"]
+    # A session-wide directory grant would also open the worktrees to the chief's optional Bash.
+    packet_files = {"type": "stdio", "command": sys.executable,
+                    "args": ["-I", "-m", "shape_manipulator.investigator_files", db]}
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
         "chief": {"description": "Interactive chief of staff", "prompt": "",
@@ -385,7 +390,8 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "investigator": {"description": "Research a focused question about code, public facts or sm state.",
                          "prompt": agents.prompt("investigator.md").replace("{code_source}", code_source),
                          "model": "inherit", "omitClaudeMd": True,
-                         "tools": [*agents.READ_TOOLS, *web_tools, *(f"mcp__sm__{h}" for h in read_handles)]},
+                         "mcpServers": [{"packet_files": packet_files}],
+                         "tools": [*file_tools, *agents.READ_TOOLS, *web_tools, *(f"mcp__sm__{h}" for h in read_handles)]},
     }
     argv = [
         "claude",
@@ -394,7 +400,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "--settings", json.dumps(settings),
         "--agents", json.dumps(definitions), "--agent", "chief",
         "--tools", ",".join(["Agent", *tools]),
-        "--allowedTools", "Agent(investigator)", "mcp__sm", *web_tools,
+        "--allowedTools", "Agent(investigator)", "mcp__sm", *file_tools, *web_tools,
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", chief_guidance.build(cfg.project).prompt,
     ]

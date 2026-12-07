@@ -60,8 +60,10 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - **Control plane vs data plane.** This repo and its store are the control plane. Codelines are
   the data plane. They meet only through two pipes: dispatch (approved packet out) and harvest
-  (merged PR back). The investigator reads a published copy of the fetched base. In transition
-  mode the chief can read that copy directly and the shaper can read the configured checkout.
+  (merged PR back). The investigator reads a published copy of the fetched base and the
+  recorded worktrees of running, blocked, pr_open and merge_blocked packets. Both chief
+  modes delegate worktree questions. In transition mode the chief can read the published
+  copy directly and the shaper can read the configured checkout.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
@@ -105,6 +107,7 @@ src/shape_manipulator/
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file reads in chief sessions
+  investigator_files.py  # investigator-only worktree reads and searches
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
@@ -230,8 +233,8 @@ Tried first, written into `docs/spec.md` once they hold up:
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
   refresh it from `origin/<base_branch>`. The chief can call `chief_refresh` for the latest commit
   and check time. A wiki-only chief calls `chief_refresh` before asking the investigator
-  a code question. After an `sm upgrade`, `status` compares the guidance version the chief
-  received with the current one. The chief calls `chief_reload` on a mismatch,
+  a question about the merged base. After an `sm upgrade`, `status` compares the guidance
+  version the chief received with the current one. The chief calls `chief_reload` on a mismatch,
   tells Justin briefly and uses the returned version. Startup and reload share one
   builder for the prompt and server instructions. A separate hash covers the chief’s
   MCP tool names, descriptions and schemas. When these change, or the session predates
@@ -405,6 +408,15 @@ Claude Code `2.1.333` (chief research):
   `agentType: investigator` and `requestShape: foreground`. Its sibling JSONL held the
   model responses and tool calls. `sm record-chief` recorded separate chief and
   investigator intervals from these transcripts. [Claude Code subagents](https://code.claude.com/docs/en/sub-agents)
+
+Claude Code `2.1.337` (packet worktrees):
+
+- The investigator looks up the worktree with `packet_get`. Its private stdio tools
+  check live packet state on each read or search, including for attached and joined work.
+  With a local model fixture, it read a running packet's note in wiki-only mode and a
+  PR-open packet's note in transition mode. Merge and abandonment each closed access on
+  the next read. The chief's Read and optional Bash kept their workspace boundary.
+  [Claude Code subagent MCP servers](https://code.claude.com/docs/en/sub-agents#scope-mcp-servers-to-a-subagent)
 
 Codex app-server (the default implementer):
 

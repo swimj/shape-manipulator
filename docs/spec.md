@@ -11,7 +11,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
-- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read a published copy of the fetched base branch. The chief can also read it directly in transition mode.
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch and recorded in-flight packet worktrees. In transition mode the chief can read the published base directly. Both chief modes delegate worktree questions.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
@@ -674,9 +674,13 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
 - In either mode the chief can delegate a focused code, public web or sm state question to
   `investigator` and wait for its answer in the same session. It inherits the chief's model.
   Its tool list grants Read, Grep, Glob, WebSearch, WebFetch and explicitly named read-only
-  chief MCP handles. A PreToolUse hook confines investigator file tools to the currently
-  published checkout and the wiki-only chief's file reads to its memory. A wiki-only chief
-  with a configured codeline calls `chief_refresh` before delegating a code question.
+  chief MCP handles. The investigator finds a packet's worktree with `packet_get`.
+  Its private read-only stdio tools read and search that checkout while the packet is
+  running, blocked, pr_open or merge_blocked, including attached and joined packets.
+  Each call checks the instance's packet index. The chief delegates these questions in
+  both modes. The session's working directory stays scoped to `chief-code/`, and the
+  read hook confines wiki-only chief reads to memory. A wiki-only chief with a configured
+  codeline calls `chief_refresh` before delegating a question about the merged base.
   Instances without a codeline can still research sm state and public sources.
   The chief tells Justin what was researched, cites the evidence and records missing
   wiki-worthy facts with `wiki_gap`.
