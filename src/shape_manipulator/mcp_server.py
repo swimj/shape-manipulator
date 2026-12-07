@@ -158,6 +158,12 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "handoff_run", id=id, lines=lines)
 
     @registry.add_tool
+    async def pr_read(ctx: Context, id: str, path: str | None = None, diff: bool = True) -> dict[str, Any]:
+        """Read a packet's recorded PR description, base, head SHA and changed paths by packet id or handle.
+        Includes the diff by default. Pass diff=false for metadata only or path for a file at that head. Check truncation flags. [chief investigator]"""
+        return await call(ctx, "pr_read", id=id, path=path, diff=diff)
+
+    @registry.add_tool
     async def pr_rebase(ctx: Context, id: str) -> dict[str, str]:
         """Rebase an open hand-off PR by packet handle or id when Justin requests it. [chief]"""
         return await call(ctx, "pr_rebase", id=id)

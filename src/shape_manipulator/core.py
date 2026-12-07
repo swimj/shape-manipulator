@@ -365,6 +365,19 @@ class Core:
                  f"lines must be between 1 and {inspection.MAX_LINES}")
         return inspection.handoff_run(self.store, self.instance_dir, self._packet(id), lines)
 
+    @handle("chief")
+    def pr_read(self, caller: Caller, id: str, path: str | None = None, diff: bool = True) -> dict[str, Any]:
+        packet = self._packet(id)
+        _require(packet["pr_url"], "This packet has no recorded PR")
+        _require(type(diff) is bool, "diff must be a boolean")
+        try:
+            return inspection.pr_read(self.instance_dir, packet["pr_url"], path, diff)
+        except inspection.PRReadError as exc:
+            raise HandleError(str(exc)) from None
+        except (OSError, KeyError, TypeError, ValueError, SystemExit):
+            # Config, JSON and command errors can quote credentials or repository contents.
+            raise HandleError("Could not read the project configuration or GitHub response") from None
+
     @handle("chief", writes=True)
     def pr_rebase(self, caller: Caller, id: str) -> dict[str, str]:
         packet = self._packet(id)

@@ -403,6 +403,9 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     assert set(investigator["tools"]) == {
         "Read", "Grep", "Glob", "WebFetch", "WebSearch", *packet_files, *("mcp__sm__" + h for h in reads),
     }
+    assert "mcp__sm__pr_read" in investigator["tools"]
+    chief_handles = {f"mcp__sm__{h}" for h, spec in HANDLES.items() if "chief" in spec.roles and h != "pr_read"}
+    assert {t for t in definitions["chief"]["tools"] if t.startswith("mcp__sm")} == chief_handles
     assert set(investigator["mcpServers"][0]) == {"packet_files"}
     assert "mcpServers" not in definitions["chief"] and packet_files.isdisjoint(definitions["chief"]["tools"])
     settings = json.loads(argv[argv.index("--settings") + 1])
@@ -538,7 +541,7 @@ def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path, transi
 def chief_read_check(cfg, home):
     cwd, argv, _ = cli.chief_command(cfg, home)
     rules = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"]
-    hook, = [r for r in rules if r["matcher"] == "^(Read|Grep|Glob)$"]
+    hook, = [r for r in rules if re.fullmatch(r["matcher"], "Read") and re.fullmatch(r["matcher"], "mcp__sm__pr_read")]
     guard = shlex.split(hook["hooks"][0]["command"])
 
     def check(agent, name, allowed, **args):
@@ -556,6 +559,8 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     cfg = config.load()
     cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
     check = chief_read_check(cfg, sm_home)
+    check("chief", "mcp__sm__pr_read", False, id="k7")
+    check("investigator", "mcp__sm__pr_read", True, id="k7")
     memory, copy = sm_home / "chief-code/memory", sm_home / "chief-code/current"
     slot = copy.parent / ".checkout-a"
     slot.mkdir(parents=True)

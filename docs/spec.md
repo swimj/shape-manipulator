@@ -11,7 +11,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
-- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch and recorded in-flight packet worktrees. In transition mode the chief can read the published base directly. Both chief modes delegate worktree questions.
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. In transition mode the chief can read the published base directly. Both chief modes delegate worktree and open-PR questions.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
@@ -311,6 +311,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `command_history(command?, limit?)` | chief | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?)` | chief | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Supply a kind or list of kinds and/or an exact subject, including a packet handle. Pass `next_after` as the exclusive cursor until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
 | `pr_feedback(id, message)` | chief | Queue Justin’s exact words for the original thread to revise its open hand-off PR. Accepts a handle or full id. |
+| `pr_read(id, path?, diff?)` | chief (investigator in Claude) | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional free-form labels in item_added and returns the item id |
@@ -645,7 +646,7 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
   stamps. The launch prompt carries that guidance version. Both sources identify the server
   text they used, so a chief connecting across two installed versions can reload immediately.
   MCP initialization supplies a
-  separate hash of chief-callable tool names, descriptions, input schemas and output schemas.
+  separate hash of chief-role tool names, descriptions, input schemas and output schemas.
   The chief echoes both on `status`. A text change prompts it to call `chief_reload` and tell
   Justin briefly. The returned instructions supersede earlier sm guidance wherever they
   conflict. The chief echoes the new guidance version and retains its launch tools version.
@@ -677,8 +678,11 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
   chief MCP handles. The investigator finds a packet's worktree with `packet_get`.
   Its private read-only stdio tools read and search that checkout while the packet is
   running, blocked, pr_open or merge_blocked, including attached and joined packets.
-  Each call checks the instance's packet index. The chief delegates these questions in
-  both modes. The session's working directory stays scoped to `chief-code/`, and the
+  Each call checks the instance's packet index. For a hand-off or attached PR, the
+  investigator uses `pr_read` to inspect the description, changed paths, diff or a named
+  file at the head commit. The main agent's tool list and read hook reserve this handle
+  for the investigator. The chief delegates worktree and open-PR questions in both modes.
+  The session's working directory stays scoped to `chief-code/`, and the
   read hook confines wiki-only chief reads to memory. A wiki-only chief with a configured
   codeline calls `chief_refresh` before delegating a question about the merged base.
   Instances without a codeline can still research sm state and public sources.
