@@ -208,20 +208,18 @@ def _transcripts(cwd: Path, pattern: str) -> Iterator[Path]:
     return projects.glob(f"{directory}/{pattern}")
 
 
-def legacy_continuation(home: Path) -> Path | None:
-    """Claude --continue only searches its cwd. Resume by path if the latest wiki session lives elsewhere."""
-    legacy = home.resolve() / "chief-memory"
-    paths = [(path, legacy) for path in _transcripts(legacy, "*.jsonl")]
-    if not paths:
-        return None
-    workspace = chief_copy.current(home).parent
-    paths.extend((path, workspace) for path in _transcripts(workspace, "*.jsonl"))
+def latest_conversation(home: Path, *, include_legacy: bool) -> Path | None:
+    """Select one interactive transcript for both --resume and its directory grant."""
+    directories = [chief_copy.current(home).parent]
+    if include_legacy:
+        directories.append(home.resolve() / "chief-memory")
     candidates = []
-    for path, cwd in paths:
-        try:
-            candidates.append((path.stat().st_mtime_ns, path, cwd))
-        except OSError:
-            continue  # Unreadable or pruned after discovery.
+    for cwd in directories:
+        for path in _transcripts(cwd, "*.jsonl"):
+            try:
+                candidates.append((path.stat().st_mtime_ns, path, cwd))
+            except OSError:
+                continue  # Unreadable or pruned after discovery.
     for _, path, cwd in sorted(candidates, reverse=True):
         try:
             with path.open("rb") as stream:
@@ -230,7 +228,7 @@ def legacy_continuation(home: Path) -> Path | None:
                     if isinstance(row, dict) and row.get("type") == "user":
                         # Project slugs can collide. Check the first user message's actual launch directory.
                         if row.get("cwd") == str(cwd) and row.get("entrypoint", "cli") == "cli":
-                            return path if cwd == legacy else None
+                            return path
                         break
         except (OSError, ValueError, RecursionError):
             continue

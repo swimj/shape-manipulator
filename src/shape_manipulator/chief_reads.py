@@ -5,6 +5,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from uuid import UUID
 
 from shape_manipulator.store import open_reader
 
@@ -37,6 +38,26 @@ def relative_glob(pattern: str) -> bool:
     return bool(pattern) and not (path.is_absolute() or ".." in path.parts or pattern.startswith("~"))
 
 
+def session_uploads(session_id: str | None, *, prepare: bool = False) -> Path | None:
+    """Locate one session's upload folder without following symlinks. Only launch creates it."""
+    if not isinstance(session_id, str):
+        return None
+    try:
+        uid = str(UUID(session_id))
+        if uid != session_id.lower():
+            return None
+    except ValueError:
+        return None
+    root = Path.home().resolve()
+    for part in (".claude", "uploads", uid):
+        root /= part
+        if root.is_symlink():
+            return None
+        if prepare:
+            root.mkdir(mode=0o700, exist_ok=True)
+    return root
+
+
 def permitted(event: dict, memory: Path, code: Path | None, transition: bool, db: Path | None = None) -> bool:
     if event["tool_name"] == "mcp__sm__pr_read":
         return event.get("agent_type") == "investigator"
@@ -44,6 +65,8 @@ def permitted(event: dict, memory: Path, code: Path | None, transition: bool, db
     if not chief and event.get("agent_type") != "investigator":
         return False
     tool = event["tool_name"]
+    if tool not in ("Read", "Grep", "Glob"):
+        return False
     args = event["tool_input"]
     cwd = Path(event["cwd"])
     if not cwd.is_absolute():
@@ -58,7 +81,12 @@ def permitted(event: dict, memory: Path, code: Path | None, transition: bool, db
     target = path.resolve()
     if chief:
         root = memory.parent if transition else memory
-        return root.resolve(strict=True) == root and path.is_relative_to(root) and target.is_relative_to(root)
+        if path.is_relative_to(root):
+            return root.resolve(strict=True) == root and target.is_relative_to(root)
+        uploads = session_uploads(event.get("session_id"))
+        if uploads is None or not path.is_relative_to(uploads) or not target.is_relative_to(uploads):
+            return False
+        return tool != "Glob" or (path / args["pattern"]).resolve().is_relative_to(uploads)
     if code is not None and code.is_dir():
         published = code.resolve(strict=True)
         if published.parent == code.parent and not published.samefile(memory):

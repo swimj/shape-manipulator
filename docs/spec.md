@@ -653,8 +653,9 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
 - If the tools version differs, both `status` and `chief_reload` ask Justin to exit the chief
   and run `sm -i <project> chief --continue` to reopen the conversation with current tools.
   A session that received no launch tools version also needs a resumed launch.
-  In wiki-only mode, if the most recently updated interactive transcript belongs to
-  the instance's `chief-memory/` launch directory, sm resumes it by path.
+  For `--continue`, sm selects the most recently updated interactive transcript for the
+  instance's chief workspace and resumes that path. Wiki-only selection also includes
+  conversations started in the instance's `chief-memory/` directory.
   Use `sm chief --resume <session-id>` to choose a specific conversation, including wiki-only
   sessions started from `chief-memory/`. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
@@ -672,6 +673,14 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
   An explicit built-in tool list permits code reading in transition mode, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
   the memory directory. The transition chief can use Bash when Justin passes `--allow-bash` at launch.
+- Both chief modes can Read, Grep and Glob Justin's chat attachments without prompting.
+  sm pins a fresh session's UUID or uses the resumed conversation's UUID. It prepares
+  `~/.claude/uploads/<session-id>/` at launch and lists that directory in Claude Code's
+  `permissions.additionalDirectories`. SessionStart supplies the full attachment path
+  alongside any checkout information. The outside-workspace read and write blocks stay
+  enabled. On each upload read the hook checks the main chief's identity, the live
+  session ID and the requested path. Reopening a chat with `sm chief --continue` loads
+  its read-only attachment grant.
 - In either mode the chief can delegate a focused code, public web or sm state question to
   `investigator` and wait for its answer in the same session. It inherits the chief's model.
   Its tool list grants Read, Grep, Glob, WebSearch, WebFetch and explicitly named read-only
@@ -682,8 +691,8 @@ The `run_joined` event records actor `human:attach`. An app join adds `mode: "ap
   investigator uses `pr_read` to inspect the description, changed paths, diff or a named
   file at the head commit. The main agent's tool list and read hook reserve this handle
   for the investigator. The chief delegates worktree and open-PR questions in both modes.
-  The session's working directory stays scoped to `chief-code/`, and the
-  read hook confines wiki-only chief reads to memory. A wiki-only chief with a configured
+  The launch directory stays at `chief-code/`. The read hook confines wiki-only chief
+  file reads to memory and this chat's uploads. A wiki-only chief with a configured
   codeline calls `chief_refresh` before delegating a question about the merged base.
   Instances without a codeline can still research sm state and public sources.
   The chief tells Justin what was researched, cites the evidence and records missing

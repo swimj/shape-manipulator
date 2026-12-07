@@ -138,6 +138,7 @@ def test_rotation_filter_and_recovery(tmp_path, monkeypatch):
 
 def test_interactive_session_keeps_output_and_exit_status(tmp_path, monkeypatch):
     home = tmp_path / "instance"
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("SM_HOME", str(home))
     config.init(home / "config.toml")
     client = tmp_path / "claude"

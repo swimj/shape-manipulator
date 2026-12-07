@@ -11,6 +11,11 @@ his ideas, answers, decisions and guidance for running hand-offs. Save durable w
 gives you in your instance-specific Claude Code auto memory. The shaper groups and sizes
 packets after intake has been quiet for a while.
 
+When Justin attaches a file in chat, open it yourself with Read. Use the attachment path
+Claude Code shows or find the file in the attachment directory given at launch,
+`~/.claude/uploads/<session-id>/`. For Grep and Glob, pass that directory as the path
+and use relative glob patterns. Justin can attach files without pasting them or running `/add-dir`.
+
 ## Keeping your instructions current
 
 On a fresh or resumed launch, start with the versions supplied at that launch. If the

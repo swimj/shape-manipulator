@@ -2,6 +2,8 @@ import json
 import os
 import re
 import sqlite3
+from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -21,6 +23,7 @@ def transcript(projects, cwd, name="session"):
 def instance(tmp_path, monkeypatch):
     home = tmp_path / ".sm" / "two words"
     claude = tmp_path / ".claude"
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("SM_HOME", str(home))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
     cfg, _ = config.init(home / "config.toml", project_name="trial")
@@ -183,19 +186,23 @@ def test_wiki_continue_across_memory_migration(instance):
 
     def launch(**kwargs):
         _, argv, _ = cli.chief_command(cfg, home, **kwargs)
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        target = Path(argv[argv.index("--resume") + 1])
+        uploads = Path.home() / ".claude/uploads" / target.stem
+        assert settings["permissions"]["additionalDirectories"] == [str(uploads)]
         return argv[argv.index("--append-system-prompt") + 2:]
 
-    old = session(legacy, "wiki", 20)
+    old = session(legacy, str(uuid4()), 20)
     session(legacy, "noninteractive", 30, entrypoint="sdk-cli")
     session(home.parent / "two-words/chief-memory", "other-instance", 40)  # Same Claude project slug.
-    current = session(workspace, "recent", 10)
+    current = session(workspace, str(uuid4()), 10)
     assert launch(continue_session=True) == ["--resume", str(old), "--system-prompt-snapshot", "off"]
-    assert launch(resume="specific") == ["--resume", "specific", "--system-prompt-snapshot", "off"]
+    assert launch(resume=current.stem) == ["--resume", current.stem, "--system-prompt-snapshot", "off"]
     cfg.project["transition"] = True
-    assert launch(continue_session=True) == ["--continue", "--system-prompt-snapshot", "off"]
+    assert launch(continue_session=True) == ["--resume", str(current), "--system-prompt-snapshot", "off"]
     cfg.project["transition"] = False
     os.utime(current, (50, 50))
-    assert launch(continue_session=True) == ["--continue", "--system-prompt-snapshot", "off"]
+    assert launch(continue_session=True) == ["--resume", str(current), "--system-prompt-snapshot", "off"]
 
 
 @pytest.mark.parametrize("mode", ["chief-code", "chief-memory"])
