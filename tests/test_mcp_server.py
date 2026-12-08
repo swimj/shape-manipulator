@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import socket
 import sys
 import threading
@@ -100,7 +101,8 @@ def test_lists_every_handle(server):
     assert {t.name for t in tools.tools} == set(HANDLES)
 
 
-@pytest.mark.parametrize("change", ["chief prompt", "server instructions", "tool schema", "tool description", "removed tool"])
+@pytest.mark.parametrize("change", ["chief prompt", "server instructions", "tool schema", "tool description",
+                                    "output schema", "removed tool"])
 def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
     home = tmp_path / "demo"
     cfg, _ = config.init(home / "config.toml", project_name="demo", port=free_port())
@@ -134,6 +136,8 @@ def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
         tool = next(t for t in mcp_server.registered_tools() if t.name == "packet_get")
         if change == "tool schema":
             monkeypatch.setattr(tool, "parameters", {**tool.parameters, "additionalProperties": False})
+        elif change == "output schema":
+            monkeypatch.setattr(tool, "output_schema", {**tool.output_schema, "description": "New packet result."})
         else:
             monkeypatch.setattr(tool, "description", tool.description + " New tool documentation.")
 
@@ -148,13 +152,23 @@ def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
         assert "supersede" in loaded["notice"] and "conflict" in loaded["notice"]
         assert loaded["guidance_version"] == text_version(loaded["prompt"])
         result = payload(call(cfg, "chief", "status", {**session, "guidance_version": loaded["guidance_version"]}))
-        if change in {"tool schema", "tool description", "removed tool"}:
+        if change in {"tool schema", "tool description", "output schema", "removed tool"}:
             assert loaded["guidance_version"] == session["guidance_version"]
             assert loaded["instructions"] != launch_instructions
             assert "sm -i demo chief --continue" in stale
             assert result["chief_guidance_stale"] == loaded["tools_require_restart"] == stale
-            fresh = loaded["instructions"].splitlines()[-1].removeprefix("sm chief tools version: ")
-            assert "chief_guidance_stale" not in payload(call(cfg, "chief", "status", {**session, "tools_version": fresh}))
+            # Claude resumes with a fresh tools/list but can replay the original MCP instructions.
+            catalog = call(cfg, "chief", "__list__").tools
+
+            def resumed_tools_version(name):
+                description = next(t.description for t in catalog if t.name == name)
+                stamp = re.search(r"tools_version=([0-9a-f]{64})\b", description)
+                return stamp[1] if stamp else session["tools_version"]
+
+            resumed = {"guidance_version": text_version(launch_prompt()), "tools_version": resumed_tools_version("status")}
+            assert "chief_guidance_stale" not in payload(call(cfg, "chief", "status", resumed))
+            reload_args = {"tools_version": resumed_tools_version("chief_reload")}
+            assert "tools_require_restart" not in payload(call(cfg, "chief", "chief_reload", reload_args))
         else:
             assert "chief_reload" in stale and "--continue" not in stale
             assert loaded["guidance_version"] != session["guidance_version"]
