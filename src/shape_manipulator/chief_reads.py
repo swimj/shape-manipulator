@@ -89,7 +89,7 @@ def permitted(event: dict, memory: Path, code: Path | None, transition: bool, db
         return tool != "Glob" or (path / args["pattern"]).resolve().is_relative_to(uploads)
     if code is not None and code.is_dir():
         published = code.resolve(strict=True)
-        if published.parent == code.parent and not published.samefile(memory):
+        if published.parent == code.parent and published != memory.resolve():
             if (path.is_relative_to(code) or path.is_relative_to(published)) and target.is_relative_to(published):
                 return True
     return db is not None and active_worktree_path(db, path) is not None

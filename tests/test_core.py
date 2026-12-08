@@ -7,8 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from shape_manipulator.agents import has_work
-from shape_manipulator.config import ROLES
-from shape_manipulator.core import HANDLES, Caller, Core, HandleError, RoleError
+from shape_manipulator.core import ALL_ROLES, HANDLES, Caller, Core, HandleError, RoleError
 from shape_manipulator.ids import new_id
 from shape_manipulator.inspection import ARTIFACT_BYTES, PAYLOAD_BYTES
 from shape_manipulator.store import Store
@@ -19,40 +18,43 @@ COMPACTOR = Caller.for_role("compactor", "run_test")
 
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
-    "config_view": {"chief"},
-    "command_history": {"chief"},
-    "event_query": {"chief"},
-    "handoff_run": {"chief"},
-    "pr_read": {"chief"},
+    "research_ask": {"chief"},
+    "research_get": {"chief"},
+    "research_report": {"research"},
+    "config_view": {"chief", "research"},
+    "command_history": {"chief", "research"},
+    "event_query": {"chief", "research"},
+    "handoff_run": {"chief", "research"},
+    "pr_read": {"chief", "research"},
     "chief_refresh": {"chief"},
     "chief_reload": {"chief"},
     "pr_rebase": {"chief"},
     "pr_feedback": {"chief"},
     "chief_steer": {"chief"},
     "intake_add": {"chief"},
-    "handin_get": {"chief"},
+    "handin_get": {"chief", "research"},
     "handin_accept": {"chief"},
     "handin_dismiss": {"chief"},
     "item_label": {"chief"},
-    "status": {"chief", "shaper"},
-    "packet_get": {"chief", "shaper", "compactor", "reviewer"},
-    "packet_list": {"chief", "shaper", "compactor"},
+    "status": {"chief", "shaper", "research"},
+    "packet_get": {"chief", "shaper", "compactor", "reviewer", "research"},
+    "packet_list": {"chief", "shaper", "compactor", "research"},
     "packet_decide": {"chief"},
     "packet_dismiss": {"chief"},
     "tension_resolve": {"chief", "shaper"},
-    "item_list": {"chief", "shaper"},
-    "item_get": {"chief", "shaper"},
-    "tension_list": {"chief", "shaper"},
-    "tension_get": {"chief", "shaper"},
+    "item_list": {"chief", "shaper", "research"},
+    "item_get": {"chief", "shaper", "research"},
+    "tension_list": {"chief", "shaper", "research"},
+    "tension_get": {"chief", "shaper", "research"},
     "intervention_log": {"chief"},
     "lesson_close": {"chief"},
     "lesson_decide": {"chief"},
-    "lesson_proposal_list": {"chief"},
+    "lesson_proposal_list": {"chief", "research"},
     "lesson_propose": {"reviewer"},
     "review_context": {"reviewer"},
     "review_history": {"reviewer"},
     "review_guidance": {"reviewer"},
-    "lesson_list": {"chief", "shaper"},
+    "lesson_list": {"chief", "shaper", "research"},
     "request_shape": {"chief"},
     "request_compact": {"chief"},
     "shaper_context": {"shaper"},
@@ -67,19 +69,22 @@ SPEC_ROLES = {
     "item_hold": {"shaper"},
     "item_subsume": {"shaper"},
     "run_complete": {"shaper", "compactor"},
-    "wiki_read": {"chief", "shaper", "compactor", "reviewer"},
+    "wiki_read": {"chief", "shaper", "compactor", "reviewer", "research"},
     "wiki_pending": {"compactor"},
     "wiki_write": {"compactor"},
     "wiki_mark_ingested": {"compactor"},
     "wiki_publish": {"compactor"},
     "wiki_gap": {"chief", "shaper"},
     "fast_track": {"chief"},
-    "followup_list": {"chief"},
+    "followup_list": {"chief", "research"},
     "packet_review": {"shaper"},
 }
 
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
+    "research_ask": {"question": "When?"},
+    "research_get": {"id": "q-1"},
+    "research_report": {"id": "q-1", "findings": "x", "sources": [], "open_points": [], "wiki_worthy": []},
     "config_view": {},
     "command_history": {},
     "event_query": {},
@@ -225,7 +230,7 @@ def test_handoff_artifacts_stay_bounded_and_inside_runs(tmp_path):
 
 @pytest.mark.parametrize(
     "name,role",
-    [(n, r) for n, roles in SPEC_ROLES.items() for r in ROLES if r not in roles],
+    [(n, r) for n, roles in SPEC_ROLES.items() for r in ALL_ROLES if r not in roles],
 )
 def test_wrong_role_is_refused_and_writes_nothing(core, name, role):
     before = core.store.max_seq()

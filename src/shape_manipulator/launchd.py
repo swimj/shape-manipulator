@@ -20,7 +20,7 @@ from .config import Config, ensure_reviewer_token
 
 
 _LAUNCHER = "launchd-sm"
-SERVER_LOCKS = ("shaper", "compactor", "reviewer", "dispatcher", "harvester")
+SERVER_LOCKS = ("shaper", "compactor", "reviewer", "research", "dispatcher", "harvester")
 
 
 def _replace_file(path: Path, content: bytes) -> None:

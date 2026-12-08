@@ -22,9 +22,9 @@ from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS
 from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
-from .store import Store
+from .store import Store, dumps
 
-ALL_ROLES = ROLES
+ALL_ROLES = (*ROLES, "research")  # Research credentials exist only for the assigned run.
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
@@ -37,6 +37,7 @@ REPLY_QUEUED = """p.state = 'blocked' AND EXISTS (
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed")
 HANDIN_BODY_BYTES = 32 * 1024
+RESEARCH_REPORT_BYTES = 16 * 1024
 ITEMS_WITH_BRIEFS = """(SELECT i.*, h.id AS handin_id, h.body FROM items i
                        LEFT JOIN handins h ON h.item_id = i.id)"""
 PACKET_SIZES = ("S", "M", "L")
@@ -209,6 +210,19 @@ def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[st
              "new_since_last_look": r["created_seq"] > last_look} for r in rows]
 
 
+def research_status(store: Store, last_look: int, *, all_answers: bool = False) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {"open": [], "answered": [], "stopped": []}
+    for row in store.query("SELECT id, question, state, reason, updated_seq FROM research_questions"
+                           " WHERE state != 'answered' OR updated_seq > ? ORDER BY updated_seq DESC",
+                           (0 if all_answers else last_look,)):
+        entry = dict(row)
+        entry["new_since_last_look"] = entry.pop("updated_seq") > last_look
+        state = entry["state"]
+        group = "open" if state in ("queued", "running") else "answered" if state == "answered" else "stopped"
+        groups[group].append(entry)
+    return groups
+
+
 def _brief_body(body_md: str | None) -> str:
     """A packet body goes to a coding agent as its brief, so it may not mention sm's records."""
     _nonempty(body_md, "body_md")
@@ -359,7 +373,51 @@ class Core:
 
     # -- chief -----------------------------------------------------------
 
+    @handle("chief", writes=True)
+    def research_ask(self, caller: Caller, question: str, refs: list[str] | None = None) -> dict[str, Any]:
+        _nonempty(question, "question")
+        _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) for r in refs),
+                 "refs must be a list of strings")
+        payload = {"question": question, "refs": refs or []}
+        _require(len(dumps(payload).encode()) <= 16 * 1024, "question and refs exceed 16 KiB")
+        with self.store.transaction():
+            id = f"q-{self.store.max_seq() + 1}"
+            ev = self.store.append("research_asked", actor=caller.actor, subject=id, payload=payload)
+        return {"id": id, "state": "queued", "seq": ev.seq}
+
     @handle("chief")
+    def research_get(self, caller: Caller, id: str) -> dict[str, Any]:
+        row = _row(self.store.query_one("SELECT id, question, refs, state, run_id, report, reason"
+                                        " FROM research_questions WHERE id=?", (id,)))
+        if row is None:
+            raise HandleError(f"no research question {id!r}")
+        if row["report"] is not None:
+            row["report"] = json.loads(row["report"])
+        return row
+
+    @handle("research", writes=True)
+    def research_report(self, caller: Caller, id: str, findings: str, sources: list[str],
+                        open_points: list[str], wiki_worthy: list[str]) -> dict[str, Any]:
+        _nonempty(findings, "findings")
+        report = {"findings": findings, "sources": sources, "open_points": open_points, "wiki_worthy": wiki_worthy}
+        for field in ("sources", "open_points", "wiki_worthy"):
+            values = report[field]
+            _require(isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values),
+                     f"{field} must be a list of non-empty strings")
+        _require(len(dumps(report).encode()) <= RESEARCH_REPORT_BYTES, "report exceeds 16 KiB")
+        with self.store.transaction():
+            assigned = self.store.query_one("SELECT report FROM research_questions WHERE id=? AND state='running'"
+                                            " AND run_id=? AND expires_at>?", (id, caller.actor.removeprefix("research:"),
+                                            self.clock().timestamp()))
+            if assigned is None:
+                raise RoleError("this run may report only on its own active question")
+            if assigned["report"] is not None:
+                _require(assigned["report"] == dumps(report), "this run already submitted its report")
+            else:
+                self.store.append("research_reported", actor=caller.actor, subject=id, payload=report)
+        return {"id": id, "recorded": True}
+
+    @handle("chief", "research")
     def config_view(self, caller: Caller) -> dict[str, Any]:
         try:
             return inspection.public_config(self.instance_dir)
@@ -367,7 +425,7 @@ class Core:
             # A parse or conversion error can quote a private config value.
             raise HandleError("Could not read the instance configuration") from exc
 
-    @handle("chief")
+    @handle("chief", "research")
     def command_history(self, caller: Caller, command: str | None = None, limit: int = 20) -> list[dict]:
         _require(type(limit) is int and 1 <= limit <= command_log.MAX_RECORDS,
                  f"limit must be between 1 and {command_log.MAX_RECORDS}")
@@ -377,7 +435,7 @@ class Core:
         except OSError as exc:
             raise HandleError("Could not read the instance command history") from exc
 
-    @handle("chief")
+    @handle("chief", "research")
     def event_query(self, caller: Caller, kinds: str | list[str] | None = None, subject: str | None = None,
                     after: int = 0, limit: int = 20) -> dict[str, Any]:
         _require(type(after) is int and 0 <= after <= 2**63 - 1, "after must be a nonnegative SQLite sequence")
@@ -390,13 +448,13 @@ class Core:
         _require(subject is None or isinstance(subject, str), "subject must be a string")
         return inspection.event_page(self.store, filters or [], subject, after, limit)
 
-    @handle("chief")
+    @handle("chief", "research")
     def handoff_run(self, caller: Caller, id: str, lines: int = 40) -> dict[str, Any]:
         _require(type(lines) is int and 1 <= lines <= inspection.MAX_LINES,
                  f"lines must be between 1 and {inspection.MAX_LINES}")
         return inspection.handoff_run(self.store, self.instance_dir, self._packet(id), lines)
 
-    @handle("chief")
+    @handle("chief", "research")
     def pr_read(self, caller: Caller, id: str, path: str | None = None, diff: bool = True) -> dict[str, Any]:
         packet = self._packet(id)
         _require(packet["pr_url"], "This packet has no recorded PR")
@@ -475,7 +533,7 @@ class Core:
         ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
         return {"id": item_id, "seq": ev.seq}
 
-    @handle("chief")
+    @handle("chief", "research")
     def handin_get(self, caller: Caller, id: str) -> dict[str, Any]:
         row = _row(self.store.query_one("SELECT * FROM handins WHERE id = ?", (id,)))
         if row is None:
@@ -518,16 +576,22 @@ class Core:
                                    payload={"added": added, "removed": removed})
             return {"id": id, "labels": self._item(id)["labels"], "seq": ev.seq}
 
-    @handle("chief", "shaper")
+    @handle("chief", "shaper", "research")
     def status(self, caller: Caller, guidance_version: str | None = None,
-               tools_version: str | None = None) -> dict[str, Any]:
-        cursor_role = f"{caller.role}:status"
+               tools_version: str | None = None, peek: bool = False) -> dict[str, Any]:
+        cursor_role = "shaper:status" if caller.role == "shaper" else "chief:status"
         with self.store.transaction():
             last_look = self.store.get_cursor(cursor_role)
             through = self.store.max_seq()
             merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
-            inbox = pending_handins(self.store, last_look, self.clock()) if caller.role == "chief" else None
-            self.store.set_cursor(cursor_role, through)
+            inbox = pending_handins(self.store, last_look, self.clock()) if caller.role != "shaper" else None
+            questions = None
+            if caller.role == "chief":
+                questions = research_status(self.store, self.store.get_cursor("chief:research"), all_answers=peek)
+                if not peek:
+                    self.store.set_cursor("chief:research", through)
+            if not peek and caller.role != "research":
+                self.store.set_cursor(cursor_role, through)
         completions = [
             {
                 "seq": e.seq,
@@ -587,6 +651,8 @@ class Core:
         }
         if inbox is not None:
             result["handin_inbox"] = inbox
+        if questions is not None:
+            result["research"] = questions
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
@@ -612,7 +678,7 @@ class Core:
         ]
         return p
 
-    @handle("chief", "shaper", "compactor")
+    @handle("chief", "shaper", "compactor", "research")
     def packet_list(self, caller: Caller, state: str | None = None) -> list[dict[str, Any]]:
         sql, params = "SELECT * FROM packets", []
         if state is not None:
@@ -672,7 +738,7 @@ class Core:
             if ref in (i["refs"] or [])
         ]
 
-    @handle("chief", "shaper")
+    @handle("chief", "shaper", "research")
     def item_list(self, caller: Caller, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
         if state is None:
             states: tuple[str, ...] = ("open", "held")
@@ -692,7 +758,7 @@ class Core:
             out.append(view)
         return out
 
-    @handle("chief", "shaper")
+    @handle("chief", "shaper", "research")
     def item_get(self, caller: Caller, id: str) -> dict[str, Any]:
         row = self._item(id)
         item = self._item_view(row)
@@ -706,7 +772,7 @@ class Core:
         item["follow_ups"] = self._follow_ups(id)
         return item
 
-    @handle("chief", "shaper")
+    @handle("chief", "shaper", "research")
     def tension_list(self, caller: Caller, state: str | None = "open") -> list[dict[str, Any]]:
         _require(state in (None, "open", "resolved"), "state must be open, resolved or omitted for all")
         sql, params = "SELECT * FROM tensions", []
@@ -718,7 +784,7 @@ class Core:
             for t in _rows(self.store.query(sql + " ORDER BY created_seq", params))
         ]
 
-    @handle("chief", "shaper")
+    @handle("chief", "shaper", "research")
     def tension_get(self, caller: Caller, id: str) -> dict[str, Any]:
         t = self._tension(id)
         out = {k: t[k] for k in TENSION_FIELDS}
@@ -756,7 +822,7 @@ class Core:
             )
         return {"id": id, "state": "resolved", "follow_up_ids": item_ids, "seq": ev.seq}
 
-    @handle("chief")
+    @handle("chief", "research")
     def followup_list(self, caller: Caller, limit: int = 50) -> list[dict[str, Any]]:
         """Follow-ups banked from merged work, newest first. They don't go to intake: Justin
         reviews them with the chief, and any worth doing become intake in his words."""
@@ -788,7 +854,7 @@ class Core:
         )
         return {"id": ev.seq, "state": "active", "seq": ev.seq}
 
-    @handle("chief", "shaper")
+    @handle("chief", "shaper", "research")
     def lesson_list(self, caller: Caller, state: str = "active") -> list[dict[str, Any]]:
         _require(state in ("active", *LESSON_OUTCOMES), "state must be active, integrated or dropped")
         return _rows(self.store.query(LESSONS_BY_STATE, (state,)))
@@ -844,7 +910,7 @@ class Core:
                                             "draft": draft, "issue_title": issue_title})
         return {"proposal_id": ev.seq, "lesson_id": id}
 
-    @handle("chief")
+    @handle("chief", "research")
     def lesson_proposal_list(self, caller: Caller) -> list[dict[str, Any]]:
         return lessons.proposals(self.store, self.policy["lesson_issue_repo"], drafts=True)
 
@@ -890,8 +956,8 @@ class Core:
             item["idle_hours"] = self._age_hours(item["updated_seq"])
         awaiting = self._awaiting_count()
         events = []
-        for event in self.store.events(after=cursor, through=through, exclude_ledger="inbox"):
-            if event.kind == "shaper_input_measured":
+        for event in self.store.events(after=cursor, through=through, exclude_ledger=("inbox", "research")):
+            if event.kind == "shaper_input_measured" or event.actor.startswith("research:"):
                 continue
             entry = event.as_dict()
             if event.kind == "premature_delegation":

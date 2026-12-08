@@ -45,6 +45,13 @@ project codebases ("codelines") and manages the work that flows into them:
   uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
   file at the PR head. The chief can also delegate focused code, web or sm questions,
   cite the result and report missing wiki facts itself.
+- **Background research**: on Justin's request, the chief records his question and refs with
+  `research_ask`. The minute `sm tick research` job claims the oldest question under a separate
+  lock and runs Claude once, with a 20-turn and ten-minute cap. It shares the investigator's
+  prompt and read tools, including WebSearch and WebFetch. A per-run bearer authorizes only
+  one write, `research_report` for its assigned question. Failed and capped attempts stay
+  visible. Chief status marks new answers and `research_get` reads the sources, remaining
+  questions and wiki-worthy findings. Only the chief captures resulting work on Justin's word.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
@@ -61,7 +68,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
   always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
-- **Codex is the default implementer.** Claude fills the chief, shaper, lesson reviewer and wiki-compactor roles.
+- **Codex is the default implementer.** Claude fills the chief, shaper, researcher, lesson reviewer and wiki-compactor roles.
 
 ## Principles (from `docs/spec.md`, "Scope and principles")
 
@@ -104,6 +111,7 @@ src/shape_manipulator/
   cli.py                 # the `sm` command
   command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
+  research.py            # background research claims, scoped credentials and capped runs
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
@@ -321,7 +329,7 @@ Cut a release once Justin gives the go.
 `sm upgrade` marks every managed instance as upgrade pending before reinstalling. Each
 dispatcher finishes all its active runs and leaves new packets and blocked-run replies for the
 new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
-an instance's LaunchAgents are refreshed and all five role locks are free, it restarts the
+an instance's LaunchAgents are refreshed and all six role locks are free, it restarts the
 server under those locks, clears that instance's mark and kicks its dispatcher. `sm status`
 shows the pause. Dispatch ignores marks from exited upgrade processes and marks older than
 24 hours.
@@ -361,6 +369,8 @@ sm -i <project> attach <packet> --app  # join and print the Codex app link
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
+sm -i <project> call research_ask 'question=Which options are supported?'  # ask the chief to find out later
+sm -i <project> call research_get id=q-37  # read the question and sourced report
 sm -i <project> tick reviewer    # review lessons eligible for a proposal
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
 sm -i <project> wiki-rebuild --apply  # review the diff and confirm replacing the entire wiki
@@ -430,6 +440,13 @@ Claude Code `2.1.337` (packet worktrees):
   PR-open packet's note in transition mode. Merge and abandonment each closed access on
   the next read. The chief's Read and optional Bash kept their workspace boundary.
   [Claude Code subagent MCP servers](https://code.claude.com/docs/en/sub-agents#scope-mcp-servers-to-a-subagent)
+
+Claude Code `2.1.339` (background research):
+
+- A local model fixture drove the headless investigator through a published-file read,
+  a packet worktree read and its report submission. The model received WebSearch,
+  WebFetch and the configured read handles. A second run exhausted `--max-turns`
+  and returned `error_max_turns`, which sm records as capped.
 
 Codex app-server (the default implementer):
 

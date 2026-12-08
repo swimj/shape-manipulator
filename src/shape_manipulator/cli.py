@@ -21,7 +21,7 @@ from uuid import uuid4
 import tomlkit
 
 from . import command_log, config, lessons, upgrade_pending
-from .core import HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, pending_handins, receive_handin
+from .core import HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, pending_handins, receive_handin, research_status
 from .ids import is_handle
 from .store import Store
 
@@ -99,7 +99,7 @@ def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "handoff_run": "id", "pr_read": "id", "pr_rebase": "id", "pr_feedback": "id",
                 "packet_decide": "id", "packet_dismiss": "id"}.get(args.handle)
     kwargs = json.loads(args.json) if args.json else _parse_kv(
-        args.args, text_key=text_key, verbatim={"pr_feedback": "message", "pr_read": "path"}.get(args.handle))
+        args.args, text_key=text_key, verbatim={"pr_feedback": "message", "pr_read": "path", "research_ask": "question"}.get(args.handle))
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
 
 
@@ -145,7 +145,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     items = store.query_one("SELECT COUNT(*) FROM items WHERE state IN ('open', 'held')")[0]
     cost = store.query_one(
         "SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 2), SUM(code_reads) FROM runs"
-        " WHERE role IN ('shaper', 'compactor', 'reviewer', 'chief')"
+        " WHERE role IN ('shaper', 'compactor', 'reviewer', 'research', 'chief')"
     )
 
     def packet_title(p: dict) -> str:
@@ -189,6 +189,16 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             new = " · new since chief's last look" if handin["new_since_last_look"] else ""
             out.append(f"  {handin['id']}  {handin['summary']}  ({handin['source']}, {handin['age_hours']:g}h ago{new})")
         out.append("")
+    research = research_status(store, store.get_cursor("chief:research"), all_answers=True)
+    for group, heading in (("open", "Open research"), ("answered", "Answered research"), ("stopped", "Stopped research")):
+        if research[group]:
+            out.append(heading)
+            for row in research[group]:
+                detail = row["reason"] or row["state"]
+                if group == "answered" and row["new_since_last_look"]:
+                    detail += " · new since chief's last look"
+                out.append(f"  {row['id']}  {row['question']}  ({detail})")
+            out.append("")
     stacks = pr_stacks(packets)
     by_id = {p["id"]: p for p in packets}
     stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
@@ -310,7 +320,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     cfg = config.load()
     home = config.config_path().parent
     if args.json:
-        status = _core(cfg).status(Caller.for_role("chief", "cli"))
+        core = _core(cfg)
+        with core.store.transaction():
+            status = core.status(Caller.for_role("chief", "cli"), peek=True)
+            # JSON status acknowledges the usual digest. Only the chief acknowledges research.
+            core.store.set_cursor("chief:status", status["through_seq"])
         if upgrade_pending.is_pending(home):
             status["upgrade_pending"] = True
         _print(status)
@@ -371,7 +385,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
                   snapshot: dict[str, str] | None = None, *, continue_session: bool = False,
                   resume: str | None = None, prepare_uploads: bool = False) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
-    from . import agents, chief_copy, chief_guidance, chief_memory, chief_reads, chief_usage
+    from . import agents, chief_copy, chief_guidance, chief_memory, chief_reads, chief_usage, research
 
     instance_dir = instance_dir.resolve()
     memory = chief_copy.memory_dir(instance_dir)
@@ -417,28 +431,19 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": [
             {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])},
         ]}]
-    web_tools = ["WebSearch", "WebFetch"]
-    tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *web_tools]
+    tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *research.WEB_TOOLS]
     if allow_bash:
         tools.append("Bash")
-    read_handles = ("status", "handin_get", "packet_get", "packet_list", "item_get", "item_list", "tension_get", "tension_list",
-                    "wiki_read", "event_query", "handoff_run", "config_view", "command_history", "followup_list",
-                    "lesson_list", "lesson_proposal_list", "pr_read")
     chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
-    code_source = f"The code copy is at {code}." if code else "This instance has no code copy."
-    file_tools = ["mcp__packet_files__read", "mcp__packet_files__search"]
-    # A session-wide directory grant would also open the worktrees to the chief's optional Bash.
-    packet_files = {"type": "stdio", "command": sys.executable,
-                    "args": ["-I", "-m", "shape_manipulator.investigator_files", db]}
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
         "chief": {"description": "Interactive chief of staff", "prompt": "",
                   "tools": ["Agent(investigator)", *tools, *chief_tools]},
         "investigator": {"description": "Research a focused question about code, public facts or sm state.",
-                         "prompt": agents.prompt("investigator.md").replace("{code_source}", code_source),
+                         "prompt": research.investigator_prompt(code),
                          "model": "inherit", "omitClaudeMd": True,
-                         "mcpServers": [{"packet_files": packet_files}],
-                         "tools": [*file_tools, *agents.READ_TOOLS, *web_tools, *(f"mcp__sm__{h}" for h in read_handles)]},
+                         "mcpServers": [{"packet_files": research.packet_file_server(cfg.db_path)}],
+                         "tools": research.investigator_tools()},
     }
     argv = [
         "claude",
@@ -448,7 +453,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "--settings", json.dumps(settings),
         "--agents", json.dumps(definitions), "--agent", "chief",
         "--tools", ",".join(["Agent", *tools]),
-        "--allowedTools", "Agent(investigator)", "mcp__sm", *file_tools, *web_tools,
+        "--allowedTools", "Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS,
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", chief_guidance.build(cfg.project).prompt,
     ]
@@ -531,7 +536,12 @@ def cmd_tick(args: argparse.Namespace) -> int:
     instance_dir = config.config_path().parent
     store = _store(cfg)
     try:
-        with agents.locked(instance_dir, args.role):
+        with agents.locked(instance_dir, args.role) as lock:
+            if args.role == "research":
+                from . import research
+
+                return research.tick(cfg, store, instance_dir, timeout=args.timeout, dry_run=args.dry_run,
+                                     lock_fd=lock.f.fileno())
             if args.role == "compactor":
                 return wiki.compact(cfg, store, instance_dir, force=args.force, scheduled=args.scheduled,
                                     dry_run=args.dry_run, timeout=args.timeout)
@@ -1176,9 +1186,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     command("check-shaper", "one instance", "wake the shaper if a pass is due").set_defaults(func=cmd_check_shaper)
 
-    tick_help = "Run a shaper, wiki compactor or weekly lesson reviewer pass when work is due."
+    tick_help = "Run a shaper, wiki compactor, research or weekly lesson reviewer pass when work is due."
     p = command("tick", "one instance", tick_help)
-    p.add_argument("role", choices=["shaper", "compactor", "reviewer"])
+    p.add_argument("role", choices=["shaper", "compactor", "reviewer", "research"])
     p.add_argument("--scheduled", action="store_true", help="apply the compactor interval and batch threshold")
     p.add_argument("--custodial", action="store_true", help="shape any new external events on the daily pass")
     p.add_argument("--force", action="store_true", help="run the shaper or compactor even with nothing new")

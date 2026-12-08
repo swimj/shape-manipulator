@@ -107,6 +107,7 @@ def test_upgrade_installs_only_a_newer_release(monkeypatch):
 @pytest.mark.parametrize(("lock", "step"), [
     ("dispatcher", "restart the server"),
     ("reviewer", "restart the server"),
+    ("research", "restart the server"),
     ("install-launchd", "refresh LaunchAgents"),
     ("settings", "restart the server"),
 ])
@@ -171,7 +172,7 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
 
     select_install("old venv")
     before = render("before")
-    assert len(before) == 9 and not launcher.exists() and not actions
+    assert len(before) == 10 and not launcher.exists() and not actions
     assert cli.main(["-i", "demo", "install-launchd"]) == 0
     assert [cmd[0] for cmd in actions] == ["bootstrap"] * len(before)
     stats = {name: (agents_dir / name).stat() for name in before}
