@@ -38,6 +38,7 @@ from .config import IMPLEMENTER_KEYS, Config
 from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
 from .dependencies import PACKETS_WITH_PARENT
 from .ids import new_id
+from .projector import PACKET_ORDER
 from .steering import STEERS_WITH_ACTOR, Steering
 from .store import Store, now_iso
 
@@ -180,7 +181,7 @@ def next_packet(store: Store, active: Collection[str] = (), *, attached_only: bo
     ready = store.query(f"""
         SELECT * FROM {PACKETS_WITH_PARENT} WHERE {READY}
         ORDER BY state = 'queued' DESC, CASE WHEN state = 'queued' THEN updated_seq END,
-                 urgent DESC, COALESCE(approved_seq, created_seq), created_seq
+                 {PACKET_ORDER}
         """)
     # Running turns and active startups already have workers. Recover the other
     # eligible queued claims within the current limit, even after a limit reduction.

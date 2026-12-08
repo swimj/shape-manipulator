@@ -7,9 +7,9 @@ from contextlib import closing
 
 from .activity import recent_activity
 from .config import Config
-from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
+from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
-from .projector import NEEDS_YOU, OPEN_PACKET
+from .projector import NEEDS_YOU, OPEN_PACKET, PACKET_ORDER
 from .restack import rebase_refusal
 from .steering import RECENT_STEERS
 from .store import open_reader
@@ -69,6 +69,8 @@ def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
 
 def _app_actions(packet: dict) -> list[str]:
     state = packet["state"]
+    if can_prioritize(packet):
+        return ["not-urgent" if packet["urgent"] else "urgent"]
     if state == "deferred":
         return ["undefer"]
     if state == "failed":
@@ -125,10 +127,13 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             run_fields += ",restack_note,restack_attention,restack_job"
         if index_version >= 25:
             run_fields += ",feedback_question"
+        packet_order = "urgent DESC, created_seq"
+        if index_version >= 30:
+            packet_order = f"(state = 'approved' AND waiting_on IS NOT NULL), {PACKET_ORDER}"
         packets = _rows(db.execute(
-            "SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
+            "SELECT id,handle,title,size,execution,state,urgent,go_on_clear,body_md,decision_note,discussion_owner,"
             f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
-            f" FROM {source} p WHERE {OPEN_PACKET} ORDER BY urgent DESC,created_seq"))
+            f" FROM {source} p WHERE {OPEN_PACKET} ORDER BY {packet_order}"))
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
             packet["app_actions"] = _app_actions(packet)

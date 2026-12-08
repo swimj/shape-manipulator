@@ -20,7 +20,7 @@ from . import command_log, inspection, lessons
 from .config import DEFAULT_POLICY, ROLES, LockBusy
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
-from .projector import EXECUTIONS
+from .projector import EXECUTIONS, PACKET_ORDER
 from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Store, dumps
 
@@ -137,6 +137,10 @@ def holds_handoff_lane(store: Store, packet_id: str) -> bool:
     return store.query_one(f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE id = ? AND {HOLDS_HANDOFF_LANE}", (packet_id,)) is not None
 
 
+def can_prioritize(packet: dict) -> bool:
+    return packet["state"] == "approved" and packet["run_started_at"] is None
+
+
 def feedback_stage(p: dict) -> str | None:
     job = p.get("restack_job") or {}
     if p["state"] in ("pr_open", "merge_blocked") and not p["joined"] and job.get("kind") == "feedback":
@@ -219,13 +223,25 @@ def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[st
 
 
 def unseen_app_actions(store: Store) -> list[dict[str, Any]]:
-    kinds = tuple(APP_ACTION_BY_EVENT)
-    rows = store.query(f"""SELECT p.handle, p.title, e.kind, e.ts, json_extract(e.payload, '$.note') AS note
+    kinds = (*APP_ACTION_BY_EVENT, "packet_reprioritized")
+    rows = store.query(f"""SELECT p.handle, p.title, e.kind, e.ts, json_extract(e.payload, '$.note') AS note,
+                                  json_extract(e.payload, '$.urgent') AS urgent, target.handle AS before_handle
                            FROM events e JOIN packets p ON p.id = e.subject
+                           LEFT JOIN packets target ON target.id = json_extract(e.payload, '$.before')
                            WHERE e.seq > ? AND e.actor = 'human:app' AND e.kind IN ({_placeholders(kinds)})
                            ORDER BY e.seq""", (store.get_cursor("chief:app_actions"), *kinds))
-    return [{"handle": row["handle"], "title": row["title"], "action": APP_ACTION_BY_EVENT[row["kind"]],
-             "note": row["note"], "ts": row["ts"]} for row in rows]
+    actions = []
+    for row in rows:
+        if row["kind"] == "packet_reprioritized":
+            if row["before_handle"]:
+                action = f"before {row['before_handle']}"
+            else:
+                action = "urgent" if row["urgent"] else "not-urgent"
+        else:
+            action = APP_ACTION_BY_EVENT[row["kind"]]
+        actions.append({"handle": row["handle"], "title": row["title"], "action": action,
+                        "note": row["note"], "ts": row["ts"]})
+    return actions
 
 
 def research_status(store: Store, last_look: int, *, all_answers: bool = False) -> dict[str, list[dict]]:
@@ -638,6 +654,10 @@ class Core:
             f"SELECT id, handle, title, state, builds_on, waiting_on, dependency_issue FROM {PACKETS_WITH_PARENT}"
             " WHERE waiting_on IS NOT NULL ORDER BY created_seq"
         ))
+        in_flight = _rows(self.store.query(
+            f"SELECT * FROM {PACKETS_WITH_PARENT} WHERE state IN ({_placeholders(IN_FLIGHT_STATES)})"
+            f" ORDER BY waiting_on IS NOT NULL, {PACKET_ORDER}", IN_FLIGHT_STATES
+        ))
         result = {
             "waiting_on_parent": dependencies,
             "pr_stacks": pr_stacks(self._packets(("pr_open", "merge_blocked"))),
@@ -657,7 +677,7 @@ class Core:
                 {"id": i["id"], "text": i["text"], "reason": i["note"], "labels": i["labels"]}
                 for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
             ],
-            "in_flight": [self._summary(p) for p in self._packets(IN_FLIGHT_STATES)],
+            "in_flight": [self._summary(p) for p in in_flight],
             "merge_blocked": [self._summary(p) for p in self._packets(("merge_blocked",))],
             "failed": [self._summary(p) for p in self._packets(("failed",))],
             "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
@@ -731,6 +751,33 @@ class Core:
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
             state = self._packet(p["id"])["state"]
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def packet_prioritize(self, caller: Caller, id: str, urgent: bool | None = None, before: str | None = None,
+                          *, seen_through: int | None = None) -> dict[str, Any]:
+        _require((urgent is None) != (before is None), "supply exactly one of urgent or before")
+        _require(urgent is None or type(urgent) is bool, "urgent must be true or false")
+
+        def approved(ref: str) -> dict:
+            p = self._packet(ref, seen_through=seen_through)
+            _require(can_prioritize(p),
+                     f"packet {p['handle']} is {p['state']}. Priority requires an approved packet whose run has not started")
+            return p
+
+        with self.store.transaction():
+            p = approved(id)
+            if before is not None:
+                target = approved(before)
+                _require(p["id"] != target["id"], "cannot move a packet before itself")
+                payload = {"before": target["id"]}
+            else:
+                payload = {"urgent": urgent}
+            ev = self.store.append("packet_reprioritized", actor=caller.actor, subject=p["id"], payload=payload)
+            queue = _rows(self.store.query(f"SELECT handle, title, urgent, waiting_on FROM {PACKETS_WITH_PARENT}"
+                                           " WHERE state = 'approved' AND run_started_at IS NULL"
+                                           f" ORDER BY waiting_on IS NOT NULL, {PACKET_ORDER}"))
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "approved", "seq": ev.seq,
+                "queue": queue}
 
     @handle("chief", writes=True)
     def packet_dismiss(self, caller: Caller, id: str, note: str, *, seen_through: int | None = None) -> dict[str, Any]:

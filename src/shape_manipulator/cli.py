@@ -61,7 +61,8 @@ def _parse_kv(pairs: list[str], *, text_key: str | None = None, verbatim: str | 
         key, sep, raw = pair.partition("=")
         if not sep:
             raise SystemExit(f"expected key=value, got {pair!r}")
-        if key == verbatim or (key == text_key and not raw.startswith('"')) or (key == "builds_on" and is_handle(raw.lower())):
+        packet_handle = key in ("builds_on", "before") and is_handle(raw.lower())
+        if key == verbatim or (key == text_key and not raw.startswith('"')) or packet_handle:
             out[key] = raw
             continue
         try:
@@ -100,7 +101,7 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "handoff_run": "id", "pr_read": "id", "pr_rebase": "id", "pr_feedback": "id",
-                "packet_decide": "id", "packet_dismiss": "id"}.get(args.handle)
+                "packet_decide": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
     kwargs = json.loads(args.json) if args.json else _parse_kv(
         args.args, text_key=text_key, verbatim={"pr_feedback": "message", "pr_read": "path", "research_ask": "question"}.get(args.handle))
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
@@ -132,7 +133,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
     from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
     from .dependencies import PACKETS_WITH_PARENT, pr_stacks
-    from .projector import OPEN_PACKET
+    from .projector import OPEN_PACKET, PACKET_ORDER
     from .steering import RECENT_STEERS
 
     name = cfg.name
@@ -140,7 +141,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     packets = _rows(store.query(
         f"SELECT p.*, ({REPLY_QUEUED}) AS reply_queued FROM {PACKETS_WITH_PARENT} p"
         f" WHERE {OPEN_PACKET}"
-        " ORDER BY urgent DESC, created_seq"
+        f" ORDER BY {PACKET_ORDER}"
     ))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
     merged = _rows(store.query("SELECT * FROM packets WHERE state = 'merged' ORDER BY updated_seq DESC LIMIT 5"))
@@ -157,6 +158,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             title += " (revised)"
         elif p["revision_kept_go"]:
             title += " (revised by shaper after go)"
+        if p["state"] == "approved" and p["urgent"]:
+            title += " (urgent)"
         return title
 
     groups = [
@@ -646,7 +649,17 @@ def cmd_decide(args: argparse.Namespace) -> int:
     kwargs: dict[str, Any] = {"id": args.packet, "seen_through": args.seen_through}
     if args.note is not None and args.action not in ("no-go", "defer", "dismiss"):
         return _failure(args, 2, "--note is available for no-go, defer and dismiss")
-    if args.action == "rebase":
+    if args.other is not None and args.action != "before":
+        return _failure(args, 2, "only before takes a target packet")
+    if args.action == "before":
+        if args.other is None:
+            return _failure(args, 2, "before requires a target packet handle or id")
+        name = "packet_prioritize"
+        kwargs["before"] = args.other
+    elif args.action in ("urgent", "not-urgent"):
+        name = "packet_prioritize"
+        kwargs["urgent"] = args.action == "urgent"
+    elif args.action == "rebase":
         name = "pr_rebase"
     elif args.action == "dismiss":
         name = "packet_dismiss"
@@ -1169,7 +1182,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
                      "Queued replies resume first, then PR feedback and rebase conflicts, then new hand-offs. "
-                     "Dispatch eligible approvals in go order, urgent first. "
+                     "Dispatch eligible approvals in queue order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges. "
                      "Archive an unjoined Codex hand-off thread when its PR is recorded or its run fails.")
     p = command("dispatch", "one instance", "dispatch eligible hand-offs and queued replies", description=dispatch_help)
@@ -1187,7 +1200,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("decide", "one instance", "Record a confirmed Mac app packet action as human:app.")
     p.add_argument("packet", help="packet handle or full id")
-    p.add_argument("action", choices=tuple(APP_ACTION_BY_EVENT.values()))
+    p.add_argument("action", choices=(*APP_ACTION_BY_EVENT.values(), "urgent", "not-urgent", "before"))
+    p.add_argument("other", nargs="?", help="target packet handle or full id for before")
     p.add_argument("--note", help="reason for dismiss, or an optional note for no-go and defer")
     p.add_argument("--seen-through", type=int, help="refuse the action if the packet changed since this snapshot sequence")
     p.set_defaults(func=cmd_decide)

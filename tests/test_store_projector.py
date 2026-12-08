@@ -56,6 +56,8 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "item_held": st.fixed_dictionaries({"reason": text}),
         "item_subsumed": st.fixed_dictionaries({"by": st.sampled_from(ITEMS), "rationale": text}),
         "packet_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
+        "packet_reprioritized": st.one_of(st.fixed_dictionaries({"urgent": st.booleans()}),
+                                          st.fixed_dictionaries({"before": st.sampled_from(PACKETS)})),
         "packet_no_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_discuss": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_dismissed": st.fixed_dictionaries({"note": text}),
@@ -343,7 +345,7 @@ def test_dependency_readers_before_and_after_old_index_replay(tmp_path):
     store.append("packet_proposed", actor="shaper", subject="pkt_legacy")
     store.append("packet_revised", actor="shaper", subject="pkt_legacy", payload={"body_md": "legacy brief"})
     store.conn.execute("DROP INDEX packets_parent")
-    for column in ("builds_on", "base_branch", "base_commit", "pr_state"):
+    for column in ("builds_on", "base_branch", "base_commit", "pr_state", "queue_seq"):
         store.conn.execute(f"ALTER TABLE packets DROP COLUMN {column}")
     store.conn.execute("PRAGMA user_version=19")
     store.close()

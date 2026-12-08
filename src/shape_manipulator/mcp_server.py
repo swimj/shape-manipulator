@@ -263,6 +263,14 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution)
 
     @registry.add_tool
+    async def packet_prioritize(ctx: Context, id: str, urgent: bool | None = None,
+                                before: str | None = None) -> dict[str, Any]:
+        """Change an approved, unstarted packet's priority on Justin's explicit word. Supply one of
+        urgent (true or false) or before (another approved packet's handle or id). A move takes the
+        target's urgency. Read back the returned queue's handles, titles and waiting parents. [chief]"""
+        return await call(ctx, "packet_prioritize", id=id, urgent=urgent, before=before)
+
+    @registry.add_tool
     async def packet_dismiss(ctx: Context, id: str, note: str) -> dict[str, Any]:
         """Resolve a failed packet by handle or full id only when Justin explicitly says the PR
         was closed deliberately. Record his reason in note. Its items stay in the packet. [chief]"""

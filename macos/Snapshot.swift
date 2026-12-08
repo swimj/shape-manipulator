@@ -4,6 +4,7 @@ struct Packet: Decodable, Identifiable {
     let id, title, state, execution, body_md: String
     let handle, size: String?
     let go_on_clear: Int
+    let urgent: Int?
     let revised_seq, revision_kept_go: Int?
     let decision_note: String?
     var discussion_owner: String?
@@ -66,7 +67,7 @@ struct Packet: Decodable, Identifiable {
 }
 
 enum PacketAction: String {
-    case go, noGo = "no-go", `defer`, undefer, dismiss, rebase
+    case go, noGo = "no-go", `defer`, undefer, dismiss, rebase, urgent, notUrgent = "not-urgent"
 
     var label: String {
         switch self {
@@ -76,6 +77,8 @@ enum PacketAction: String {
         case .undefer: return "Undefer"
         case .dismiss: return "Dismiss"
         case .rebase: return "Rebase PR"
+        case .urgent: return "Run next"
+        case .notUrgent: return "Clear urgent"
         }
     }
 
@@ -89,6 +92,8 @@ enum PacketAction: String {
         case .undefer: return "Return this packet to the proposals awaiting your decision."
         case .dismiss: return "Confirm the PR was closed deliberately. This permanently dismisses the failed packet and keeps its items with it."
         case .rebase: return "Request a rebase of the open hand-off PR onto its current target branch."
+        case .urgent: return "Mark this packet urgent. When eligible, it runs ahead of approved packets with normal priority."
+        case .notUrgent: return "Return this packet to normal priority in the dispatch queue."
         }
     }
 

@@ -700,6 +700,60 @@ def test_queued_handoff_resumes_first_and_minor_revision_keeps_its_place(world):
     assert next_packet(core.store)["id"] == first
 
 
+def test_dispatch_claims_newly_urgent_approval_first(world):
+    cfg, core, instance, _ = world
+    earlier, later = approve(core), approve(core)
+    core.packet_prioritize(CHIEF, later, urgent=True)
+    core.packet_prioritize(CHIEF, later, urgent=False)
+    assert next_packet(core.store)["id"] == earlier
+    core.packet_prioritize(CHIEF, later, urgent=True)
+    gh = FakeGh()
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh))
+    assert [e.subject for e in core.store.events(kinds=["packet_queued", "run_started"])] == [later, later]
+    assert next_packet(core.store)["id"] == earlier
+
+
+def test_before_moves_across_priority_bands_and_preserves_approval_history(world):
+    _, core, _, _ = world
+    first, fast, third, fourth = approve(core), approve(core, urgent=True), approve(core), approve(core)
+    approvals = dict(core.store.query("SELECT id, approved_seq FROM packets"))
+    handles = {pid: core._packet(pid)["handle"] for pid in approvals}
+
+    def move(pid, target, expected):
+        queue = core.packet_prioritize(CHIEF, handles[pid], before=handles[target])["queue"]
+        assert [row["handle"] for row in queue] == [handles[p] for p in expected]
+
+    move(fourth, fast, [fourth, fast, first, third])
+    assert core._packet(fourth)["urgent"] == 1
+    move(third, fast, [fourth, third, fast, first])
+    move(fourth, first, [third, fast, fourth, first])
+    assert core._packet(fourth)["urgent"] == 0
+    core.packet_revise(SHAPER, fourth, "Clarified brief", "Same scope", minor=True)
+    last = approve(core)
+    core.store.rebuild_index()
+    for pid in (third, fast, fourth, first, last):
+        assert next_packet(core.store)["id"] == pid
+        if pid in approvals:
+            assert core._packet(pid)["approved_seq"] == approvals[pid]
+        core.store.append("run_failed", actor="dispatcher", subject=pid)
+    assert core.store.verify() == []
+
+
+def test_prioritized_child_waits_for_its_parent(world):
+    _, core, _, _ = world
+    parent = approve(core)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    core.packet_prioritize(CHIEF, child, before=parent)
+    queue = core.packet_prioritize(CHIEF, child, urgent=True)["queue"]
+    parent_handle = core._packet(parent)["handle"]
+    assert [(p["handle"], p["waiting_on"]) for p in queue] == [
+        (parent_handle, None), (core._packet(child)["handle"], parent_handle)]
+    assert next_packet(core.store)["id"] == parent
+    core.store.append("packet_merged", actor="harvester", subject=parent)
+    assert next_packet(core.store)["id"] == child
+
+
 def test_minor_revision_dispatches_new_brief_in_original_go_order(world):
     cfg, core, instance, _ = world
     first = propose(core)
@@ -713,7 +767,7 @@ def test_minor_revision_dispatches_new_brief_in_original_go_order(world):
     assert core._packet(second)["approved_seq"] == go["seq"]
     assert core.item_get(CHIEF, late)["packet_id"] == second
     assert "revised by shaper after go" in cli.board(cfg, core.store, instance)
-    assert core.status(CHIEF)["in_flight"][1]["revision_kept_go"] == 1
+    assert core.status(CHIEF)["in_flight"][0]["revision_kept_go"] == 1
 
     assert next_packet(core.store)["id"] == second
     core.store.rebuild_index()

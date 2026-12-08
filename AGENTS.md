@@ -38,6 +38,8 @@ project codebases ("codelines") and manages the work that flows into them:
   When Justin explicitly confirms a failed packet's PR was closed on purpose, the chief
   calls `packet_dismiss` with his reason. The packet enters the terminal `dismissed`
   state and its intake items stay `in_packet`.
+  On his word `packet_prioritize` sets or clears urgency on an approved, unstarted packet
+  or moves it before another approval. The chief reads back the resulting queue.
   On his word it can send his exact guidance to a running hand-off with `chief_steer`,
   including changes to the approved goal or acceptance. For feedback on an open PR,
   `pr_feedback` resumes the original Codex hand-off with his exact words.
@@ -142,7 +144,8 @@ for that SSH host and instance. The first successful fetch sets the “Needs you
 
 Work rows accept confirmed go, no-go and defer on proposals and discussions, undefer on
 deferred packets, dismiss with a reason on failed packets, and rebase on eligible open
-hand-off PRs. The optional snapshot field `app_actions` lists the available buttons.
+hand-off PRs. Approved, unstarted rows show Run next or Clear urgent and mark urgent work.
+The optional snapshot field `app_actions` lists the available buttons.
 The app calls `sm -i <project> decide <handle-or-id> <action> [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new
 app actions for the chief to mention and check against its discussion with Justin.
@@ -205,7 +208,10 @@ Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 bef
 to `auto`. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
-replies in reply order, then PR feedback and rebase conflicts, then eligible approvals in urgent-first go order.
+replies in reply order, then PR feedback and rebase conflicts, then eligible approvals in urgent-first queue order.
+Within each urgency level the queue starts in go order. `sm decide <handle> before <other>`
+moves the packet immediately before its target and adopts the target’s urgency.
+Use `urgent` or `not-urgent` to change only urgency. These decisions preserve approval history.
 Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
 thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
