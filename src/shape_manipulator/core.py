@@ -42,11 +42,19 @@ ITEMS_WITH_BRIEFS = """(SELECT i.*, h.id AS handin_id, h.body FROM items i
                        LEFT JOIN handins h ON h.item_id = i.id)"""
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {
-    "go": ("packet_go", ("proposed", "deferred")),
-    "no_go": ("packet_no_go", ("proposed", "deferred")),
+    "go": ("packet_go", ("proposed", "discuss", "deferred")),
+    "no_go": ("packet_no_go", ("proposed", "discuss", "deferred")),
     "discuss": ("packet_discuss", ("proposed", "deferred")),
     "defer": ("packet_deferred", ("proposed", "discuss")),
     "undefer": ("packet_undeferred", ("deferred",)),
+}
+APP_ACTION_BY_EVENT = {
+    "packet_go": "go",
+    "packet_no_go": "no-go",
+    "packet_deferred": "defer",
+    "packet_undeferred": "undefer",
+    "packet_dismissed": "dismiss",
+    "pr_rebase_requested": "rebase",
 }
 LESSON_OUTCOMES = ("integrated", "dropped")
 LESSONS_BY_STATE = """
@@ -210,6 +218,16 @@ def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[st
              "new_since_last_look": r["created_seq"] > last_look} for r in rows]
 
 
+def unseen_app_actions(store: Store) -> list[dict[str, Any]]:
+    kinds = tuple(APP_ACTION_BY_EVENT)
+    rows = store.query(f"""SELECT p.handle, p.title, e.kind, e.ts, json_extract(e.payload, '$.note') AS note
+                           FROM events e JOIN packets p ON p.id = e.subject
+                           WHERE e.seq > ? AND e.actor = 'human:app' AND e.kind IN ({_placeholders(kinds)})
+                           ORDER BY e.seq""", (store.get_cursor("chief:app_actions"), *kinds))
+    return [{"handle": row["handle"], "title": row["title"], "action": APP_ACTION_BY_EVENT[row["kind"]],
+             "note": row["note"], "ts": row["ts"]} for row in rows]
+
+
 def research_status(store: Store, last_look: int, *, all_answers: bool = False) -> dict[str, list[dict]]:
     groups: dict[str, list[dict]] = {"open": [], "answered": [], "stopped": []}
     for row in store.query("SELECT id, question, state, reason, updated_seq FROM research_questions"
@@ -279,7 +297,7 @@ class Core:
         clock: Callable[[], datetime] | None = None,
         on_lane_freed: Callable[[], None] | None = None,
         on_reply_queued: Callable[[], None] | None = None,
-        rebase_pr: Callable[[str, str], str] | None = None,
+        rebase_pr: Callable[[str, str, int | None], str] | None = None,
         feedback_pr: Callable[[str, str, str], dict] | None = None,
         refresh_chief_copy: Callable[[], dict[str, str]] | None = None,
     ):
@@ -302,12 +320,15 @@ class Core:
 
     # -- lookups ---------------------------------------------------------------
 
-    def _packet(self, ref: str) -> dict[str, Any]:
+    def _packet(self, ref: str, *, seen_through: int | None = None) -> dict[str, Any]:
         """A packet by its full id or its handle. Exact match only: no prefixes, titles or guesses."""
         _require(isinstance(ref, str), "packet must be a full id (pkt_...) or a handle")
         p = _row(self.store.query_one("SELECT * FROM packets WHERE id = ? OR handle = ?", (ref, ref.lower())))
-        _require(p is not None, f"no packet with id or handle {ref!r}")
-        return p  # type: ignore[return-value]
+        if p is None:
+            raise HandleError(f"no packet with id or handle {ref!r}")
+        if seen_through is not None:
+            _require(p["updated_seq"] <= seen_through, f"Packet {p['handle']} has changed. Refresh and review it again.")
+        return p
 
     def _parent_id(self, ref: str, packet_id: str) -> str:
         parent = self._packet(ref)
@@ -468,12 +489,12 @@ class Core:
             raise HandleError("Could not read the project configuration or GitHub response") from None
 
     @handle("chief", writes=True)
-    def pr_rebase(self, caller: Caller, id: str) -> dict[str, str]:
+    def pr_rebase(self, caller: Caller, id: str, *, seen_through: int | None = None) -> dict[str, str]:
         packet = self._packet(id)
         if self.rebase_pr is None:
             raise HandleError("No codeline configured for rebasing")
         try:
-            note = self.rebase_pr(packet["id"], caller.actor)
+            note = self.rebase_pr(packet["id"], caller.actor, seen_through)
         except (RuntimeError, ValueError, OSError) as exc:
             raise HandleError(str(exc)) from exc
         return {"handle": packet["handle"], "note": note}
@@ -585,10 +606,13 @@ class Core:
             through = self.store.max_seq()
             merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
             inbox = pending_handins(self.store, last_look, self.clock()) if caller.role != "shaper" else None
+            app_actions = None
             questions = None
             if caller.role == "chief":
+                app_actions = unseen_app_actions(self.store)
                 questions = research_status(self.store, self.store.get_cursor("chief:research"), all_answers=peek)
                 if not peek:
+                    self.store.set_cursor("chief:app_actions", through)
                     self.store.set_cursor("chief:research", through)
             if not peek and caller.role != "research":
                 self.store.set_cursor(cursor_role, through)
@@ -651,6 +675,8 @@ class Core:
         }
         if inbox is not None:
             result["handin_inbox"] = inbox
+        if app_actions is not None:
+            result["app_actions_since_last_look"] = app_actions
         if questions is not None:
             result["research"] = questions
         if caller.role == "chief" and guidance_version is not None:
@@ -688,7 +714,8 @@ class Core:
 
     @handle("chief", writes=True)
     def packet_decide(
-        self, caller: Caller, id: str, decision: str, note: str | None = None, execution: str | None = None
+        self, caller: Caller, id: str, decision: str, note: str | None = None, execution: str | None = None,
+        *, seen_through: int | None = None,
     ) -> dict[str, Any]:
         decision = decision.replace("-", "_").lower() if isinstance(decision, str) else decision
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
@@ -698,7 +725,7 @@ class Core:
             payload["execution"] = execution
         kind, allowed_states = DECISIONS[decision]
         with self.store.transaction():
-            p = self._packet(id)
+            p = self._packet(id, seen_through=seen_through)
             _require(p["state"] in allowed_states,
                      f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
@@ -706,10 +733,10 @@ class Core:
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
 
     @handle("chief", writes=True)
-    def packet_dismiss(self, caller: Caller, id: str, note: str) -> dict[str, Any]:
+    def packet_dismiss(self, caller: Caller, id: str, note: str, *, seen_through: int | None = None) -> dict[str, Any]:
         _nonempty(note, "note")
         with self.store.transaction():
-            p = self._packet(id)
+            p = self._packet(id, seen_through=seen_through)
             _require(p["state"] == "failed",
                      f"packet {p['handle']} is {p['state']}; only failed packets can be dismissed")
             ev = self.store.append("packet_dismissed", actor=caller.actor, subject=p["id"], payload={"note": note})

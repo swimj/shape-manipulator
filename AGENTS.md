@@ -131,7 +131,7 @@ tests/                   # pytest + hypothesis
 skills/hand-to-sm/       # shared Claude Code and Codex skill for outside submissions
 ```
 
-The launchd installer, wiki compactor and weekly comparison are implemented. The read-only SwiftUI client lives in `macos/` and uses `sm snapshot` over SSH. See README.md and ops/launchd/README.md.
+The launchd installer, wiki compactor and weekly comparison are implemented. The SwiftUI client lives in `macos/` and uses the mini’s pinned `sm` over SSH. See README.md and ops/launchd/README.md.
 
 ## Mac app
 
@@ -139,6 +139,14 @@ The toolbar picker and the **Project** menu share the same selection and snapsho
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
 On a switch, the app immediately shows the last snapshot and fetch time cached in memory
 for that SSH host and instance. The first successful fetch sets the “Needs you” alert baseline.
+
+Work rows accept confirmed go, no-go and defer on proposals and discussions, undefer on
+deferred packets, dismiss with a reason on failed packets, and rebase on eligible open
+hand-off PRs. The optional snapshot field `app_actions` lists the available buttons.
+The app calls `sm -i <project> decide <handle-or-id> <action> [--note TEXT]` over SSH.
+These writes use the chief’s handles with actor `human:app`. Chief status lists new
+app actions for the chief to mention and check against its discussion with Justin.
+Both CLI status formats show the actions and preserve the chief’s app-action cursor.
 
 The Work view places Open questions immediately after Needs you, ahead of In progress.
 Deferred packets appear in their own section after Queued, collapsed by default.

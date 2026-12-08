@@ -21,7 +21,10 @@ from uuid import uuid4
 import tomlkit
 
 from . import command_log, config, lessons, upgrade_pending
-from .core import HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, pending_handins, receive_handin, research_status
+from .core import (
+    APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError,
+    pending_handins, receive_handin, research_status, unseen_app_actions,
+)
 from .ids import is_handle
 from .store import Store
 
@@ -41,7 +44,7 @@ def _core(cfg: config.Config) -> Core:
         nudge_if_waiting(store, instance_dir)
 
     return Core(store, policy=cfg.policy, project=cfg.project, instance_dir=instance_dir,
-                rebase_pr=lambda ref, actor: restack.request_rebase(cfg, store, instance_dir, ref, actor),
+                rebase_pr=lambda ref, actor, seq: restack.request_rebase(cfg, store, instance_dir, ref, actor, seen_through=seq),
                 feedback_pr=lambda ref, message, actor: pr_feedback.request(cfg, store, instance_dir, ref, message, actor),
                 refresh_chief_copy=lambda: chief_copy.refresh(cfg, instance_dir),
                 on_lane_freed=nudge_dispatcher, on_reply_queued=nudge_dispatcher)
@@ -182,6 +185,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     out = [f"{name}: {n(items, 'idea')} in intake, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
     if paused:
         out.extend([upgrade_pending.PAUSED, ""])
+    actions = unseen_app_actions(store)
+    if actions:
+        out.append("Mac app actions since the chief's last look")
+        for action in actions:
+            note = f" · {action['note']}" if action["note"] else ""
+            out.append(f"  {action['ts']}  {action['handle']}  {action['title']}  · {action['action']}{note}")
+        out.append("")
     inbox = pending_handins(store, store.get_cursor("chief:status"), datetime.now(UTC))
     if inbox:
         out.append("Handed in from outside")
@@ -323,7 +333,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         core = _core(cfg)
         with core.store.transaction():
             status = core.status(Caller.for_role("chief", "cli"), peek=True)
-            # JSON status acknowledges the usual digest. Only the chief acknowledges research.
+            # JSON status acknowledges the usual digest. Only the chief acknowledges app actions and research.
             core.store.set_cursor("chief:status", status["through_seq"])
         if upgrade_pending.is_pending(home):
             status["upgrade_pending"] = True
@@ -628,6 +638,27 @@ def cmd_harvest(args: argparse.Namespace) -> int:
 
 def cmd_feedback(args: argparse.Namespace) -> int:
     return _invoke(args, config.load(), "chief", "pr_feedback", {"id": args.packet, "message": args.message})
+
+
+def cmd_decide(args: argparse.Namespace) -> int:
+    from .agents import call_and_wake
+
+    kwargs: dict[str, Any] = {"id": args.packet, "seen_through": args.seen_through}
+    if args.note is not None and args.action not in ("no-go", "defer", "dismiss"):
+        return _failure(args, 2, "--note is available for no-go, defer and dismiss")
+    if args.action == "rebase":
+        name = "pr_rebase"
+    elif args.action == "dismiss":
+        name = "packet_dismiss"
+        kwargs["note"] = args.note
+    else:
+        name = "packet_decide"
+        kwargs.update(decision=args.action, note=args.note)
+    cfg = config.load()
+    core = _core(cfg)
+    with closing(core.store):
+        _print(call_and_wake(core, cfg, Caller("chief", "human:app"), name, kwargs))
+    return 0
 
 
 def cmd_rebase(args: argparse.Namespace) -> int:
@@ -1146,6 +1177,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("packet", help="packet handle or full id")
     p.add_argument("message", help="Justin's exact feedback, quoted as one argument")
     p.set_defaults(func=cmd_feedback)
+
+    p = command("decide", "one instance", "Record a confirmed Mac app packet action as human:app.")
+    p.add_argument("packet", help="packet handle or full id")
+    p.add_argument("action", choices=tuple(APP_ACTION_BY_EVENT.values()))
+    p.add_argument("--note", help="reason for dismiss, or an optional note for no-go and defer")
+    p.add_argument("--seen-through", type=int, help="refuse the action if the packet changed since this snapshot sequence")
+    p.set_defaults(func=cmd_decide)
 
     rebase_help = "Rebase an unjoined hand-off PR onto its current base. Its original thread resolves Git conflicts."
     p = command("rebase", "one instance", rebase_help)

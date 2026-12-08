@@ -34,13 +34,19 @@ def pending(store: Store, p: dict, actor: str, job: dict | None, note: str, *, a
     return note
 
 
-def _existing_request(p: dict) -> str | None:
+def rebase_refusal(p: dict) -> str | None:
     if p["execution"] != "handoff":
-        raise CommandError("Attached packets cannot be rebased by sm")
+        return "Attached packets cannot be rebased by sm"
     if p["joined"]:
-        raise CommandError("You joined this packet")
+        return "You joined this packet"
     if p["state"] not in OPEN_PR_STATES or not p["pr_url"] or p["pr_state"] not in (None, "OPEN"):
-        raise CommandError("This packet has no open PR")
+        return "This packet has no open PR"
+    return None
+
+
+def _existing_request(p: dict) -> str | None:
+    if reason := rebase_refusal(p):
+        raise CommandError(reason)
     if p["restack_job"]:
         if p["restack_job"].get("kind") == "feedback":
             raise CommandError("PR feedback is already pending on this PR")
@@ -50,17 +56,19 @@ def _existing_request(p: dict) -> str | None:
     return None
 
 
-def request_rebase(cfg: Config, store: Store, home: Path, ref: str, actor: str, *, cmd: Cmd = run_cmd) -> str:
+def request_rebase(cfg: Config, store: Store, home: Path, ref: str, actor: str, *,
+                   seen_through: int | None = None, cmd: Cmd = run_cmd) -> str:
     """Chief and CLI entry point. Serialize with harvest and other requests."""
     core = Core(store)
-    if note := _existing_request(core._packet(ref)):
+    if note := _existing_request(core._packet(ref, seen_through=seen_through)):
         return note
     with agents.locked(home, "harvester", wait=True):
-        p = core._packet(ref)
-        if note := _existing_request(p):
-            return note
-        stack = Restack(Project.from_config(cfg, home), store, home, cmd, actor)
-        stack.request(p)
+        with store.transaction():
+            p = core._packet(ref, seen_through=seen_through)
+            if note := _existing_request(p):
+                return note
+            stack = Restack(Project.from_config(cfg, home), store, home, cmd, actor)
+            stack.request(p)
         note = stack.sync(p["id"])
         p = core._packet(p["id"])
         if p["restack_attention"]:

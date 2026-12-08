@@ -209,6 +209,7 @@ private struct Overview: View {
     @ViewState private var snapshots: [Connection: (snapshot: Snapshot, fetchedAt: Date)] = [:]
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
+    @ViewState private var confirmation: PacketDecision?
     @ViewState private var settings = false
     @ViewState private var tab = "Work"
     @ViewState private var selectionID = UUID()
@@ -223,8 +224,12 @@ private struct Overview: View {
             }
             if let snapshot {
                 Group {
-                    if tab == "Work" { WorkView(snapshot: snapshot) }
-                    else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
+                    if tab == "Work" {
+                        WorkView(snapshot: snapshot) { packet, action in
+                            confirmation = PacketDecision(connection: connection, packet: packet, action: action,
+                                                          through: snapshot.through_seq)
+                        }
+                    } else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
                     else { WikiView(snapshot: snapshot) }
                 }
                 .id(connection)
@@ -258,6 +263,15 @@ private struct Overview: View {
             ToolbarItem {
                 Button { settings = true } label: { Label("Connection", systemImage: "slider.horizontal.3") }
                     .help("Connection settings")
+            }
+        }
+        .sheet(item: $confirmation) { decision in
+            DecisionConfirmation(decision: decision) {
+                if decision.connection == connection {
+                    refresh(discoverProjects: false)
+                } else {
+                    snapshots.removeValue(forKey: decision.connection)
+                }
             }
         }
         .sheet(isPresented: $settings) {
@@ -471,6 +485,70 @@ private struct Overview: View {
             } catch {
                 NSLog("Couldn't post packet notification: %@", error.localizedDescription)
             }
+        }
+    }
+}
+
+private struct PacketDecision: Identifiable {
+    let id = UUID()
+    let connection: Connection
+    let packet: Packet
+    let action: PacketAction
+    let through: Int
+}
+
+private struct DecisionConfirmation: View {
+    let decision: PacketDecision
+    let refresh: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var note = ""
+    @ViewState private var submitting = false
+    @ViewState private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(decision.action.label).font(.title2)
+            Text(verbatim: "\(decision.packet.handle ?? decision.packet.id)  \(decision.packet.title)").font(.headline)
+            Text(verbatim: decision.action.confirmation(for: decision.packet))
+            if decision.action.takesNote {
+                let label = decision.action == .dismiss ? "Reason (required)" : "Note (optional)"
+                TextField(label, text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
+                    .disabled(submitting || error != nil)
+            }
+            if let error {
+                ScrollView { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
+                    .frame(maxHeight: 100)
+            }
+            HStack {
+                if submitting { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(error == nil ? "Cancel" : "Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction).disabled(submitting)
+                if error == nil {
+                    Button(decision.action.label, action: submit)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(submitting || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }
+            }
+        }
+        .padding(24).frame(width: 420)
+        .interactiveDismissDisabled(submitting)
+    }
+
+    private func submit() {
+        guard !submitting else { return }
+        submitting = true
+        Task { @MainActor [decision, note] in
+            do {
+                try await Task.detached {
+                    try decision.connection.decide(decision.action, packetID: decision.packet.id, note: note, through: decision.through)
+                }.value
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+            submitting = false
+            refresh()
         }
     }
 }
@@ -833,6 +911,7 @@ private struct WorkSection<Content: View>: View {
 
 struct WorkView: View {
     let snapshot: Snapshot
+    let confirm: (Packet, PacketAction) -> Void
     @ViewState private var expanded: Set<String> = []
 
     private func activityTime(_ timestamp: String) -> String {
@@ -846,7 +925,7 @@ struct WorkView: View {
         } else {
             let started = packet.activity != nil
                 ? packet.run_started_at.flatMap(snapshotDate) : nil
-            Row(id: packet.id, toggled: $expanded, showsDivider: started == nil) {
+            Row(id: packet.id, toggled: $expanded, showsDivider: started == nil && packet.actions.isEmpty) {
                 VStack(alignment: .leading, spacing: 4) {
                     PacketTitle(packet: packet)
                     if let note = packet.dependencyNote {
@@ -879,6 +958,15 @@ struct WorkView: View {
                         Link("Open pull request", destination: url)
                     }
                 }
+            }
+            if !packet.actions.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(packet.actions, id: \.self) { action in
+                        Button(action.label) { confirm(packet, action) }
+                    }
+                }
+                .controlSize(.small).padding(.leading, 18).padding(.bottom, 6)
+                if started == nil { Divider() }
             }
             if let started {
                 RunActivityRow(started: started, entries: packet.activity ?? []).id(packet.run_id)

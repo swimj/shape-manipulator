@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -25,7 +26,7 @@ from typing import Any, Callable
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config, LockBusy
-from .core import BLOCKED_WITHOUT_TENSION
+from .core import BLOCKED_WITHOUT_TENSION, HANDLES, Caller, Core
 from .ids import new_id
 from .steering import Steering
 from .store import Store
@@ -131,6 +132,28 @@ def trigger_tick(instance_dir: Path, role: str) -> None:
             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
+
+
+def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: dict[str, Any]) -> Any:
+    """Apply a handle and notify the workers that consume its events."""
+    from . import launchd
+
+    instance_dir = cfg.instance_dir or cfg.db_path.parent
+    result = core.call(caller, name, **kwargs)
+    if not HANDLES[name].writes or name in ("research_ask", "research_report"):
+        return result
+    try:
+        changes_parent = name == "packet_revise" and kwargs.get("builds_on") is not None
+        if (name in ("packet_decide", "packet_review") or changes_parent) and result["state"] == "approved":
+            launchd.kick_dispatcher(instance_dir)
+        if name == "request_compact":
+            trigger_tick(instance_dir, "compactor")
+        if cfg.policy["shape_on_request"]:
+            wake_shaper(core.store, cfg, instance_dir)
+    except Exception:
+        # The handle has already committed. Let the timers retry the wake.
+        logging.getLogger(__name__).exception("wake after %s failed", name)
+    return result
 
 
 def wake_shaper(store: Store, cfg: Config, instance_dir: Path, *, attempted_through: int = 0) -> None:

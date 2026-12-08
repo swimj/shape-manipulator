@@ -17,6 +17,8 @@ struct Packet: Decodable, Identifiable {
     let model, reasoning_effort, service_tier: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
+    let app_actions: [String]?
+    var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
 
     var handoffSettings: String? {
@@ -62,6 +64,37 @@ struct Packet: Decodable, Identifiable {
         }
     }
 }
+
+enum PacketAction: String {
+    case go, noGo = "no-go", `defer`, undefer, dismiss, rebase
+
+    var label: String {
+        switch self {
+        case .go: return "Go"
+        case .noGo: return "No-go"
+        case .defer: return "Defer"
+        case .undefer: return "Undefer"
+        case .dismiss: return "Dismiss"
+        case .rebase: return "Rebase PR"
+        }
+    }
+
+    func confirmation(for packet: Packet) -> String {
+        switch self {
+        case .go:
+            let mode = packet.execution == "attached" ? "attached" : "hand-off"
+            return "Go is final. It approves this brief and starts work in \(mode) mode when dispatch is ready."
+        case .noGo: return "Reject this packet and return its items to intake."
+        case .defer: return "Park this packet for later with its brief and items together."
+        case .undefer: return "Return this packet to the proposals awaiting your decision."
+        case .dismiss: return "Confirm the PR was closed deliberately. This permanently dismisses the failed packet and keeps its items with it."
+        case .rebase: return "Request a rebase of the open hand-off PR onto its current target branch."
+        }
+    }
+
+    var takesNote: Bool { self == .dismiss || self == .noGo || self == .defer }
+}
+
 struct PRStack: Decodable {
     let label: String
     let packet_ids: [String]
@@ -255,22 +288,34 @@ struct Connection: Hashable {
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
     var revisionCursorKey: String { "packetRevisions/\(host)/\(instance)" }
 
-    private func readInstance(_ command: String, sshConfig: URL?, revisionsAfter: Int? = nil) throws -> Data {
+    private func instanceCommand(_ arguments: [String], sshConfig: URL?, revisionsAfter: Int? = nil,
+                                 timeout: TimeInterval? = 30) throws -> Data {
         guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ConnectionError.message("Choose a project instance.")
         }
-        let quoted = "'" + instance.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        return try run("-i " + quoted + " " + command, sshConfig: sshConfig, revisionsAfter: revisionsAfter)
+        let words = ["-i", instance] + arguments
+        guard words.allSatisfy({ !$0.utf8.contains(0) }) else {
+            throw ConnectionError.message("A command argument contains a null character.")
+        }
+        let quoted = words.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        return try run(quoted.joined(separator: " "), sshConfig: sshConfig, revisionsAfter: revisionsAfter, timeout: timeout)
+    }
+
+    func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, sshConfig: URL? = nil) throws {
+        var arguments = ["decide", packetID, action.rawValue, "--seen-through=\(seq)"]
+        if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
+        // Rebasing can wait for harvest, fetch and push before returning the result.
+        _ = try instanceCommand(arguments, sshConfig: sshConfig, timeout: action == .rebase ? nil : 30)
     }
 
     func heartbeat(sshConfig: URL? = nil) throws -> Int {
         struct Heartbeat: Decodable { let seq: Int }
-        let data = try readInstance("heartbeat", sshConfig: sshConfig)
+        let data = try instanceCommand(["heartbeat"], sshConfig: sshConfig)
         return try JSONDecoder().decode(Heartbeat.self, from: data).seq
     }
 
     func read(sshConfig: URL? = nil, revisionsAfter: Int? = nil) throws -> Snapshot {
-        try Snapshot.decode(readInstance("snapshot", sshConfig: sshConfig, revisionsAfter: revisionsAfter))
+        try Snapshot.decode(instanceCommand(["snapshot"], sshConfig: sshConfig, revisionsAfter: revisionsAfter))
     }
 
     func instances(sshConfig: URL? = nil) throws -> [String] {
@@ -288,7 +333,7 @@ struct Connection: Hashable {
         }
     }
 
-    private func run(_ arguments: String, sshConfig: URL?, revisionsAfter: Int? = nil) throws -> Data {
+    private func run(_ arguments: String, sshConfig: URL?, revisionsAfter: Int? = nil, timeout: TimeInterval? = 30) throws -> Data {
         guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
               !host.contains(where: { $0.isWhitespace }) else {
             throw ConnectionError.message("Enter an SSH host.")
@@ -299,7 +344,8 @@ struct Connection: Hashable {
         // The environment lets a mini running an older sm accept the same snapshot command.
         let cursor = revisionsAfter.map { "SM_SNAPSHOT_REVISIONS_AFTER=\($0) " } ?? ""
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                         "-o", "ConnectTimeout=8", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+                         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+                         "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
                          "--", host, cursor + "exec \"$HOME/.local/bin/sm\" " + arguments]
         ssh.standardInput = FileHandle.nullDevice
         let output = Pipe()
@@ -312,9 +358,9 @@ struct Connection: Hashable {
         defer { try? errorFile.close() }
         ssh.standardError = errorFile
         try ssh.run()
-        let timeout = DispatchWorkItem { if ssh.isRunning { ssh.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: timeout)
-        defer { timeout.cancel() }
+        let terminate = DispatchWorkItem { if ssh.isRunning { ssh.terminate() } }
+        if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: terminate) }
+        defer { terminate.cancel() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         ssh.waitUntilExit()
         guard ssh.terminationStatus == 0 else {

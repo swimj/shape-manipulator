@@ -22,9 +22,9 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool, ToolManager
 
-from . import agents, chief_guidance, launchd, research
+from . import agents, chief_guidance, research
 from .config import Config
-from .core import HANDLES, Caller, Core, HandleError, RoleError
+from .core import Caller, Core, HandleError, RoleError
 
 log = logging.getLogger(__name__)
 
@@ -80,29 +80,10 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
             raise ToolError("unauthenticated: send Authorization: Bearer <role token>")
         return caller
 
-    instance_dir = cfg.instance_dir or cfg.db_path.parent
-
-    def call_and_wake(caller: Caller, name: str, kwargs: dict[str, Any]) -> Any:
-        result = core.call(caller, name, **kwargs)
-        if not HANDLES[name].writes or name in ("research_ask", "research_report"):
-            return result
-        try:
-            changes_parent = name == "packet_revise" and kwargs.get("builds_on") is not None
-            if (name in ("packet_decide", "packet_review") or changes_parent) and result["state"] == "approved":
-                launchd.kick_dispatcher(instance_dir)
-            if name == "request_compact":
-                agents.trigger_tick(instance_dir, "compactor")
-            if cfg.policy["shape_on_request"]:
-                agents.wake_shaper(core.store, cfg, instance_dir)
-        except Exception:
-            # The handle has already committed. Let the timers retry the wake.
-            log.exception("wake after %s failed", name)
-        return result
-
     async def call(ctx: Context, name: str, **kwargs: Any) -> Any:
         caller = caller_for(ctx)
         try:
-            return await asyncio.to_thread(call_and_wake, caller, name, kwargs)
+            return await asyncio.to_thread(agents.call_and_wake, core, cfg, caller, name, kwargs)
         except RoleError as exc:
             log.warning("refused %s for %s", name, caller.actor)
             raise ToolError(f"refused: {exc}") from exc
@@ -251,7 +232,7 @@ def registered_tools() -> list[Tool]:
                      peek: bool = False) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
         active lessons, lesson proposals, and completions since this role last looked. Chiefs also see pending
-        outside hand-ins, open or stopped research and newly answered questions. Set peek=true to include
+        outside hand-ins, Mac app decisions since their last look, open or stopped research and newly answered questions. Set peek=true to include
         older answers and preserve the last-look cursor. Chiefs pass their current guidance_version and
         the tools_version from MCP initialization. [chief, shaper, research]"""
         return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version, peek=peek)
@@ -272,7 +253,8 @@ def registered_tools() -> list[Tool]:
     async def packet_decide(
         ctx: Context, id: str, decision: str, note: str | None = None, execution: str | None = None
     ) -> dict[str, Any]:
-        """Record Justin's explicit decision. Use go, no_go or discuss on a proposed or deferred packet.
+        """Record Justin's explicit decision. Use go or no_go on a proposed, discuss or deferred packet.
+        Use discuss on a proposed or deferred packet.
         Use defer to park a proposed or discuss packet unchanged. Use undefer to bring it back as proposed.
         id: the packet's handle as he said it, or its full id; matched exactly, never guessed.
         Returns the packet's handle and title: repeat them back to him.

@@ -20,7 +20,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
-**Out of v1:** a cloud deployment, a push notification service, risk-tiered review, and a tracking UI beyond a read-only status view.
+**Out of v1:** a cloud deployment, a push notification service, and risk-tiered review.
 
 ## Runtime on the Mac mini
 
@@ -29,6 +29,7 @@ One long-lived MCP server fronts one SQLite store. You, the server or launchd st
 ```mermaid
 flowchart TB
   subgraph CP["Control plane · Mac mini"]
+    Decide["Mini CLI · sm decide"] -->|human:app| Store
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
     Chief["Chief<br/>interactive Claude · chief of staff"] --> MCP
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
@@ -42,6 +43,7 @@ flowchart TB
     Impl -->|opens PRs| GH["Codeline on GitHub<br/>the packet's branches and PRs"]
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
+  App["Mac app · laptop"] -->|SSH| Decide
   Store -->|"dispatch pipe: approved packet"| Dispatcher
   Harvester -->|"harvest pipe: completion record"| Store
 ```
@@ -78,8 +80,8 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | research | research_asked, research_started, research_reported, research_finished | chief asks, sm claims and finishes, assigned researcher submits the report |
 | intake | item_added, item_labels_changed | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
-| decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed | chief, on the human's word only |
-| dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked and run_failed), chief for PR feedback, chief or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
+| decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed | chief on Justin's word, or `human:app` on confirmation (discuss is chief-only) |
+| dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions and decisions, sm for filing results and harvester for merged project integrations |
@@ -221,6 +223,8 @@ stateDiagram-v2
   proposed --> discuss: discuss
   proposed --> proposed: revised
   discuss --> proposed: revised
+  discuss --> approved: go
+  discuss --> rejected: no-go
   proposed --> rejected: no-go
   proposed --> deferred: defer
   discuss --> deferred: defer
@@ -249,14 +253,14 @@ stateDiagram-v2
   pr_open --> merged: PR merged
   pr_open --> failed: PR closed
   failed --> abandoned: shaper abandons with reason
-  failed --> dismissed: chief records deliberate PR closure
+  failed --> dismissed: you confirm deliberate PR closure
 ```
 
-Go, no-go, discuss and defer are your decisions, recorded through the chief. Defer parks a proposed or discuss packet under the same handle. Its brief, rationale and parent stay intact, and its items stay `in_packet`. The decision records your optional note. Deferring a fast-lane packet also withdraws its conditional go. A deferred packet stays parked until you act. You can give it a go, no-go or discuss directly, or use `undefer` to return it to proposed for a decision, even when the shaper's proposal cap is full. Dispatch skips deferred packets. An approved child of a deferred parent keeps waiting.
+You can give a proposed packet a go, no-go, discuss or defer through the chief. You can also give a go, no-go or defer while it is in discussion. The Mac app accepts go, no-go and defer for either state. Defer parks a proposed or discuss packet under the same handle. Its brief, rationale and parent stay intact, and its items stay `in_packet`. The decision records your optional note. Deferring a fast-lane packet also withdraws its conditional go. A deferred packet stays parked until you act. You can give it a go, no-go or discuss directly, or use `undefer` to return it to proposed for a decision, even when the shaper's proposal cap is full. Dispatch skips deferred packets. An approved child of a deferred parent keeps waiting.
 
 The shaper sees deferred packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
 
-When you explicitly confirm that a failed packet’s PR was closed deliberately, the chief calls `packet_dismiss` with your reason. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. Its intake items stay `in_packet`. The original `run_failed` event and failure reason remain available.
+When you explicitly confirm that a failed packet’s PR was closed deliberately, you can give the app your reason or ask the chief to record it with `packet_dismiss`. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. Its intake items stay `in_packet`. The original `run_failed` event and failure reason remain available.
 
 After go, the shaper can revise an approved or queued packet up to the atomic `run_started` claim. A change within the existing goal and acceptance records `packet_revised_after_go`. The packet stays approved with its original approval sequence and decision note. A change to scope or acceptance records `packet_reproposed_after_go`, clears the approval sequence and returns the revised proposal to “Needs you” for a fresh decision. Either revision releases a queued claim. Dispatch selects again before sending a brief. If the run started first, the shaper follows the `run_steer` path for an active Codex hand-off.
 
@@ -270,7 +274,7 @@ For a parent with a review PR, dispatch fetches the PR head from origin and star
 
 When a harvest pass records one or more merges, it checks the remaining open, unjoined hand-off PRs once for the batch. A conflict reported by GitHub starts a rebase. A clean PR stays as it is. An inconclusive answer or temporary lookup failure keeps that PR’s check pending for the next pass. The merge scan and outstanding checks have durable harvest cursors. A joined hand-off whose ordinary harvest lookup already shows a conflict appears in Work for Justin.
 
-Justin can also tell the chief a PR needs rebasing or run `sm rebase <handle-or-id>`. Both paths use `pr_rebase` and work under either merge policy, including when the PR is simply behind. Both automatic and explicit requests append `pr_rebase_requested`. A repeat request reports the pending job. sm reports an already-current PR without pushing or commenting. An attached packet, a joined packet, a missing open PR, or a head that moved since discovery or the last verified rebase gets a reason. A conflict with no resumable Codex thread needs Justin.
+Justin can also tell the chief a PR needs rebasing or run `sm rebase <handle-or-id>`. Those paths and the Mac app use `pr_rebase` and work under either merge policy, including when the PR is simply behind. Both automatic and explicit requests append `pr_rebase_requested`. A repeat request reports the pending job. sm reports an already-current PR without pushing or commenting. An attached packet, a joined packet, a missing open PR, or a head that moved since discovery or the last verified rebase gets a reason. A conflict with no resumable Codex thread needs Justin.
 
 For an ordinary PR, sm fetches its current GitHub base and uses its merge base with the head as the replay boundary. Harvest also keeps open review children current whenever their parent moves. A stacked child uses its recorded inherited commit as the boundary. After a parent squash-merges into the project base, sm fetches the base containing that merge, replays only the child commits and retargets the PR. If the parent is still open, its branch and head supply the target.
 
@@ -387,12 +391,12 @@ Role checks apply to reads and writes. The chief, your chief of staff, is the on
 | `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, hold reason or subsume rationale, packet, tensions and later references. The list defaults to open and held items and accepts an exact label filter within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
 | `packet_list(state?)` | chief, shaper, compactor, research | list packet summaries in any state, including dismissed packets and their decision notes |
-| `packet_decide(id, decision, note?, execution?)` | chief | On Justin's explicit word, record `go`, `no_go` or `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override. Returns the packet's handle and title, which the chief repeats back |
+| `packet_decide(id, decision, note?, execution?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override. Returns the packet's handle and title, which the chief repeats back |
 | `packet_dismiss(id, note)` | chief | On Justin’s explicit word that the PR was closed deliberately, append packet_dismissed with his nonblank reason. Accepts only failed packets. |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | records premature_delegation and returns the active lesson's ID |
@@ -565,7 +569,7 @@ Claude returns a JSON object with a `pages` array. Each entry contains a unique 
 
 `sm wiki-unwrap` repairs an index whose entire content is a valid path-to-content map including `index.md`. It shows the diff and publishes the unpacked pages in a single compactor batch after confirmation or with `--yes`. Each unpacked page cites the stored index revision. Other paths, pending sources and the compactor cursor are preserved. The repair uses the same compactor lock and snapshot check as rebuild apply. An ordinary index or invalid map produces a message and no publication.
 
-### Read-only native Mac client
+### Native Mac client
 
 The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
 
@@ -576,6 +580,12 @@ Refreshing discovers new instances and reloads the selected project's snapshot. 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
 Work displays Needs you, Open questions, In progress, Queued, Deferred, Recently merged and Recent activity in that order. The Deferred section starts collapsed and uses the packet's `deferred` state from snapshot version 1. It also has its own group in `sm status`. Work hides empty packet groups and hides Open questions when there are no open tensions.
+
+Work rows show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Rebase PR appears on an unjoined hand-off with a recorded open PR and no pending revision or rebase. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the row without buttons.
+
+Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase> [--note TEXT]` on the mini over SSH. App commands include `--seen-through` with the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. The app refreshes the snapshot and shows any CLI error.
+
+The command shares the chief’s decision and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted. The chief’s `status.app_actions_since_last_look` lists each decision or rebase request in event order with handle, title, action, note and UTC time. The chief mentions these to Justin and flags conflicts with their discussion. A regular chief status read advances `chief:app_actions` in the digest transaction. A peek, plain `sm status` and `sm status --json` preserve this cursor.
 
 When a packet has an attach command, its expanded Work row displays the command in monospaced text beside a copy icon. Clicking either copies the full command to the Mac clipboard. “Copied” replaces the icon for 1.5 seconds after each click in that row.
 
@@ -805,7 +815,7 @@ shape-manipulator/
     cli.py             # the sm command
   prompts/             # role prompts: chief, shaper, reviewer, compactor, completion, attached brief
   ops/launchd/         # plist templates
-  macos/               # native read-only status app
+  macos/               # native status and packet decision app
   tests/
 ```
 
@@ -818,7 +828,7 @@ Build in this order; each milestone ends with its check passing.
 5. **Dispatch and harvest.** `sm dispatch --once` runs the implementer in a worktree, which opens the PR; `sm harvest --once` records the merge and writes the completion record. Check: one real packet goes from go to merged, and its follow-ups appear as intake.
 6. **Timers.** launchd plists for the server and all ticks. Check: a day of unattended operation with no duplicate proposals and no overlapping runs.
 7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper's runs read it instead of the repo.
-8. **Native Mac status view.** A read-only SwiftUI app shows proposals, tensions, in-flight work and recent events over SSH.
+8. **Native Mac status view.** The SwiftUI app shows proposals, tensions, in-flight work and recent events and submits confirmed packet decisions over SSH.
 
 ## Open questions
 
