@@ -133,8 +133,11 @@ class AppServer:
             self.proc.kill()
             self.proc.wait()
 
-    def initialize(self, timeout: float = 120) -> None:
-        self.request("initialize", {"clientInfo": CLIENT_INFO}, timeout=timeout)
+    def initialize(self, timeout: float = 120, *, experimental: bool = False) -> None:
+        params = {"clientInfo": CLIENT_INFO}
+        if experimental:
+            params["capabilities"] = {"experimentalApi": True}
+        self.request("initialize", params, timeout=timeout)
         self.send({"method": "initialized"})
 
 
@@ -150,7 +153,7 @@ def _listed(request: Callable, cwd: Path, thread_id: str, *, archived: bool) -> 
         params["cursor"] = page["nextCursor"]
 
 
-def _restore(request: Callable, cwd: Path, thread_id: str) -> bool:
+def restore_thread(request: Callable, cwd: Path, thread_id: str) -> bool:
     if _listed(request, cwd, thread_id, archived=True):
         request("thread/unarchive", {"threadId": thread_id}, timeout=5)
         return True
@@ -163,7 +166,7 @@ def set_thread_archived(argv: list[str], cwd: Path, thread_id: str, *, archived:
         if archived:
             server.request("thread/archive", {"threadId": thread_id}, timeout=5)
         else:
-            _restore(server.request, cwd, thread_id)
+            restore_thread(server.request, cwd, thread_id)
 
 
 def _daemon_request(connection: ClientConnection, method: str, params: dict, *, timeout: float) -> Any:
@@ -204,7 +207,7 @@ def restore_for_app(argv: list[str], cwd: Path, thread_id: str) -> str:
                 continue
             route = f"daemon at {path}"
             try:
-                restored = _restore(request, cwd, thread_id)
+                restored = restore_thread(request, cwd, thread_id)
                 # A daemon under a second Codex home may have a different thread database.
                 if restored or directory == home or _listed(request, cwd, thread_id, archived=False):
                     return route

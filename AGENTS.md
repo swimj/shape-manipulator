@@ -54,6 +54,14 @@ project codebases ("codelines") and manages the work that flows into them:
   one write, `research_report` for its assigned question. Failed and capped attempts stay
   visible. Chief status marks new answers and `research_get` reads the sources, remaining
   questions and wiki-worthy findings. Only the chief captures resulting work on Justin's word.
+- **Interactive research**: when Justin wants to investigate something himself, the chief
+  calls `open_research_thread` with his topic and optional item IDs, tensions, wiki paths
+  or packet handles. sm seeds an idle Codex thread at the fetched base. Justin runs the
+  returned `research-thread join` command, then can type `/app`. The investigator answers
+  in the chief’s current exchange and background research delivers a report later.
+  Research sessions read code and public sources. On Justin’s word, `sm handoff` submits
+  a brief through the instance server’s private Unix socket, using a thread-scoped
+  credential. The chief reviews it like every other outside hand-in.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
@@ -113,6 +121,8 @@ src/shape_manipulator/
   cli.py                 # the `sm` command
   command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
+  research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
+  handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
   research.py            # background research claims, scoped credentials and capped runs
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
@@ -390,6 +400,8 @@ sm -i <project> attach <packet> --app  # join and print the Codex app link
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
+sm -i <project> research-thread open "Compare storage options" --ref index.md
+sm -i <project> research-thread list  # show topics and terminal join commands
 sm -i <project> call research_ask 'question=Which options are supported?'  # ask the chief to find out later
 sm -i <project> call research_get id=q-37  # read the question and sourced report
 sm -i <project> tick reviewer    # review lessons eligible for a proposal

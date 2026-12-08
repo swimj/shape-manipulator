@@ -127,6 +127,11 @@ def registered_tools() -> list[Tool]:
     # -- chief ---------------------------------------------------------------
 
     @registry.add_tool
+    async def open_research_thread(ctx: Context, topic: str, refs: list[str] | None = None) -> dict:
+        """Prepare an idle read-only Codex thread for Justin to drive. Return its terminal join command. [chief]"""
+        return await call(ctx, "open_research_thread", topic=topic, refs=refs)
+
+    @registry.add_tool
     async def research_ask(ctx: Context, question: str, refs: list[str] | None = None) -> dict[str, Any]:
         """Queue Justin's exact question and optional refs for one background research run. [chief]"""
         return await call(ctx, "research_ask", question=question, refs=refs)
@@ -537,9 +542,21 @@ def registered_tools() -> list[Tool]:
 
 def http_app(core: Core, cfg: Config):
     """The Starlette app: /mcp, stateless JSON responses (each role run is short-lived)."""
-    return build_server(core, cfg).streamable_http_app(
+    from . import handoff_socket
+
+    app = build_server(core, cfg).streamable_http_app(
         stateless_http=True, json_response=True, host=cfg.host
     )
+    mcp_lifespan = app.router.lifespan_context
+    home = cfg.instance_dir or core.instance_dir
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with mcp_lifespan(app) as state, handoff_socket.listen(core.store, home, cfg.name):
+            yield state
+
+    app.router.lifespan_context = lifespan
+    return app
 
 
 def serve(core: Core, cfg: Config) -> None:
