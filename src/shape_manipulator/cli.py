@@ -474,9 +474,9 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     return memory.parent, argv, mcp_path
 
 
-def _interactive(argv: list[str]) -> int:
+def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
     # The client shares the foreground terminal and handles its own Ctrl-C.
-    with subprocess.Popen(argv, restore_signals=False) as client, ExitStack() as handlers:
+    with subprocess.Popen(argv, restore_signals=False, pass_fds=pass_fds) as client, ExitStack() as handlers:
         # A terminal hangup or a kill directed at sm must also reach its client.
         def forward(signum: int, frame: Any) -> None:
             client.send_signal(signum)
@@ -945,12 +945,11 @@ def _codex_resume_settings(cfg: config.Config, store: Store, packet_id: str) -> 
     return args
 
 
-def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool) -> tuple[list[str] | None, bool]:
+def _join_thread(cfg: config.Config, store: Store, packet: dict, *, app: bool) -> tuple[list[str] | None, bool]:
     from . import agents, codex_app, implementer
     from .core import holds_handoff_lane
     from .dispatch import Project
 
-    packet = Core(store)._packet(packet_ref)
     if not packet["thread_id"]:
         if packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued", "rejected"):
             raise ValueError(f"{packet['handle']} has no recorded thread. Its implementer has not started yet.")
@@ -1004,17 +1003,25 @@ def _join_thread(cfg: config.Config, store: Store, packet_ref: str, *, app: bool
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
-    from contextlib import closing
+    from .agents import locked
     from .codex_app import AppServerError
     from .dispatch import CommandError, nudge_if_waiting
 
     try:
         cfg = config.load()
-        with closing(_store(cfg)) as store:
-            argv, held_lane = _join_thread(cfg, store, args.packet, app=args.app)
-            if held_lane:
-                nudge_if_waiting(store, cfg.instance_dir or cfg.db_path.parent)
-        return _interactive(argv) if argv is not None else 0
+        instance_dir = cfg.instance_dir or cfg.db_path.parent
+        with ExitStack() as session:
+            with closing(_store(cfg)) as store:
+                packet = Core(store)._packet(args.packet)
+                pass_fds = ()
+                if not args.app:
+                    # Multiple terminals can join. Link needs this lock exclusively.
+                    lock = session.enter_context(locked(instance_dir, f"attach-{packet['id']}", wait=True, shared=True))
+                    pass_fds = (lock.f.fileno(),)
+                argv, held_lane = _join_thread(cfg, store, packet, app=args.app)
+                if held_lane:
+                    nudge_if_waiting(store, instance_dir)
+            return _interactive(argv, pass_fds=pass_fds) if argv is not None else 0
     except (OSError, ValueError, AppServerError, CommandError) as exc:
         return _failure(args, 2, exc, "error: ", "Could not join the packet thread")
 
@@ -1196,7 +1203,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("packet", help="packet handle or full id in the stack")
     p.set_defaults(func=cmd_merge_stack)
 
-    p = command("link", "one instance", "link a blocked or failed packet to its pull request")
+    p = command("link", "one instance", "link a PR to a blocked, failed, or idle running attached or joined packet",
+                description="Record a missed PR for a blocked or failed packet, or a running packet that is attached "
+                            "or joined. For a running packet, wait for its dispatcher or PR turn to finish and close "
+                            "any sm attach session. If the PR already merged, the next harvest records its completion.")
     p.add_argument("packet", help="packet handle or full id")
     p.add_argument("pr", help="pull request number or URL")
     p.set_defaults(func=cmd_link)

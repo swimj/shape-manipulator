@@ -482,18 +482,20 @@ def record(store: Store, plan: RunPlan, result: RunResult) -> None:
 
 
 class locked:
-    """Exclusive instance lock. Role runners skip an overlapping pass by default."""
+    """Instance lock. Role runners take exclusive, nonblocking locks by default."""
 
-    def __init__(self, instance_dir: Path, role: str, *, wait: bool = False):
+    def __init__(self, instance_dir: Path, role: str, *, wait: bool = False, shared: bool = False):
         self.path = instance_dir / "locks" / f"{role}.lock"
         self.role = role
-        self.wait = wait
+        self.mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        if not wait:
+            self.mode |= fcntl.LOCK_NB
 
     def __enter__(self) -> locked:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.f = open(self.path, "w")
         try:
-            fcntl.flock(self.f, fcntl.LOCK_EX if self.wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(self.f, self.mode)
         except BlockingIOError:
             self.f.close()
             raise LockBusy(f"{self.role} is already running for this instance")

@@ -238,7 +238,7 @@ stateDiagram-v2
   approved --> proposed: scope or acceptance changed
   queued --> proposed: scope or acceptance changed before start
   queued --> running: started
-  running --> pr_open: PR opened
+  running --> pr_open: PR found or linked
   running --> failed: run fails
   running --> blocked: run ends without a PR
   blocked --> running: you join or the dispatcher delivers an approved answer
@@ -292,7 +292,9 @@ If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with
 
 A hand-off that ends without a PR also blocks. Its last message or explicit question goes to you. You can answer through the chief or join the thread yourself. The harvester follows the worktree's branches after you join, including work you recover from a failed run.
 
-If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. This works on blocked or failed packets in either execution mode. The command looks up the PR in the instance's GitHub repository and records its URL and head branch in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, the next harvest writes the completion record.
+If sm misses a PR, run `sm link <packet> <pr>` with the packet's handle or id and the PR number or URL. You can link a blocked or failed packet in either execution mode. A running packet must be attached or joined. Link checks that packet's locks and refuses while a dispatcher or PR turn owns its thread or an `sm attach` session is open. An idle archived thread can be linked directly.
+
+The command looks up the PR in the instance's GitHub repository and records its URL, head branch and GitHub state in `pr_opened` with actor `human:link`. The packet moves to `pr_open` immediately. Harvest follows the recorded branch even if the worktree is gone. If the PR already merged, the next harvest records `packet_merged` with the completion record and wiki delta.
 
 ### Revising a PR through the chief
 

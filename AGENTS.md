@@ -211,6 +211,13 @@ thread reads the code and stops with its plan and questions.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
 
+If sm misses a PR, Justin can run `sm -i <project> link <packet> <pr>` with its number
+or URL. A blocked or failed packet accepts a link in either mode. A running packet must
+be attached or joined and idle. Link checks the packet's locks and refuses while a
+dispatcher or PR turn owns the thread or a terminal attach session is open. An archived
+thread with free locks is eligible. If the PR already merged, the next harvest records
+its completion and wiki delta.
+
 The chief's `chief_steer` and the shaper's in-brief `run_steer` share a queue for the
 dispatcher-owned Codex app-server turn. The packet, run log and Mac activity show the
 author and delivery state. The completion pass reads Justin's delivered steers and PR feedback alongside

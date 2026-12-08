@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import tarfile
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -53,12 +54,24 @@ def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payloa
 
 def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_ref: str,
             *, cmd: Cmd = run_cmd) -> str:
-    """Recover a stopped packet using a PR in the instance's codeline."""
+    """Record a missed PR in the instance's codeline for normal harvest."""
     # The dispatcher also takes this lock before resuming a blocked packet.
-    with locked(instance_dir, "harvester"):
+    with locked(instance_dir, "harvester"), ExitStack() as locks:
         packet = Core(store)._packet(packet_ref)
-        if packet["state"] not in ("blocked", "failed"):
-            raise ValueError(f"packet {packet['handle']} is {packet['state']} (link requires blocked or failed)")
+        if packet["state"] == "running":
+            if packet["execution"] != "attached" and not packet["joined"]:
+                raise ValueError(f"packet {packet['handle']} is an unjoined running hand-off")
+            pid = packet["id"]
+            try:
+                locks.enter_context(locked(instance_dir, f"attach-{pid}"))
+                locks.enter_context(implementer.join_lock(instance_dir, pid, wait=False))
+                locks.enter_context(locked(instance_dir, f"implementer-{pid}"))
+            except LockBusy as exc:
+                raise ValueError(f"packet {packet['handle']}'s thread is in use. Retry after the dispatcher "
+                                 "or PR turn finishes and any sm attach session closes.") from exc
+        elif packet["state"] not in ("blocked", "failed"):
+            raise ValueError(f"packet {packet['handle']} is {packet['state']} (link requires a blocked, failed, "
+                             "or idle running attached or joined packet)")
         proj = Project.from_config(cfg, instance_dir)
         ref = pr_ref.partition("#")[0].partition("?")[0].rstrip("/")
         number = ref.rsplit("/", 1)[-1]

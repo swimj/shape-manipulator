@@ -491,6 +491,76 @@ def test_link_refusals_leave_packet_alone(world):
     assert not core.store.events(kinds=["pr_opened"])
 
 
+@pytest.mark.parametrize(("execution", "pr_state"), [("attached", "OPEN"), ("handoff", "MERGED")])
+def test_link_idle_running_packet(world, archive_codex, execution, pr_state):
+    cfg, core, instance, _ = world
+    pid = approve(core, execution=execution)
+    core.store.append("run_started", actor="dispatcher:test", subject=pid, payload={"thread_id": "rescued"})
+    if execution == "handoff":
+        core.store.append("run_joined", actor="human:attach", subject=pid)
+        (archive_codex / "archived/rescued").touch()
+    gh, writer = FakeGh(), Writer()
+    pr = gh.open("feature/outside")
+    pr["state"] = pr_state
+    with agents.locked(instance, "dispatcher"):  # other packets can still be working
+        link_pr(cfg, core.store, instance, pid, str(pr["number"]), cmd=gh)
+        linked, = core.store.events(kinds=["pr_opened"])
+        assert (linked.actor, linked.subject) == ("human:link", pid)
+        packet = core._packet(pid)
+        assert (packet["state"], packet["pr_url"], packet["branch"], packet["pr_state"]) == (
+            "pr_open", pr["url"], pr["headRefName"], pr_state)
+        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    if pr_state == "MERGED":
+        merged, = core.store.events(kinds=["packet_merged"])
+        assert core._packet(pid)["state"] == "merged" and writer.calls == [(pid, [pr["url"]])]
+        assert merged.payload["completion"]["prs"] == [pr["url"]]
+        assert merged.payload["wiki_delta"] == COMPLETION["wiki_delta"]
+    else:
+        assert core._packet(pid)["state"] == "pr_open" and not writer.calls
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("owner", ["implementer", "thread", "join"])
+def test_link_refuses_busy_running_packet(world, owner):
+    cfg, core, instance, _ = world
+    pid = approve(core, execution="attached")
+    core.store.append("run_started", actor="dispatcher:test", subject=pid)
+    before = core.store.max_seq()
+    with agents.locked(instance, f"{owner}-{pid}"), pytest.raises(ValueError, match="thread is in use"):
+        link_pr(cfg, core.store, instance, pid, "1", cmd=FakeGh())
+    assert core.store.max_seq() == before
+
+
+def test_link_refuses_open_terminal_attach_until_client_exits(world, archive_codex):
+    _, core, _, repo = world
+    pid = approve(core, execution="attached")
+    core.store.append("run_started", actor="dispatcher:test", subject=pid,
+                      payload={"thread_id": "rescued", "worktree": str(repo)})
+    # Try the CLI from inside the resumed client, after sm has recorded the join.
+    (archive_codex / "codex").write_text(
+        f"#!{sys.executable}\nfrom shape_manipulator.cli import main\n"
+        f"raise SystemExit(main(['link', '{pid}', '1']))\n")
+    pr = FakeGh().open("feature/outside")
+    fake_gh = archive_codex / "gh"
+    fake_gh.write_text(f"#!{sys.executable}\nprint({json.dumps(pr)!r})\n")
+    fake_gh.chmod(0o755)
+    result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 2 and "thread is in use" in result.stderr
+    assert core._packet(pid)["joined"] and not core.store.events(kinds=["pr_opened"])
+    assert cli.main(["link", pid, "1"]) == 0
+
+
+def test_link_refuses_running_unjoined_handoff(world):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    core.store.append("run_started", actor="dispatcher:test", subject=pid)
+    before = core.store.max_seq()
+    with pytest.raises(ValueError, match="unjoined"):
+        link_pr(cfg, core.store, instance, pid, "1", cmd=FakeGh())
+    assert core.store.max_seq() == before
+
+
 @pytest.mark.parametrize("policy", ["review", "auto"])
 def test_linked_pr_kicks_waiting_handoff_at_policy_release(world, monkeypatch, policy):
     cfg, core, instance, _ = world
@@ -1671,7 +1741,7 @@ def test_attach_releases_handoff_and_harvest_follows_its_pr(world, monkeypatch, 
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setattr(cli, "_interactive", lambda argv: pytest.fail("app join launched a terminal"))
     else:
-        monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
+        monkeypatch.setattr(cli, "_interactive", lambda argv, **kwargs: 0)
     assert cli.main(["dispatch"]) == 0
     if blocked:
         assert core._packet(first)["state"] == "blocked"
