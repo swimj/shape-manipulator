@@ -436,7 +436,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     investigator = definitions["investigator"]
     assert investigator["model"] == "inherit" and str(copy / "current") in investigator["prompt"]
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
-    reads -= {"chief_refresh", "chief_reload"}  # Publishing the copy and reloading belong to the chief.
+    reads -= {"chief_refresh", "chief_reload", "research_get"}  # Reserved for the main chief.
     assert set(investigator["tools"]) == {
         "Read", "Grep", "Glob", "WebFetch", "WebSearch", *packet_files, *("mcp__sm__" + h for h in reads),
     }

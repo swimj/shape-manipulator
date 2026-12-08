@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
@@ -65,6 +66,7 @@ class RunPlan:
     app_server_config: dict[str, Any] = field(default_factory=dict)
     revision_note: str | None = None
     turn_timeout: int | None = None
+    mcp_servers: dict[str, Any] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -82,7 +84,8 @@ class RunResult:
 def has_work(store: Store, role: str) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    if store.query_one("SELECT 1 FROM events WHERE seq > ? AND ledger != 'inbox' AND actor NOT GLOB ? LIMIT 1",
+    if store.query_one("SELECT 1 FROM events WHERE seq > ? AND ledger NOT IN ('inbox','research')"
+                       " AND actor NOT GLOB 'research:*' AND actor NOT GLOB ? LIMIT 1",
                        (cursor, f"{role}:*")):
         return True
     return role == "shaper" and bool(store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} LIMIT 1"))
@@ -310,6 +313,8 @@ def parse_claude_json(stdout: str) -> tuple[str, dict[str, Any]]:
         "cache_write_tokens": usage.get("cache_creation_input_tokens"),
         "is_error": data.get("is_error"),
     }
+    if data.get("subtype") == "error_max_turns":
+        out["turn_limit_reached"] = True
     result = data.get("structured_output")
     text = json.dumps(result, ensure_ascii=False) if result is not None else str(data.get("result") or "")
     return text, {k: v for k, v in out.items() if v is not None}
@@ -370,7 +375,11 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(plan.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(mcp_client_config(cfg, plan.role, plan.run_id) if plan.use_mcp else {"mcpServers": {}}))
+        if plan.mcp_servers is not None:
+            client_config = {"mcpServers": plan.mcp_servers}
+        else:
+            client_config = mcp_client_config(cfg, plan.role, plan.run_id) if plan.use_mcp else {"mcpServers": {}}
+        f.write(json.dumps(client_config))
     started = time.monotonic()
     out_lines: list[str] = []
     err_lines: list[str] = []
@@ -388,22 +397,33 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
         err_thread = threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True)
         err_thread.start()
         assert proc.stdin and proc.stdout
-        proc.stdin.write(plan.task)
-        proc.stdin.close()
         if timeout is None and plan.role != "implementer":
             timeout = 1800
+        timed_out = threading.Event()
+
+        def expire() -> None:
+            if proc.poll() is None:
+                timed_out.set()
+                proc.kill()
+
         timer = None
         if timeout is not None:
-            timer = threading.Timer(timeout, proc.kill)
+            timer = threading.Timer(timeout, expire)
             timer.start()
-        for line in proc.stdout:
-            out_lines.append(line)
-            _log_harness_line(activity, line)
-        code = proc.wait()
-        if timer is not None:
-            timer.cancel()
-            if code < 0:
-                code = 124  # killed on timeout
+        try:
+            with suppress(BrokenPipeError), proc.stdin:
+                proc.stdin.write(plan.task)
+            for line in proc.stdout:
+                out_lines.append(line)
+                _log_harness_line(activity, line)
+            code = proc.wait()
+            if timed_out.is_set():
+                code = 124
+        finally:
+            if timer is not None:
+                timer.cancel()
+            proc.kill()
+            proc.wait()
         err_thread.join(timeout=5)
     finally:
         plan.mcp_path.unlink(missing_ok=True)  # it holds the role token

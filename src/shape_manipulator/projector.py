@@ -28,6 +28,20 @@ NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR state IN ('blocked', 'merge_blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS research_questions (
+    id          TEXT PRIMARY KEY,
+    question    TEXT NOT NULL,
+    refs        TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'queued',
+    created_seq INTEGER NOT NULL,
+    updated_seq INTEGER NOT NULL,
+    run_id      TEXT,
+    token_hash  TEXT,
+    expires_at  REAL,
+    report      TEXT,
+    reason      TEXT
+);
+CREATE INDEX IF NOT EXISTS research_by_state ON research_questions(state, created_seq);
 CREATE TABLE IF NOT EXISTS handins (
     id          TEXT PRIMARY KEY,
     summary     TEXT NOT NULL,
@@ -225,9 +239,10 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 28
+INDEX_VERSION = 29
 
 INDEX_TABLES: dict[str, str] = {
+    "research_questions": "id",
     "handins": "id",
     "items": "id",
     "packets": "id",
@@ -302,6 +317,34 @@ def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, **cols: Any) -> 
 
 def _label_set(value: Any) -> set[str]:
     return {label for label in _list(value) if isinstance(label, str)}
+
+
+@_on("research_asked")
+def _research_asked(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("INSERT OR IGNORE INTO research_questions (id, question, refs, created_seq, updated_seq)"
+                 " VALUES (?, ?, ?, ?, ?)", (e.subject, _str(e.payload.get("question")),
+                 _json(_list(e.payload.get("refs"))), e.seq, e.seq))
+
+
+@_on("research_started")
+def _research_started(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute("UPDATE research_questions SET state='running', run_id=?, token_hash=?, expires_at=?, updated_seq=?"
+                 " WHERE id=? AND state='queued'", (_str(p.get("run_id")), _str(p.get("token_hash")),
+                 p.get("expires_at") if isinstance(p.get("expires_at"), (float, int)) else None, e.seq, e.subject))
+
+
+@_on("research_reported")
+def _research_reported(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE research_questions SET report=?, updated_seq=? WHERE id=? AND state='running'"
+                 " AND report IS NULL", (_json(e.payload), e.seq, e.subject))
+
+
+@_on("research_finished")
+def _research_finished(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE research_questions SET state=?, reason=?, token_hash=NULL, expires_at=NULL, updated_seq=?"
+                 " WHERE id=? AND state='running'", (_str(e.payload.get("state")), _str(e.payload.get("reason")) or None,
+                 e.seq, e.subject))
 
 
 @_on("handin_received")

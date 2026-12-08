@@ -1,0 +1,122 @@
+"""Run one queued chief question with the investigator's reads and a question-scoped bearer."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+import shlex
+import sys
+import time
+from pathlib import Path
+
+from . import agents, chief_copy, chief_reads
+from .config import Config
+from .core import HANDLES
+from .ids import new_id
+from .store import Store
+
+MAX_TURNS = 20
+MAX_SECONDS = 600
+TOKEN_PREFIX = "sm-research."
+WEB_TOOLS = ["WebSearch", "WebFetch"]
+FILE_TOOLS = ["mcp__packet_files__read", "mcp__packet_files__search"]
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def packet_file_server(db: Path) -> dict:
+    return {"type": "stdio", "command": sys.executable,
+            "args": ["-I", "-m", "shape_manipulator.investigator_files", str(db.resolve())]}
+
+
+def investigator_tools() -> list[str]:
+    reads = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "research" in spec.roles and not spec.writes]
+    return [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *reads]
+
+
+def investigator_prompt(code: Path | None) -> str:
+    source = f"The code copy is at {code}." if code else "This instance has no code copy."
+    return agents.prompt("investigator.md").replace("{code_source}", source)
+
+
+def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -> agents.RunPlan:
+    runs = home.resolve() / "runs"
+    mcp_path = runs / f"{run_id}.mcp.json"
+    code = chief_copy.current(home) if cfg.project.get("repo_path") else None
+    read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(chief_copy.memory_dir(home)),
+                             "wiki", str(code) if code else ""])
+    settings = {
+        "autoMemoryEnabled": False,
+        "permissions": {"blockReadsOutsideWorkingDirectories": True,
+                        "additionalDirectories": [str(code.parent)] if code and code.parent.is_dir() else []},
+        "hooks": {"PreToolUse": [{"matcher": "^(Read|Grep|Glob)$",
+                                 "hooks": [{"type": "command", "command": read_guard}]}]},
+    }
+    allowed = [*investigator_tools(), "mcp__sm__research_report"]
+    definition = {"description": "Answer the chief's queued question.", "omitClaudeMd": True, "tools": allowed,
+                  "prompt": investigator_prompt(code) + "\n" + agents.prompt("research.md")}
+    argv = ["claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
+            "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk",
+            "--settings", json.dumps(settings), "--agents", json.dumps({"investigator": definition}),
+            "--agent", "investigator", "--tools", ",".join([*agents.READ_TOOLS, *WEB_TOOLS]),
+            "--allowedTools", *allowed, "--max-turns", str(MAX_TURNS), "--output-format", "json"]
+    servers = {"sm": {"type": "http", "url": cfg.mcp_url, "headers": {"Authorization": f"Bearer {token}"}},
+               "packet_files": packet_file_server(cfg.db_path)}
+    return agents.RunPlan("research", run_id, runs, argv, json.dumps(question, ensure_ascii=False),
+                          runs / f"{run_id}.log", mcp_path, subject=question["id"], mcp_servers=servers)
+
+
+def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, lock_fd: int) -> int:
+    """The caller holds the research lock through selection, execution and finalization."""
+    queued = store.query_one("SELECT id, question, refs FROM research_questions WHERE state='queued'"
+                             " ORDER BY created_seq LIMIT 1")
+    if not dry_run:
+        for row in store.query("SELECT id, run_id FROM research_questions WHERE state='running'"):
+            # The prior worker exited without recording its outcome. Never replay its question.
+            store.append("research_finished", actor="sm:research", subject=row["id"],
+                         payload={"state": "failed", "reason": "Research worker interrupted"})
+            if re.fullmatch(r"run_[0-9A-HJKMNP-TV-Z]{26}", row["run_id"] or ""):
+                (home / "runs" / f"{row['run_id']}.mcp.json").unlink(missing_ok=True)
+    if queued is None:
+        return 0
+    run_id = new_id("run")
+    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    question = {**dict(queued), "refs": json.loads(queued["refs"])}
+    if dry_run:
+        print(shlex.join(plan_run(cfg, home, question, token, run_id).argv))
+        return 0
+    limit = max(0, min(timeout, MAX_SECONDS))
+    store.append("research_started", actor="sm:research", subject=queued["id"],
+                 payload={"run_id": run_id, "token_hash": token_hash(token), "expires_at": time.time() + limit})
+    plan = None
+    try:
+        plan = plan_run(cfg, home, question, token, run_id)
+        print(f"Research {plan.subject} started. Log: {plan.log_path}", flush=True)
+        result = agents.execute(cfg, plan, timeout=limit, pass_fds=(lock_fd,))
+    except (OSError, ValueError) as exc:
+        result = agents.RunResult(run_id, 1, "", 0)
+        reason = f"Could not run the researcher ({type(exc).__name__})"
+    else:
+        reason = ""
+    with store.transaction():
+        reported = store.query_one("SELECT report IS NOT NULL FROM research_questions WHERE id=?", (queued["id"],))[0]
+        if result.exit_code == 124:
+            state, reason = "capped", f"Reached the {limit}-second wall-clock limit"
+        elif result.usage.get("turn_limit_reached"):
+            state, reason = "capped", f"Reached the {MAX_TURNS}-turn limit"
+        elif reason or result.exit_code or result.usage.get("is_error"):
+            state, reason = "failed", reason or f"Research harness failed (exit {result.exit_code})"
+        elif not reported:
+            state, reason = "failed", "Run ended without submitting a report"
+        else:
+            state = "answered"
+        store.append("research_finished", actor="sm:research", subject=queued["id"],
+                     payload={"state": state, "reason": reason or None})
+        if plan is not None:
+            agents.record(store, plan, result)
+    print(f"{queued['id']} {state}" + (f" · {reason}" if reason else ""))
+    return 0 if state == "answered" else (result.exit_code or 1)

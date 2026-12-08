@@ -17,6 +17,10 @@ The shaper checks for signals every minute and after server writes. Its custodia
 
 The compactor checks every ten minutes for a request, the batch threshold, or pending work due for the daily pass. A separate job runs the independent wiki comparison weekly. The instance's `runs/launchd-*.log` files hold job output.
 
+The `research` job checks the chief’s question queue every minute. It runs one question
+under the instance’s research lock. Read the outcome with `sm call research_get id=q-37`
+using the ID from `sm status`.
+
 The weekly `reviewer` job runs `sm tick reviewer` under its own role lock. It starts Claude
 only when there is an active lesson eligible for a proposal. Setup and upgrade provision its
 private MCP token. Review pending proposals with the chief or `sm status`.

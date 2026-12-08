@@ -663,3 +663,77 @@ def test_reviewer_tick_skips_ineligible_lessons_and_records_drafts_over_mcp(tmp_
     assert event.actor == f"reviewer:{passes[0]}"
     assert core.store.query_one("SELECT cost_usd FROM runs WHERE role = 'reviewer'")[0] == 0.1
     assert cli.main(["verify"]) == 0
+
+
+def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, capsys):
+    from shape_manipulator import research
+
+    monkeypatch.setenv("SM_HOME", str(tmp_path))
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="scratch", port=free_port())
+    core = cli._core(cfg)
+    chief = Caller.for_role("chief")
+    tokens = []
+    report = {"findings": "A supported option.", "sources": ["https://example.org/manual"],
+              "open_points": ["Version on the mini?"], "wiki_worthy": []}
+    with serving(cfg, core):
+        question = "Which public CLI options apply?\nPlease check later."
+        first = payload(call(cfg, "chief", "research_ask", {"question": question, "refs": ["guide.md"]}))["id"]
+        assert cli.main(["call", "research_ask", "question=123"]) == 0
+        second = json.loads(capsys.readouterr().out)["id"]
+        assert core.research_get(chief, second)["question"] == "123"
+        status = payload(call(cfg, "chief", "status"))["research"]
+        assert {q["id"] for q in status["open"]} == {first, second}
+        assert status["answered"] == [] and status["stopped"] == []
+        assert "research" not in payload(call(cfg, "shaper", "status"))
+        assert not agents.has_work(core.store, "shaper")
+        assert core.shaper_context(Caller.for_role("shaper"))["new_events"] == []
+        assert cli.main(["status"]) == 0 and first in capsys.readouterr().out
+
+        def harness(cfg, plan, timeout, pass_fds):
+            assignment = json.loads(plan.task)
+            assert assignment == {"id": first, "question": question, "refs": ["guide.md"]}
+            assert plan.role == "research" and timeout == research.MAX_SECONDS and len(pass_fds) == 1
+            assert cli.main(["tick", "research"]) == 0 and "already running" in capsys.readouterr().out
+            token = plan.mcp_servers["sm"]["headers"]["Authorization"].removeprefix("Bearer ")
+            tokens.append(token)
+            assert token not in str(plan.argv) and token not in repr(plan)
+            assert token not in str([e.as_dict() for e in core.store.events()])
+            assert core.research_get(chief, first)["state"] == "running"
+            assert payload(call(cfg, token, "wiki_read"))["exists"] is False
+            cursor = core.store.get_cursor("chief:status")
+            assert "handin_inbox" in payload(call(cfg, token, "status"))
+            assert core.store.get_cursor("chief:status") == cursor
+            assert core.store.query_one("SELECT 1 FROM cursors WHERE role='research:status'") is None
+            for name, args in (("intake_add", {"text": "x"}), ("wiki_gap", {"missing": "x", "found_at": "y"}),
+                               ("research_ask", {"question": "Another?"})):
+                assert call(cfg, token, name, args).is_error
+            assert call(cfg, token, "research_report", {"id": second, **report}, run_id="other").is_error
+            assert call(cfg, token, "research_report", {"id": first, **report, "findings": "字" * 6000}).is_error
+            for _ in range(2):  # A lost receipt is safe to repeat.
+                assert payload(call(cfg, token, "research_report", {"id": first, **report}, run_id="spoofed"))["recorded"]
+            assert call(cfg, token, "research_report", {"id": first, **report, "findings": "Replaced"}).is_error
+            return agents.RunResult(plan.run_id, 0, "Submitted", 1, {"cost_usd": 0.1})
+
+        monkeypatch.setattr(agents, "execute", harness)
+        assert cli.main(["tick", "research", "--timeout", "7200"]) == 0
+        submission, = core.store.events(kinds=["research_reported"])
+        entry = payload(call(cfg, "chief", "research_get", {"id": first}))
+        assert submission.actor == f"research:{entry['run_id']}"
+        assert entry["report"] == report and entry["state"] == "answered"
+        assert core.store.query_one("SELECT cost_usd FROM runs WHERE role='research'")[0] == 0.1
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        headers = {"Authorization": "Bearer " + tokens[0], "Content-Type": "application/json",
+                   "Accept": "application/json, text/event-stream"}
+        assert httpx.post(cfg.mcp_url, json=body, headers=headers).status_code == 401
+        capsys.readouterr()
+        assert cli.main(["status", "--json"]) == 0
+        answer, = json.loads(capsys.readouterr().out)["research"]["answered"]
+        assert core.store.get_cursor("chief:status") == core.store.max_seq()
+        assert core.store.get_cursor("chief:research") < core.store.max_seq()
+        assert answer["id"] == first and answer["new_since_last_look"]
+        assert payload(call(cfg, "chief", "status"))["research"]["answered"] == [answer]
+        assert payload(call(cfg, "chief", "status"))["research"]["answered"] == []
+        assert cli.main(["status"]) == 0 and f"{first}  {question}" in capsys.readouterr().out
+        assert not agents.has_work(core.store, "shaper")
+        assert not core.store.query("SELECT * FROM items")
+        assert cli.main(["verify"]) == 0
