@@ -20,6 +20,7 @@ from typing import Any, Iterator
 from . import projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
+    "inbox": frozenset({"handin_received", "handin_dismissed"}),
     "intake": frozenset({"item_added", "item_labels_changed"}),
     "shaping": frozenset(
         {
@@ -218,6 +219,7 @@ class Store:
         after: int = 0,
         through: int | None = None,
         kinds: list[str] | None = None,
+        exclude_ledger: str | None = None,
         limit: int | None = None,
     ) -> list[Event]:
         sql = "SELECT * FROM events WHERE seq > ?"
@@ -228,6 +230,9 @@ class Store:
         if kinds:
             sql += f" AND kind IN ({','.join('?' * len(kinds))})"
             params.extend(kinds)
+        if exclude_ledger is not None:
+            sql += " AND ledger != ?"
+            params.append(exclude_ledger)
         sql += " ORDER BY seq"
         if limit is not None:
             sql += " LIMIT ?"

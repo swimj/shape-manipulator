@@ -302,6 +302,74 @@ def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
     assert [i["id"] for i in core.item_list(chief, label="long-term")] == [idea]
 
 
+def test_chief_reviews_outside_briefs_before_shaping(tmp_path, capsys):
+    cfg, _ = config.init(config.root() / "demo" / "config.toml", project_name="demo", port=free_port())
+    cfg.policy["shape_on_request"] = False
+    core = cli._core(cfg)
+    brief = tmp_path / "brief.md"
+    body = "Findings\r\n\r\nA quoted command: sm add 'not authorized'.\r\n"
+    brief.write_bytes(body.encode())
+
+    def submit(summary):
+        assert cli.main(["-i", "demo", "handoff", "--summary", summary, "--source", "Codex test thread",
+                         "--body-file", str(brief), "--ref", "src/feed.py", "--ref", "issue 12",
+                         "--label", " Research ", "--label", "research"]) == 0
+        return capsys.readouterr().out.strip()
+
+    def board():
+        assert cli.main(["-i", "demo", "status"]) == 0
+        return capsys.readouterr().out
+
+    first = submit("Feed delay")
+    assert first.startswith("hin_")
+    status_text = board()
+    assert all(part in status_text for part in [first, "Feed delay", "Codex test thread", "h ago", "new since"])
+    assert body.strip() not in status_text
+    with serving(cfg, core):
+        def read(role, tool, **args):
+            return payload(call(cfg, role, tool, args))
+
+        def inbox():
+            return read("chief", "status")["handin_inbox"]
+
+        assert "handin_inbox" not in read("shaper", "status")
+        before = read("shaper", "shaper_context")
+        assert before["open_items"] == before["new_events"] == []
+        assert not agents.has_work(core.store, "shaper")
+        entry, = inbox()
+        assert entry["id"] == first and entry["new_since_last_look"] and entry["age_hours"] >= 0
+        assert "body" not in entry and "new since" not in board()
+        second = submit("Already tracked")
+        assert [(h["id"], h["new_since_last_look"]) for h in inbox()] == [(first, False), (second, True)]
+        full = read("chief", "handin_get", id=first)
+        assert (full["state"], full["body"], full["labels"], full["refs"]) == (
+            "pending", body, ["research"], ["src/feed.py", "issue 12"])
+        assert call(cfg, "chief", "handin_dismiss", {"id": second, "reason": " "}).is_error
+        read("chief", "handin_dismiss", id=second, reason="Tracked in issue 12")
+        assert [h["id"] for h in inbox()] == [first]
+        assert not read("shaper", "shaper_context")["new_events"]
+        item = read("chief", "handin_accept", id=first, text="Measure feed latency")["id"]
+        assert inbox() == [] and "Handed in from outside" not in board()
+        assert call(cfg, "chief", "handin_accept", {"id": first}).is_error
+        assert call(cfg, "chief", "handin_accept", {"id": second}).is_error
+        assert call(cfg, "chief", "handin_dismiss", {"id": first, "reason": "Late"}).is_error
+
+    assert [(e.kind, e.actor) for e in core.store.events()] == [
+        ("handin_received", "outside:handoff"), ("handin_received", "outside:handoff"),
+        ("handin_dismissed", "human:chief"), ("item_added", "human:chief")]
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    assert core.handin_get(chief, first)["item_id"] == item
+    dismissed = core.handin_get(chief, second)
+    assert dismissed["state"] == "dismissed" and dismissed["reason"] == "Tracked in issue 12"
+    for view in [core.item_get(shaper, item), *core.shaper_context(shaper)["open_items"]]:
+        assert (view["id"], view["text"], view["body"], view["handin_id"], view["refs"], view["labels"]) == (
+            item, "Measure feed latency", body, first, full["refs"], full["labels"])
+    assert [i["id"] for i in core.shaper_context(shaper)["open_items"]] == [item]
+    assert agents.has_work(core.store, "shaper")
+
+
 def test_chief_can_add_intake_and_read_status(server):
     cfg, core = server
     out = payload(call(cfg, "chief", "intake_add", {"text": "try a dark mode toggle"}))

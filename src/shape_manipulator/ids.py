@@ -1,4 +1,4 @@
-"""Prefixed ULIDs: `itm_`, `pkt_`, `ten_`, `run_` + 26 Crockford base32 chars."""
+"""Typed ids: a prefix and 26 Crockford base32 characters."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 import time
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-PREFIXES = ("itm", "pkt", "ten", "run")
+PREFIXES = ("itm", "pkt", "ten", "run", "hin")
 
 
 def ulid(ts_ms: int | None = None) -> str:

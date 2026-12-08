@@ -47,6 +47,47 @@ merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The re
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 how much context each measured shaper run received.
 
+### Hand a thread’s findings to the chief
+
+From a shape-manipulator checkout on the mini, install the shared skill for the agents
+you use. Both use the same `SKILL.md`.
+
+```sh
+# Claude Code
+mkdir -p ~/.claude/skills/hand-to-sm
+cp skills/hand-to-sm/SKILL.md ~/.claude/skills/hand-to-sm/
+
+# Codex
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills/hand-to-sm"
+cp skills/hand-to-sm/SKILL.md "${CODEX_HOME:-$HOME/.codex}/skills/hand-to-sm/"
+```
+
+In a new thread, say “hand this to the sm chief for my-project”, use `/hand-to-sm`
+in Claude Code, or mention `$hand-to-sm` in Codex. The agent writes a self-contained
+brief and returns its inbox ID. Scripts can submit the same way.
+
+```sh
+sm -i my-project handoff --summary "Explain the delayed feed refresh" \
+  --body-file findings.md --source "Codex feed investigation" \
+  --ref src/feed.py --label research
+```
+
+Use `--body-file -` to read stdin. The write-up must be nonblank UTF-8 and fit in
+32 KiB. `sm -i my-project status` shows pending briefs with their source and age.
+The chief reviews them with you. Accepting creates an intake item with the full brief
+attached. Dismissing records your reason.
+
+**Codex sandbox check (Mac mini, December 7, 2026).** Codex CLI 0.173.0 discovered
+the installed skill in a scratch Codex home. A workspace-write Codex thread ran
+the skill's command against a scratch instance under a writable temporary directory,
+with no MCP server running. Status showed one hand-in and zero intake items. After
+acceptance, the shaper received the original multiline body and `sm verify` passed.
+For an instance outside the thread's writable roots, approve the individual CLI command
+if the session supports approvals, or start a trusted thread with
+`codex --sandbox workspace-write --add-dir "$HOME/.shape-manipulator/my-project"`.
+That directory grant covers the entire selected instance. If the database is configured
+in a different directory, SQLite also needs write access there for its journal files.
+
 ### Weekly lesson review
 
 Each instance runs `sm -i <project> tick reviewer` weekly. The reviewer considers active
