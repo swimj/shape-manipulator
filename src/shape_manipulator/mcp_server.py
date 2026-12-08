@@ -96,10 +96,17 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
     async def lifespan(server: MCPServer):
         yield call
 
+    guidance = chief_guidance.build(cfg.project)
+    # Claude refreshes tools/list on resume but can retain earlier MCP instructions.
+    # Render copies so the fingerprint always covers the unstamped definitions.
+    tools = [
+        tool.model_copy(update={"description": tool.description.replace("{tools_version}", guidance.tools_version)})
+        for tool in registered_tools()
+    ]
     mcp = MCPServer(
         name=f"sm-{cfg.name}",
-        instructions=chief_guidance.build(cfg.project).instructions,
-        tools=registered_tools(),
+        instructions=guidance.instructions,
+        tools=tools,
         lifespan=lifespan,
         token_verifier=verifier,
         # The verifier checks both configured credentials and per-run research credentials.
@@ -200,7 +207,7 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def chief_reload(ctx: Context, tools_version: str) -> dict[str, Any]:
-        """Reload the current chief guidance. Pass the tools_version received at MCP initialization. [chief]"""
+        """Reload the current chief guidance. Pass tools_version={tools_version}. [chief]"""
         return await call(ctx, "chief_reload", tools_version=tools_version)
 
     @registry.add_tool
@@ -239,7 +246,7 @@ def registered_tools() -> list[Tool]:
         active lessons, lesson proposals, and completions since this role last looked. Chiefs also see pending
         outside hand-ins, Mac app decisions since their last look, open or stopped research and newly answered questions. Set peek=true to include
         older answers and preserve the last-look cursor. Chiefs pass their current guidance_version and
-        the tools_version from MCP initialization. [chief, shaper, research]"""
+        tools_version={tools_version}. [chief, shaper, research]"""
         return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version, peek=peek)
 
     @registry.add_tool

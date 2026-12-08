@@ -37,7 +37,8 @@ class Guidance:
         command = shlex.join(["sm", "-i", instance, "chief", "--continue"])
         resume = f"ask Justin to exit the chief and run `{command}`."
         if not launch_tools:
-            return f"Pass the tools_version received at launch. If none was supplied, {resume}"
+            return ("Pass the tools_version in your tool description. If it has no stamp, use the version "
+                    f"from MCP initialization. If neither supplied one, {resume}")
         return f"The chief's MCP tool definitions have changed. To load them, {resume}"
 
 

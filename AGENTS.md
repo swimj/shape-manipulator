@@ -285,9 +285,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   a question about the merged base. After an `sm upgrade`, `status` compares the guidance
   version the chief received with the current one. The chief calls `chief_reload` on a mismatch,
   tells Justin briefly and uses the returned version. Startup and reload share one
-  builder for the prompt and server instructions. A separate hash covers the chief’s
-  MCP tool names, descriptions and schemas. When these change, or the session predates
-  reload support, the chief asks Justin to exit and run `sm -i <project> chief --continue`.
+  builder for the prompt and server instructions. The chief copies the tools version
+  from the current `status` or `chief_reload` tool description on each call. This hash
+  covers the chief’s MCP tool names, descriptions and schemas. When these change, or
+  the session predates reload support, the chief asks Justin to exit and run
+  `sm -i <project> chief --continue`.
   Use `--resume <session-id>` for a specific conversation. Both resumed launches pass
   `--system-prompt-snapshot off` to load the current prompt alongside the current tools.
 - **Chief memory** lives in `<instance>/chief-code/memory/`. Both modes launch in
