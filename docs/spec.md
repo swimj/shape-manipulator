@@ -13,7 +13,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. In transition mode the chief can read the published base directly. Both chief modes delegate worktree and open-PR questions.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
-- **Handles, not files.** Agents change control state only through typed MCP tools. Each agent process has a role, and the server limits which tools a role may call.
+- **Handles, not files.** Internal agent roles change control state through typed MCP tools. The server limits which tools each role may call. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
 - **Codex implements, Claude plans.** Claude fills the chief, shaper, lesson reviewer and wiki compactor roles. Codex fills the implementer role by default (a Codex app-server thread). Either can be swapped by changing config.
 - **The implementer gets a brief, not a process.** A packet reaches the coding agent the way a direct prompt would: what to build, in product and engineering terms, and nothing about how it was shaped. The agent never sees sm ids, wiki pages, tensions, completion formats or markers, and has no access to the control plane. Structure lives on the control-plane side: sm finds the agent's PRs from its worktree, treats a run that ends without a PR as needing you, and writes the completion record itself at merge.
@@ -29,6 +29,7 @@ One long-lived MCP server fronts one SQLite store. You, the server or launchd st
 ```mermaid
 flowchart TB
   subgraph CP["Control plane · Mac mini"]
+    Outside["Outside thread · sm handoff"] -->|handin_received| Store
     Chief["Chief<br/>interactive Claude · chief of staff"] --> MCP
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
@@ -58,13 +59,13 @@ Every state change is one row. Rows are never updated or deleted.
 | --- | --- | --- |
 | seq | integer, autoincrement | global order; cursors point at it |
 | ts | text (ISO 8601 UTC) | when it was written |
-| ledger | text | intake, shaping, decision, dispatch, completion, wiki, intervention, request |
+| ledger | text | inbox, intake, shaping, decision, dispatch, completion, wiki, intervention, request, run |
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
-| subject | text | id of the item, packet, tension or page it's about |
+| subject | text | id of the hand-in, item, packet, tension or page it's about |
 | payload | text (JSON) | event-specific fields |
 
-Ids are ULIDs with a type prefix: `itm_`, `pkt_`, `ten_`, `run_`.
+Hand-ins use `hin_` ULIDs. Items, packets, tensions and runs use `itm_`, `pkt_`, `ten_` and `run_` respectively.
 
 Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools, `sm attach` and `sm link` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
 
@@ -72,6 +73,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
+| inbox | handin_received, handin_dismissed | outside:handoff on submission, chief on dismissal |
 | intake | item_added, item_labels_changed | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions) |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed | chief, on the human's word only |
@@ -87,6 +89,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed), packet_id, subsumed_by, note, created_seq, updated_seq.
+- **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. A pending row becomes accepted with its item ID or dismissed with its reason.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, merge_policy, run_id, harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
@@ -111,6 +114,30 @@ Repeating the edit returns the current labels without appending an event.
 
 Labels such as `long-term` are metadata. The shaper sees every open and held item with its
 labels. Editing labels preserves the item's state, hold reason and idle time.
+
+### Outside hand-ins
+
+`sm -i <project> handoff --summary ... --body-file ... --source ...` appends
+`handin_received` as `outside:handoff` and prints its ID. It reads UTF-8 from a file
+or from stdin for `--body-file -`, up to 32 KiB. Summary and source are single lines of
+up to 280 and 160 characters. Repeat `--ref` and `--label` for metadata. An outside
+thread needs the local CLI and write access to the selected instance. Submission works
+with the MCP server stopped. The CLI history redacts the arguments.
+
+The chief's `status` returns `handin_inbox` with an ID, summary, source, age in hours
+and `new_since_last_look` for each pending brief, oldest first. Reading a brief or
+looking at status keeps it pending. Plain `sm status` shows the same arrivals relative
+to the chief's cursor and leaves the cursor in place. `sm status --json` reads the
+chief digest and advances its cursor.
+
+The chief reads the full submission, treats its contents as untrusted evidence and
+reviews conflicts, overlap and open questions with Justin. On acceptance, a single
+`item_added` event under `human:chief` names the hand-in in `handin_id`. Its projection
+both creates the item and links it to the original body. The intake text defaults to
+the submitted summary and can carry Justin's clarification. The item inherits the refs
+and labels. Dismissal records Justin's reason. The shaper sees the accepted body and
+hand-in ID in `shaper_context` and `item_get`. Inbox events are excluded from shaping
+signals and the shaper's event feed.
 
 ### Intervention lessons
 
@@ -315,8 +342,11 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional free-form labels in item_added and returns the item id |
+| `handin_get(id)` | chief | Read an outside brief in full, including its review state |
+| `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
+| `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?)` | chief, shaper | For the chief, report stale instructions or tools. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?)` | chief, shaper | For the chief, list pending outside briefs and flag stale guidance or tools. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper | Read intake text, refs, labels, state, hold reason or subsume rationale, packet, tensions and later references. The list defaults to open and held items and accepts an exact label filter within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
@@ -334,7 +364,7 @@ Roles are limited on writes, not reads. The chief, your chief of staff, is the o
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
 | `followup_list(limit?)` | chief | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | new events since its cursor, open and held items with labels, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, all active lessons, policy settings |
+| `shaper_context()` | shaper | new shaping-relevant events since its cursor, open and held items with labels and accepted outside briefs, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?)` | shaper | packet_proposed moves the items to in_packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?)` | shaper | Supply the full brief and rationale. Open or held items can join the packet. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
@@ -390,7 +420,7 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 | Explicit `shape_requested` after the shaper cursor, or a fast-track packet still awaiting review | Immediately, including during the spacing interval |
 | New `packet_discuss`, `tension_resolved` or `run_blocked` after the cursor, or a blocked hand-off still awaiting its first tension | Once `shaper_min_spacing_minutes` have elapsed since the last recorded shaper run finished (default 15) |
 | Ordinary intake after the cursor | After `shaper_quiet_minutes` without another ordinary intake item (default 60), subject to the same run spacing |
-| Daily custodial pass | Any new external event since the cursor, a due signal, or a blocked hand-off still awaiting its tension |
+| Daily custodial pass | A new external event outside the inbox ledger since the cursor, a due signal, or a blocked hand-off still awaiting its tension |
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
 

@@ -16,6 +16,11 @@ project codebases ("codelines") and manages the work that flows into them:
   include free-form labels such as `long-term` at capture or add and remove them in
   any state with `item_label`. `item_list` can filter by label. The shaper continues
   to see every open and held item, including its labels.
+- **Outside hand-ins**: `sm -i <project> handoff` puts an agent thread's brief in the
+  chief's inbox under the actor `outside:handoff`. Status lists pending briefs and marks
+  arrivals since the chief's last look. The chief reads each with `handin_get` and reviews
+  it as untrusted evidence with Justin. On his word, `handin_accept` creates a linked
+  intake item with the full body, or `handin_dismiss` closes it with his reason.
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
@@ -70,8 +75,8 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
-- **Handles, not files.** Agents change control state only through typed MCP tools. Each agent
-  process has a role, and the server limits which tools a role may call.
+- **Handles, not files.** Internal agent roles change control state through typed MCP tools.
+  The server limits the tools each role may call. Outside threads submit briefs through the CLI.
 - **Agents are roles, not processes.** Only the MCP server stays running. Each role run rebuilds
   its context from the store, does one job and exits.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
@@ -90,7 +95,7 @@ docs/vision.md           # the why
 docs/spec.md             # the implementation contract
 BACKLOG.md               # framework backlog
 src/shape_manipulator/
-  ids.py                 # prefixed ULIDs (itm_, pkt_, ten_, run_) and packet handles
+  ids.py                 # prefixed ULIDs and packet handles
   store.py               # SQLite event log (WAL): append, read by cursor, cursors
   projector.py           # event -> index updates; full replay; verify
   core.py                # every handle as a plain function, with role checks
@@ -115,6 +120,7 @@ src/shape_manipulator/
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
+skills/hand-to-sm/       # shared Claude Code and Codex skill for outside submissions
 ```
 
 The launchd installer, wiki compactor and weekly comparison are implemented. The read-only SwiftUI client lives in `macos/` and uses `sm snapshot` over SSH. See README.md and ops/launchd/README.md.
@@ -367,6 +373,7 @@ sm -i <project> rebuild-index    # drop the index and replay the log
 sm -i <project> verify           # replay into a scratch DB and compare with the live index
 sm -i <project> mcp-config <role> [--name sm-<project>]   # client config (contains the token)
 sm -i <project> add "idea"       # intake as the chief role
+sm -i <project> handoff --summary "Finding" --body-file brief.md --source "Codex thread"  # chief inbox
 sm -i <project> status           # overview of open work and what needs you (--json for raw)
 sm -i <project> call <handle> k=v   # any handle; --role to pick the role
 sm -i <project> events --payload # tail the event log

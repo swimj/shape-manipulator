@@ -19,7 +19,7 @@ from typing import Any, Callable
 from . import command_log, inspection, lessons
 from .config import DEFAULT_POLICY, ROLES, LockBusy
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
-from .ids import new_id, short_handle
+from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS
 from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Store
@@ -36,6 +36,9 @@ REPLY_QUEUED = """p.state = 'blocked' AND EXISTS (
     SELECT 1 FROM packet_amendments a WHERE a.blocked_seq = p.blocked_seq AND a.packet_id = p.id)"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed")
+HANDIN_BODY_BYTES = 32 * 1024
+ITEMS_WITH_BRIEFS = """(SELECT i.*, h.id AS handin_id, h.body FROM items i
+                       LEFT JOIN handins h ON h.item_id = i.id)"""
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {
     "go": ("packet_go", ("proposed", "deferred")),
@@ -175,7 +178,35 @@ def _labels(values: list[str] | None) -> set[str]:
     return {_label(value) for value in values or []}
 
 
-SM_ID = re.compile(r"\b(?:itm|pkt|ten|run)_[0-9A-HJKMNP-TV-Z]{26}\b")
+SM_ID = re.compile(r"\b(?:" + "|".join(PREFIXES) + r")_[0-9A-HJKMNP-TV-Z]{26}\b")
+
+
+def receive_handin(store: Store, summary: str, source: str, body: bytes,
+                   refs: list[str], labels: list[str]) -> str:
+    """Local CLI entry point. The source is the submitter's description."""
+    for value, field, limit in ((summary, "summary", 280), (source, "source", 160)):
+        _nonempty(value, field)
+        _require(value.isprintable() and len(value) <= limit,
+                 f"{field} must be a single printable line of at most {limit} characters")
+    _require(len(body) <= HANDIN_BODY_BYTES, f"body exceeds {HANDIN_BODY_BYTES} bytes")
+    try:
+        brief = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HandleError("body must be UTF-8 text") from exc
+    _nonempty(brief, "body")
+    handin_id = new_id("hin")
+    store.append("handin_received", actor="outside:handoff", subject=handin_id,
+                 payload={"summary": summary, "source": source, "body": brief,
+                          "refs": refs, "labels": sorted(_labels(labels))})
+    return handin_id
+
+
+def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[str, Any]]:
+    rows = store.query("SELECT h.id, h.summary, h.source, e.ts, h.created_seq FROM handins h"
+                       " JOIN events e ON e.seq = h.created_seq WHERE h.state = 'pending' ORDER BY h.created_seq")
+    return [{"id": r["id"], "summary": r["summary"], "source": r["source"],
+             "age_hours": round((now - datetime.fromisoformat(r["ts"])).total_seconds() / 3600, 2),
+             "new_since_last_look": r["created_seq"] > last_look} for r in rows]
 
 
 def _brief_body(body_md: str | None) -> str:
@@ -278,7 +309,7 @@ class Core:
         return short_handle(packet_id, {r[0] for r in self.store.query("SELECT handle FROM packets")})
 
     def _item(self, item_id: str) -> dict[str, Any]:
-        i = _row(self.store.query_one("SELECT * FROM items WHERE id = ?", (item_id,)))
+        i = _row(self.store.query_one(f"SELECT * FROM {ITEMS_WITH_BRIEFS} WHERE id = ?", (item_id,)))
         _require(i is not None, f"no item {item_id!r}")
         return i  # type: ignore[return-value]
 
@@ -428,15 +459,48 @@ class Core:
     @handle("chief", writes=True)
     def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None,
                    labels: list[str] | None = None) -> dict[str, Any]:
+        return self._add_item(caller, text, refs, labels)
+
+    def _add_item(self, caller: Caller, text: str, refs: list[str] | None, labels: list[str] | None,
+                  handin_id: str | None = None) -> dict[str, Any]:
         _nonempty(text, "text")
         refs = refs or []
         _require(isinstance(refs, list) and all(isinstance(r, str) for r in refs), "refs must be a list of strings")
         item_id = new_id("itm")
         payload = {"text": text, "refs": refs}
+        if handin_id is not None:
+            payload["handin_id"] = handin_id
         if normalized := _labels(labels):
             payload["labels"] = sorted(normalized)
         ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
         return {"id": item_id, "seq": ev.seq}
+
+    @handle("chief")
+    def handin_get(self, caller: Caller, id: str) -> dict[str, Any]:
+        row = _row(self.store.query_one("SELECT * FROM handins WHERE id = ?", (id,)))
+        if row is None:
+            raise HandleError(f"no hand-in {id!r}")
+        return row
+
+    def _pending_handin(self, caller: Caller, id: str) -> dict[str, Any]:
+        row = self.handin_get(caller, id)
+        _require(row["state"] == "pending", f"hand-in {id} is already {row['state']}")
+        return row
+
+    @handle("chief", writes=True)
+    def handin_accept(self, caller: Caller, id: str, text: str | None = None) -> dict[str, Any]:
+        with self.store.transaction():
+            row = self._pending_handin(caller, id)
+            return self._add_item(caller, row["summary"] if text is None else text,
+                                  row["refs"], row["labels"], handin_id=id)
+
+    @handle("chief", writes=True)
+    def handin_dismiss(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
+        _nonempty(reason, "reason")
+        with self.store.transaction():
+            self._pending_handin(caller, id)
+            ev = self.store.append("handin_dismissed", actor=caller.actor, subject=id, payload={"reason": reason})
+        return {"id": id, "seq": ev.seq, "state": "dismissed"}
 
     @handle("chief", writes=True)
     def item_label(self, caller: Caller, id: str, add: list[str] | None = None,
@@ -458,7 +522,12 @@ class Core:
     def status(self, caller: Caller, guidance_version: str | None = None,
                tools_version: str | None = None) -> dict[str, Any]:
         cursor_role = f"{caller.role}:status"
-        last_look = self.store.get_cursor(cursor_role)
+        with self.store.transaction():
+            last_look = self.store.get_cursor(cursor_role)
+            through = self.store.max_seq()
+            merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
+            inbox = pending_handins(self.store, last_look, self.clock()) if caller.role == "chief" else None
+            self.store.set_cursor(cursor_role, through)
         completions = [
             {
                 "seq": e.seq,
@@ -468,10 +537,8 @@ class Core:
                 if isinstance(e.payload.get("completion"), dict)
                 else None,
             }
-            for e in self.store.events(after=last_look, kinds=["packet_merged"])
+            for e in merges
         ]
-        through = self.store.max_seq()
-        self.store.set_cursor(cursor_role, through)
 
         def count(state: str) -> int:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
@@ -518,6 +585,8 @@ class Core:
             "transition": self._transition(),
             "through_seq": through,
         }
+        if inbox is not None:
+            result["handin_inbox"] = inbox
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
@@ -625,7 +694,10 @@ class Core:
 
     @handle("chief", "shaper")
     def item_get(self, caller: Caller, id: str) -> dict[str, Any]:
-        item = self._item_view(self._item(id))
+        row = self._item(id)
+        item = self._item_view(row)
+        if row["handin_id"]:
+            item.update(handin_id=row["handin_id"], body=row["body"])
         if item["packet_id"]:
             item["packet"] = self._summary(self._packet(item["packet_id"]))
         if item["subsumed_by"]:
@@ -811,13 +883,14 @@ class Core:
     def shaper_context(self, caller: Caller) -> dict[str, Any]:
         cursor = self.store.get_cursor("shaper")
         through = self.store.max_seq()
-        items = _rows(self.store.query("SELECT * FROM items WHERE state IN ('open', 'held') ORDER BY created_seq"))
+        items = _rows(self.store.query(f"SELECT * FROM {ITEMS_WITH_BRIEFS}"
+                                      " WHERE state IN ('open', 'held') ORDER BY created_seq"))
         for item in items:
             item["age_hours"] = self._age_hours(item["created_seq"])
             item["idle_hours"] = self._age_hours(item["updated_seq"])
         awaiting = self._awaiting_count()
         events = []
-        for event in self.store.events(after=cursor, through=through):
+        for event in self.store.events(after=cursor, through=through, exclude_ledger="inbox"):
             if event.kind == "shaper_input_measured":
                 continue
             entry = event.as_dict()

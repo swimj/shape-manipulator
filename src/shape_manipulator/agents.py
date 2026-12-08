@@ -82,7 +82,7 @@ class RunResult:
 def has_work(store: Store, role: str) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    if store.query_one("SELECT 1 FROM events WHERE seq > ? AND actor NOT GLOB ? LIMIT 1",
+    if store.query_one("SELECT 1 FROM events WHERE seq > ? AND ledger != 'inbox' AND actor NOT GLOB ? LIMIT 1",
                        (cursor, f"{role}:*")):
         return True
     return role == "shaper" and bool(store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} LIMIT 1"))

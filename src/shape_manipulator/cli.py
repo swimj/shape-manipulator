@@ -8,11 +8,12 @@ import os
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, suppress
-from datetime import datetime
+from contextlib import ExitStack, closing, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -20,7 +21,7 @@ from uuid import uuid4
 import tomlkit
 
 from . import command_log, config, lessons, upgrade_pending
-from .core import HANDLES, Caller, Core, HandleError, RoleError
+from .core import HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, pending_handins, receive_handin
 from .ids import is_handle
 from .store import Store
 
@@ -106,6 +107,24 @@ def cmd_add(args: argparse.Namespace) -> int:
     return _invoke(args, config.load(), "chief", "intake_add", {"text": " ".join(args.text)})
 
 
+def cmd_handoff(args: argparse.Namespace) -> int:
+    try:
+        if args.body_file == "-":
+            body = sys.stdin.buffer.read(HANDIN_BODY_BYTES + 1)
+        else:
+            with Path(args.body_file).open("rb") as f:
+                body = f.read(HANDIN_BODY_BYTES + 1)
+    except OSError as exc:
+        return _failure(args, 2, exc, "error reading hand-in body: ")
+    try:
+        with closing(_store(config.load())) as store:
+            handin_id = receive_handin(store, args.summary, args.source, body, args.ref, args.label)
+    except (sqlite3.OperationalError, PermissionError) as exc:
+        return _failure(args, 1, exc, "cannot write the selected instance: ", "Instance write failed")
+    print(handin_id)
+    return 0
+
+
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
     from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
@@ -163,6 +182,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     out = [f"{name}: {n(items, 'idea')} in intake, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
     if paused:
         out.extend([upgrade_pending.PAUSED, ""])
+    inbox = pending_handins(store, store.get_cursor("chief:status"), datetime.now(UTC))
+    if inbox:
+        out.append("Handed in from outside")
+        for handin in inbox:
+            new = " · new since chief's last look" if handin["new_since_last_look"] else ""
+            out.append(f"  {handin['id']}  {handin['summary']}  ({handin['source']}, {handin['age_hours']:g}h ago{new})")
+        out.append("")
     stacks = pr_stacks(packets)
     by_id = {p["id"]: p for p in packets}
     stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
@@ -395,7 +421,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *web_tools]
     if allow_bash:
         tools.append("Bash")
-    read_handles = ("status", "packet_get", "packet_list", "item_get", "item_list", "tension_get", "tension_list",
+    read_handles = ("status", "handin_get", "packet_get", "packet_list", "item_get", "item_list", "tension_get", "tension_list",
                     "wiki_read", "event_query", "handoff_run", "config_view", "command_history", "followup_list",
                     "lesson_list", "lesson_proposal_list", "pr_read")
     chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
@@ -1026,6 +1052,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
+    p = command("handoff", "one instance", "submit an outside brief to the chief's inbox")
+    p.add_argument("--summary", required=True, help="one-line summary, up to 280 characters")
+    p.add_argument("--body-file", required=True, metavar="PATH", help="UTF-8 write-up, up to 32 KiB (use - for stdin)")
+    p.add_argument("--source", required=True, help="source thread or agent, up to 160 characters")
+    p.add_argument("--ref", action="append", default=[], help="supporting reference (repeatable)")
+    p.add_argument("--label", action="append", default=[], help="intake label (repeatable)")
+    p.set_defaults(func=cmd_handoff)
+
     p = command("config", "one instance", "show or set hand-off settings (all instances with --all-instances)",
                 description="Show effective settings and Codex catalog choices. A model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
@@ -1046,7 +1080,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_config)
 
     status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "
-                   "answered hand-offs waiting to resume and lesson proposals.")
+                   "answered hand-offs waiting to resume, outside hand-ins and lesson proposals.")
     p = command("status", "one instance", "show open work and what needs you", description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)

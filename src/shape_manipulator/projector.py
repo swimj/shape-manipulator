@@ -28,6 +28,19 @@ NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR state IN ('blocked', 'merge_blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS handins (
+    id          TEXT PRIMARY KEY,
+    summary     TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    refs        TEXT NOT NULL,
+    labels      TEXT NOT NULL,
+    created_seq INTEGER NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'pending',
+    item_id     TEXT UNIQUE,
+    reason      TEXT
+);
+CREATE INDEX IF NOT EXISTS handins_by_state ON handins(state, created_seq);
 CREATE TABLE IF NOT EXISTS items (
     id          TEXT PRIMARY KEY,
     text        TEXT NOT NULL,
@@ -212,9 +225,10 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 27
+INDEX_VERSION = 28
 
 INDEX_TABLES: dict[str, str] = {
+    "handins": "id",
     "items": "id",
     "packets": "id",
     "restack_comments": "seq",
@@ -290,15 +304,33 @@ def _label_set(value: Any) -> set[str]:
     return {label for label in _list(value) if isinstance(label, str)}
 
 
+@_on("handin_received")
+def _handin_received(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute("INSERT OR IGNORE INTO handins (id, summary, source, body, refs, labels, created_seq)"
+                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (e.subject, _str(p.get("summary")), _str(p.get("source")), _str(p.get("body")),
+                  _json(_list(p.get("refs"))), _json(sorted(_label_set(p.get("labels")))), e.seq))
+
+
+@_on("handin_dismissed")
+def _handin_dismissed(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE handins SET state='dismissed', reason=? WHERE id=? AND state='pending'",
+                 (_str(e.payload.get("reason")), e.subject))
+
+
 @_on("item_added")
 def _item_added(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     labels = sorted(_label_set(p.get("labels")))
-    conn.execute(
+    inserted = conn.execute(
         "INSERT OR IGNORE INTO items (id, text, refs, labels, state, created_seq, updated_seq)"
         " VALUES (?, ?, ?, ?, 'open', ?, ?)",
         (e.subject, _str(p.get("text")), _json(_list(p.get("refs"))), _json(labels), e.seq, e.seq),
     )
+    if inserted.rowcount and isinstance(p.get("handin_id"), str):
+        conn.execute("UPDATE handins SET state='accepted', item_id=? WHERE id=? AND state='pending'",
+                     (e.subject, p["handin_id"]))
 
 
 @_on("item_labels_changed")

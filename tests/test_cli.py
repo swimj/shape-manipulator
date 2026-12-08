@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -129,6 +130,40 @@ def test_incomplete_review_waits_for_next_wake(sm_home, monkeypatch):
     monkeypatch.setattr(agents, "trigger_tick", lambda home, role: ticks.append(role))
     assert cli.main(["tick", "shaper"]) == 1 and not ticks
     assert cli.main(["check-shaper"]) == 0 and ticks == ["shaper"]
+
+
+def test_handoff_stdin_and_body_validation(sm_home, capsys, monkeypatch, tmp_path):
+    from shape_manipulator import command_log
+    from shape_manipulator.core import HANDIN_BODY_BYTES
+    from shape_manipulator.store import Store
+
+    brief = tmp_path / "private findings.md"
+    args = ["-i", "demo", "handoff", "--summary", "Private summary", "--source", "Private thread", "--body-file"]
+    assert "No such file" in run(capsys, *args, str(brief))[2]
+    for data, message in [(b" \n", "non-empty"), (b"\xff", "UTF-8"),
+                          (b"a" * HANDIN_BODY_BYTES + b"b", "exceeds")]:
+        brief.write_bytes(data)
+        rc, _, err = run(capsys, *args, str(brief))
+        assert rc and message in err
+    store = Store(sm_home / "state.db")
+    assert store.max_seq() == 0
+
+    # The limit is in bytes, including on stdin. Preserve every byte of a valid write-up.
+    data = ("私" * (HANDIN_BODY_BYTES // 3)).encode() + b"\r\n"
+    assert len(data) == HANDIN_BODY_BYTES
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data + b"!")))
+    assert "exceeds" in run(capsys, *args, "-")[2]
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+    rc, out, err = run(capsys, *args, "-")
+    assert rc == 0 and not err
+    event, = store.events()
+    assert (out.strip(), event.actor, event.payload["body"]) == (event.subject, "outside:handoff", data.decode())
+    assert store.query("SELECT * FROM items") == []
+    records = command_log.recent(sm_home, "handoff", 20)
+    assert len(records) == 6
+    for record in records:
+        assert set(record["args"].values()) == {command_log.REDACTED}
+        assert all(secret not in str(record) for secret in ["Private", brief.name, "私"])
 
 
 def test_add_status_call_events_verify(capsys):
