@@ -40,6 +40,7 @@ SPEC_ROLES = {
     "packet_get": {"chief", "shaper", "compactor", "reviewer", "research"},
     "packet_list": {"chief", "shaper", "compactor", "research"},
     "packet_decide": {"chief"},
+    "packet_prioritize": {"chief"},
     "packet_dismiss": {"chief"},
     "tension_resolve": {"chief", "shaper"},
     "item_list": {"chief", "shaper", "research"},
@@ -105,6 +106,7 @@ EXAMPLE_ARGS = {
     "packet_get": {"id": "pkt_x"},
     "packet_list": {},
     "packet_decide": {"id": "pkt_x", "decision": "go"},
+    "packet_prioritize": {"id": "pkt_x", "urgent": True},
     "packet_dismiss": {"id": "pkt_x", "note": "Covered elsewhere"},
     "tension_resolve": {"id": "ten_x", "resolution": "r"},
     "item_list": {},
@@ -595,6 +597,45 @@ def test_dismiss_refuses_every_state_except_failed(core, event):
     with pytest.raises(HandleError, match="only failed packets"):
         core.packet_dismiss(CHIEF, pid, "Covered elsewhere")
     assert core.store.max_seq() == before
+
+
+@pytest.mark.parametrize("event", [None, "packet_discuss", "packet_deferred", "packet_queued", "run_started",
+                                   "run_blocked", "run_failed", "pr_opened", "pr_merge_blocked", "packet_merged",
+                                   "packet_no_go", "packet_abandoned", "packet_dismissed"])
+def test_priority_requires_unclaimed_approval_for_both_packets(core, event):
+    store = core.store
+    for pid in ("pkt_ab", "pkt_cd"):
+        store.append("packet_proposed", actor="shaper", subject=pid)
+    store.append("packet_go", actor="chief", subject="pkt_ab")
+    if event:
+        store.append(event, actor="test", subject="pkt_cd")
+    before = store.max_seq()
+    with pytest.raises(HandleError, match="requires an approved packet"):
+        core.packet_prioritize(CHIEF, "cd", urgent=True)
+    with pytest.raises(HandleError, match="requires an approved packet"):
+        core.packet_prioritize(CHIEF, "ab", before="cd")
+    assert store.max_seq() == before
+
+
+def test_priority_refuses_invalid_or_stale_moves_without_writing(core):
+    store = core.store
+    for pid in ("pkt_ab", "pkt_cd"):
+        store.append("packet_proposed", actor="shaper", subject=pid)
+        store.append("packet_go", actor="chief", subject=pid)
+    seen = store.max_seq()
+    core.packet_prioritize(CHIEF, "ab", urgent=True)
+    for ref, args, message in [
+        ("ab", {"urgent": False, "seen_through": seen}, "changed"),
+        ("cd", {"before": "ab", "seen_through": seen}, "changed"),
+        ("ab", {"before": "pkt_ab"}, "before itself"),
+        ("ab", {"before": "missing"}, "no packet"),
+        ("ab", {}, "exactly one"),
+        ("ab", {"urgent": False, "before": "cd"}, "exactly one"),
+        ("ab", {"urgent": "false"}, "true or false"),
+    ]:
+        with pytest.raises(HandleError, match=message):
+            core.packet_prioritize(CHIEF, ref, **args)
+    assert store.max_seq() == seen + 1
 
 
 @pytest.mark.parametrize("event", [None, "packet_go", "packet_discuss", "packet_no_go", "packet_queued",

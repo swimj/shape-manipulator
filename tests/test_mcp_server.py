@@ -422,6 +422,23 @@ def test_shaper_wake_on_writes_obeys_server_policy(server, monkeypatch):
     assert checks == [written["seq"]]
 
 
+def test_chief_prioritizes_approval_and_reads_back_queue(server, monkeypatch):
+    cfg, core = server
+    for handle, title in [("hx", "Fix export"), ("yg", "Rebuild index")]:
+        core.store.append("packet_proposed", actor="shaper", subject=f"pkt_{handle}", payload={"title": title})
+        core.store.append("packet_go", actor="human:chief", subject=f"pkt_{handle}")
+    wakes = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", wakes.append)
+    args = {"id": "yg", "before": "hx"}
+    assert call(cfg, "shaper", "packet_prioritize", args).is_error
+    queue = payload(call(cfg, "chief", "packet_prioritize", args))["queue"]
+    assert [(p["handle"], p["title"]) for p in queue] == [("yg", "Rebuild index"), ("hx", "Fix export")]
+    event, = core.store.events(kinds=["packet_reprioritized"])
+    assert (event.ledger, event.actor, event.subject, event.payload) == (
+        "decision", "human:chief", "pkt_yg", {"before": "pkt_hx"})
+    assert wakes == [cfg.instance_dir]
+
+
 def test_shaper_flow_records_run_id_as_actor(server, monkeypatch):
     cfg, core = server
     item = payload(call(cfg, "chief", "intake_add", {"text": "rename the settings page"}))["id"]

@@ -204,6 +204,11 @@ discussion and ask how he wants to proceed. Do not replay the action.
     queue is full. If he gives a go, no-go or discuss on a deferred packet, record that decision
     directly. Leave it parked until he asks.
   When he asks what these mean, explain them in these terms.
+- When Justin explicitly asks to change the order of approved work, call `packet_prioritize`
+  with his exact handle or full id. For “run hx before yg”, pass `id=hx, before=yg`.
+  The moved packet takes the target’s urgency. For “run next” or “clear urgent”, pass
+  `urgent=true` or `urgent=false`. Both packets in a move must still be approved and unstarted.
+  Read back the queue by handle and title. Mention any `waiting_on` parent.
 - Call `packet_dismiss(id, note)` only when Justin explicitly says a failed packet's PR
   was closed on purpose. Use the packet's handle or full id and record his reason in his
   words. Confirm the handle and title. Dismissal is terminal and keeps the items in the packet.

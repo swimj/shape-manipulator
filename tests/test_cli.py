@@ -282,6 +282,40 @@ def test_app_decision_requires_current_confirmation_and_dismiss_reason(sm_home, 
     assert store.max_seq() == last.seq
 
 
+def test_app_priority_actions_and_status_follow_dispatch_order(sm_home, capsys, monkeypatch):
+    from shape_manipulator import launchd
+    from shape_manipulator.store import Store
+
+    store = Store(sm_home / "state.db")
+    wakes = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", wakes.append)
+    for handle in ("42", "yg", "hx"):
+        store.append("packet_proposed", actor="shaper", subject=f"pkt_{handle}", payload={"title": f"Build {handle}"})
+    for handle in ("yg", "42", "hx"):
+        store.append("packet_go", actor="chief", subject=f"pkt_{handle}")
+    capsys.readouterr()
+    snap = json.loads(run(capsys, "snapshot")[1])
+    assert [(p["handle"], p["app_actions"]) for p in snap["packets"]] == [(h, ["urgent"]) for h in ("yg", "42", "hx")]
+    assert run(capsys, "decide", "hx", "urgent", "--seen-through", str(snap["through_seq"]))[0] == 0
+    event, = store.events(after=snap["through_seq"])
+    assert (event.actor, event.kind, event.payload) == ("human:app", "packet_reprioritized", {"urgent": True})
+    first = json.loads(run(capsys, "snapshot")[1])["packets"][0]
+    assert (first["handle"], first["urgent"], first["app_actions"]) == ("hx", 1, ["not-urgent"])
+    assert "changed" in run(capsys, "decide", "hx", "not-urgent", "--seen-through", str(snap["through_seq"]))[2]
+    assert run(capsys, "decide", "hx", "not-urgent")[0] == 0
+    assert run(capsys, "decide", "hx", "before", "42")[0] == 0
+    board = run(capsys, "status")[1].split("Approved, not dispatched yet")[1]
+    assert board.index("Build yg") < board.index("Build hx") < board.index("Build 42")
+    digest = json.loads(run(capsys, "status", "--json")[1])
+    assert [p["handle"] for p in digest["in_flight"]] == ["yg", "hx", "42"]
+    assert [a["action"] for a in digest["app_actions_since_last_look"]] == ["urgent", "not-urgent", "before 42"]
+    assert wakes == [sm_home] * 3
+    seq = store.max_seq()
+    for invalid in (("before",), ("urgent", "42"), ("before", "42", "--note", "move")):
+        assert run(capsys, "decide", "hx", *invalid)[0] != 0
+    assert store.max_seq() == seq
+
+
 def test_chief_sees_each_app_action_once(sm_home, capsys):
     from shape_manipulator.core import Caller, Core
     from shape_manipulator.store import Store

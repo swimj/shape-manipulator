@@ -200,6 +200,10 @@ The app also checks the selected instance's event sequence every 15 seconds and 
 
 In **Work**, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, **Dismiss** on a failed packet, or **Rebase PR** on an eligible open hand-off PR. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
 
-The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next status check and flags any conflict with your conversation. You can also see them with `sm status`.
+For an approved packet waiting to start, choose **Run next** to mark it urgent or **Clear urgent** to return it to normal priority. Urgent approvals run first among eligible packets. Work marks them **Urgent**.
+
+The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next status check and flags any conflict with your conversation.
+
+To put one approval immediately ahead of another, ask the chief to “run hx before yg” or use `sm -i csa decide hx before yg`. The moved packet takes the target’s urgency. Use `sm -i csa decide hx urgent` or `sm -i csa decide hx not-urgent` to change just urgency. `sm status` shows eligible approvals in dispatch order and identifies packets waiting on a parent.
 
 **Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

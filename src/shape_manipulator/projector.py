@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from .store import Event
 
 OPEN_PACKET = "state NOT IN ('merged', 'rejected', 'abandoned', 'dismissed')"
+QUEUE_KEY = "COALESCE(queue_seq, approved_seq, created_seq)"
+PACKET_ORDER = f"urgent DESC, CASE WHEN state = 'approved' THEN {QUEUE_KEY} ELSE created_seq END, created_seq"
 
 # Index a packet's own reasons for appearing in Needs you. Dependency reasons use packets_parent.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
@@ -89,7 +91,7 @@ CREATE TABLE IF NOT EXISTS packets (
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
     execution     TEXT NOT NULL,         -- handoff | attached
     merge_policy  TEXT,                  -- policy delivered at hand-off kickoff
-    urgent        INTEGER NOT NULL,      -- fast lane: 1 if Justin asked for it now
+    urgent        INTEGER NOT NULL,
     go_on_clear   INTEGER NOT NULL,      -- fast lane: Justin's go, pending the shaper's review
     review_note   TEXT,                  -- the shaper's review of an urgent packet
     worktree      TEXT,
@@ -118,6 +120,7 @@ CREATE TABLE IF NOT EXISTS packets (
     revised_seq   INTEGER,               -- most recent revision to the brief
     revision_kept_go INTEGER NOT NULL DEFAULT 0,
     approved_seq  INTEGER,
+    queue_seq     INTEGER,               -- overrides the approval sequence for dispatch order
     updated_seq   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS packets_needing_you ON packets(id, state) WHERE {NEEDS_YOU};
@@ -239,7 +242,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 29
+INDEX_VERSION = 30
 
 INDEX_TABLES: dict[str, str] = {
     "research_questions": "id",
@@ -550,7 +553,8 @@ def _item_subsumed(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("packet_go")
 def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, state="approved", approved_seq=e.seq, decision_note=_str(e.payload.get("note")) or None)
+    _set_packet(conn, e, state="approved", approved_seq=e.seq, queue_seq=None,
+                decision_note=_str(e.payload.get("note")) or None)
     if e.payload.get("execution") in EXECUTIONS:
         _set_packet(conn, e, execution=e.payload["execution"])
 
@@ -559,11 +563,30 @@ def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_cleared(conn: sqlite3.Connection, e: Event) -> None:
     """The shaper cleared an urgent packet. Justin's conditional go now stands."""
     conn.execute(
-        "UPDATE packets SET state = 'approved', approved_seq = ?"
+        "UPDATE packets SET state = 'approved', approved_seq = ?, queue_seq = NULL"
         " WHERE id = ? AND go_on_clear = 1 AND state = 'proposed'",
         (e.seq, e.subject),
     )
     _set_packet(conn, e, review_note=_str(e.payload.get("note")) or None)
+
+
+@_on("packet_reprioritized")
+def _packet_reprioritized(conn: sqlite3.Connection, e: Event) -> None:
+    if "before" in e.payload:
+        target = conn.execute(f"SELECT {QUEUE_KEY}, urgent FROM packets WHERE id = ?"
+                              " AND EXISTS (SELECT 1 FROM packets WHERE id = ?)",
+                              (_str(e.payload["before"]), e.subject)).fetchone()
+        if target is None:
+            return
+        position, urgent = target
+        # Make an integer slot. A move advances existing keys by at most one,
+        # so the next approval event always sorts after the current keys.
+        # Include startup claims since a minor revision can return one to approved.
+        conn.execute(f"UPDATE packets SET queue_seq = {QUEUE_KEY} + 1"
+                     f" WHERE state IN ('approved', 'queued') AND {QUEUE_KEY} >= ?", (position,))
+        _set_packet(conn, e, queue_seq=position, urgent=urgent)
+    elif type(e.payload.get("urgent")) is bool:
+        _set_packet(conn, e, urgent=int(e.payload["urgent"]))
 
 
 @_on("packet_flagged")

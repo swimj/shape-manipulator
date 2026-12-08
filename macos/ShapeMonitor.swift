@@ -661,6 +661,9 @@ private struct PacketTitle: View {
                     .accessibilityLabel("Size \(size)")
             }
             Markdown.inline(packet.title)
+            if packet.state == "approved", packet.urgent == 1 {
+                Text("Urgent").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
             if packet.state == "proposed", packet.revised_seq != nil {
                 Text("Revised").font(.caption).foregroundStyle(.secondary).fixedSize()
             } else if packet.revision_kept_go == 1 {
