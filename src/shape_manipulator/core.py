@@ -411,6 +411,24 @@ class Core:
     # -- chief -----------------------------------------------------------
 
     @handle("chief", writes=True)
+    def open_research_thread(self, caller: Caller, topic: str, refs: list[str] | None = None) -> dict:
+        from . import config, research_threads
+        from .codex_app import AppServerError
+        from .dispatch import CommandError
+
+        _nonempty(topic, "topic")
+        _require(all(c.isprintable() or c.isspace() for c in topic), "topic contains a control character")
+        _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) and r for r in refs),
+                 "refs must be a list of nonempty strings")
+        refs = refs or []
+        context = research_threads.references(self, caller, refs)
+        cfg = config.load(self.instance_dir / "config.toml")
+        try:
+            return research_threads.prepare(cfg, self.store, caller, topic, refs, context)
+        except (AppServerError, CommandError, OSError) as exc:
+            raise HandleError(f"Could not prepare research thread: {exc}") from exc
+
+    @handle("chief", writes=True)
     def research_ask(self, caller: Caller, question: str, refs: list[str] | None = None) -> dict[str, Any]:
         _nonempty(question, "question")
         _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) for r in refs),

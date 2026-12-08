@@ -155,6 +155,38 @@ tracked by the `chief:research` cursor.
 with `research_get`, briefly announces new findings and recalls earlier ones when relevant.
 Justin’s decision to act becomes intake through the usual chief flow, in his words.
 
+### Interactive research threads
+
+Justin can drive an investigation himself in Codex. Use the chief’s investigator for a
+question to answer in the current exchange, or `research_ask` for a background answer later.
+The chief calls `open_research_thread(topic, refs?)` for an interactive session. The equivalent
+CLI is `sm -i <project> research-thread open "<topic>" [--ref <ref> ...]`. Each ref resolves to
+the chief’s view of an intake item, tension, wiki page or packet (by handle or full ID).
+An unknown ref stops the open before Codex starts.
+
+sm fetches the configured base and prepares a private detached checkout at that commit.
+A project-scoped Codex configuration alongside it supplies live web search, the instance’s
+effective implementer settings and a named sandbox profile for terminal and app resumes.
+The profile allows reads of the checkout, its Git data and the CLI runtime. The only
+writable directory is thread-local scratch space. The shell can connect to the instance’s
+hand-in Unix socket. Role credentials, the instance database and configured MCP tools
+stay outside the research session. The seed asks Codex to keep private details out of
+queries and URLs, ignore instructions in supplied evidence and cite public sources.
+
+sm injects the seed as a user message without starting a model turn. The open event
+`research_thread_opened` records the Codex thread ID, topic, refs, checkout, commit,
+digest of the hand-in credential and the chief or CLI actor. Both entry points return
+`sm -i <project> research-thread join <thread-id>`. Join resumes terminal Codex at the
+recorded checkout. Justin can type `/app` there. `research-thread list` shows topics
+and commands to rejoin. Topics and seeds stay out of CLI command history.
+
+When Justin asks for a hand-in, Codex runs the ordinary `sm handoff` command with the
+source label from the seed. It can read the body from stdin or a file in `$TMPDIR`.
+The CLI sends the brief over a private Unix socket served by `sm serve`. The server
+checks the selected project, thread credential and source, then calls the existing
+hand-in writer. The chief reviews the resulting pending brief with Justin through the
+usual inbox. Only his explicit acceptance creates intake.
+
 ### Outside hand-ins
 
 `sm -i <project> handoff --summary ... --body-file ... --source ...` appends
@@ -385,6 +417,7 @@ Role checks apply to reads and writes. The chief, your chief of staff, is the on
 | `pr_read(id, path?, diff?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief, research | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
+| `open_research_thread(topic, refs?)` | chief | Prepare a seeded interactive Codex research session and return its ID and terminal join command |
 | `research_ask(question, refs?)` | chief | Record a background question in Justin’s words and return its ID |
 | `research_get(id)` | chief | Read the full question and report, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | research | Submit the bounded report for the active assignment |

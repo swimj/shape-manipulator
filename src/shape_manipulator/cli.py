@@ -102,8 +102,9 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "handoff_run": "id", "pr_read": "id", "pr_rebase": "id", "pr_feedback": "id",
                 "packet_decide": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
+    verbatim = {"pr_feedback": "message", "pr_read": "path", "research_ask": "question", "open_research_thread": "topic"}
     kwargs = json.loads(args.json) if args.json else _parse_kv(
-        args.args, text_key=text_key, verbatim={"pr_feedback": "message", "pr_read": "path", "research_ask": "question"}.get(args.handle))
+        args.args, text_key=text_key, verbatim=verbatim.get(args.handle))
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
 
 
@@ -121,9 +122,15 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     except OSError as exc:
         return _failure(args, 2, exc, "error reading hand-in body: ")
     try:
-        with closing(_store(config.load())) as store:
-            handin_id = receive_handin(store, args.summary, args.source, body, args.ref, args.label)
-    except (sqlite3.OperationalError, PermissionError) as exc:
+        if endpoint := os.environ.get("SM_HANDOFF_SOCKET"):
+            from .handoff_socket import submit
+
+            handin_id = submit(endpoint, args.instance or os.environ.get("SM_INSTANCE"),
+                               args.summary, args.source, body, args.ref, args.label)
+        else:
+            with closing(_store(config.load())) as store:
+                handin_id = receive_handin(store, args.summary, args.source, body, args.ref, args.label)
+    except (sqlite3.OperationalError, OSError) as exc:
         return _failure(args, 1, exc, "cannot write the selected instance: ", "Instance write failed")
     print(handin_id)
     return 0
@@ -1015,6 +1022,28 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict, *, app: bool) -
     return resume_argv, held_lane
 
 
+def cmd_research_thread(args: argparse.Namespace) -> int:
+    from . import research_threads
+    from .codex_app import AppServerError
+
+    cfg = config.load()
+    with closing(_store(cfg)) as store:
+        if args.action == "open":
+            core = Core(store, instance_dir=cfg.instance_dir)
+            result = core.open_research_thread(Caller("chief", "human:cli"), args.topic, args.ref)
+            print(result["join_command"])
+            return 0
+        if args.action == "list":
+            for thread in research_threads.list_threads(store, cfg.name):
+                print(f"{thread['topic']}  {thread['join_command']}")
+            return 0
+        try:
+            argv = research_threads.resume(cfg, store, args.thread_id)
+        except (OSError, AppServerError) as exc:
+            return _failure(args, 2, exc, "error: ", "Could not join the research thread")
+    return _interactive(argv)
+
+
 def cmd_attach(args: argparse.Namespace) -> int:
     from .agents import locked
     from .codex_app import AppServerError
@@ -1112,6 +1141,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("add", "one instance", "add an intake item (chief role)")
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
+
+    p = command("research-thread", "one instance", "open, list or join interactive Codex research")
+    actions = p.add_subparsers(dest="action", required=True)
+    start = actions.add_parser("open", help="prepare a read-only session for Justin")
+    start.add_argument("topic")
+    start.add_argument("--ref", action="append", default=[], help="item or tension ID, wiki path or packet handle")
+    actions.add_parser("list", help="list research topics and join commands")
+    actions.add_parser("join", help="resume the session in terminal Codex").add_argument("thread_id")
+    p.set_defaults(func=cmd_research_thread)
 
     p = command("handoff", "one instance", "submit an outside brief to the chief's inbox")
     p.add_argument("--summary", required=True, help="one-line summary, up to 280 characters")
@@ -1318,11 +1356,17 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         # argparse sets the subcommand on the parent namespace before parsing its
         # options. Even a rejected argument can be attributed without storing raw argv.
-        if exc.code == 2 and getattr(args, "command", None) and args.command not in command_log.UNLOGGED_COMMANDS:
+        if (exc.code == 2 and getattr(args, "command", None) and args.command not in command_log.UNLOGGED_COMMANDS
+                and not os.environ.get("SM_HANDOFF_SOCKET")):
             with suppress(Exception):
                 config.select(args.project if args.command == "init" else args.instance)
                 command_log.record(args, _log_homes(args), started, 2, "Invalid command arguments")
         raise
+
+    if os.environ.get("SM_HANDOFF_SOCKET"):
+        if args.command != "handoff":
+            return _failure(args, 2, "Only sm handoff is available in this research session")
+        return _run(args)
 
     config.select(args.project if args.command == "init" else args.instance)
     if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):
@@ -1349,7 +1393,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         # Popen represents death by signal as a negative number. Record the shell
         # status, then give the caller the same signal termination as the client.
-        client_signal = -code if code < 0 and args.command in {"chief", "attach"} else None
+        client_signal = -code if code < 0 and args.command in {"chief", "attach", "research-thread"} else None
         with suppress(Exception):
             status = 128 + client_signal if client_signal else code
             command_log.record(args, getattr(args, "_log_homes", homes), started, status, getattr(args, "_error", error))
