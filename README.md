@@ -136,8 +136,7 @@ with `sm -i <project> attach <handle>`. Joining releases the lane immediately. H
 continues tracking the PR and records a failure if it closes unmerged. On upgrade, sm sets `sm-dev` to `auto`
 when that instance has no explicit policy and one lane.
 
-If you closed a failed packet's PR on purpose, tell the chief why. The chief can dismiss
-the packet immediately. It leaves **Needs you** and its items stay in the packet.
+If you closed a failed packet's PR on purpose, give your reason to the chief or use Dismiss in the Mac app. It leaves **Needs you** and its items stay in the packet.
 
 When sm records a PR or a failure for an unjoined Codex hand-off, it archives the thread in
 the same Codex home. Its history stays readable. Use `sm -i <project> attach <handle>` to
@@ -198,5 +197,9 @@ Open Connection Settings in the app, enter the same SSH host, and connect. Choos
 The app discovers new projects and refreshes the selected snapshot every 5 minutes by default. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Press ⌘R to refresh immediately and restart the countdown. Role tokens stay on the mini.
 
 The app also checks the selected instance's event sequence every 15 seconds and refreshes when it changes. It asks for notification permission the first time a packet enters Work's “Needs you” group or its brief is revised. A revision alert names the packet, says whether the change came before or after go, and calls for a fresh decision if the shaper withdrew go. The app remembers which revisions it has seen for each project and catches up when you reopen it or switch back. Click a notification to bring the app forward.
+
+In **Work**, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, **Dismiss** on a failed packet, or **Rebase PR** on an eligible open hand-off PR. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
+
+The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next status check and flags any conflict with your conversation. You can also see them with `sm status`.
 
 **Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

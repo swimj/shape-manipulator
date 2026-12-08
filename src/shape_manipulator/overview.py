@@ -7,9 +7,10 @@ from contextlib import closing
 
 from .activity import recent_activity
 from .config import Config
-from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
+from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
 from .projector import NEEDS_YOU, OPEN_PACKET
+from .restack import rebase_refusal
 from .steering import RECENT_STEERS
 from .store import open_reader
 
@@ -66,6 +67,17 @@ def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
     return result
 
 
+def _app_actions(packet: dict) -> list[str]:
+    state = packet["state"]
+    if state == "deferred":
+        return ["undefer"]
+    if state == "failed":
+        return ["dismiss"]
+    if "pr_state" in packet and not packet.get("restack_job") and rebase_refusal(packet) is None:
+        return ["rebase"]
+    return [action.replace("_", "-") for action in ("go", "no_go", "defer") if state in DECISIONS[action][1]]
+
+
 def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
     db = open_reader(cfg.db_path)
     db.row_factory = sqlite3.Row
@@ -110,15 +122,16 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             source = PACKETS_WITH_PARENT
             run_fields += ",builds_on,waiting_on,dependency_issue,pr_state"
         if index_version >= 23:
-            run_fields += ",restack_note,restack_attention"
+            run_fields += ",restack_note,restack_attention,restack_job"
         if index_version >= 25:
-            run_fields += ",feedback_question,restack_job"
+            run_fields += ",feedback_question"
         packets = _rows(db.execute(
             "SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note,discussion_owner,"
             f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
             f" FROM {source} p WHERE {OPEN_PACKET} ORDER BY urgent DESC,created_seq"))
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
+            packet["app_actions"] = _app_actions(packet)
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
             stage = feedback_stage(packet)

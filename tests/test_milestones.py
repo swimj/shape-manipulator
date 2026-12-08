@@ -268,6 +268,35 @@ def test_snapshot_shows_packet_handles(tmp_path):
     assert view["events"][1]["handle"] is None  # an intake event has no packet handle
 
 
+def test_snapshot_lists_only_available_app_actions(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    open_pr = {"pr_url": "https://github.com/o/r/pull/1", "pr_state": "OPEN"}
+    proposals = ["go", "no-go", "defer"]
+    cases = [
+        ("proposal", [], proposals),
+        ("discussion", [("packet_discuss", {})], proposals),
+        ("parked", [("packet_deferred", {})], ["undefer"]),
+        ("failed", [("run_failed", {})], ["dismiss"]),
+        ("running", [("run_started", {})], []),
+        ("open", [("pr_opened", open_pr)], ["rebase"]),
+        ("needs-merge", [("pr_merge_blocked", open_pr)], ["rebase"]),
+        ("closed", [("pr_opened", {**open_pr, "pr_state": "CLOSED"})], []),
+        ("attached", [("pr_opened", open_pr)], []),
+        ("joined", [("pr_opened", open_pr), ("run_joined", {})], []),
+        ("rebasing", [("pr_opened", open_pr), ("pr_rebase_requested", {"job": {"stage": "requested"}})], []),
+        ("revising", [("pr_opened", open_pr), ("pr_feedback_requested", {"job": {"kind": "feedback", "stage": "queued"}})], []),
+    ]
+    for pid, events, _ in cases:
+        store.append("packet_proposed", actor="test", subject=pid,
+                     payload={"execution": "attached" if pid == "attached" else "handoff"})
+        for kind, payload in events:
+            store.append(kind, actor="test", subject=pid, payload=payload)
+    assert {p["id"]: p["app_actions"] for p in snapshot(cfg)["packets"]} == {
+        pid: actions for pid, _, actions in cases
+    }
+
+
 def test_snapshot_recent_steers_follow_packet_state(tmp_path):
     cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
     store = Store(cfg.db_path)

@@ -305,8 +305,11 @@ def test_packet_decide(core, decision, state, deferred):
     if decision == "discuss":
         assert p["discussion_owner"] == "shaper"
     assert core._item(a)["state"] == ("open" if decision == "no-go" else "in_packet")
-    with pytest.raises(HandleError):
-        core.packet_decide(CHIEF, pkt, "go")
+    if decision == "discuss":
+        assert core.packet_decide(CHIEF, pkt, "go")["state"] == "approved"
+    else:
+        with pytest.raises(HandleError):
+            core.packet_decide(CHIEF, pkt, "go")
 
 
 @pytest.mark.parametrize("event,state", [

@@ -214,6 +214,101 @@ def test_deferred_packet_group_and_snapshot(capsys):
     assert "Waiting for your decision" in run(capsys, "status")[1]
 
 
+@pytest.mark.parametrize("action,prior,kind,state,note", [
+    ("go", None, "packet_go", "approved", None),
+    ("go", "packet_discuss", "packet_go", "approved", None),
+    ("no-go", "packet_discuss", "packet_no_go", "rejected", "--don't build this"),
+    ("defer", "packet_discuss", "packet_deferred", "deferred", "After launch"),
+    ("undefer", "packet_deferred", "packet_undeferred", "proposed", None),
+    ("dismiss", "run_failed", "packet_dismissed", "dismissed", "Closed deliberately"),
+])
+def test_app_decision_cli(sm_home, capsys, monkeypatch, action, prior, kind, state, note):
+    from shape_manipulator import command_log, launchd
+    from shape_manipulator.store import Store
+
+    wakes = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", wakes.append)
+    store = Store(sm_home / "state.db")
+    pid = "pkt_later"
+    store.append("packet_proposed", actor="shaper", subject=pid,
+                 payload={"handle": "42", "title": "Export", "execution": "attached"})
+    if prior:
+        store.append(prior, actor="chief", subject=pid)
+    snap = json.loads(run(capsys, "snapshot")[1])
+    assert action in snap["packets"][0]["app_actions"]
+    args = ["decide", "42" if prior else pid, action, "--seen-through", str(snap["through_seq"])]
+    if note:
+        args.append("--note=" + note)
+    code, out, _ = run(capsys, *args)
+    assert code == 0 and json.loads(out)["state"] == state
+    event, = store.events(after=snap["through_seq"])
+    assert (event.subject, event.actor, event.kind, event.payload) == (pid, "human:app", kind, {"note": note})
+    assert store.query_one("SELECT execution FROM packets WHERE id=?", (pid,))[0] == "attached"
+    assert wakes == ([sm_home] if action == "go" else [])
+    log, = command_log.recent(sm_home, "decide", 1)
+    assert log["args"]["action"] == action and log["exit_code"] == 0
+    if note:
+        assert log["args"]["note"] == command_log.REDACTED
+
+
+@pytest.mark.parametrize("action", ["go", "no-go", "defer", "undefer", "dismiss", "rebase"])
+def test_app_decision_refuses_unknown_and_wrong_state(sm_home, capsys, action):
+    from shape_manipulator.store import Store
+
+    store = Store(sm_home / "state.db")
+    store.append("packet_proposed", actor="shaper", subject="pkt_topic", payload={"handle": "ab", "title": "Topic"})
+    before = store.append("run_started", actor="dispatcher", subject="pkt_topic")
+    flags = ["--note", "Closed"] if action == "dismiss" else []
+    for ref in ("a", "pkt_top", "Topic"):
+        code, _, err = run(capsys, "decide", ref, action, *flags)
+        assert code and "no packet with id or handle" in err
+    code, _, err = run(capsys, "decide", "ab", action, *flags)
+    assert code and ("no open PR" if action == "rebase" else "running") in err
+    assert store.max_seq() == before.seq
+
+
+def test_app_decision_requires_current_confirmation_and_dismiss_reason(sm_home, capsys):
+    from shape_manipulator.store import Store
+
+    store = Store(sm_home / "state.db")
+    before = store.append("packet_proposed", actor="shaper", subject="pkt_a", payload={"handle": "k7"})
+    store.append("packet_revised", actor="shaper", subject="pkt_a", payload={"body_md": "Revised brief"})
+    code, _, err = run(capsys, "decide", "k7", "go", "--seen-through", str(before.seq))
+    assert code and "changed" in err
+    last = store.append("run_failed", actor="dispatcher", subject="pkt_a")
+    for flags in ([], ["--note", "  "]):
+        code, _, err = run(capsys, "decide", "k7", "dismiss", *flags)
+        assert code and "note must be a non-empty string" in err
+    assert store.max_seq() == last.seq
+
+
+def test_chief_sees_each_app_action_once(sm_home, capsys):
+    from shape_manipulator.core import Caller, Core
+    from shape_manipulator.store import Store
+
+    store = Store(sm_home / "state.db")
+    core = Core(store)
+    chief = Caller.for_role("chief")
+    store.append("packet_proposed", actor="shaper", subject="pkt_a", payload={"handle": "k7", "title": "Export dates"})
+    core.packet_decide(chief, "k7", "discuss")
+    assert run(capsys, "decide", "k7", "defer", "--note", "After launch")[0] == 0
+    assert run(capsys, "decide", "k7", "undefer")[0] == 0
+    deferred, restored = store.events()[-2:]
+    expected = [dict(handle="k7", title="Export dates", action=action, note=e.payload["note"], ts=e.ts)
+                for action, e in [("defer", deferred), ("undefer", restored)]]
+    key = "app_actions_since_last_look"
+    assert key not in core.status(Caller.for_role("shaper"))
+    assert key not in core.status(Caller.for_role("research"))
+    board = run(capsys, "status")[1]
+    assert "Mac app actions" in board and "Export dates  · defer · After launch" in board
+    assert json.loads(run(capsys, "status", "--json")[1])[key] == expected
+    assert core.status(chief, peek=True)[key] == expected
+    assert core.status(chief)[key] == expected
+    assert core.status(chief)[key] == [] and "Mac app actions" not in run(capsys, "status")[1]
+    assert run(capsys, "decide", "k7", "no-go")[0] == 0
+    assert [a["action"] for a in core.status(chief)[key]] == ["no-go"]
+
+
 def test_heartbeat_reports_committed_seq_and_open_tensions(capsys):
     from shape_manipulator import config
     from shape_manipulator.store import Store
@@ -766,6 +861,7 @@ def test_chief_prompt_renders(sm_home, transition):
     assert re.fullmatch(r"sm chief guidance version: [0-9a-f]{64}", stamp)
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
+    assert "app_actions_since_last_look" in prompt and "conflicts with your" in prompt
     assert "~/.claude/uploads/<session-id>/" in prompt
 
 

@@ -445,6 +445,26 @@ def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, capsys):
     assert len(gh.prs[0]["comments"]) == 1 and core.store.verify() == []
 
 
+def test_app_rebases_open_handoff_and_reports_only_the_request(handoffs, capsys):
+    cfg, core, _, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    snap = snapshot(cfg)
+    packet, = snap["packets"]
+    assert packet["app_actions"] == ["rebase"]
+    assert cli.main(["decide", packet["handle"], "rebase", "--seen-through", "0"]) == 2
+    assert "has changed" in capsys.readouterr().err
+    assert not core.store.events(kinds=["pr_rebase_requested"])
+    commit_file(gh.repo, "base", "update")
+    git("push", "origin", "main", cwd=gh.repo)
+    assert cli.main(["decide", packet["handle"], "rebase", "--seen-through", str(snap["through_seq"])]) == 0
+    assert "(mechanical)" in capsys.readouterr().out
+    event, = core.store.events(kinds=["pr_rebase_requested"])
+    assert (event.subject, event.actor) == (pid, "human:app")
+    assert git("rev-parse", "HEAD^", cwd=packet["worktree"]).strip() == gh.head("main")
+    actions = core.status(CHIEF)["app_actions_since_last_look"]
+    assert [a["action"] for a in actions] == ["rebase"]
+
+
 def test_merge_batch_checks_only_outstanding_prs_and_retries_unknown(handoffs):
     cfg, core, home, gh = handoffs
     ids = [open_handoff(handoffs, name, file) for name, file in [
