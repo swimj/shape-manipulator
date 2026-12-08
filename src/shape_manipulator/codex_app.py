@@ -20,15 +20,12 @@ import time
 from collections.abc import Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TextIO
 
 from .activity import RunActivity
 
 if TYPE_CHECKING:
-    from websockets.sync.client import ClientConnection
-
     from .steering import Steering
 
 STEER_POLL_SECONDS = 1.0
@@ -141,23 +138,17 @@ class AppServer:
         self.send({"method": "initialized"})
 
 
-def _listed(request: Callable, cwd: Path, thread_id: str, *, archived: bool) -> bool:
-    params = {"archived": archived, "cwd": str(cwd), "modelProviders": [],
+def restore_thread(request: Callable, cwd: Path, thread_id: str) -> None:
+    params = {"archived": True, "cwd": str(cwd), "modelProviders": [],
               "sourceKinds": ["cli", "vscode", "appServer"]}
     while True:
         page = request("thread/list", params, timeout=5)
         if any(t["id"] == thread_id for t in page["data"]):
-            return True
+            request("thread/unarchive", {"threadId": thread_id}, timeout=5)
+            return
         if not page.get("nextCursor"):
-            return False
+            return
         params["cursor"] = page["nextCursor"]
-
-
-def restore_thread(request: Callable, cwd: Path, thread_id: str) -> bool:
-    if _listed(request, cwd, thread_id, archived=True):
-        request("thread/unarchive", {"threadId": thread_id}, timeout=5)
-        return True
-    return False
 
 
 def set_thread_archived(argv: list[str], cwd: Path, thread_id: str, *, archived: bool) -> None:
@@ -167,59 +158,6 @@ def set_thread_archived(argv: list[str], cwd: Path, thread_id: str, *, archived:
             server.request("thread/archive", {"threadId": thread_id}, timeout=5)
         else:
             restore_thread(server.request, cwd, thread_id)
-
-
-def _daemon_request(connection: ClientConnection, method: str, params: dict, *, timeout: float) -> Any:
-    # Each connection makes one request at a time. Daemon notifications can arrive between replies.
-    connection.send(json.dumps({"id": method, "method": method, "params": params}))
-    deadline = time.monotonic() + timeout
-    while (remaining := deadline - time.monotonic()) > 0:
-        msg = json.loads(connection.recv(timeout=remaining))
-        if not isinstance(msg, dict):
-            raise AppServerError(f"{method}: invalid daemon response")
-        if msg.get("id") == method:
-            if "error" in msg:
-                raise AppServerError(f"{method}: {msg['error']}")
-            return msg["result"]
-    raise TimeoutError(f"{method} timed out")
-
-
-def restore_for_app(argv: list[str], cwd: Path, thread_id: str) -> str:
-    """Prefer an existing daemon. Only discovery failures fall through to another transport."""
-    from websockets.exceptions import WebSocketException
-    from websockets.sync.client import unix_connect
-
-    default = Path.home() / ".codex"
-    home = Path(os.environ.get("CODEX_HOME") or default).expanduser()
-    rpc_errors = (OSError, WebSocketException, AppServerError, ValueError, KeyError, TypeError)
-    for directory in dict.fromkeys((home, default)):
-        path = directory / "app-server-control" / "app-server-control.sock"
-        try:
-            connection = unix_connect(str(path), open_timeout=0.5, close_timeout=0.2, max_size=None)
-        except (OSError, WebSocketException):
-            continue
-        with connection:
-            request = partial(_daemon_request, connection)
-            try:
-                request("initialize", {"clientInfo": CLIENT_INFO}, timeout=0.5)
-                connection.send(json.dumps({"method": "initialized"}))
-            except rpc_errors:
-                continue
-            route = f"daemon at {path}"
-            try:
-                restored = restore_thread(request, cwd, thread_id)
-                # A daemon under a second Codex home may have a different thread database.
-                if restored or directory == home or _listed(request, cwd, thread_id, archived=False):
-                    return route
-            except rpc_errors as exc:
-                raise AppServerError(f"Restore via {route} failed: {exc}") from exc
-
-    route = "short-lived app-server child"
-    try:
-        set_thread_archived(argv, cwd, thread_id, archived=False)
-    except (OSError, AppServerError, ValueError, KeyError, TypeError) as exc:
-        raise AppServerError(f"Restore via {route} failed: {exc}") from exc
-    return route
 
 
 def _thread_options(settings: dict[str, str], config: dict[str, Any]) -> dict[str, Any]:

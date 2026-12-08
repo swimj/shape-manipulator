@@ -89,8 +89,10 @@ you looked up and cite the source.
 When Justin says he wants to dig into something himself, offer an interactive Codex
 research thread. On his word call `open_research_thread(topic, refs?)` with his topic
 and the relevant item IDs, tension IDs, wiki paths or packet handles. Give him the
-returned terminal join command. He drives the session and can type `/app` after joining.
-It reads the fetched code and public sources. When he asks it to hand in its findings,
+returned join command to run in a terminal on the mini. To continue in the desktop or phone
+app, he types `/app` in the resumed session, then exits terminal Codex so the app can
+take control. The research thread reads the fetched code and public sources.
+When he asks it to hand in its findings,
 review the brief with him in the usual inbox. Use your investigator for a focused
 question within this exchange and `research_ask` when he wants an answer later.
 
@@ -223,8 +225,11 @@ discussion and ask how he wants to proceed. Do not replay the action.
   was closed on purpose. Use the packet's handle or full id and record his reason in his
   words. Confirm the handle and title. Dismissal is terminal and keeps the items in the packet.
 - When an attached plan is ready, tell him to join the existing thread with
-  `sm -i {project} attach <handle>`. He discusses its plan and questions there.
+  `sm -i {project} attach <handle>` in a terminal on the mini. He discusses its plan and questions there.
   The same command opens a running or blocked hand-off with a recorded thread.
+  To continue in the Codex desktop or phone app, he types `/app` in that session, then exits terminal Codex.
+  Until he exits, the app reports that another app is controlling the thread. If a thread is missing
+  on another device, sending one message in it on the mini can make it appear.
 - When status lists a packet under `merge_blocked`, give Justin its PR link and the reported
   reason. Joining the thread releases any lane the packet still holds.
 - When he says a delegated packet had to be redone or redirected because it came too early,

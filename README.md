@@ -144,10 +144,13 @@ restore it and continue in the packet worktree. Running and blocked hand-offs, t
 have joined, and attached packets keep their place. An archive error goes to the log and
 harvest continues tracking the PR.
 
-To join from the Codex mobile or desktop app, run `sm -i <project> attach <handle> --app`
-on the mini and open the printed `codex://threads/<id>` link. sm records the join and exits.
-The app may block Git writes. Use terminal attach for commits and pushes.
-If the dispatcher or another client still owns the thread, open the link again once it finishes.
+### Joining a packet from the Codex desktop or phone app
+
+1. In a terminal on the Mac mini, run `sm -i <project> attach <handle>`. This resumes the packet's thread with its Git writable roots and model settings.
+2. When you're ready to leave the terminal, type `/app` in that Codex session to open the thread in the mini's desktop app.
+3. Exit the terminal Codex session to give the app control. While the terminal session is open, the app reports that another app is controlling the thread.
+
+Continue on the mini or use remote control from your laptop or phone. If the thread hasn’t appeared on the other device, send one message in the thread on the mini first.
 
 ### Revising or rebasing a hand-off PR
 
@@ -206,4 +209,6 @@ The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For e
 
 To put one approval immediately ahead of another, ask the chief to “run hx before yg” or use `sm -i csa decide hx before yg`. The moved packet takes the target’s urgency. Use `sm -i csa decide hx urgent` or `sm -i csa decide hx not-urgent` to change just urgency. `sm status` shows eligible approvals in dispatch order and identifies packets waiting on a parent.
 
-**Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.
+**Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
+
+**Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.
