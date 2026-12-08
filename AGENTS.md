@@ -57,7 +57,8 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Interactive research**: when Justin wants to investigate something himself, the chief
   calls `open_research_thread` with his topic and optional item IDs, tensions, wiki paths
   or packet handles. sm seeds an idle Codex thread at the fetched base. Justin runs the
-  returned `research-thread join` command, then can type `/app`. The investigator answers
+  returned `research-thread join` command in a terminal on the mini. To continue in the
+  app, he types `/app` in that session and exits terminal Codex to release control. The investigator answers
   in the chief’s current exchange and background research delivers a report later.
   Research sessions read code and public sources. On Justin’s word, `sm handoff` submits
   a brief through the instance server’s private Unix socket, using a thread-scoped
@@ -396,7 +397,6 @@ sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path pa
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
-sm -i <project> attach <packet> --app  # join and print the Codex app link
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
@@ -566,17 +566,14 @@ The packet's latest `run_started` supplies the model, reasoning effort and servi
 If it recorded none of them, sm reads the instance's effective implementer settings,
 including active overrides. sm omits missing values and the `default` service tier.
 
-**App attach.** Run `sm -i <project> attach <handle-or-id> --app` on the mini to get the
-thread ID, `codex://threads/<id>` link and worktree for the mobile or desktop Codex app.
-sm checks the archive through the Codex home’s daemon socket or a short-lived app-server
-child and reports which it used. It records the app join and exits without an interactive
-resume. Git writes may be blocked in the app. Use the printed terminal attach command for commits.
-`thread/unarchive` takes only the thread ID. On 0.167.2, roots supplied on a restore-time
-`thread/resume` were absent on a fresh client's resume. The app can also select permissions
-when it resumes the thread. [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server#unarchive-a-thread)
+**Joining from the Codex desktop or phone app**
 
-A running dispatcher turn is reported. If another process owns the thread,
-the app may show it as in use until that process releases it.
+1. Run `sm -i <project> attach <handle>` in a terminal on the Mac mini.
+2. Type `/app` in the resumed Codex session to open the thread in the mini's desktop app.
+3. Exit the terminal Codex session. Until it exits, the app reports that another app is controlling the thread.
+
+Continue in the desktop app on the mini or via remote control on a laptop or phone.
+If the thread is missing on another device, send one message in it on the mini first.
 
 **CLI resume (0.167.2).** While the original app-server holds the thread, the CLI can show
 its history read-only. Press `R` after that process releases the thread to continue.
@@ -592,12 +589,6 @@ root paths. For a remote linked worktree it can match Git origin URL, or common 
 there is no origin URL. An sm worktree is outside the checkout, so its cwd alone misses a direct
 path match. Opening the thread may supply missing Git metadata. The timing of sidebar refresh and
 any connection to PR creation are unconfirmed.
-
-**Desktop attach.** `codex app <path>` opens a folder, and choosing Worktree mode creates a new
-worktree. OpenAI documents `codex://threads/<thread-id>` for an existing local thread. The
-installed Mac app registers `codex://` and its thread-link handler accepts `hostId`. Opening a
-mini thread from the laptop still needs a test with the mini's Codex connection and recorded ID.
-[OpenAI desktop deep links](https://learn.chatgpt.com/docs/reference/commands#deep-links)
 
 ## Working rules
 

@@ -446,7 +446,7 @@ class Restack:
                     self.store.append("pr_feedback_delivered", actor=self.actor, subject=pid,
                                       payload={"request_seq": job["request_seq"], "turn_id": turn_id})
                     job["turn_id"] = turn_id
-                joining.close()  # An app join can take over once the send is acknowledged.
+                joining.close()
 
             plan.reply = codex_app.ReplyTurn(
                 p["thread_id"], job["previous_turn"], job["run_id"],

@@ -965,8 +965,8 @@ def _codex_resume_settings(cfg: config.Config, store: Store, packet_id: str) -> 
     return args
 
 
-def _join_thread(cfg: config.Config, store: Store, packet: dict, *, app: bool) -> tuple[list[str] | None, bool]:
-    from . import agents, codex_app, implementer
+def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[str], bool]:
+    from . import codex_app, implementer
     from .core import holds_handoff_lane
     from .dispatch import Project
 
@@ -983,42 +983,22 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict, *, app: bool) -
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     worktree = Path(packet["worktree"]).resolve()
     thread_id = packet["thread_id"]
-    resume_argv = None
-    if app:
-        if not worktree.is_dir():
-            raise ValueError(f"could not find the recorded worktree {worktree}")
-    else:
-        if not shutil.which("codex"):
-            raise ValueError("could not find the resume command 'codex' on PATH")
-        roots = Project.from_config(cfg, instance_dir).git_writable_roots(worktree)
-        resume_argv = ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-                       "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}"]
-        os.chdir(worktree)
-    payload = {"thread_id": thread_id}
+    if not shutil.which("codex"):
+        raise ValueError("could not find the resume command 'codex' on PATH")
+    roots = Project.from_config(cfg, instance_dir).git_writable_roots(worktree)
+    resume_argv = ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+                   "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}"]
+    os.chdir(worktree)
     with ExitStack() as locks:
-        if app or packet["execution"] == "handoff":
-            locks.enter_context(implementer.join_lock(instance_dir, packet["id"], worktree=not app))
+        if packet["execution"] == "handoff":
+            locks.enter_context(implementer.join_lock(instance_dir, packet["id"]))
             argv = implementer.app_server_argv(cfg)
-            if app:
-                route = codex_app.restore_for_app(argv, worktree, thread_id)
-                payload.update(mode="app", restore_path=route)
-            else:
-                codex_app.set_thread_archived(argv, worktree, thread_id, archived=False)
+            codex_app.set_thread_archived(argv, worktree, thread_id, archived=False)
         with store.transaction():
-            if resume_argv is not None:
-                resume_argv.extend(_codex_resume_settings(cfg, store, packet["id"]))
-                resume_argv.append(thread_id)
+            resume_argv.extend(_codex_resume_settings(cfg, store, packet["id"]))
+            resume_argv.append(thread_id)
             held_lane = holds_handoff_lane(store, packet["id"])
-            store.append("run_joined", actor="human:attach", subject=packet["id"], payload=payload)
-    if app:
-        print(f"Thread: {thread_id}\ncodex://threads/{thread_id}\nWorktree: {worktree}\nRestore: {route}")
-        print("Git writes may be blocked in the app. For commits, run "
-              f"`{cfg.attach_command(packet['handle'])}` in a terminal.")
-        try:
-            with agents.locked(instance_dir, f"implementer-{packet['id']}"):
-                pass
-        except agents.LockBusy:
-            print("The dispatcher is still using this thread. The app may show it as in use until the turn ends.")
+            store.append("run_joined", actor="human:attach", subject=packet["id"], payload={"thread_id": thread_id})
     return resume_argv, held_lane
 
 
@@ -1055,15 +1035,12 @@ def cmd_attach(args: argparse.Namespace) -> int:
         with ExitStack() as session:
             with closing(_store(cfg)) as store:
                 packet = Core(store)._packet(args.packet)
-                pass_fds = ()
-                if not args.app:
-                    # Multiple terminals can join. Link needs this lock exclusively.
-                    lock = session.enter_context(locked(instance_dir, f"attach-{packet['id']}", wait=True, shared=True))
-                    pass_fds = (lock.f.fileno(),)
-                argv, held_lane = _join_thread(cfg, store, packet, app=args.app)
+                # Multiple terminals can join. Link needs this lock exclusively.
+                lock = session.enter_context(locked(instance_dir, f"attach-{packet['id']}", wait=True, shared=True))
+                argv, held_lane = _join_thread(cfg, store, packet)
                 if held_lane:
                     nudge_if_waiting(store, instance_dir)
-            return _interactive(argv, pass_fds=pass_fds) if argv is not None else 0
+            return _interactive(argv, pass_fds=(lock.f.fileno(),))
     except (OSError, ValueError, AppServerError, CommandError) as exc:
         return _failure(args, 2, exc, "error: ", "Could not join the packet thread")
 
@@ -1148,7 +1125,12 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("topic")
     start.add_argument("--ref", action="append", default=[], help="item or tension ID, wiki path or packet handle")
     actions.add_parser("list", help="list research topics and join commands")
-    actions.add_parser("join", help="resume the session in terminal Codex").add_argument("thread_id")
+    app_help = ("To continue in the Codex desktop or phone app, type /app in that session, then exit terminal Codex. "
+                "Until you exit Codex, the app reports that another app controls the thread. "
+                "If the thread is missing on another device, send one message in it on the mini.")
+    join = actions.add_parser("join", help="resume the session in terminal Codex",
+                              description=f"Resume the research thread in a terminal on the mini. {app_help}")
+    join.add_argument("thread_id")
     p.set_defaults(func=cmd_research_thread)
 
     p = command("handoff", "one instance", "submit an outside brief to the chief's inbox")
@@ -1264,12 +1246,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_link)
 
     command("work", "one instance", "overview of open work").set_defaults(func=cmd_status, json=False)
-    attach_help = "Join a packet's recorded thread in its worktree or use --app for a Codex app link."
-    p = command("attach", "one instance", attach_help)
+    p = command("attach", "one instance", "join a packet's recorded thread in its worktree",
+                description=f"Join the packet in a terminal on the mini. {app_help}")
     p.add_argument("packet", help="packet handle or full id")
-    p.add_argument("--app", action="store_true", help="restore the Codex thread and print its app link, ID and "
-                   "worktree without launching an interactive session. The app may show the thread as in use "
-                   "while another process owns it.")
     p.set_defaults(func=cmd_attach)
 
     command("record-chief", "one instance", "record new usage from chief transcripts").set_defaults(func=cmd_record_chief)

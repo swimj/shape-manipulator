@@ -177,8 +177,10 @@ sm injects the seed as a user message without starting a model turn. The open ev
 `research_thread_opened` records the Codex thread ID, topic, refs, checkout, commit,
 digest of the hand-in credential and the chief or CLI actor. Both entry points return
 `sm -i <project> research-thread join <thread-id>`. Join resumes terminal Codex at the
-recorded checkout. Justin can type `/app` there. `research-thread list` shows topics
-and commands to rejoin. Topics and seeds stay out of CLI command history.
+recorded checkout on the mini. To continue in the desktop or phone app, Justin types
+`/app` in that session, then exits terminal Codex to give the app control. If the thread
+is missing on another device, he can send one message in it on the mini first.
+`research-thread list` shows topics and commands to rejoin. Topics and seeds stay out of CLI command history.
 
 When Justin asks for a hand-in, Codex runs the ordinary `sm handoff` command with the
 source label from the seed. It can read the body from stdin or a file in `$TMPDIR`.
@@ -699,13 +701,15 @@ Terminal attach uses the model, reasoning effort and service tier from the packe
 
 sm uses dispatch's lookup to supply the two absolute Git directories. This lets the resumed session commit, create branches and push. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
 
-`sm -i <project> attach <handle-or-id> --app` restores the Codex thread if archived, records the join and prints the thread ID, `codex://threads/<id>` link, worktree path and restore route. It runs without a TTY or an interactive resume. sm first tries the Unix control socket `app-server-control/app-server-control.sock` under `$CODEX_HOME` and `~/.codex`. If neither daemon answers for the thread, sm uses its short-lived stdio app-server. The connection closes or the child exits before sm prints the link. A restore failure exits 2 before recording the join.
+To continue a packet in the Codex desktop or phone app, follow these steps.
 
-The app selects permissions when continuing the thread. Unarchiving restores its history, and a separate `thread/resume` by sm cannot pin writable roots for the app's later resume. The output warns that Git writes may be blocked and prints the terminal attach command to use for commits.
+1. Run `sm -i <project> attach <handle>` in a terminal on the Mac mini.
+2. Type `/app` in the resumed Codex session to open the thread in the mini’s desktop app.
+3. Exit the terminal Codex session so the app can take control. While the terminal session stays open, the app reports that another app is controlling the thread.
 
-An app join reports an active dispatcher for this packet, including a conflict-resolution turn. Another process that owns the thread can prevent the Codex app from opening it. Open the link again after the owner releases it.
+Continue on the mini or use remote control from a laptop or phone. The thread may need one message sent on the mini before it appears on other devices.
 
-The `run_joined` event records actor `human:attach`. An app join adds `mode: "app"` and `restore_path` to the payload. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
+The `run_joined` event records the thread ID and actor `human:attach`. Joining a stopped packet moves it to running, removes it from “Needs you” and keeps it eligible for harvest. Reopening a PR or a terminal packet preserves its outcome. When a hand-off holds a lane, the first join releases it and wakes dispatch if another hand-off is waiting. Harvest continues following the joined packet’s PRs.
 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 

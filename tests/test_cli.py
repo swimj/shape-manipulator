@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import re
 import shlex
 import subprocess
 import sys
-from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Thread
 from uuid import UUID, uuid4
 
 import pytest
@@ -983,9 +979,15 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_co
         store.append("pr_opened", actor="harvester", subject=pid, payload={"pr_url": "https://gh/pr/1"})
     handle, harness = store.query_one("SELECT handle,harness FROM packets")
     assert harness == "codex"
+    command = [sys.executable, "-m", "shape_manipulator.cli", "attach", pid if by_id else handle.upper()]
     if state == "pr_open":
         (archive_codex / "archived" / "thread").touch()
-    command = [sys.executable, "-m", "shape_manipulator.cli", "attach", pid if by_id else handle.upper()]
+        error = archive_codex / "error"
+        error.touch()
+        failed = subprocess.run(command, capture_output=True, text=True)
+        assert failed.returncode == 2 and "archive unavailable" in failed.stderr
+        assert not store.events(kinds=["run_joined"])
+        error.unlink()
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     git_dir = (worktree / ".git").read_text().removeprefix("gitdir: ").rstrip("\n")
@@ -995,9 +997,10 @@ def test_attach_execs_in_worktree_and_records_join(sm_home, tmp_path, archive_co
         "-c", f"sandbox_workspace_write.writable_roots={roots}", "thread",
     ]
     assert (archive_codex / "calls").read_text().splitlines() == (
-        ["thread/unarchive thread"] if state == "pr_open" else [])
+        ["thread/unarchive thread"] * 2 if state == "pr_open" else [])
     joined, = store.events(kinds=["run_joined"])
     assert (joined.subject, joined.actor) == (pid, "human:attach")
+    assert joined.payload == {"thread_id": "thread"}
     assert store.query_one("SELECT state FROM packets")[0] == ("pr_open" if state == "pr_open" else "running")
     assert store.verify() == []
 
@@ -1066,96 +1069,11 @@ def test_terminal_attach_rejects_git_dir_outside_project(sm_home, tmp_path, arch
     assert archived.exists() and not store.events(kinds=["run_joined"])
 
 
-@pytest.mark.parametrize(("transport", "fails"), [
-    ("codex home", False), ("default home", False), ("child", False),
-    ("codex home", True), ("child", True),
-])
-def test_attach_app_restores_before_join(sm_home, tmp_path, archive_codex, monkeypatch, transport, fails):
-    from websockets.sync.server import unix_serve
-    from shape_manipulator import config, implementer
-    from shape_manipulator.store import Store
-
-    store = Store(config.load().db_path)
-    pid, tid = "pkt_x1", "test-thread"
-    wt = tmp_path / "working tree"
-    wt.mkdir()
-    store.append("packet_proposed", actor="shaper", subject=pid, payload={"execution": "handoff"})
-    store.append("run_started", actor="dispatcher", subject=pid,
-                 payload={"thread_id": tid, "worktree": str(wt)})
-    store.append("run_failed", actor="dispatcher", subject=pid)
-    archived = archive_codex / "archived" / tid
-    archived.touch()
-    methods = []
-
-    def daemon(ws):
-        for raw in ws:
-            msg = json.loads(raw)
-            method = msg["method"]
-            methods.append(method)
-            if method == "initialized":
-                continue
-            response = {"id": msg["id"], "result": {}}
-            if method == "thread/list":
-                assert msg["params"]["archived"] and msg["params"]["cwd"] == str(wt)
-                # The daemon can send notifications while the request is outstanding.
-                ws.send(json.dumps({"method": "thread/status/changed", "params": {}}))
-                response["result"] = {"data": [{"id": tid}], "nextCursor": None}
-            if method == "thread/unarchive":
-                assert msg["params"]["threadId"] == tid
-                if fails:
-                    response = {"id": msg["id"], "error": {"message": "archive unavailable"}}
-                else:
-                    archived.unlink()
-            ws.send(json.dumps(response))
-
-    with ExitStack() as stack:
-        # macOS limits a Unix socket address to 104 bytes.
-        home = Path(stack.enter_context(TemporaryDirectory(dir="/tmp")))
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setenv("CODEX_HOME", str(home / "custom"))
-        if transport == "child":
-            route = "short-lived app-server child"
-            if fails:
-                (archive_codex / "error").touch()
-        else:
-            directory = home / ("custom" if transport == "codex home" else ".codex")
-            path = directory / "app-server-control" / "app-server-control.sock"
-            path.parent.mkdir(parents=True)
-            server = stack.enter_context(unix_serve(daemon, str(path)))
-            worker = Thread(target=server.serve_forever)
-            worker.start()
-            stack.callback(worker.join)
-            stack.callback(server.shutdown)
-            monkeypatch.setenv("PATH", str(home))  # no Codex binary on the daemon path
-            route = f"daemon at {path}"
-        result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid, "--app"],
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-    assert (archive_codex / "calls").read_text().splitlines() == (
-        [f"thread/unarchive {tid}"] if transport == "child" else [])
-    if transport == "child":
-        child_pid = int((archive_codex / "app-server.pid").read_text())
-        with pytest.raises(ProcessLookupError):
-            os.kill(child_pid, 0)
-    assert methods == ([] if transport == "child" else ["initialize", "initialized", "thread/list", "thread/unarchive"])
-    assert archived.exists() == fails
-    joins = store.events(kinds=["run_joined"])
-    if fails:
-        assert result.returncode == 2 and "archive unavailable" in result.stderr and route in result.stderr
-        assert not joins and "codex://" not in result.stdout
-        assert store.query_one("SELECT state FROM packets")[0] == "failed"
-    else:
-        assert result.returncode == 0, result.stderr
-        handle = store.query_one("SELECT handle FROM packets")[0]
-        assert result.stdout.splitlines() == [
-            f"Thread: {tid}", f"codex://threads/{tid}", f"Worktree: {wt}", f"Restore: {route}",
-            f"Git writes may be blocked in the app. For commits, run `sm -i demo attach {handle}` in a terminal.",
-        ]
-        joined, = joins
-        assert joined.actor == "human:attach" and joined.subject == pid
-        assert joined.payload == {"thread_id": tid, "mode": "app", "restore_path": route}
-        assert tuple(store.query_one("SELECT joined,state FROM packets")) == (1, "running")
-    with implementer.join_lock(sm_home, pid, wait=False):
-        assert store.verify() == []
+def test_attach_rejects_retired_app_flag(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["attach", "k7", "--app"])
+    assert exc.value.code == 2
+    assert "unrecognized arguments: --app" in capsys.readouterr().err
 
 
 def test_attach_requires_thread_worktree_and_supported_harness(capsys, tmp_path):
