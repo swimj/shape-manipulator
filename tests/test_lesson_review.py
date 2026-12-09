@@ -28,15 +28,69 @@ def trial(tmp_path, monkeypatch):
     return core, lesson
 
 
+@pytest.mark.parametrize("changes", [
+    {"what_happened": "Rebuilt the release zip"},
+    {"why_premature": "Signing requirements were still open"},
+    {"what_happened": "Rebuilt the release zip", "why_premature": "Signing requirements were still open"},
+])
+def test_lesson_edit_updates_readers_and_replays(trial, changes):
+    core, lesson = trial
+    original, = core.store.events(kinds=["premature_delegation"])
+    initial, = core.lesson_list(CHIEF)
+    expected = {**initial, **changes}
+    result = core.lesson_edit(CHIEF, lesson, **changes)
+    edit, = core.store.events(after=lesson)
+    assert result == {"id": lesson, "state": "active", "seq": edit.seq}
+    assert (edit.kind, edit.ledger, edit.actor, edit.subject) == (
+        "lesson_edited", "intervention", "human:chief", original.subject)
+    assert edit.payload == {"lesson_id": lesson, **changes}
+    assert core.store.events(kinds=["premature_delegation"]) == [original]
+    assert core.lesson_edit(CHIEF, lesson, **changes)["seq"] is None
+    assert core.store.max_seq() == edit.seq
+
+    assert core.lesson_list(CHIEF) == [expected]
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    assert core.lesson_list(CHIEF) == core.status(CHIEF)["active_lessons"] == [expected]
+    shaper = core.shaper_context(Caller.for_role("shaper"))
+    assert shaper["active_lessons"] == [expected]
+    assert shaper["new_events"][-1]["payload"] == {"lesson_id": lesson}
+    context = core.review_context(REVIEWER)
+    reviewed, = context["lessons"]
+    assert reviewed["what_happened"] == expected["what_happened"]
+    assert reviewed["why_premature"] == expected["why_premature"]
+    history = core.review_history(REVIEWER, after=lesson, through=context["through_seq"])
+    assert history["events"] == [{"seq": edit.seq, "kind": "lesson_edited",
+                                  "subject": original.subject, "payload": edit.payload}]
+
+
+def test_invalid_lesson_edits_leave_the_log_alone(trial):
+    core, lesson = trial
+    with pytest.raises(HandleError, match="no lesson with id"):
+        core.lesson_edit(CHIEF, lesson + 1, what_happened="Rebuilt the zip")
+    with pytest.raises(HandleError, match="supply what_happened or why_premature"):
+        core.lesson_edit(CHIEF, lesson)
+    with pytest.raises(HandleError, match="what_happened must be a non-empty string"):
+        core.lesson_edit(CHIEF, lesson, what_happened="  ")
+    with pytest.raises(HandleError, match="why_premature must be a non-empty string"):
+        core.lesson_edit(CHIEF, lesson, what_happened="Rebuilt the zip", why_premature="")
+    assert core.store.max_seq() == lesson
+
+
 def test_decline_clears_specific_draft_and_reviewer_can_propose_drop(trial):
     core, lesson = trial
     def propose():
         return core.lesson_propose(REVIEWER, lesson, "drop", "The pipeline was retired.", "Packaging is gone.")["proposal_id"]
 
     first = propose()
+    pending = core.lesson_proposal_list(CHIEF)
+    core.lesson_edit(CHIEF, lesson, why_premature="The release workflow was undecided")
+    assert core.lesson_proposal_list(CHIEF) == pending
+    assert core.review_context(REVIEWER)["lessons"] == []
     core.lesson_decide(CHIEF, first, "decline", "Wait for a release")
     assert core.status(CHIEF)["lesson_proposals"] == []
     context, = core.review_context(REVIEWER)["lessons"]
+    assert context["why_premature"] == "The release workflow was undecided"
     decline, = context["declines"]
     assert decline["decision_note"] == "Wait for a release" and decline["draft"] == "Packaging is gone."
     next_id = propose()
@@ -113,6 +167,9 @@ else:
         assert core.review_context(REVIEWER)["lessons"] == []
         with pytest.raises(HandleError, match="awaiting"):
             core.lesson_close(CHIEF, lesson, "dropped", "Skip filing")
+        with pytest.raises(HandleError, match="awaiting"):
+            core.lesson_edit(CHIEF, lesson, what_happened="Rebuilt the zip")
+        assert core.store.events(kinds=["lesson_edited"]) == []
         assert cli.main(["verify"]) == 0
         core = cli._core(config.load())  # Retry from a fresh service, even if config changed.
         core.policy["lesson_issue_repo"] = "elsewhere/other"

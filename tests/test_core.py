@@ -49,6 +49,7 @@ SPEC_ROLES = {
     "tension_list": {"chief", "shaper", "research"},
     "tension_get": {"chief", "shaper", "research"},
     "intervention_log": {"chief"},
+    "lesson_edit": {"chief"},
     "lesson_close": {"chief"},
     "lesson_decide": {"chief"},
     "lesson_proposal_list": {"chief", "research"},
@@ -116,6 +117,7 @@ EXAMPLE_ARGS = {
     "tension_list": {},
     "tension_get": {"id": "ten_x"},
     "intervention_log": {"packet_id": "pkt_x", "what_happened": "w", "why_premature": "y"},
+    "lesson_edit": {"id": 1, "what_happened": "Clarified"},
     "lesson_close": {"id": 1, "outcome": "dropped", "note": "Resolved"},
     "lesson_list": {},
     "lesson_decide": {"proposal_id": 1, "decision": "approve"},
@@ -516,6 +518,8 @@ def test_lesson_closure_is_terminal_and_replays(core, outcome, note):
     assert closed == {"id": lesson, "state": outcome, "seq": event.seq}
     with pytest.raises(HandleError, match="already"):
         core.lesson_close(CHIEF, lesson, "dropped", "Changed my mind")
+    with pytest.raises(HandleError, match=f"already {outcome}"):
+        core.lesson_edit(CHIEF, lesson, why_premature="A different reason")
     assert core.store.max_seq() == event.seq
     assert core.store.verify() == []
     core.store.rebuild_index()

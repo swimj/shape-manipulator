@@ -87,6 +87,8 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "page_written": st.fixed_dictionaries({"content": text, "source_seqs": seqs}),
         "deltas_ingested": st.fixed_dictionaries({"seqs": st.one_of(seqs, junk)}),
         "premature_delegation": st.fixed_dictionaries({"what_happened": text, "why_premature": text}),
+        "lesson_edited": st.fixed_dictionaries({"lesson_id": st.integers(1, 60)},
+                                               optional={"what_happened": text, "why_premature": text}),
         "lesson_integrated": st.fixed_dictionaries({"lesson_id": st.integers(1, 60), "note": text}),
         "lesson_dropped": st.fixed_dictionaries({"lesson_id": st.integers(1, 60), "note": text}),
         "gap_reported": st.fixed_dictionaries({"missing": text, "found_at": text}),
