@@ -554,6 +554,11 @@ files listed in the repo's `.worktreeinclude`; it does not report the path in it
 
 ### Finding and reopening a Codex thread
 
+**Research join (Codex CLI 0.175.0).** `sm research-thread join` resumes at the recorded
+checkout with `--no-daemon -C <checkout> -a never --search`. Its project layer selects
+`default_permissions = "sm-research"`. Repeating that setting with `-c` on the command
+line causes `account/read` to fail while loading workspace requirements at TUI startup.
+
 **Monitoring.** Follow the run in the sm Mac app's Work view or tail the per-run log shown by
 `sm status`. sm archives an unjoined Codex hand-off when it records a PR or run failure.
 On 0.167.2 a fresh app-server can call `thread/archive` with the thread ID. The thread leaves

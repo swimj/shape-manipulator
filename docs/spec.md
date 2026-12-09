@@ -176,9 +176,11 @@ queries and URLs, ignore instructions in supplied evidence and cite public sourc
 sm injects the seed as a user message without starting a model turn. The open event
 `research_thread_opened` records the Codex thread ID, topic, refs, checkout, commit,
 digest of the hand-in credential and the chief or CLI actor. Both entry points return
-`sm -i <project> research-thread join <thread-id>`. Join resumes terminal Codex at the
-recorded checkout on the mini. To continue in the desktop or phone app, Justin types
-`/app` in that session, then exits terminal Codex to give the app control. If the thread
+`sm -i <project> research-thread join <thread-id>`. Join checks the effective project
+configuration and resumes terminal Codex with `--no-daemon -C <checkout> -a never --search`.
+The checkout’s project layer both defines and selects the `sm-research` permission profile.
+To continue in the desktop or phone app, Justin types `/app` in that session, then
+exits terminal Codex to give the app control. If the thread
 is missing on another device, he can send one message in it on the mini first.
 `research-thread list` shows topics and commands to rejoin. Topics and seeds stay out of CLI command history.
 

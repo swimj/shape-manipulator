@@ -197,5 +197,6 @@ def resume(cfg: Config, store: Store, thread_id: str) -> list[str]:
         server.initialize()
         _check_config(server.request("config/read", {"cwd": str(cwd)})["config"], settings)
         codex_app.restore_thread(server.request, cwd, thread_id)
-    return ["codex", "resume", "--no-daemon", "-C", str(cwd), "-c", f'default_permissions="{PROFILE}"',
-            "-a", "never", "--search", thread_id]
+    # account/read loads config without the project layer that defines PROFILE.
+    # Keep default_permissions in that layer so it resolves with the definition.
+    return ["codex", "resume", "--no-daemon", "-C", str(cwd), "-a", "never", "--search", thread_id]
