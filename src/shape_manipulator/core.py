@@ -554,7 +554,7 @@ class Core:
             raise HandleError(f"Could not refresh chief copy: {exc}") from exc
 
     @handle("chief")
-    def chief_reload(self, caller: Caller, tools_version: str) -> dict[str, Any]:
+    def chief_reload(self, caller: Caller, tools_version: str = "") -> dict[str, Any]:
         from . import chief_guidance
 
         guidance = chief_guidance.build(self.project)

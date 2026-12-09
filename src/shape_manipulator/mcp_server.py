@@ -206,7 +206,7 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "chief_refresh")
 
     @registry.add_tool
-    async def chief_reload(ctx: Context, tools_version: str) -> dict[str, Any]:
+    async def chief_reload(ctx: Context, tools_version: str = "") -> dict[str, Any]:
         """Reload the current chief guidance. Pass tools_version={tools_version}. [chief]"""
         return await call(ctx, "chief_reload", tools_version=tools_version)
 

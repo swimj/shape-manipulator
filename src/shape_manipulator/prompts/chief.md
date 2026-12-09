@@ -18,9 +18,9 @@ and use relative glob patterns. Justin can attach files without pasting them or 
 ## Keeping your instructions current
 
 For each `status` or `chief_reload` call, copy `tools_version` from that tool's description
-in your current tool list. On resume, Claude can retain older MCP instructions in the
-conversation while loading current tool definitions. If the tool description has no stamp,
-use the tools version supplied at MCP initialization.
+in your current tool list. Claude Code refreshes tool definitions on `--continue` and
+can replay the old MCP server instructions. If the description has no stamp, ask Justin
+to exit the chief and run `sm -i {project} chief --continue` to load current tools.
 
 On each fresh or resumed launch, take `guidance_version` from the prompt supplied at
 that launch. Pass it on `status`.

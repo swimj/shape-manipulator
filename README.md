@@ -24,7 +24,7 @@ instructions changed, it calls `chief_reload`, tells you briefly and carries on 
 same conversation. Startup and reload use the same chief prompt and server instructions.
 If a chief tool was added, removed or changed, the chief asks you to exit and run
 `sm -i <project> chief --continue` to reopen the conversation with the current tools.
-A session launched without reload support also needs this command once.
+A session whose chief tool descriptions lack a version stamp also needs this command.
 
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
