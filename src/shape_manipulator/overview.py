@@ -75,7 +75,8 @@ def _app_actions(packet: dict) -> list[str]:
         return ["undefer"]
     if state == "failed":
         return ["dismiss"]
-    if "pr_state" in packet and not packet.get("restack_job") and rebase_refusal(packet) is None:
+    needs_rebase = state == "merge_blocked" or packet.get("restack_attention") or packet.get("pr_conflicting")
+    if needs_rebase and "pr_state" in packet and not packet.get("restack_job") and rebase_refusal(packet) is None:
         return ["rebase"]
     return [action.replace("_", "-") for action in ("go", "no_go", "defer") if state in DECISIONS[action][1]]
 
@@ -127,6 +128,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             run_fields += ",restack_note,restack_attention,restack_job"
         if index_version >= 25:
             run_fields += ",feedback_question"
+        if index_version >= 31:
+            run_fields += ",pr_conflicting"
         packet_order = "urgent DESC, created_seq"
         if index_version >= 30:
             packet_order = f"(state = 'approved' AND waiting_on IS NOT NULL), {PACKET_ORDER}"

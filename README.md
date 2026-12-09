@@ -201,7 +201,9 @@ The app discovers new projects and refreshes the selected snapshot every 5 minut
 
 The app also checks the selected instance's event sequence every 15 seconds and refreshes when it changes. It asks for notification permission the first time a packet enters Work's “Needs you” group or its brief is revised. A revision alert names the packet, says whether the change came before or after go, and calls for a fresh decision if the shaper withdrew go. The app remembers which revisions it has seen for each project and catches up when you reopen it or switch back. Click a notification to bring the app forward.
 
-In **Work**, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, **Dismiss** on a failed packet, or **Rebase PR** on an eligible open hand-off PR. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
+In **Work**, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, or **Dismiss** on a failed packet. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
+
+An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden while a rebase or PR feedback job is pending. To update a clean PR against its base, use `sm rebase <handle>`.
 
 For an approved packet waiting to start, choose **Run next** to mark it urgent or **Clear urgent** to return it to normal priority. Urgent approvals run first among eligible packets. Work marks them **Urgent**.
 

@@ -417,9 +417,9 @@ def test_pending_comment_can_be_acknowledged_after_child_merges(stack):
     assert core.store.events(kinds=["pr_restack_commented"])[-1].payload["restack_seq"] == seq
     assert len(gh.prs[1]["comments"]) == 1 and core.store.verify() == []
 
-@pytest.mark.parametrize("policy", ["review", "auto"])
-def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, capsys):
-    cfg, core, _, gh = handoffs
+@pytest.mark.parametrize(("policy", "caller"), [("review", "cli"), ("review", "chief"), ("auto", "cli")])
+def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, caller, capsys):
+    cfg, core, home, gh = handoffs
     cfg.project["merge_policy"] = policy
     pid = open_handoff(handoffs, "topic")
     p = core._packet(pid)
@@ -429,9 +429,16 @@ def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, capsys):
     git("switch", "-c", "release", cwd=gh.repo)
     commit_file(gh.repo, "base", "update")
     git("push", "origin", "release", cwd=gh.repo)
-    assert cli.main(["rebase", p["handle"]]) == 0
-    assert "(mechanical)" in capsys.readouterr().out
-    assert core.command_history(CHIEF, "rebase")[0]["args"] == {"packet": p["handle"]}
+    gh.prs[0]["mergeStateStatus"] = "BEHIND"
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+    if policy == "review":
+        assert snapshot(cfg)["packets"][0]["app_actions"] == []
+    if caller == "chief":
+        assert "(mechanical)" in core.pr_rebase(CHIEF, pid)["note"]
+    else:
+        assert cli.main(["rebase", p["handle"]]) == 0
+        assert "(mechanical)" in capsys.readouterr().out
+        assert core.command_history(CHIEF, "rebase")[0]["args"] == {"packet": p["handle"]}
     ref = "refs/heads/" + p["branch"]
     assert any(f"--force-with-lease={ref}:{p['pr_head']}" in cmd for cmd in gh.calls)
     assert git("rev-parse", "HEAD^", cwd=p["worktree"]).strip() == gh.head("release")
@@ -442,17 +449,19 @@ def test_request_rebases_ordinary_pr_and_logs_handle(handoffs, policy, capsys):
     assert len(gh.prs[0]["comments"]) == 1 and core.store.verify() == []
 
 
-def test_app_rebases_open_handoff_and_reports_only_the_request(handoffs, capsys):
-    cfg, core, _, gh = handoffs
+def test_decide_can_request_a_rebase_even_when_the_app_hides_it(handoffs, capsys):
+    cfg, core, home, gh = handoffs
     pid = open_handoff(handoffs, "topic")
+    commit_file(gh.repo, "base", "update")
+    git("push", "origin", "main", cwd=gh.repo)
+    gh.prs[0]["mergeStateStatus"] = "BEHIND"
+    harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     snap = snapshot(cfg)
     packet, = snap["packets"]
-    assert packet["app_actions"] == ["rebase"]
+    assert packet["app_actions"] == []
     assert cli.main(["decide", packet["handle"], "rebase", "--seen-through", "0"]) == 2
     assert "has changed" in capsys.readouterr().err
     assert not core.store.events(kinds=["pr_rebase_requested"])
-    commit_file(gh.repo, "base", "update")
-    git("push", "origin", "main", cwd=gh.repo)
     assert cli.main(["decide", packet["handle"], "rebase", "--seen-through", str(snap["through_seq"])]) == 0
     assert "(mechanical)" in capsys.readouterr().out
     event, = core.store.events(kinds=["pr_rebase_requested"])

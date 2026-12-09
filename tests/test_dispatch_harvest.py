@@ -1310,6 +1310,39 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     assert heartbeat(cfg)["needs_you"] == empty and store.verify() == []
 
 
+def test_harvest_tracks_conflicts_without_starting_a_rebase(world):
+    cfg, core, instance, _ = world
+    pid = approve(core)
+    core.store.append("run_started", actor="dispatcher", subject=pid)
+    gh = FakeGh()
+    pr = gh.open("feature/topic", body=pid)
+    pr.update(mergeStateStatus="DIRTY", mergeable="UNKNOWN", headRefOid="original")
+
+    def harvest():
+        cmd = Mock(wraps=gh)
+        harvest_once(cfg, core.store, instance, cmd=cmd, write_completion=Writer())
+        cmd.assert_called_once()
+        argv, = cmd.call_args.args
+        assert argv[:3] == ["gh", "pr", "list"]
+        assert {"mergeable", "mergeStateStatus"} <= set(argv[argv.index("--json") + 1].split(","))
+        packet, = snapshot(cfg)["packets"]
+        return packet["app_actions"]
+
+    assert harvest() == ["rebase"]  # first discovered by harvest
+    pr.update(mergeStateStatus="BEHIND", mergeable="MERGEABLE", headRefOid="outside-push")
+    assert snapshot(cfg)["packets"][0]["app_actions"] == ["rebase"]
+    assert harvest() == []
+    pr.update(mergeStateStatus="UNKNOWN", mergeable="CONFLICTING")
+    assert harvest() == ["rebase"]
+    seq = core._packet(pid)["updated_seq"]
+    assert harvest() == ["rebase"] and core._packet(pid)["updated_seq"] == seq
+    pr.update(mergeStateStatus="UNKNOWN", mergeable="UNKNOWN")
+    assert harvest() == []
+    assert core._packet(pid)["pr_head"] == "original"
+    assert not core.store.events(kinds=["pr_rebase_requested"])
+    assert core.store.verify() == []
+
+
 def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeypatch, archive_codex):
     cfg, core, instance, _ = app_world(world)
     pid = approve(core)

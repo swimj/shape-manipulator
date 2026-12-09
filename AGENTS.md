@@ -154,8 +154,10 @@ On a switch, the app immediately shows the last snapshot and fetch time cached i
 for that SSH host and instance. The first successful fetch sets the “Needs you” alert baseline.
 
 Work rows accept confirmed go, no-go and defer on proposals and discussions, undefer on
-deferred packets, dismiss with a reason on failed packets, and rebase on eligible open
-hand-off PRs. Approved, unstarted rows show Run next or Clear urgent and mark urgent work.
+deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
+PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
+harvest observed a conflict. A pending rebase or feedback job hides the button.
+Approved, unstarted rows show Run next or Clear urgent and mark urgent work.
 The optional snapshot field `app_actions` lists the available buttons.
 The app calls `sm -i <project> decide <handle-or-id> <action> [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new
