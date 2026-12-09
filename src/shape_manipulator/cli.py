@@ -551,6 +551,7 @@ def cmd_check_shaper(args: argparse.Namespace) -> int:
 
 def cmd_tick(args: argparse.Namespace) -> int:
     from . import agents, wiki
+    from .dispatch import CommandError
 
     cfg = config.load()
     instance_dir = config.config_path().parent
@@ -575,7 +576,10 @@ def cmd_tick(args: argparse.Namespace) -> int:
                                            or (args.custodial and agents.has_work(store, "shaper"))):
                     print("shaper: nothing due")
                     return 0
-                plan = agents.plan_shaper(cfg, instance_dir)
+                try:
+                    plan = agents.plan_shaper(cfg, instance_dir, dry_run=args.dry_run)
+                except (CommandError, OSError, ValueError) as exc:
+                    return _failure(args, 1, exc, "Could not prepare shaper checkout: ", "Could not prepare shaper checkout")
             if args.dry_run:
                 print(f"cd {plan.cwd}")
                 print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")

@@ -386,6 +386,67 @@ def test_chief_refresh_reuses_clean_standby_checkout(world):
     assert (copy / "README.md").stat().st_mtime_ns == original_file.st_mtime_ns
 
 
+def test_transition_shaper_reads_fetched_commit_through_two_publications(world, tmp_path, monkeypatch):
+    from shape_manipulator import chief_copy
+
+    cfg, _, instance, repo = world
+    cfg.project.update(transition=True, base_branch="release")
+    (instance / "config.toml").write_text(config.render(cfg))
+    upstream = tmp_path / "contributor"
+    git("clone", str(tmp_path / "origin.git"), str(upstream), cwd=tmp_path)
+    work_on(upstream, "release", "on-base")
+    git("push", "origin", "release", cwd=upstream)
+    revision = git("rev-parse", "HEAD", cwd=upstream).strip()
+    (repo / "local-only").touch()
+
+    def read_during_refresh(cfg, plan, **kwargs):
+        published = chief_copy.current(instance)
+        assert revision in plan.task and git("rev-parse", "HEAD", cwd=published).strip() == revision
+        assert plan.cwd == instance / "shaper-code" and (plan.cwd / "on-base").is_file()
+        assert not (plan.cwd / "local-only").exists() and not (repo / "on-base").exists()
+        starting_slot = published.resolve()
+        for name in ("next", "latest"):
+            work_on(upstream, "release", name)
+            git("push", "origin", "release", cwd=upstream)
+            chief_copy.refresh(cfg, instance)
+        assert published.resolve() == starting_slot and (published / "latest").is_file()
+        assert git("rev-parse", "HEAD", cwd=plan.cwd).strip() == revision
+        assert not (plan.cwd / "next").exists() and (plan.cwd / "on-base").is_file()
+        return agents.RunResult(plan.run_id, 0, "", 0)
+
+    monkeypatch.setattr(agents, "execute", read_during_refresh)
+    assert cli.main(["tick", "shaper", "--force"]) == 0
+    assert (chief_copy.current(instance) / "latest").is_file()
+
+
+def test_transition_shaper_uses_published_head_when_refresh_is_busy(world):
+    from shape_manipulator import chief_copy
+
+    cfg, _, instance, repo = world
+    cfg.project["transition"] = True
+    revision = chief_copy.refresh(cfg, instance)["commit"]
+    work_on(repo, "newer", "local-only")
+    git("push", "origin", "HEAD:main", cwd=repo)
+    with agents.locked(instance, "chief-copy"):
+        plan = agents.plan_shaper(cfg, instance)
+    assert revision in plan.task and git("rev-parse", "HEAD", cwd=plan.cwd).strip() == revision
+    assert not (plan.cwd / "local-only").exists()
+
+
+def test_transition_shaper_stops_before_launch_on_checkout_errors(world, monkeypatch, capsys):
+    cfg, _, instance, repo = world
+    cfg.project["transition"] = True
+    (instance / "config.toml").write_text(config.render(cfg))
+    monkeypatch.setattr(agents, "execute", lambda *a, **kw: pytest.fail("launched without a published base"))
+    with agents.locked(instance, "chief-copy"):
+        assert cli.main(["tick", "shaper", "--force"]) == 1
+    assert "no usable published checkout" in capsys.readouterr().err
+    git("remote", "remove", "origin", cwd=repo)
+    assert cli.main(["tick", "shaper", "--force"]) == 1
+    error = capsys.readouterr().err
+    assert "Could not prepare shaper checkout" in error and "git fetch" in error
+
+
 def test_stacked_prs_merge_as_one_completion(world):
     cfg, core, instance, repo = world
     pid = approve(core)

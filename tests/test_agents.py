@@ -28,12 +28,13 @@ def test_plan_wiki_only_allows_only_sm_tools(tmp_path):
     assert "--restricted" in plan.argv and "--strict-mcp-config" in plan.argv
     prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
     assert "**demo**" in prompt and "no access to the codebase" in prompt and "{" not in prompt.split("```")[0]
-    assert plan.run_id in str(plan.log_path) and plan.task
+    assert plan.run_id in str(plan.log_path) and plan.task == agents.SHAPER_TASK
+    assert not (tmp_path / "chief-code").exists() and not (tmp_path / "shaper-code").exists()
 
 
-def test_plan_transition_allows_only_sm_and_repo_read_tools(tmp_path):
-    plan = agents.plan_shaper(cfg(transition=True, repo_path=str(tmp_path / "repo")), tmp_path)
-    assert plan.cwd == tmp_path / "repo"
+def test_transition_dry_run_previews_checkout_and_read_tools_without_fetching(tmp_path):
+    plan = agents.plan_shaper(cfg(transition=True, repo_path=str(tmp_path / "repo")), tmp_path, dry_run=True)
+    assert plan.cwd == tmp_path / "shaper-code" and not plan.cwd.exists()
     assert plan.argv[plan.argv.index("--tools") + 1] == "Read,Grep,Glob"
     allowed = plan.argv[plan.argv.index("--allowedTools") + 1 : plan.argv.index("--output-format")]
     assert set(allowed) == {"Read", "Grep", "Glob", "mcp__sm"}
