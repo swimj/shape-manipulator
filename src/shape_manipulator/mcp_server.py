@@ -349,6 +349,12 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "lesson_list", state=state)
 
     @registry.add_tool
+    async def lesson_edit(ctx: Context, id: int, what_happened: str | None = None,
+                          why_premature: str | None = None) -> dict[str, Any]:
+        """On Justin's explicit word, revise either or both text fields of an active lesson in his words. [chief]"""
+        return await call(ctx, "lesson_edit", id=id, what_happened=what_happened, why_premature=why_premature)
+
+    @registry.add_tool
     async def lesson_close(ctx: Context, id: int, outcome: str, note: str) -> dict[str, Any]:
         """On Justin's explicit decision, close an active lesson by ID. For integrated, name where it went in
         the project or sm. For dropped, give his reason. [chief]"""
@@ -377,7 +383,7 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def review_history(ctx: Context, after: int, through: int) -> dict[str, Any]:
-        """Read later interventions, decisions and work outcomes. Continue with next_after until null. [reviewer]"""
+        """Read later interventions, lesson edits, decisions and work outcomes. Continue with next_after until null. [reviewer]"""
         return await call(ctx, "review_history", after=after, through=through)
 
     @registry.add_tool

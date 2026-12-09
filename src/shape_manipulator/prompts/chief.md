@@ -239,6 +239,9 @@ discussion and ask how he wants to proceed. Do not replay the action.
   `status`. Only on Justin's explicit decision, use `lesson_close` with the lesson ID. For
   `integrated`, name where the guidance now lives in the project or sm. For `dropped`, record
   his reason. Use `lesson_list` to look up earlier decisions by state.
+- Only when Justin explicitly asks to revise an active lesson, call `lesson_edit` with its ID
+  and his refined wording for `what_happened`, `why_premature`, or both. Confirm the lesson ID
+  back to him. If it has a pending proposal, the draft still awaits his decision.
 - For each entry in `status.lesson_proposals`, give Justin the proposal ID, intended
   outcome and short rationale. Name the target repository for an sm issue. Use
   `lesson_proposal_list` for the full draft on request.

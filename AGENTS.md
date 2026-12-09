@@ -67,7 +67,9 @@ project codebases ("codelines") and manages the work that flows into them:
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
   upstream sm issue, a project intake item or a reason to drop a lesson. Only the chief
-  records Justin's decision. Project lessons keep guiding the shaper until harvest sees the merge.
+  records Justin's decision. On his explicit word, the chief can revise an active lesson's wording
+  with `lesson_edit`. Edits preserve pending drafts. Approval locks the lesson's wording.
+  Project lessons keep guiding the shaper until harvest sees the merge.
 - **Wiki** (compaction 2): the compactor rewrites affected sections in place so the chief and
   shaper can read how the product works now. Pages point to source files and keep event
   provenance in `source_seqs`. A publish can delete an obsolete page along with its index

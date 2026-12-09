@@ -905,6 +905,17 @@ def _premature_delegation(conn: sqlite3.Connection, e: Event) -> None:
     )
 
 
+@_on("lesson_edited")
+def _lesson_edited(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute(
+        "UPDATE interventions SET what_happened = coalesce(?, what_happened),"
+        " why_premature = coalesce(?, why_premature) WHERE seq = ? AND packet_id = ? AND state = 'active'",
+        (_str(p.get("what_happened")) or None, _str(p.get("why_premature")) or None,
+         _seq(p.get("lesson_id")), e.subject),
+    )
+
+
 @_on("lesson_proposed")
 def _lesson_proposed(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload

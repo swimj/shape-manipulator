@@ -671,6 +671,7 @@ def test_reviewer_tick_skips_ineligible_lessons_and_records_drafts_over_mcp(tmp_
 
         context = payload(tool("review_context"))
         lesson, = context["lessons"]
+        assert lesson["what_happened"] == "Repackaged the signed app"
         assert payload(tool("packet_get", id=lesson["packet_id"]))["decision_note"] == "Only for releases"
         history = payload(tool("review_history", after=lesson["id"], through=context["through_seq"]))
         assert any(e["kind"] == "packet_no_go" for e in history["events"])
@@ -693,6 +694,9 @@ def test_reviewer_tick_skips_ineligible_lessons_and_records_drafts_over_mcp(tmp_
     with agents.locked(tmp_path, "reviewer"):
         assert cli.main(tick) == 0 and passes == []
     with serving(cfg, core):
+        args = {"id": lesson, "what_happened": "Repackaged the signed app"}
+        assert call(cfg, "reviewer", "lesson_edit", args).is_error
+        assert payload(call(cfg, "chief", "lesson_edit", args))["id"] == lesson
         assert cli.main(tick) == 0
         proposal, = payload(call(cfg, "chief", "lesson_proposal_list"))
         assert proposal["draft"] == "The release job now owns packaging."

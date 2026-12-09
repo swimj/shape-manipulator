@@ -951,18 +951,37 @@ class Core:
         _require(state in ("active", *LESSON_OUTCOMES), "state must be active, integrated or dropped")
         return _rows(self.store.query(LESSONS_BY_STATE, (state,)))
 
+    def _lesson_on_trial(self, id: int) -> sqlite3.Row:
+        _require(type(id) is int and 0 < id < 2**63, "id must be an intervention event sequence")
+        lesson = self.store.query_one("SELECT * FROM interventions WHERE seq = ?", (id,))
+        if lesson is None:
+            raise HandleError(f"no lesson with id {id}")
+        _require(lesson["state"] == "active", f"lesson {id} is already {lesson['state']}")
+        approved = self.store.query_one("SELECT 1 FROM lesson_proposals WHERE lesson_id = ? AND state = 'approved'", (id,))
+        _require(approved is None, "this lesson is awaiting its approved issue or project merge")
+        return lesson
+
+    @handle("chief", writes=True)
+    def lesson_edit(self, caller: Caller, id: int, what_happened: str | None = None,
+                    why_premature: str | None = None) -> dict[str, Any]:
+        fields = {"what_happened": what_happened, "why_premature": why_premature}
+        supplied = {k: _nonempty(v, k) for k, v in fields.items() if v is not None}
+        _require(bool(supplied), "supply what_happened or why_premature")
+        with self.store.transaction():
+            lesson = self._lesson_on_trial(id)
+            changes = {k: v for k, v in supplied.items() if v != lesson[k]}
+            if not changes:
+                return {"id": id, "state": "active", "seq": None}
+            ev = self.store.append("lesson_edited", actor=caller.actor, subject=lesson["packet_id"],
+                                   payload={"lesson_id": id, **changes})
+        return {"id": id, "state": "active", "seq": ev.seq}
+
     @handle("chief", writes=True)
     def lesson_close(self, caller: Caller, id: int, outcome: str, note: str) -> dict[str, Any]:
-        _require(type(id) is int and 0 < id < 2**63, "id must be an intervention event sequence")
         _require(outcome in LESSON_OUTCOMES, "outcome must be integrated or dropped")
         _nonempty(note, "note")
         with self.store.transaction():
-            lesson = self.store.query_one("SELECT packet_id, state FROM interventions WHERE seq = ?", (id,))
-            if lesson is None:
-                raise HandleError(f"no lesson with id {id}")
-            _require(lesson["state"] == "active", f"lesson {id} is already {lesson['state']}")
-            approved = self.store.query_one("SELECT 1 FROM lesson_proposals WHERE lesson_id = ? AND state = 'approved'", (id,))
-            _require(approved is None, "this lesson is awaiting its approved issue or project merge")
+            lesson = self._lesson_on_trial(id)
             ev = self.store.append(f"lesson_{outcome}", actor=caller.actor, subject=lesson["packet_id"],
                                    payload={"lesson_id": id, "note": note})
         return {"id": id, "state": outcome, "seq": ev.seq}
@@ -1054,6 +1073,8 @@ class Core:
             entry = event.as_dict()
             if event.kind == "premature_delegation":
                 entry["payload"] = {"lesson_id": event.seq}  # The full text lives in active_lessons.
+            elif event.kind == "lesson_edited":
+                entry["payload"] = {"lesson_id": event.payload.get("lesson_id")}
             elif event.kind == "wiki_compacted":
                 entry["payload"] = {"changed_pages": [p["path"] for p in event.payload.get("pages", [])]}
             elif event.kind == "rebuild_diffed":

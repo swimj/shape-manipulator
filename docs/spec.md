@@ -84,7 +84,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief and shaper for gaps |
-| intervention | premature_delegation, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions and decisions, sm for filing results and harvester for merged project integrations |
+| intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results and harvester for merged project integrations |
 | request | shape_requested, compact_requested | chief, on explicit request |
 | run | run_recorded, shaper_input_measured | headless runners at exit, the hourly chief usage recorder, and the server on a shaper run's context and wiki reads |
 
@@ -219,6 +219,13 @@ When Justin redirects work that was delegated too early, the chief records the i
 its packet. Each intervention begins an `active` trial in that instance, including interventions
 already in the log when the index is rebuilt. Every shaper pass sees every active lesson,
 regardless of age or cursor. The chief's `status`, `sm status` and `sm snapshot` also list them.
+
+On Justin's explicit word, the chief can edit what happened, why delegation was premature,
+or both. Each `lesson_edited` event records the lesson ID and the fields that changed.
+Repeating the current wording adds no event. The log preserves each version. The shaper,
+status and reviewer read the current wording, and `review_history` includes the edits.
+An edit leaves any pending proposal in place for Justin's decision. Approval locks the
+wording while the lesson awaits its upstream issue or project merge.
 
 The weekly reviewer reads each eligible lesson, its packet and Justin's notes, later interventions,
 decisions and work outcomes, the wiki, and relevant guidance shipped with sm. It can leave a lesson
@@ -440,6 +447,7 @@ Role checks apply to reads and writes. The chief, your chief of staff, is the on
 | `packet_dismiss(id, note)` | chief | On Justin’s explicit word that the PR was closed deliberately, append packet_dismissed with his nonblank reason. Accepts only failed packets. |
 | `tension_resolve(id, resolution, follow_ups?)` | chief, shaper | tension_resolved. Only the chief may resolve a blocked-run tension. The chief's follow-ups are item_added events whose refs name the tension. They commit with the resolution |
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | records premature_delegation and returns the active lesson's ID |
+| `lesson_edit(id, what_happened?, why_premature?)` | chief | revise one or both fields of an active lesson on Justin's explicit word and return the lesson ID |
 | `lesson_close(id, outcome, note)` | chief | records lesson_integrated or lesson_dropped on Justin's decision |
 | `lesson_list(state?)` | chief, shaper, research | lists lessons in the requested state (active by default), with the closure note and actor when closed |
 | `review_context()` | reviewer | eligible lessons, prior declines and notes, sm guidance filenames and history boundary |
