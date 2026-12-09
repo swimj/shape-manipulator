@@ -69,7 +69,7 @@ def codex(monkeypatch):
     return requests
 
 
-def test_open_reference_seed_and_cli_resume(instance, codex, capsys, monkeypatch):
+def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     cfg, core = instance
     chief = Caller.for_role("chief")
     shaper = Caller.for_role("shaper")
@@ -104,13 +104,26 @@ def test_open_reference_seed_and_cli_resume(instance, codex, capsys, monkeypatch
     assert [p for p, access in fs.items() if access == "write"] == [str(code.parent / "tmp")]
     assert not any(Path(cfg.instance_dir / "config.toml").is_relative_to(p) for p in fs if p.startswith("/"))
     assert cli.main(["research-thread", "list"]) == 0 and result["join_command"] in capsys.readouterr().out
-    launches = []
-    monkeypatch.setattr(cli, "_interactive", lambda cmd: launches.append(cmd) or 0)
-    assert cli.main(shlex.split(result["join_command"])[1:]) == 0
-    assert launches[0][-1] == thread_id and str(code) in launches[0] and "--no-daemon" in launches[0]
     assert cli.main(["research-thread", "open", "private CLI topic", "--ref", item]) == 0
     assert core.store.events(kinds=[rt.OPENED])[-1].actor == "human:cli"
     assert "private CLI topic" not in (cfg.instance_dir / "commands.jsonl").read_text()
+
+
+def test_join_selects_research_profile_in_project_config(instance, codex, monkeypatch):
+    _, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "join check")
+    opened, = core.store.events(kinds=[rt.OPENED])
+    code = Path(opened.payload["checkout"])
+    policy = tomllib.loads((code.parent / ".codex/config.toml").read_text())
+    assert policy["default_permissions"] == rt.PROFILE
+    assert policy["permissions"][rt.PROFILE]["filesystem"][str(code)] == "read"
+
+    launches = []
+    monkeypatch.setattr(cli, "_interactive", lambda cmd: launches.append(cmd) or 0)
+    assert cli.main(shlex.split(thread["join_command"])[1:]) == 0
+    assert launches == [
+        ["codex", "resume", "--no-daemon", "-C", str(code), "-a", "never", "--search", thread["thread_id"]]
+    ]
 
 
 @pytest.mark.parametrize("ref", ["itm_missing", "ten_missing", "no-page.md", "unknown-packet"])
