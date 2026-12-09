@@ -101,6 +101,15 @@ def test_lists_every_handle(server):
     assert {t.name for t in tools.tools} == set(HANDLES)
 
 
+def test_missing_tools_version_requires_restart(server):
+    cfg, _ = server
+    loaded = payload(call(cfg, "chief", "chief_reload"))
+    status = payload(call(cfg, "chief", "status", {"guidance_version": loaded["guidance_version"]}))
+    notice = status["chief_guidance_stale"]
+    assert loaded["tools_require_restart"] == notice
+    assert "no tools version" in notice and "chief --continue" in notice
+
+
 @pytest.mark.parametrize("change", ["chief prompt", "server instructions", "tool schema", "tool description",
                                     "output schema", "removed tool"])
 def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
@@ -108,20 +117,33 @@ def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
     cfg, _ = config.init(home / "config.toml", project_name="demo", port=free_port())
     core = cli._core(cfg)
 
-    def launch_prompt():
-        _, argv, _ = cli.chief_command(cfg, home)
+    def launch_prompt(*, continue_session=False):
+        _, argv, _ = cli.chief_command(cfg, home, continue_session=continue_session)
         return argv[argv.index("--append-system-prompt") + 1]
 
     def text_version(prompt):
         return prompt.splitlines()[-1].removeprefix("sm chief guidance version: ")
 
+    def listed_versions():
+        versions = {}
+        for tool in call(cfg, "chief", "__list__").tools:
+            if stamp := re.search(r"tools_version=([0-9a-f]{64})\b", tool.description):
+                versions[tool.name] = stamp[1]
+        assert versions.keys() == {"status", "chief_reload"}
+        assert versions["status"] == versions["chief_reload"]
+        return versions
+
     # Keep the versions the conversation actually received when the server is replaced.
     with serving(cfg, core):
         launch_instructions = call(cfg, "chief", "__instructions__")
         original_prompt = launch_prompt()
-        assert original_prompt.splitlines()[-2] == launch_instructions.splitlines()[-2]
+        server_stamp = launch_instructions.splitlines()[-1]
+        assert re.fullmatch(r"sm server text version: [0-9a-f]{64}", server_stamp)
+        assert original_prompt.splitlines()[-2] == server_stamp
+        assert "sm chief tools version" not in launch_instructions
+        original_tools = listed_versions()
         session = {"guidance_version": text_version(original_prompt),
-                   "tools_version": launch_instructions.splitlines()[-1].removeprefix("sm chief tools version: ")}
+                   "tools_version": original_tools["status"]}
         assert "chief_guidance_stale" not in payload(call(cfg, "chief", "status", session))
 
     if change == "chief prompt":
@@ -143,38 +165,32 @@ def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
 
     with serving(cfg, core):
         stale = payload(call(cfg, "chief", "status", session))["chief_guidance_stale"]
-        args = {"tools_version": session["tools_version"]}
+        args = {"tools_version": original_tools["chief_reload"]}
         loaded = payload(call(cfg, "chief", "chief_reload", args))
         assert loaded["prompt"] == launch_prompt()
         assert loaded["instructions"] == call(cfg, "chief", "__instructions__")
         if change == "server instructions":
-            assert loaded["prompt"].splitlines()[-2] != launch_instructions.splitlines()[-2]
+            assert loaded["prompt"].splitlines()[-2] != server_stamp
         assert "supersede" in loaded["notice"] and "conflict" in loaded["notice"]
         assert loaded["guidance_version"] == text_version(loaded["prompt"])
         result = payload(call(cfg, "chief", "status", {**session, "guidance_version": loaded["guidance_version"]}))
         if change in {"tool schema", "tool description", "output schema", "removed tool"}:
             assert loaded["guidance_version"] == session["guidance_version"]
-            assert loaded["instructions"] != launch_instructions
+            assert loaded["instructions"] == launch_instructions
             assert "sm -i demo chief --continue" in stale
             assert result["chief_guidance_stale"] == loaded["tools_require_restart"] == stale
-            # Claude resumes with a fresh tools/list but can replay the original MCP instructions.
-            catalog = call(cfg, "chief", "__list__").tools
-
-            def resumed_tools_version(name):
-                description = next(t.description for t in catalog if t.name == name)
-                stamp = re.search(r"tools_version=([0-9a-f]{64})\b", description)
-                return stamp[1] if stamp else session["tools_version"]
-
-            resumed = {"guidance_version": text_version(launch_prompt()), "tools_version": resumed_tools_version("status")}
-            assert "chief_guidance_stale" not in payload(call(cfg, "chief", "status", resumed))
-            reload_args = {"tools_version": resumed_tools_version("chief_reload")}
-            assert "tools_require_restart" not in payload(call(cfg, "chief", "chief_reload", reload_args))
         else:
             assert "chief_reload" in stale and "--continue" not in stale
             assert loaded["guidance_version"] != session["guidance_version"]
             assert "tools_require_restart" not in loaded and "chief_guidance_stale" not in result
             assert payload(call(cfg, "chief", "status", session))["chief_guidance_stale"] == stale
-        assert "sm -i demo chief --continue" in payload(call(cfg, "chief", "status"))["chief_guidance_stale"]
+        # On --continue Claude can replay launch_instructions. It fetches a fresh tools/list.
+        resumed_tools = listed_versions()
+        resumed = {"guidance_version": text_version(launch_prompt(continue_session=True)),
+                   "tools_version": resumed_tools["status"]}
+        assert "chief_guidance_stale" not in payload(call(cfg, "chief", "status", resumed))
+        reload_args = {"tools_version": resumed_tools["chief_reload"]}
+        assert "tools_require_restart" not in payload(call(cfg, "chief", "chief_reload", reload_args))
         assert "chief_guidance_stale" not in payload(call(cfg, "shaper", "status"))
         for role in ("shaper", "compactor", "reviewer"):
             denied = call(cfg, role, "chief_reload", args)

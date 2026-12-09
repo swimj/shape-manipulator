@@ -410,7 +410,7 @@ Role checks apply to reads and writes. The chief, your chief of staff, is the on
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
-| `chief_reload(tools_version)` | chief | Return the current chief prompt, MCP instructions and guidance version with a supersession notice. Compare the version from the caller's tool description and report when Justin must reopen the session. |
+| `chief_reload(tools_version?)` | chief | Return the current chief prompt, MCP instructions and guidance version with a supersession notice. A missing or stale tools version prompts Justin to reopen the session. |
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
 | `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
@@ -767,17 +767,16 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   MCP server instructions. sm hashes the two instruction texts before adding their version
   stamps. The launch prompt carries that guidance version. Both sources identify the server
   text they used, so a chief connecting across two installed versions can reload immediately.
+  The server instructions end with the server text version as their only stamp.
   sm hashes the chief-role tool names, descriptions, input schemas and output schemas before
   stamping the `status` and `chief_reload` descriptions with that hash. On each call the
-  chief echoes the version in the tool's own description. A resumed conversation can retain
-  older MCP instructions while receiving an updated tool list. For an unstamped definition
-  the chief uses the version supplied at MCP initialization. On `status` it also echoes
-  the guidance version. A text change prompts it to call `chief_reload` and tell
+  chief echoes the version in the tool's own description. Claude Code refreshes tool
+  definitions on `--continue` and can replay the old MCP server instructions. On `status`
+  the chief also echoes the guidance version. A text change prompts it to call `chief_reload` and tell
   Justin briefly. The returned instructions supersede earlier sm guidance wherever they
   conflict. The chief echoes the new guidance version on its next `status` call.
-- If the tools version differs, both `status` and `chief_reload` ask Justin to exit the chief
-  and run `sm -i <project> chief --continue` to reopen the conversation with current tools.
-  A session that received no launch tools version also needs a resumed launch.
+- If the tools version is missing or stale, both `status` and `chief_reload` ask Justin to
+  exit the chief and run `sm -i <project> chief --continue` to reopen with current tools.
   For `--continue`, sm selects the most recently updated interactive transcript for the
   instance's chief workspace and resumes that path. Wiki-only selection also includes
   conversations started in the instance's `chief-memory/` directory.

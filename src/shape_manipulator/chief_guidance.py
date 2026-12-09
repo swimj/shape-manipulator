@@ -31,14 +31,13 @@ class Guidance:
     version: str
     tools_version: str
 
-    def restart_notice(self, instance: str, launch_tools: str) -> str:
-        if launch_tools == self.tools_version:
+    def restart_notice(self, instance: str, tools_version: str) -> str:
+        if tools_version == self.tools_version:
             return ""
         command = shlex.join(["sm", "-i", instance, "chief", "--continue"])
         resume = f"ask Justin to exit the chief and run `{command}`."
-        if not launch_tools:
-            return ("Pass the tools_version in your tool description. If it has no stamp, use the version "
-                    f"from MCP initialization. If neither supplied one, {resume}")
+        if not tools_version:
+            return f"The chief supplied no tools version. To load the current tool definitions, {resume}"
         return f"The chief's MCP tool definitions have changed. To load them, {resume}"
 
 
@@ -56,7 +55,6 @@ def build(project: dict[str, Any]) -> Guidance:
     # Hash the two instruction bodies before attaching their version stamps.
     version = _digest([body, INSTRUCTIONS])
     server_text_stamp = f"sm server text version: {_digest(INSTRUCTIONS)}"
-    tools = _tools_version()
     return Guidance(prompt=f"{body}\n{server_text_stamp}\nsm chief guidance version: {version}\n",
-                    instructions=f"{INSTRUCTIONS}\n\n{server_text_stamp}\nsm chief tools version: {tools}",
-                    version=version, tools_version=tools)
+                    instructions=f"{INSTRUCTIONS}\n\n{server_text_stamp}",
+                    version=version, tools_version=_tools_version())
