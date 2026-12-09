@@ -1,8 +1,8 @@
 ## Transition mode: you may read the code
 
-The wiki is young, so for now you may read the codebase (read-only, with Read, Grep and Glob) to
-check what exists, what a name refers to, or whether something is already built. Read only what
-an outcome depends on; don't survey the codebase.
+Your working directory is a read-only checkout of the published base branch. The task gives
+you its commit. Use Read, Grep and Glob here when an outcome depends on what the code does.
+When a rationale relies on a code read, cite the path and commit.
 
 **Whenever you needed a fact that the wiki should have had, report it with `wiki_gap`:** what was
 missing, where you found it (file path or doc section), and which wiki page should hold it. The

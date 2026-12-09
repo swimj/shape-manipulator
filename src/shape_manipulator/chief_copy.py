@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .agents import locked
-from .config import Config
+from .config import Config, LockBusy
 from .dispatch import CommandError, Project, run_cmd
 
 CHECKOUT_SLOTS = (Path(".checkout-a"), Path(".checkout-b"))
@@ -126,3 +126,24 @@ def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
                 _remove(checkout)
                 raise
         return {"path": str(link), "ref": f"origin/{project.base}", "commit": revision, "checked_at": checked_at}
+
+
+def prepare_shaper(cfg: Config, home: Path, *, dry_run: bool = False) -> tuple[Path, str | None]:
+    """Pin the published commit for one pass. The caller holds the shaper lock."""
+    checkout = home.resolve() / "shaper-code"
+    repo = Project.from_config(cfg, home).repo.resolve()
+    if checkout.is_symlink() or checkout.is_relative_to(repo) or repo.is_relative_to(checkout):
+        raise ValueError(f"The shaper copy and repo_path must be separate directories: {checkout}, {repo}")
+    if dry_run:
+        return checkout, None
+    try:
+        revision = refresh(cfg, home, wait=False)["commit"]
+    except LockBusy:
+        link = current(home)
+        slot = link.readlink() if link.is_symlink() else None
+        if link.parent.is_symlink() or slot not in CHECKOUT_SLOTS or not _clean_checkout(link.parent / slot):
+            raise CommandError(f"Refresh in progress with no usable published checkout at {link}") from None
+        # Capture HEAD through the atomic publication. Both slots may be reused during the pass.
+        revision = run_cmd([*_git(link), "rev-parse", "--verify", "HEAD^{commit}"], cwd=link).strip()
+    _prepare(checkout, repo, revision)
+    return checkout, revision

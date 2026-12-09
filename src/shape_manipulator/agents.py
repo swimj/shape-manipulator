@@ -179,7 +179,7 @@ def _fill(cfg: Config, role: str, values: dict[str, str]) -> list[str]:
     return out
 
 
-def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
+def plan_shaper(cfg: Config, instance_dir: Path, *, dry_run: bool = False) -> RunPlan:
     run_id = new_id("run")
     transition = bool(cfg.project.get("transition"))
     mode = prompt("shaper-transition.md" if transition else "shaper-wiki-only.md")
@@ -187,17 +187,19 @@ def plan_shaper(cfg: Config, instance_dir: Path) -> RunPlan:
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"
     argv = _fill(cfg, "shaper", {"mcp_config": str(mcp_path), "prompt_text": prompt_text, "mcp_url": cfg.mcp_url})
     cwd = instance_dir
+    task = SHAPER_TASK
     if transition:
-        repo = cfg.project.get("repo_path")
-        if not repo:
-            raise ValueError("transition = true needs [project] repo_path")
-        cwd = Path(repo).expanduser()
+        from . import chief_copy
+
+        cwd, revision = chief_copy.prepare_shaper(cfg, instance_dir, dry_run=dry_run)
+        if revision:
+            task += f"\nYour working directory contains the published base at commit {revision}."
         if "--tools" in argv:  # read-only file tools in place of none
             argv[argv.index("--tools") + 1] = ",".join(READ_TOOLS)
         if "--allowedTools" in argv:
             i = argv.index("--allowedTools") + 1
             argv[i:i] = READ_TOOLS
-    return RunPlan("shaper", run_id, cwd, argv, SHAPER_TASK, instance_dir / "runs" / f"{run_id}.log", mcp_path)
+    return RunPlan("shaper", run_id, cwd, argv, task, instance_dir / "runs" / f"{run_id}.log", mcp_path)
 
 
 def plan_reviewer(cfg: Config, instance_dir: Path) -> RunPlan:

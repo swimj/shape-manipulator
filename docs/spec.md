@@ -11,7 +11,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
-- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. In transition mode the chief can read the published base directly. Both chief modes delegate worktree and open-PR questions.
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. In transition mode the chief and shaper can read the published base directly. Both chief modes delegate worktree and open-PR questions.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools. The server limits which tools each role may call. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
@@ -506,6 +506,14 @@ Rules that keep runs safe:
 ## Shaper policy v1
 
 The shaper turns new and open intake into a few concrete outcomes per run, guided by readiness signals and a bias to build.
+
+In transition mode, each pass refreshes the chief's publication of the configured
+`origin/<base_branch>`. If a refresh already holds the lock, the pass takes the detached commit
+currently published at `<instance>/chief-code/current`. A fetch or checkout error, including a
+busy first publication with no readable commit, stops the pass and reports the cause. sm checks out
+that commit at `<instance>/shaper-code/` under the shaper role lock. The task names the commit so
+the shaper can cite it alongside file paths. Chief refreshes can rotate through both publication
+slots while the shaper continues to read the same files.
 
 Every pass reads the full shaping context. The server evaluates a deterministic SQLite check after each successful write handle, and launchd evaluates it every minute. Setting `shape_on_request = false` disables the server-side wakes. The minute check, manual ticks and custodial job still run.
 

@@ -90,8 +90,8 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   (merged PR back). The investigator reads a published copy of the fetched base and the
   recorded worktrees of running, blocked, pr_open and merge_blocked packets. Its PR reads
   are scoped to PRs recorded on the instance's packets in the project repository. Both chief
-  modes delegate worktree and open-PR questions. In transition mode the chief can read the published
-  copy directly and the shaper can read the configured checkout.
+  modes delegate worktree and open-PR questions. In transition mode the chief reads the published
+  base directly and the shaper reads a detached checkout of its commit for the duration of a pass.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
@@ -134,7 +134,7 @@ src/shape_manipulator/
   pr_feedback.py         # feedback requests, PR identity and verified revision outcomes
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
-  chief_copy.py          # fetch and publish the base checkout for chief sessions
+  chief_copy.py          # publish the fetched base and pin its commit for shaper passes
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
@@ -277,8 +277,8 @@ Tried first, written into `docs/spec.md` once they hold up:
 
 - **Wiki bootstrap** (`prompts/bootstrap.md`): a one-time, by-hand ingest of an existing
   codeline's docs into an empty wiki. First run: `csa` (chinese-study-app), Nov 25, 2026.
-- **Transition mode** (`[project] transition = true`, `repo_path`): while the wiki is young, the
-  chief and shaper may read the codeline. Every fact they needed that the wiki lacked is
+- **Transition mode** (`[project] transition = true`): while the wiki is young, the
+  chief and shaper may read the published base. Every fact they needed that the wiki lacked is
   reported with `wiki_gap` (roles chief, shaper); `wiki_pending` returns deltas and gaps for the
   compactor; `status` shows gap counts per day. Turn it off when gaps dry up.
 - **`sm -i <project> chief`** launches the interactive chief on Opus at medium effort with
@@ -320,7 +320,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   when the signal check is due. The server checks on writes and launchd checks every minute. A daily
   `--custodial` pass picks up other activity (`--force` to run anyway, `--dry-run` to print the command). Takes the
   role lock, logs to `runs/<run id>.log`, and deletes its token-bearing MCP config afterwards. In
-  transition mode it runs in the codeline with Read/Grep/Glob; otherwise with no file tools.
+  transition mode it refreshes `origin/<base_branch>` through the chief's publisher. If another
+  refresh holds the lock, it uses the commit already published at `chief-code/current`. A failed
+  refresh or unavailable checkout stops the pass. The shaper reads `<instance>/shaper-code/`
+  with Read/Grep/Glob and receives the checkout's commit in its task. The shaper lock keeps this
+  checkout at one revision throughout the pass. Wiki-only runs have no file tools.
 
 ## Working agreement
 
