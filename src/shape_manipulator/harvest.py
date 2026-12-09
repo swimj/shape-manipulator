@@ -133,6 +133,10 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
     return notes
 
 
+def _pr_conflicts(pr: dict) -> bool:
+    return pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY"
+
+
 def _check_conflicts(stack: Restack, joined_conflicts: set[str]) -> list[str]:
     """Consume the merge batch once. Only inconclusive PR lookups carry over to the next pass."""
     store = stack.store
@@ -156,7 +160,7 @@ def _check_conflicts(stack: Restack, joined_conflicts: set[str]) -> list[str]:
                 pr = stack.view(p, ",mergeable,mergeStateStatus")
                 if pr["state"] != "OPEN":
                     pending(store, p, stack.actor, None, "This packet has no open PR", attention=True)
-                elif pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY":
+                elif _pr_conflicts(pr):
                     stack.request(p, pr.get("headRefOid"))
                 elif pr.get("mergeable") != "MERGEABLE" or pr.get("mergeStateStatus") == "UNKNOWN":
                     retry = True
@@ -250,13 +254,17 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 joined_conflicts.add(pid)
             if feedback and stage == "queued" and first["url"] == packet["pr_url"]:
                 continue  # Keep its original head until the queued turn validates it.
-            if packet["state"] == "merge_blocked":
-                continue
-            if (packet["state"] == "pr_open" and packet["merge_policy"] != "auto"
-                    and packet["pr_state"] in (None, "OPEN") and first["url"] == packet["pr_url"]
-                    and first["headRefName"] == packet["branch"]):
+            same_pr = first["url"] == packet["pr_url"] and first["headRefName"] == packet["branch"]
+            conflicting = _pr_conflicts(first)
+            if packet["state"] == "merge_blocked" or (
+                    packet["state"] == "pr_open" and packet["merge_policy"] != "auto"
+                    and packet["pr_state"] in (None, "OPEN") and same_pr):
+                if same_pr and conflicting != packet["pr_conflicting"]:
+                    store.append("pr_conflict_changed", actor=actor, subject=pid,
+                                 payload={"pr_url": first["url"], "pr_conflicting": conflicting})
                 continue
             kind, payload = open_pr_outcome(first, packet["merge_policy"])
+            payload["pr_conflicting"] = conflicting
             note = f"{pid}: {payload.get('reason', 'PR open')} {first['url']}"
         elif merged:
             packet["amendments"] = packet_amendments(store, pid)

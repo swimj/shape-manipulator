@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS packets (
     pr_url        TEXT,
     pr_head       TEXT,                  -- observed head of this PR at discovery or rebase
     pr_state      TEXT,                  -- observed GitHub state while awaiting harvest
+    pr_conflicting INTEGER NOT NULL DEFAULT 0,  -- harvest observed DIRTY or CONFLICTING
     failure       TEXT,
     created_seq   INTEGER NOT NULL,
     revised_seq   INTEGER,               -- most recent revision to the brief
@@ -242,7 +243,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 30
+INDEX_VERSION = 31
 
 INDEX_TABLES: dict[str, str] = {
     "research_questions": "id",
@@ -722,7 +723,8 @@ def _feedback_delivered(conn: sqlite3.Connection, e: Event) -> None:
 def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
     head = _str(e.payload.get("result"))
     _set_packet(conn, e, restack_job=None, restack_note=None, restack_attention=0,
-                feedback_question=_str(e.payload.get("reason")) or None, **({"pr_head": head} if head else {}))
+                feedback_question=_str(e.payload.get("reason")) or None,
+                **({"pr_head": head, "pr_conflicting": 0} if head else {}))
 
 
 @_on("pr_rebase_requested", "pr_restack_pending", "pr_feedback_progress")
@@ -735,7 +737,7 @@ def _restack_pending(conn: sqlite3.Connection, e: Event) -> None:
 @_on("pr_restacked")
 def _restacked(conn: sqlite3.Connection, e: Event) -> None:
     boundary = {} if e.payload.get("stacked") is False else {"base_commit": _str(e.payload.get("base_commit"))}
-    _set_packet(conn, e, **boundary, pr_head=_str(e.payload.get("result")) or None,
+    _set_packet(conn, e, **boundary, pr_head=_str(e.payload.get("result")) or None, pr_conflicting=0,
                 base_branch=_str(e.payload.get("base_branch")), restack_job=None, restack_note=_str(e.payload.get("note")), restack_attention=0, stop_reason=None)
     if _str(e.payload.get("comment")):
         conn.execute("INSERT INTO restack_comments(seq,packet_id,pr_url,body) VALUES (?,?,?,?)",
@@ -761,13 +763,19 @@ def _restack_authorized(conn: sqlite3.Connection, e: Event) -> None:
 def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None, "pr_head": _str(p.get("pr_head")) or None,
-              "pr_state": _str(p.get("pr_state")) or None}
+              "pr_state": _str(p.get("pr_state")) or None, "pr_conflicting": p.get("pr_conflicting") is True}
     if e.kind == "pr_merge_blocked":
         fields.update(state="merge_blocked", failure=_str(p.get("reason")), question=None)
     for col in ("branch", "worktree", "thread_id"):
         if p.get(col):
             fields[col] = _str(p[col])
     _set_packet(conn, e, **fields)
+
+
+@_on("pr_conflict_changed")
+def _pr_conflict_changed(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE packets SET pr_conflicting=?, updated_seq=? WHERE id=? AND pr_url=?",
+                 (e.payload.get("pr_conflicting") is True, e.seq, e.subject, _str(e.payload.get("pr_url"))))
 
 
 @_on("run_failed")

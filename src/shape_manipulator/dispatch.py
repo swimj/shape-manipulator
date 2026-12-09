@@ -291,7 +291,7 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     found: dict[int, dict[str, Any]] = {}
     for query in queries:
         out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all",
-                   "--json", "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus"], cwd=proj.repo)
+                   "--json", "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus,mergeable"], cwd=proj.repo)
         for pr in json.loads(out or "[]"):
             found[pr.get("number", 0)] = pr
     return [found[n] for n in sorted(found)]
