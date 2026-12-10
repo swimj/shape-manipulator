@@ -429,7 +429,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
-        "env": {"CLAUDE_CODE_FORK_SUBAGENT": "0", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
+        "env": {"CLAUDE_CODE_FORK_SUBAGENT": "0"},
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [
             {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]},
@@ -451,9 +451,10 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": [
             {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])},
         ]}]
-    tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", *research.WEB_TOOLS]
+    tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", "TaskStop", "ScheduleWakeup", *research.WEB_TOOLS]
     if allow_bash:
-        tools.append("Bash")
+        # Monitor can execute a shell command and uses Bash's permission checks.
+        tools.extend(["Bash", "Monitor"])
     chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
@@ -1288,7 +1289,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="continue this instance's most recent chief conversation")
     session.add_argument("--resume", metavar="SESSION_ID", help="resume a chief conversation by session ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
-    p.add_argument("--allow-bash", action="store_true", help="allow Bash for the transition chief with its usual permission checks")
+    p.add_argument("--allow-bash", action="store_true",
+                   help="allow Bash and Monitor for the transition chief with Bash's usual permission checks")
     p.set_defaults(func=cmd_chief)
 
     p = command("mcp-config", "one instance", "print an MCP client config for a role (contains its token)")

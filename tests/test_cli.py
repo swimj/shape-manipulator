@@ -548,13 +548,14 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     assert out.splitlines()[0] == f"cd {copy}"
     argv = shlex.split(out.splitlines()[1])
     assert "--strict-mcp-config" in argv and "--add-dir" not in argv
-    assert set(argv[argv.index("--tools") + 1].split(",")) == {
+    builtins = {
         "Agent", "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
+        "TaskStop", "ScheduleWakeup",
     }
+    assert set(argv[argv.index("--tools") + 1].split(",")) == builtins
     assert argv[argv.index("--agent") + 1] == "chief"
     definitions = json.loads(argv[argv.index("--agents") + 1])
     assert set(definitions) == {"chief", "investigator"}
-    assert [t for t in definitions["chief"]["tools"] if t.startswith(("Agent", "Task"))] == ["Agent(investigator)"]
     allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
     packet_files = {"mcp__packet_files__read", "mcp__packet_files__search"}
     assert set(allowed) == {"Agent(investigator)", "mcp__sm", "WebSearch", "WebFetch", *packet_files}
@@ -567,11 +568,12 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     }
     assert "mcp__sm__pr_read" in investigator["tools"]
     chief_handles = {f"mcp__sm__{h}" for h, spec in HANDLES.items() if "chief" in spec.roles and h != "pr_read"}
-    assert {t for t in definitions["chief"]["tools"] if t.startswith("mcp__sm")} == chief_handles
+    assert set(definitions["chief"]["tools"]) == (builtins - {"Agent"}) | {"Agent(investigator)"} | chief_handles
     assert set(investigator["mcpServers"][0]) == {"packet_files"}
     assert "mcpServers" not in definitions["chief"] and packet_files.isdisjoint(definitions["chief"]["tools"])
     settings = json.loads(argv[argv.index("--settings") + 1])
-    assert settings["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" not in settings["env"]
+    assert settings["env"]["CLAUDE_CODE_FORK_SUBAGENT"] == "0"
     session_id = argv[argv.index("--session-id") + 1]
     assert str(UUID(session_id)) == session_id
     assert settings["permissions"] == {"blockReadsOutsideWorkingDirectories": True,
@@ -694,9 +696,12 @@ def test_chief_bash_requires_transition_and_never_reaches_investigator(sm_home, 
     code, out, _ = run(capsys, "chief", "--dry-run", "--allow-bash")
     assert code == 0 and out.splitlines()[0] == f"cd {sm_home / 'chief-code'}"
     argv = shlex.split(out.splitlines()[1])
-    assert {"Bash", "WebSearch", "WebFetch"} <= set(argv[argv.index("--tools") + 1].split(","))
+    assert {"Bash", "Monitor", "WebSearch", "WebFetch"} <= set(argv[argv.index("--tools") + 1].split(","))
     definitions = json.loads(argv[argv.index("--agents") + 1])
-    assert "Bash" in definitions["chief"]["tools"] and "Bash" not in definitions["investigator"]["tools"]
+    assert {"Bash", "Monitor"} <= set(definitions["chief"]["tools"])
+    assert {"Bash", "Monitor"}.isdisjoint(definitions["investigator"]["tools"])
+    allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
+    assert {"Bash", "Monitor"}.isdisjoint(allowed)
     assert argv[argv.index("--permission-mode") + 1] == "manual"
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert settings["sandbox"]["filesystem"]["denyWrite"] == ["~/.claude/uploads"]
@@ -816,13 +821,13 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     (slot / "outside").symlink_to(memory)
     for name, args in [("Read", {"file_path": str(copy / "source")}), ("Grep", {"path": str(copy)}),
                        ("Glob", {"path": str(copy), "pattern": "**/*.md"})]:
-        check("investigator", name, True, **args)
+        check("investigator", name, True, agent_id="child", **args)
         check("chief", name, transition, **args)
     check("chief", "Read", True, file_path=str(memory / "prefs"))
     check("chief", "Grep", True, path="memory")
     check("chief", "Glob", True, path="memory", pattern="*.md")
     check("chief", "Grep", transition)
-    check("investigator", "Read", False, file_path=str(memory / "prefs"))
+    check("investigator", "Read", False, agent_id="child", file_path=str(memory / "prefs"))
     check("investigator", "Read", False, file_path=str(copy / "outside/prefs"))
     check("investigator", "Read", False, file_path=str(sm_home / "config.toml"))
     check("investigator", "Grep", False)  # Default path is the session cwd.

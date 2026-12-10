@@ -46,7 +46,8 @@ project codebases ("codelines") and manages the work that flows into them:
   It delegates questions about open PRs to its read-only investigator. The investigator
   uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
   file at the PR head. The chief can also delegate focused code, web or sm questions,
-  cite the result and report missing wiki facts itself.
+  cite the result and report missing wiki facts itself. The investigator can work in
+  the background while Justin and the chief continue their conversation.
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. The minute `sm tick research` job claims the oldest question under a separate
   lock and runs Claude once, with a 20-turn and ten-minute cap. It shares the investigator's
@@ -58,8 +59,8 @@ project codebases ("codelines") and manages the work that flows into them:
   calls `open_research_thread` with his topic and optional item IDs, tensions, wiki paths
   or packet handles. sm seeds an idle Codex thread at the fetched base. Justin runs the
   returned `research-thread join` command in a terminal on the mini. To continue in the
-  app, he types `/app` in that session and exits terminal Codex to release control. The investigator answers
-  in the chief’s current exchange and background research delivers a report later.
+  app, he types `/app` in that session and exits terminal Codex to release control. The investigator
+  answers in the open chief session and background research records a report in the store.
   Research sessions read code and public sources. On Justin’s word, `sm handoff` submits
   a brief through the instance server’s private Unix socket, using a thread-scoped
   credential. The chief reviews it like every other outside hand-in.
@@ -307,7 +308,7 @@ Tried first, written into `docs/spec.md` once they hold up:
   chat attachments under `~/.claude/uploads/<session-id>/` without a prompt. sm
   prepares and grants that one directory for the selected conversation. The read
   hook checks the session ID on each call and reserves attachments for the main chief.
-  `--allow-bash` adds Bash with its usual permission checks in transition mode.
+  `--allow-bash` adds Bash and Monitor with Bash's usual permission checks in transition mode.
 - **Chief web access.** Both modes pre-allow WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and
   fetched URLs and tells Justin what it looked up and which source it used.
@@ -462,8 +463,8 @@ Claude Code `2.1.333` (chief research):
 - `sm chief` passes inline `--agents` JSON and selects `--agent chief`. The chief
   definition has an empty prompt to keep its usual system prompt and appended guidance.
   Its tool list includes `Agent(investigator)`. The investigator inherits the model and
-  lists each permitted built-in and MCP tool by name. sm disables fork mode and background
-  tasks in the session settings so the answer returns in the Agent call.
+  lists each permitted built-in and MCP tool by name. sm sets `CLAUDE_CODE_FORK_SUBAGENT=0`
+  so the chief can also choose to wait in the Agent call.
 - With a local model fixture the interactive CLI returned the investigator's report to
   the chief in the Agent result. A print-mode run rejected a general-purpose Agent call.
   Fresh, `--continue` and `--resume` runs exposed the investigator's scoped tools.
@@ -491,6 +492,19 @@ Claude Code `2.1.339` (background research):
   a packet worktree read and its report submission. The model received WebSearch,
   WebFetch and the configured read handles. A second run exhausted `--max-turns`
   and returned `error_max_turns`, which sm records as capped.
+
+Claude Code `2.1.341` (interactive chief background tasks):
+
+- In a scratch interactive session with a local model fixture, the chief finished its
+  turn while its investigator ran. The completion notification included the report and
+  started a new chief turn without keyboard input. In both chief modes the background
+  investigator read a published file and the PreToolUse read hook refused a chief-memory file.
+  A wiki-only background investigator also retrieved a packet through `mcp__sm__packet_get`.
+  [Claude Code background subagents](https://code.claude.com/docs/en/sub-agents#run-subagents-in-foreground-or-background)
+- The chief has `TaskStop` for cancellation and `ScheduleWakeup` for a timed status
+  check. The latter delivered the requested prompt to the idle terminal session.
+  The chief reads sm on waking. sm events do not push into the conversation.
+  The shell-capable `Monitor` tool shares the transition chief's `--allow-bash` gate.
 
 Codex app-server (the default implementer):
 
