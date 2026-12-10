@@ -1,6 +1,8 @@
 """A bare Git origin holds every real branch and squash. Only GitHub and Codex are fakes."""
 
+import io
 import json
+import os
 import subprocess
 import sys
 from functools import partial
@@ -9,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import cli, codex_app, restack
+from shape_manipulator import agents, cli, codex_app, restack
 from shape_manipulator.agents import RunResult
 from shape_manipulator.core import HandleError, blocked_without_tension, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet, run_cmd
@@ -320,13 +322,36 @@ def test_merge_stack_orders_real_squashes_and_stops(stack, stop, monkeypatch, ca
     elif stop == "failed check":
         gh.prs[1]["statusCheckRollup"] = [{"context": "CI", "state": "FAILURE"}]
     gh.polls = 1
+    parent_handle, child_handle = (core._packet(pid)["handle"] for pid in (root, child))
+    buffer = io.BytesIO()
+    output = io.TextIOWrapper(buffer, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", output)
+
+    def run(argv, **kwargs):
+        lines = buffer.getvalue().decode().splitlines()
+        if argv[:3] == ["gh", "pr", "merge"]:
+            handle = parent_handle if argv[3] == "1" else child_handle
+            assert lines[-1] == f"{handle}: merging…"
+        if argv[:2] == ["git", "fetch"]:
+            assert lines[-1] == f"{child_handle}: rebasing onto main…"
+            assert f"{parent_handle}: merged · {gh.prs[0]['url']}" in lines
+        return gh(argv, **kwargs)
+
+    monkeypatch.setattr("shape_manipulator.merge_stack.merge_stack", partial(merge_stack, cmd=run, interval=0))
+    assert cli.main(["merge-stack", child_handle]) == (2 if stop else 0)
+    lines = buffer.getvalue().decode().splitlines()
+    assert lines[:2] == [f"{handle}: checking PR…" for handle in (parent_handle, child_handle)]
+    for handle, pr in zip((parent_handle, child_handle), gh.prs):
+        if pr["state"] == "MERGED":
+            steps = [f"{handle}: {step}…" for step in ("waiting on checks and mergeability", "merging", "confirming merge")]
+            steps.append(f"{handle}: merged · {pr['url']}")
+            assert [line for line in lines if line in steps] == steps
     if stop:
-        with pytest.raises(CommandError, match="Restack conflict" if stop == "conflict" else "CI reported FAILURE"):
-            merge_stack(cfg, core.store, home, child, cmd=gh, interval=0)
+        error = capsys.readouterr().err
+        assert f"Stopped at {child_handle}:" in error
+        assert ("Restack conflict" if stop == "conflict" else "CI reported FAILURE") in error
     else:
-        monkeypatch.setattr("shape_manipulator.merge_stack.merge_stack", partial(merge_stack, cmd=gh, interval=0))
-        assert cli.main(["merge-stack", core._packet(root)["handle"]]) == 0
-        assert capsys.readouterr().out.count("Squash-merged") == 2
+        assert lines[-1] == f"Stack complete · {parent_handle}, {child_handle}"
     merges = [argv[3] for argv in gh.calls if argv[:3] == ["gh", "pr", "merge"]]
     assert merges == (["1"] if stop else ["1", "2"])
     assert git("log", "--format=%s", "--reverse", "main", cwd=gh.repo).splitlines() == (
@@ -334,6 +359,90 @@ def test_merge_stack_orders_real_squashes_and_stops(stack, stop, monkeypatch, ca
     tick(stack)
     assert core._packet(root)["state"] == "merged"
     assert core._packet(child)["state"] == ("pr_open" if stop else "merged")
+
+
+@pytest.mark.parametrize("program", ["git", "gh"])
+def test_merge_stack_kills_stalled_preflight(stack, program, tmp_path, monkeypatch, capsys):
+    _, core, _, gh, root, child = stack
+    # Let the first PR lookup succeed when testing the subsequent worktree git call.
+    if program == "git":
+        view = tmp_path / "gh"
+        view.write_text(f"#!/bin/sh\ncat <<'PR'\n{json.dumps(gh.prs[0])}\nPR\n")
+        view.chmod(0o755)
+    stalled = tmp_path / program
+    stalled.write_text('#!/bin/sh\necho $$ > "$0.pid"\nexec sleep 30\n')
+    stalled.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr("shape_manipulator.merge_stack.COMMAND_TIMEOUT", 0.25)
+    assert cli.main(["merge-stack", child]) == 2
+    handle = core._packet(root)["handle"]
+    assert f"Stopped at {handle}: timed out checking PR ({program}, 0.25s)" in capsys.readouterr().err
+    pid = int(stalled.with_suffix(".pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_merge_stack_times_out_on_harvest_lock(stack, monkeypatch, capsys):
+    cfg, core, home, gh, root, child = stack
+    handle = core._packet(root)["handle"]
+    monkeypatch.setattr("shape_manipulator.merge_stack.HARVEST_LOCK_TIMEOUT", 0.05)
+    with agents.locked(home, "harvester"), pytest.raises(CommandError, match=f"Stopped at {handle}: Timed out waiting for harvest"):
+        merge_stack(cfg, core.store, home, child, cmd=gh)
+    assert capsys.readouterr().out.splitlines().count(f"{handle}: waiting for harvest…") == 1
+    assert all(pr["state"] == "OPEN" for pr in gh.prs)
+
+
+def test_merge_stack_names_stalled_child_rebase_after_parent_merge(stack, capsys):
+    cfg, core, home, gh, root, child = stack
+    parent_handle, child_handle = (core._packet(pid)["handle"] for pid in (root, child))
+
+    def run(argv, **kwargs):
+        if argv[:2] == ["git", "fetch"]:
+            raise subprocess.TimeoutExpired(argv, 180)
+        return gh(argv, **kwargs)
+
+    with pytest.raises(CommandError, match=f"Stopped at {child_handle}: timed out rebasing onto main"):
+        merge_stack(cfg, core.store, home, child, cmd=run)
+    assert f"{parent_handle}: merged · {gh.prs[0]['url']}" in capsys.readouterr().out
+    assert gh.prs[1]["state"] == "OPEN"
+
+
+@pytest.mark.parametrize("step", ["waiting on checks", "confirming merge"])
+def test_merge_stack_names_poll_timeout(stack, step):
+    cfg, core, home, gh, root, child = stack
+    gh.polls = int(step == "waiting on checks")
+
+    def run(argv, **kwargs):
+        if argv[:3] == ["gh", "pr", "merge"]:
+            return ""  # GitHub accepted the request but still shows an open PR.
+        return gh(argv, **kwargs)
+
+    handle = core._packet(root)["handle"]
+    with pytest.raises(CommandError, match=f"Stopped at {handle}: Timed out {step}"):
+        merge_stack(cfg, core.store, home, child, cmd=run, timeout=0)
+
+
+def test_merge_stack_explains_collapsed_stack_and_already_merged(stack, monkeypatch, capsys):
+    _, core, _, gh, root, child = stack
+    parent_handle, child_handle = (core._packet(pid)["handle"] for pid in (root, child))
+    parent_pr, child_pr = gh.prs
+    gh.squash(parent_pr)
+    monkeypatch.setattr("shape_manipulator.merge_stack.merge_stack", partial(merge_stack, cmd=gh))
+    assert cli.main(["merge-stack", root]) == 0
+    assert f"{parent_handle}: already merged · {parent_pr['url']}" in capsys.readouterr().out
+    tick(stack)
+    assert child_pr["baseRefName"] == "main"
+    assert cli.main(["merge-stack", child]) == 0
+    explanation = f"{parent_handle} is merged and {child_handle} now targets main. Merge it normally · {child_pr['url']}"
+    assert explanation in capsys.readouterr().out
+    assert child_pr["state"] == "OPEN"
+    gh.squash(child_pr)
+    for harvested in (False, True):
+        if harvested:
+            tick(stack)
+        assert cli.main(["merge-stack", child_handle]) == 0
+        assert f"{child_handle}: already merged · {child_pr['url']}" in capsys.readouterr().out
+    assert not any(call[:3] == ["gh", "pr", "merge"] for call in gh.calls)
 
 
 def test_lease_rejects_racing_push_without_replacing_it(stack):

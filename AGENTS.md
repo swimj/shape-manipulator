@@ -274,7 +274,11 @@ group open PR stacks in parent-first order. For stacked review hand-offs, dispat
 child branch on origin. Harvest rebases from the recorded parent commit when the parent moves
 or squash-merges. It pushes with a lease pinned to the observed child head. Joined packets and
 managed stack branches without an ownership record need Justin. A closed parent goes through a shaper question. Justin can run
-`sm merge-stack <handle>` to squash a review path in order, one PR per packet.
+`sm merge-stack <handle>` to squash a review path in order, one PR per packet. It prints
+each step live and each merged handle with its PR URL. A timeout names the packet and step.
+The harvest lock wait is limited to two minutes and each git or gh call to three minutes.
+If only the retargeted child remains, the command explains that it can be merged normally.
+Selecting a merged packet reports its merge.
 
 The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.

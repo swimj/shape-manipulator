@@ -700,7 +700,7 @@ def cmd_merge_stack(args: argparse.Namespace) -> int:
 
     cfg = config.load()
     try:
-        print("\n".join(merge_stack(cfg, _store(cfg), config.home(), args.packet)))
+        print(merge_stack(cfg, _store(cfg), config.home(), args.packet), flush=True)
     except (CommandError, ValueError, OSError, LockBusy) as exc:
         return _failure(args, 2, exc, summary="Could not merge the selected PR stack")
     return 0

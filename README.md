@@ -182,7 +182,7 @@ A child waits until a review parent has an open PR, then starts on its branch an
 
 A joined child, a missing ownership record for a managed stack branch, or a changed head needs your attention in Work. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
 
-Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any member selects the chain. At a fork, select a child on the path you want. sm waits for checks, squash-merges one PR per packet and restacks the next child onto the updated base. It reports where it stopped if a conflict, failed check or outstanding review needs attention. Run it again to continue after resolving the stop.
+Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. sm shows progress as it waits for checks, squash-merges each PR and restacks the next child onto the updated base. Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. Run it again after resolving the stop. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
 
 ## On the laptop
 
