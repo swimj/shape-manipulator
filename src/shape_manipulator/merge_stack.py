@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
 import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 
 from . import agents, implementer
@@ -14,9 +18,47 @@ from .restack import Restack
 from .store import Store
 
 
-def _path(store: Store, ref: str, base: str) -> list[dict]:
+COMMAND_TIMEOUT = 180
+HARVEST_LOCK_TIMEOUT = 120
+
+
+@contextmanager
+def _progress(handle: str) -> Iterator[Callable[[str], None]]:
+    step = ""
+
+    def report(action: str) -> None:
+        nonlocal step
+        if step != action:
+            step = action
+            print(f"{handle}: {step}…", flush=True)
+
+    try:
+        yield report
+    except subprocess.TimeoutExpired as exc:
+        raise CommandError(f"Stopped at {handle}: timed out {step} ({exc.cmd[0]}, {exc.timeout:g}s)") from exc
+    except (CommandError, agents.LockBusy, OSError) as exc:
+        raise CommandError(f"Stopped at {handle}: {exc}") from exc
+
+
+@contextmanager
+def _harvest_lock(home: Path, report: Callable[[str], None]) -> Iterator[None]:
+    deadline = time.monotonic() + HARVEST_LOCK_TIMEOUT
+    with ExitStack() as locks:
+        while True:
+            try:
+                locks.enter_context(agents.locked(home, "harvester"))
+                break
+            except agents.LockBusy:
+                report("waiting for harvest")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise CommandError(f"Timed out waiting for harvest after {HARVEST_LOCK_TIMEOUT:g}s") from None
+                time.sleep(min(1, remaining))
+        yield
+
+
+def _path(store: Store, selected: dict, base: str) -> list[dict]:
     core = Core(store)
-    selected = core._packet(ref)
     path = [selected]
     while path[0]["builds_on"] and path[0]["base_commit"] and path[0]["base_branch"] != base:
         parent = core._packet(path[0]["builds_on"])
@@ -32,14 +74,27 @@ def _path(store: Store, ref: str, base: str) -> list[dict]:
         if not children:
             break
         path.append(core._packet(children[0]["id"]))
-    if len(path) == 1 and not selected["base_commit"]:
-        raise CommandError(f"{ref} has no open PR stack")
     for p in path:
         if p["execution"] != "handoff" or p["merge_policy"] != "review" or p["state"] not in ("pr_open", "merged"):
             raise CommandError(f"{p['handle']} is not an open review hand-off or a merged parent")
-        if p["joined"]:
-            raise CommandError(f"You joined {p['handle']}")
     return path
+
+
+def _already_merged(p: dict) -> str:
+    message = f"{p['handle']}: already merged"
+    return f"{message} · {p['pr_url']}" if p["pr_url"] else message
+
+
+def _single_status(stack: Restack, p: dict, pr: dict) -> str | None:
+    base = stack.project.base
+    if (p["builds_on"] and (not p["base_commit"] or p["base_branch"] == base)
+            and pr["state"] == "OPEN" and pr["baseRefName"] == base):
+        parent = Core(stack.store)._packet(p["builds_on"])
+        if parent["state"] == "merged" or (parent["pr_url"] and stack.view(parent)["state"] == "MERGED"):
+            return f"{parent['handle']} is merged and {p['handle']} now targets {base}. Merge it normally · {pr['url']}"
+    if not p["base_commit"]:
+        raise CommandError("No open PR stack")
+    return None
 
 
 def _ready(pr: dict) -> bool:
@@ -63,9 +118,8 @@ def _ready(pr: dict) -> bool:
     raise CommandError(f"GitHub reports {pr['mergeStateStatus']}")
 
 
-def _preflight(stack: Restack, p: dict) -> str:
+def _preflight(stack: Restack, p: dict, pr: dict) -> str:
     """Identify the PR and pin the head Justin is asking to merge."""
-    pr = stack.view(p)
     if pr["state"] == "MERGED" and pr["baseRefName"] == stack.project.base:
         return pr["headRefOid"]
     if pr["state"] != "OPEN" or pr["baseRefName"] not in (p["base_branch"], stack.project.base):
@@ -80,9 +134,11 @@ def _preflight(stack: Restack, p: dict) -> str:
     return pr["headRefOid"]
 
 
-def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: float, interval: float) -> str:
+def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: float, interval: float,
+               report: Callable[[str], None]) -> str:
     base = stack.project.base
-    with agents.locked(stack.home, "harvester", wait=True):
+    with _harvest_lock(stack.home, report):
+        report("verifying PR head")
         # A scheduled harvest may have restacked this exact head while an ancestor's checks ran.
         for event in stack.store.query(
             "SELECT json_extract(payload,'$.lease'),json_extract(payload,'$.result') FROM events "
@@ -95,10 +151,11 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
         if pr["headRefOid"] != expected:
             raise CommandError("PR head changed since the stack merge started")
         if pr["state"] == "MERGED" and pr["baseRefName"] == base:
-            return f"{p['handle']} already merged"
+            return _already_merged(p)
 
         old_head, old_target = expected, pr["baseRefName"]
         if p["base_branch"] != base:
+            report(f"rebasing onto {base}")
             message = stack.sync(p["id"], expected_head=expected)
             p = Core(stack.store)._packet(p["id"])
             if p["base_branch"] != base or p["restack_job"]:
@@ -107,19 +164,23 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
                 "SELECT json_extract(payload,'$.result') FROM events WHERE subject=? AND kind='pr_restacked'"
                 " ORDER BY seq DESC LIMIT 1", (p["id"],))[0]
 
+        report("checking restack comments")
         errors = stack.post_comments(p["id"])
         if errors:
             raise CommandError(errors[0])
     deadline = time.monotonic() + timeout
     submitted = False
     while True:
+        step = "confirming merge" if submitted else "waiting on checks and mergeability"
+        report(step)
         pr = stack.view(p, ",mergeable,mergeStateStatus,statusCheckRollup,isDraft,reviewDecision")
         if (pr["baseRefName"], pr["headRefOid"]) == (base, expected):
             if pr["state"] == "MERGED":
-                return f"Squash-merged {p['handle']} · {pr['url']}"
+                return f"{p['handle']}: merged · {pr['url']}"
             if pr["state"] != "OPEN":
                 raise CommandError(f"PR is {pr['state']}")
             if _ready(pr) and not submitted:
+                report("merging")
                 with implementer.join_lock(stack.home, p["id"], wait=False):
                     current = Core(stack.store)._packet(p["id"])
                     if (current["restack_job"] or {}).get("kind") == "feedback":
@@ -134,21 +195,34 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
         # GitHub may still show the old head or target immediately after publication.
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise CommandError("Timed out waiting for GitHub checks or the merge")
+            raise CommandError(f"Timed out {step} after {timeout:g}s")
         time.sleep(min(remaining, interval))
 
 
-def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd = run_cmd,
-                timeout: float = 900, interval: float = 5) -> list[str]:
+def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | None = None,
+                timeout: float = 900, interval: float = 5) -> str:
+    if cmd is None:
+        cmd = partial(run_cmd, timeout=COMMAND_TIMEOUT)
     stack = Restack(Project.from_config(cfg, home), store, home, cmd, "human:merge-stack")
-    notes = []
     with agents.locked(home, "merge-stack"):
-        path = _path(store, ref, stack.project.base)
+        selected = Core(store)._packet(ref)
+        if selected["state"] == "merged":
+            return _already_merged(selected)
+        path = _path(store, selected, stack.project.base)
         since = store.query_one("SELECT coalesce(max(seq),0) FROM events")[0]
-        heads = [_preflight(stack, p) for p in path]
+        heads = []
+        for p in path:
+            with _progress(p["handle"]) as report:
+                report("checking PR")
+                pr = stack.view(p)
+                if p["id"] == selected["id"] and pr["state"] == "MERGED" and pr["baseRefName"] == stack.project.base:
+                    return _already_merged(p)
+                if len(path) == 1 and (status := _single_status(stack, p, pr)):
+                    return status
+                if p["joined"]:
+                    raise CommandError(f"You joined {p['handle']}")
+                heads.append(_preflight(stack, p, pr))
         for p, expected in zip(path, heads, strict=True):
-            try:
-                notes.append(_merge_one(stack, p, expected, since, timeout, interval))
-            except (CommandError, agents.LockBusy, OSError) as exc:
-                raise CommandError("\n".join([*notes, f"Stopped at {p['handle']}: {exc}"])) from exc
-    return notes
+            with _progress(p["handle"]) as report:
+                print(_merge_one(stack, p, expected, since, timeout, interval, report), flush=True)
+    return "Stack complete · " + ", ".join(p["handle"] for p in path)

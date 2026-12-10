@@ -55,8 +55,8 @@ class _UpgradePending(Exception):
     """Leave the queued packet for the dispatcher on the new release."""
 
 
-def run_cmd(argv: list[str], cwd: Path | None = None, stdin: str | None = None) -> str:
-    proc = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True)
+def run_cmd(argv: list[str], cwd: Path | None = None, stdin: str | None = None, *, timeout: float | None = None) -> str:
+    proc = subprocess.run(argv, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout)
     if proc.returncode != 0:
         raise CommandError(f"{' '.join(argv[:4])}… failed: {proc.stderr.strip() or proc.stdout.strip()}")
     return proc.stdout
