@@ -24,14 +24,16 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
-- **Chief**: the one Claude session Justin talks to, his chief of staff. It reads all
-  control state, captures ideas against it, works through the shaper's questions with him, and
-  records his go, no-go, discuss or defer on shaped packets. Defer parks a proposed or
+- **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
+  all control state, connects recent work with his thinking about direction and captures intake
+  when he asks or concrete work clearly emerges. In a weekly sync it reviews decisions, merges,
+  follow-ups, interventions and lessons over the period with him. It works through the shaper's
+  questions with him and records his go, no-go, discuss or defer on shaped packets. Defer parks a proposed or
   discuss packet with its brief and items intact and frees its proposal slot. On Justin's
   word the chief can decide it directly or use `undefer` to restore it to proposed even
   when the cap is full. The shaper sees deferred packets to avoid duplicating their work.
   The chief reads effective settings with `config_view`,
-  looks up control events with `event_query`, checks recent CLI commands with
+  looks up control events by kind, subject or start time with `event_query`, checks recent CLI commands with
   `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It records his ideas, answers
   and decisions, including explicit requests to rebase a hand-off PR with `pr_rebase`.

@@ -184,6 +184,12 @@ def test_event_query_pages_past_oversized_payload(core):
             core.event_query(CHIEF, **args)
 
 
+@pytest.mark.parametrize("since", ["last week", "2026-12-02T00:00:00", 7])
+def test_event_query_rejects_invalid_since(core, since):
+    with pytest.raises(HandleError, match="since"):
+        core.event_query(CHIEF, since=since)
+
+
 def test_handoff_artifacts_stay_bounded_and_inside_runs(tmp_path):
     core = Core(Store(":memory:"), instance_dir=tmp_path)
     pid = propose(core, [core.intake_add(CHIEF, "Idea")["id"]])

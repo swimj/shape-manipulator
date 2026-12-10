@@ -31,7 +31,7 @@ flowchart TB
   subgraph CP["Control plane · Mac mini"]
     Decide["Mini CLI · sm decide"] -->|human:app| Store
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
-    Chief["Chief<br/>interactive Claude · chief of staff"] --> MCP
+    Chief["Chief<br/>interactive Claude · project thought partner"] --> MCP
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
     Research["Researcher<br/>claude -p, one question"] --> MCP
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
@@ -378,7 +378,7 @@ stateDiagram-v2
 
 1. The shaper opens a tension with a question you can answer in a sentence or two, linked to the items behind it. The items stay open.
 2. The chief reads the tension in full, with its items and the wiki, and works through it with you for as long as it takes.
-3. When you have answered, the chief records it with `tension_resolve`: your answer in your words, plus any new ideas that came out of the discussion as follow-ups. Follow-ups become intake items whose refs name the tension. An item the answer drops or corrects is replaced by a follow-up that says so. The answer and follow-ups are written in one transaction.
+3. When you explicitly answer, the chief records your words with `tension_resolve` and includes any work you want kept as follow-ups. Follow-ups become intake items whose refs name the tension. An item the answer drops or corrects is replaced by a follow-up that says so. The answer and follow-ups are written in one transaction.
 4. The resolution wakes the shaper as soon as the minimum run spacing permits. It sees the answer and its follow-ups as `newly_resolved` and re-decides those items: propose, subsume the replaced ones, hold, or open a narrower follow-up tension.
 
 For a blocked hand-off with a Codex app-server thread, the next shaper pass opens one tension for
@@ -415,9 +415,11 @@ A hold never waits on you. The shaper holds an item only for time or other work 
 
 The MCP server exposes these tools, and each client's role token decides which ones it can call. Every write tool appends events; none edits the index directly.
 
-Roles: **chief** (your chief of staff: the Claude sessions you talk to), **shaper**, **research**, **reviewer** and **compactor** (headless Claude). The implementer (Codex by default; headless Claude by config) is not an MCP role: it has no token and no tools here. The dispatcher and harvester, and the completion writer the harvester runs, call the same core library directly, not through MCP.
+Roles: **chief** (the interactive Claude session you talk to), **shaper**, **research**, **reviewer** and **compactor** (headless Claude). The implementer (Codex by default; headless Claude by config) is not an MCP role: it has no token and no tools here. The dispatcher and harvester, and the completion writer the harvester runs, call the same core library directly, not through MCP.
 
-Role checks apply to reads and writes. The chief, your chief of staff, is the only part of the system you talk to. It can read all control state, so it can judge each idea, answer and decision against the whole project. It writes only your ideas, answers and decisions. The implementer belongs to the data plane and reads nothing from the control plane.
+Role checks apply to reads and writes. The chief is your right hand for the project. It reads all control state, brings recent work into discussions about direction and uses your direction and taste to help coordinate the agents. You can move between asking for a fix and thinking through the underlying problem in the same conversation. The chief captures intake when you ask or when concrete work clearly emerges. While you're exploring, it can offer to capture a thought. It records decisions, tension answers and lesson closures only on your explicit word.
+
+For a weekly sync, the chief reviews your chosen period, the time since the last known sync or the past seven days. It uses dated events independently of the status cursor to connect decisions with completions, banked follow-ups, interventions and lessons, including merges you've already seen. It discusses what those choices mean for the project and captures only what you want kept from the review.
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
@@ -425,7 +427,7 @@ Role checks apply to reads and writes. The chief, your chief of staff, is the on
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
 | `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
-| `event_query(kinds?, subject?, after?, limit?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Supply a kind or list of kinds and/or an exact subject, including a packet handle. Pass `next_after` as the exclusive cursor until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
+| `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
 | `pr_feedback(id, message)` | chief | Queue Justin’s exact words for the original thread to revise its open hand-off PR. Accepts a handle or full id. |
 | `pr_read(id, path?, diff?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
@@ -484,7 +486,7 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini, your chief of staff | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |

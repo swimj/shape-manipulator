@@ -362,6 +362,30 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
     assert core.store.max_seq() == before and core.store.query("SELECT * FROM cursors") == []
 
 
+def test_chief_reviews_events_since_a_timestamp(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
+    store = Store(":memory:")
+    store.append("packet_proposed", actor="shaper", subject="pkt_sync", payload={"handle": "wk"})
+    store.append("packet_discuss", actor="human:chief", subject="pkt_sync", ts="2026-12-02T04:59:59.999999Z")
+    go = store.append("packet_go", actor="human:chief", subject="pkt_sync", ts="2026-12-02T05:00:00.000000Z")
+    store.append("pr_opened", actor="dispatcher", subject="pkt_sync", ts=go.ts)
+    store.append("packet_go", actor="human:chief", subject="pkt_other", ts=go.ts)
+    merge = store.append("packet_merged", actor="harvester", subject="pkt_sync", ts="2026-12-08T20:00:00.000000Z")
+
+    with serving(cfg, Core(store)):
+        status = payload(call(cfg, "chief", "status"))
+        assert [e["seq"] for e in status["completions_since_last_look"]] == [merge.seq]
+        filters = {"since": "2026-12-02T00:00:00-05:00", "kinds": ["packet_discuss", "packet_go", "packet_merged"],
+                   "subject": "wk", "limit": 1}
+        first = payload(call(cfg, "chief", "event_query", filters))
+        assert [e["seq"] for e in first["events"]] == [go.seq]
+        assert first["next_after"] == go.seq
+        last = payload(call(cfg, "chief", "event_query", {**filters, "after": first["next_after"]}))
+        assert [e["seq"] for e in last["events"]] == [merge.seq]
+        assert last["next_after"] is None
+    store.close()
+
+
 def test_compactor_publishes_summary_over_mcp(server):
     cfg, core = server
     run_id = "run_summary"
