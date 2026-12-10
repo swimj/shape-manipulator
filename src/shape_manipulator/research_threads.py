@@ -1,4 +1,4 @@
-"""Prepare a private checkout and an idle, resumable Codex research thread."""
+"""Manage interactive Codex research threads and their private checkouts."""
 
 from __future__ import annotations
 
@@ -10,15 +10,17 @@ import shutil
 import sys
 import tempfile
 import tomllib
-from contextlib import closing, suppress
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 import tomlkit
 
 from . import codex_app, handoff_socket, implementer
+from .agents import locked
 from .codex_trust import trust_worktree
-from .config import Config, ImplementerSettings
+from .config import Config, ImplementerSettings, LockBusy
 from .core import Caller, Core, HandleError
 from .dispatch import Project, run_cmd
 from .research import token_hash
@@ -26,6 +28,7 @@ from .store import Store
 
 PROFILE = "sm-research"
 OPENED = "research_thread_opened"
+CLOSED = "research_thread_closed"
 
 
 def references(core: Core, caller: Caller, refs: list[str]) -> list[dict]:
@@ -71,8 +74,20 @@ def join_command(project: str, thread_id: str) -> str:
 
 
 def list_threads(store: Store, project: str) -> list[dict]:
-    return [{"thread_id": e.subject, "topic": e.payload["topic"], "opened_at": e.ts,
-             "join_command": join_command(project, e.subject)} for e in store.events(kinds=[OPENED])]
+    rows = store.query("""
+        SELECT o.subject AS thread_id, json_extract(o.payload, '$.topic') AS topic,
+               o.ts AS opened_at, c.seq AS closed_seq
+        FROM events o LEFT JOIN events c ON c.subject=o.subject AND c.kind=?
+        WHERE o.kind=? ORDER BY o.seq
+    """, (CLOSED, OPENED))
+    return [{"thread_id": r["thread_id"], "topic": r["topic"], "opened_at": r["opened_at"],
+             "state": "closed" if r["closed_seq"] else "open",
+             "join_command": None if r["closed_seq"] else join_command(project, r["thread_id"])} for r in rows]
+
+
+def require_open(store: Store, thread_id: str) -> None:
+    if store.query_one("SELECT 1 FROM events WHERE kind=? AND subject=?", (CLOSED, thread_id)):
+        raise HandleError(f"research thread {thread_id} is closed")
 
 
 def _checkout(root: Path, project: Project, revision: str) -> Path:
@@ -184,11 +199,55 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
         raise
 
 
-def resume(cfg: Config, store: Store, thread_id: str) -> list[str]:
-    row = store.query_one("SELECT payload FROM events WHERE kind=? AND subject=?", (OPENED, thread_id))
+@contextmanager
+def _session_lock(cfg: Config, store: Store, thread_id: str, *, joining: bool) -> Iterator[tuple[Path, locked]]:
+    """Key the lock by the opening event so it outlives the private checkout."""
+    row = store.query_one("SELECT seq, json_extract(payload, '$.checkout') AS checkout FROM events "
+                          "WHERE kind=? AND subject=?", (OPENED, thread_id))
     if not row:
         raise HandleError(f"no research thread {thread_id!r} in {cfg.name}")
-    cwd = Path(json.loads(row[0])["checkout"])
+    home = cfg.instance_dir or cfg.db_path.parent
+    try:
+        with locked(home, f"research-join-{row['seq']}", shared=joining, wait=joining) as lock:
+            yield Path(row["checkout"]), lock
+    except LockBusy as exc:
+        raise HandleError(f"research thread {thread_id} is in use. Exit any terminal join and retry close.") from exc
+
+
+def close(cfg: Config, store: Store, caller: Caller, thread_id: str) -> dict:
+    home = cfg.instance_dir or cfg.db_path.parent
+    with _session_lock(cfg, store, thread_id, joining=False) as (cwd, _):
+        closed = store.query_one("SELECT seq, payload FROM events WHERE kind=? AND subject=?", (CLOSED, thread_id))
+        if closed:
+            seq, details = closed["seq"], json.loads(closed["payload"])
+        else:
+            details = {}
+            try:
+                codex_app.set_thread_archived(implementer.app_server_argv(cfg), home, thread_id, archived=True)
+            except (OSError, codex_app.AppServerError) as exc:
+                details["archive_warning"] = f"Could not archive Codex thread: {exc}"
+            seq = store.append(CLOSED, actor=caller.actor, subject=thread_id, payload=details).seq
+
+        root = cwd.parent
+        folder = home.resolve() / "research-threads"
+        if cwd.name != "code" or root.parent != folder or not root.name.startswith("session-") or folder.is_symlink():
+            raise HandleError(f"research thread is closed. Refusing to remove unexpected session path {root}")
+        try:
+            shutil.rmtree(root)
+        except OSError as exc:
+            if not isinstance(exc, FileNotFoundError) or root.exists():
+                raise HandleError(f"research thread is closed. Retry close to remove {root}: {exc}") from exc
+        return {"thread_id": thread_id, "state": "closed", "seq": seq, **details}
+
+
+@contextmanager
+def join(cfg: Config, store: Store, thread_id: str) -> Iterator[tuple[list[str], int]]:
+    with _session_lock(cfg, store, thread_id, joining=True) as (cwd, lock):
+        require_open(store, thread_id)
+        yield _resume(cfg, cwd, thread_id), lock.f.fileno()
+
+
+def _resume(cfg: Config, cwd: Path, thread_id: str) -> list[str]:
     if not cwd.is_dir():
         raise HandleError(f"research checkout is missing: {cwd}")
     argv = implementer.app_server_argv(cfg)

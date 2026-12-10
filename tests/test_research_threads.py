@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -47,7 +48,7 @@ def codex(monkeypatch):
         def __init__(self, argv, *, cwd, env):
             self.config = cwd.parent / ".codex/config.toml"
 
-        def initialize(self, *, experimental=False):
+        def initialize(self, *, experimental=False, timeout=None):
             pass
 
         def request(self, method, params, **kwargs):
@@ -59,7 +60,7 @@ def codex(monkeypatch):
                 return {"thread": {"id": str(uuid4())}, "activePermissionProfile": {"id": rt.PROFILE}}
             if method == "thread/list":
                 return {"data": []}
-            assert method in {"thread/inject_items", "thread/name/set"}
+            assert method in {"thread/inject_items", "thread/name/set", "thread/archive"}
             return {}
 
         def close(self):
@@ -109,7 +110,7 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert "private CLI topic" not in (cfg.instance_dir / "commands.jsonl").read_text()
 
 
-def test_join_selects_research_profile_in_project_config(instance, codex, monkeypatch):
+def test_join_selects_research_profile_and_prevents_close(instance, codex, monkeypatch):
     _, core = instance
     thread = core.open_research_thread(Caller.for_role("chief"), "join check")
     opened, = core.store.events(kinds=[rt.OPENED])
@@ -119,11 +120,22 @@ def test_join_selects_research_profile_in_project_config(instance, codex, monkey
     assert policy["permissions"][rt.PROFILE]["filesystem"][str(code)] == "read"
 
     launches = []
-    monkeypatch.setattr(cli, "_interactive", lambda cmd: launches.append(cmd) or 0)
+    def interactive(cmd, *, pass_fds):
+        lock_fd, = pass_fds
+        os.fstat(lock_fd)
+        with pytest.raises(HandleError, match="Exit any terminal join"):
+            core.close_research_thread(Caller.for_role("chief"), thread["thread_id"])
+        assert code.exists() and not core.store.events(kinds=[rt.CLOSED])
+        launches.append(cmd)
+        return 0
+
+    monkeypatch.setattr(cli, "_interactive", interactive)
     assert cli.main(shlex.split(thread["join_command"])[1:]) == 0
     assert launches == [
         ["codex", "resume", "--no-daemon", "-C", str(code), "-a", "never", "--search", thread["thread_id"]]
     ]
+    core.close_research_thread(Caller.for_role("chief"), thread["thread_id"])
+    assert not code.parent.exists()
 
 
 @pytest.mark.parametrize("ref", ["itm_missing", "ten_missing", "no-page.md", "unknown-packet"])
@@ -150,7 +162,7 @@ def test_conflicting_project_config_fails_closed(instance, codex, monkeypatch):
     assert "thread/start" not in [method for method, _ in codex]
 
 
-def test_actual_cli_socket_accepts_only_its_thread_and_instance(instance, codex):
+def test_actual_cli_socket_accepts_only_its_open_thread_and_instance(instance, codex, capsys):
     cfg, core = instance
     thread = core.open_research_thread(Caller.for_role("chief"), "source provenance")
     opened, = core.store.events(kinds=[rt.OPENED])
@@ -174,6 +186,9 @@ def test_actual_cli_socket_accepts_only_its_thread_and_instance(instance, codex)
             assert denied.returncode and "different instance" in denied.stderr
             accepted = await asyncio.to_thread(run, cmd, env)
             assert accepted.returncode == 0, accepted.stderr
+            assert cli.main(["research-thread", "close", thread["thread_id"]]) == 0
+            denied = await asyncio.to_thread(run, cmd, env)
+            assert denied.returncode and "is closed" in denied.stderr
             return accepted.stdout.strip()
 
     handin_id = asyncio.run(exercise())
@@ -181,3 +196,71 @@ def test_actual_cli_socket_accepts_only_its_thread_and_instance(instance, codex)
     assert (record["body"], record["source"], record["refs"]) == ("self-contained report", label, ["evidence"])
     event, = core.store.events(kinds=["handin_received"])
     assert event.actor == "outside:handoff" and not core.store.events(kinds=["item_added"])
+    closed, = core.store.events(kinds=[rt.CLOSED])
+    assert (closed.actor, closed.subject) == ("human:cli", thread["thread_id"])
+    assert not settings.parent.parent.exists()
+    assert cli.main(["research-thread", "close", thread["thread_id"]]) == 0
+    assert core.store.events(kinds=[rt.CLOSED]) == [closed]
+    assert [params for method, params in codex if method == "thread/archive"] == [{"threadId": thread["thread_id"]}]
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    capsys.readouterr()
+    assert cli.main(["research-thread", "list"]) == 0
+    assert capsys.readouterr().out.splitlines() == [f"closed  source provenance  {thread['thread_id']}"]
+    assert cli.main(["research-thread", "join", thread["thread_id"]]) == 2
+    assert "is closed" in capsys.readouterr().err
+
+
+def test_chief_close_with_missing_session_directory(instance, codex):
+    _, core = instance
+    chief = Caller.for_role("chief")
+    thread = core.open_research_thread(chief, "finished session")
+    other = core.open_research_thread(chief, "still in use")
+    opened, sibling = core.store.events(kinds=[rt.OPENED])
+    shutil.rmtree(Path(opened.payload["checkout"]).parent)
+    result = core.call(chief, "close_research_thread", id=thread["thread_id"])
+    assert result == core.call(chief, "close_research_thread", id=thread["thread_id"])
+    closed, = core.store.events(kinds=[rt.CLOSED])
+    assert result == {"thread_id": thread["thread_id"], "state": "closed", "seq": closed.seq}
+    assert closed.actor == chief.actor
+    assert codex[-1] == ("thread/archive", {"threadId": thread["thread_id"]})
+    assert Path(sibling.payload["checkout"]).is_dir()
+    first, second = rt.list_threads(core.store, "scratch")
+    assert first["state"] == "closed" and first["join_command"] is None
+    assert second["state"] == "open" and second["join_command"] == other["join_command"]
+
+
+def test_close_retries_directory_cleanup_after_committing(instance, codex, monkeypatch):
+    _, core = instance
+    chief = Caller.for_role("chief")
+    thread = core.open_research_thread(chief, "retry cleanup")
+    opened, = core.store.events(kinds=[rt.OPENED])
+    root = Path(opened.payload["checkout"]).parent
+
+    def fail(path):
+        assert path == root and core.store.events(kinds=[rt.CLOSED])
+        raise PermissionError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rt.shutil, "rmtree", fail)
+        with pytest.raises(HandleError, match="Retry close"):
+            core.close_research_thread(chief, thread["thread_id"])
+    assert root.exists()
+    core.close_research_thread(chief, thread["thread_id"])
+    assert not root.exists() and len(core.store.events(kinds=[rt.CLOSED])) == 1
+
+
+def test_archive_failure_warns_and_still_closes(instance, codex, monkeypatch, capsys):
+    _, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "archive offline")
+    opened, = core.store.events(kinds=[rt.OPENED])
+
+    def unavailable(*args, **kwargs):
+        raise rt.codex_app.AppServerError("archive unavailable")
+
+    monkeypatch.setattr(rt.codex_app, "set_thread_archived", unavailable)
+    assert cli.main(["research-thread", "close", thread["thread_id"]]) == 0
+    assert "archive unavailable" in capsys.readouterr().err
+    assert not Path(opened.payload["checkout"]).parent.exists()
+    with pytest.raises(HandleError, match="is closed"):
+        rt.require_open(core.store, thread["thread_id"])

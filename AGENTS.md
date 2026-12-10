@@ -71,7 +71,12 @@ project codebases ("codelines") and manages the work that flows into them:
   answers in the open chief session and background research records a report in the store.
   Research sessions read code and public sources. On Justin’s word, `sm handoff` submits
   a brief through the instance server’s private Unix socket, using a thread-scoped
-  credential. The chief reviews it like every other outside hand-in.
+  credential. The chief reviews it like every other outside hand-in. When Justin is
+  finished, he runs `research-thread close <id>` or asks the chief to call
+  `close_research_thread(id)`. Close refuses while a terminal join holds the lock.
+  It requests a Codex archive, records the closure and revokes the hand-in key before
+  removing the private checkout and scratch directory. Closed threads appear in the
+  list and cannot be joined again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
@@ -441,7 +446,8 @@ sm -i <project> runs             # headless runs and hourly chief usage, includi
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
 sm -i <project> research-thread open "Compare storage options" --ref index.md
-sm -i <project> research-thread list  # show topics and terminal join commands
+sm -i <project> research-thread list  # show open and closed topics and commands to join open threads
+sm -i <project> research-thread close <id>  # retire a finished interactive session
 sm -i <project> call research_ask 'question=Which options are supported?'  # ask the chief to find out later
 sm -i <project> call research_get id=q-37  # read the question and sourced report
 sm -i <project> tick reviewer    # review lessons eligible for a proposal

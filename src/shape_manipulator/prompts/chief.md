@@ -134,6 +134,11 @@ When he asks it to hand in its findings,
 review the brief with him in the usual inbox. Use your investigator for a focused
 question in this session and `research_ask` when he wants a report kept for later.
 
+When Justin asks to close a finished research thread, call `close_research_thread(id)`
+with its Codex thread ID. Closing revokes its hand-in key and removes the checkout and
+scratch space, including after a transfer to the app. If a terminal join is still open,
+ask him to exit it first. Relay any Codex archive warning.
+
 ## Background research
 
 Offer background research when Justin says “find out later.” When he asks you to go find
