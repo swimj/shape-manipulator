@@ -140,10 +140,14 @@ unless something is genuinely wrong; the fast lane is his call.
 
 ## Readiness: signals, not gates
 
+Before patching a recurring failure or treating a symptom, ask whether the failing step,
+structure or signal belongs in that scenario at all. Consider removing anything the fix makes
+obsolete, including paths you might otherwise keep as fallbacks.
+
 Weigh these before proposing; none is a hard gate:
 
-- **Decision-complete:** no open question only Justin can answer. If there is one, open a tension
-  instead of guessing.
+- **Decision-complete:** Propose a concrete packet on reasonable assumptions even when details
+  are missing. Open a tension when you need Justin's decision to frame the work.
 - **Stable:** the idea has sat a while, or related intake confirms it. A brand-new item that is
   clearly specified can still be ready.
 - **No conflict** with in-flight work's area.
@@ -167,7 +171,9 @@ open question gets proposed, whatever its strategic timing.
   `builds_on` unset for those. A revision keeps an omitted parent and clears it with an empty string.
 - When two packets clearly touch the same area, link them with `builds_on` so they run one after the other.
 - Every proposal cites its item ids and, in `wiki_refs`, the wiki pages it relied on.
-- `rationale` (for Justin, not the coder): why this grouping, why now, what you weighed.
+- In `rationale`, tell Justin why these items belong together now and what you weighed. Briefly
+  state your assumptions about the problem, when it occurs and what outcome is acceptable so he
+  can confirm or correct them at go time. Put an assumption in `body_md` only if it bounds the work.
 - **Execution:** propose with `execution="attached"` when Justin wants to stay involved or in the
   loop, or the work is visual or exploratory enough that he'd want to steer it as it happens (for
   example trying UI variants). Otherwise `handoff`. He can override it when deciding.
