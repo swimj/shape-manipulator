@@ -943,8 +943,17 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
 
     cfg = config.load()
     _store(cfg).close()  # brings an index from an older version up to date before the read-only read
-    cursor = os.environ.get("SM_SNAPSHOT_REVISIONS_AFTER")
-    _print(snapshot(cfg, revisions_after=int(cursor) if cursor is not None else None))
+    slim = os.environ.get("SM_SNAPSHOT_SLIM") == "1"
+    if args.wiki:
+        result = snapshot(cfg, view="wiki")
+    else:
+        cursor = os.environ.get("SM_SNAPSHOT_REVISIONS_AFTER")
+        result = snapshot(cfg, view="live" if slim else "full",
+                          revisions_after=int(cursor) if cursor is not None else None)
+    if args.wiki or slim:
+        print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
+    else:
+        _print(result)
     return 0
 
 
@@ -1205,7 +1214,10 @@ def build_parser() -> argparse.ArgumentParser:
                 description="If index.md contains a wiki page map, show the diff and confirm publishing its pages.")
     p.add_argument("--yes", action="store_true", help="confirm the repair without a prompt")
     p.set_defaults(func=cmd_wiki_unwrap)
-    command("snapshot", "one instance", "read-only JSON snapshot for the native Mac app").set_defaults(func=cmd_snapshot)
+    p = command("snapshot", "one instance", "read-only JSON snapshot for the native Mac app",
+                description="Show the full snapshot. Set SM_SNAPSHOT_SLIM=1 for compact live data and the wiki sequence.")
+    p.add_argument("--wiki", action="store_true", help="show only the wiki pages, compactions, rebuild comparison and sequence")
+    p.set_defaults(func=cmd_snapshot)
     command("heartbeat", "one instance", "latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
     dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "

@@ -191,6 +191,12 @@ struct WikiDiff: Decodable, Identifiable {
     let changes: [String: String]
     var id: Int { seq }
 }
+struct WikiSnapshot: Decodable {
+    let wiki_seq: Int
+    let wiki: [Page]
+    let diffs: [WikiDiff]
+    let rebuild: WikiDiff?
+}
 struct Snapshot: Decodable {
     let version, through_seq: Int
     let project: String
@@ -202,13 +208,22 @@ struct Snapshot: Decodable {
     let packet_revisions: [Event]?
     let recent_steers: [Steer]?
     let runs: [Run]
-    let wiki: [Page]
-    let diffs: [WikiDiff]
-    let rebuild: WikiDiff?
+    let wiki_seq: Int?
+    private let wiki: [Page]?
+    private let diffs: [WikiDiff]?
+    private let rebuild: WikiDiff?
+
+    var includedWiki: WikiSnapshot? {
+        guard let wiki, let diffs else { return nil }
+        return WikiSnapshot(wiki_seq: through_seq, wiki: wiki, diffs: diffs, rebuild: rebuild)
+    }
 
     static func decode(_ data: Data) throws -> Snapshot {
         var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
         guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
+        guard snapshot.wiki_seq != nil || snapshot.includedWiki != nil else {
+            throw ConnectionError.message("The snapshot is missing its wiki data or sequence.")
+        }
         // Older minis omit the owner. Their recent events are newest first.
         for i in snapshot.packets.indices {
             let packet = snapshot.packets[i]
@@ -317,11 +332,13 @@ struct Connection: Hashable {
         let options = sshConfig.map { ["-F", $0.path] } ?? []
         // The environment lets a mini running an older sm accept the same snapshot command.
         let cursor = revisionsAfter.map { "SM_SNAPSHOT_REVISIONS_AFTER=\($0) " } ?? ""
-        let remote = "echo \(SSHRead.remoteMarker) >&2; " + cursor + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
+        let slim = kind == "snapshot" && arguments.isEmpty ? "SM_SNAPSHOT_SLIM=1 " : ""
+        let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + cursor + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
                          "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "--", host, remote]
-        return try await SSHRead(kind: kind).run(ssh, timeout: timeout, decode: decode)
+        let logKind = kind == "snapshot" && arguments == ["--wiki"] ? "snapshot --wiki" : kind
+        return try await SSHRead(kind: logKind).run(ssh, timeout: timeout, decode: decode)
     }
 
     func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, sshConfig: URL? = nil) async throws {
@@ -338,6 +355,12 @@ struct Connection: Hashable {
 
     func read(sshConfig: URL? = nil, revisionsAfter: Int? = nil) async throws -> Snapshot {
         try await command("snapshot", sshConfig: sshConfig, revisionsAfter: revisionsAfter, decode: Snapshot.decode)
+    }
+
+    func readWiki(sshConfig: URL? = nil) async throws -> WikiSnapshot {
+        try await command("snapshot", arguments: ["--wiki"], sshConfig: sshConfig) {
+            try JSONDecoder().decode(WikiSnapshot.self, from: $0)
+        }
     }
 
     func instances(sshConfig: URL? = nil) async throws -> [String] {

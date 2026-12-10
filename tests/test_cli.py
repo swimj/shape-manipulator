@@ -393,10 +393,24 @@ def test_snapshot_steering_windows_do_not_displace_recent_events(capsys):
     assert run(capsys, "verify")[0] == 0
 
 
-def test_snapshot_catches_up_every_revision_after_cursor(capsys, monkeypatch):
+def test_snapshot_reads_for_the_app_are_compact_and_plain_snapshot_is_full(capsys, monkeypatch):
+    monkeypatch.setenv("SM_SNAPSHOT_REVISIONS_AFTER", "0")
+    full = json.loads(run(capsys, "snapshot")[1])
+    monkeypatch.setenv("SM_SNAPSHOT_SLIM", "1")
+    live = run(capsys, "snapshot")[1]
+    wiki = run(capsys, "snapshot", "--wiki")[1]
+    for output in [live, wiki]:
+        assert output == json.dumps(json.loads(output), separators=(",", ":"), ensure_ascii=False) + "\n"
+    assert json.loads(wiki) == {"wiki_seq": 0, "wiki": [], "diffs": [], "rebuild": None}
+    assert json.loads(live) == {k: v for k, v in full.items() if k not in {"wiki", "diffs", "rebuild"}} | {"wiki_seq": 0}
+
+
+@pytest.mark.parametrize("slim", ["0", "1"])
+def test_snapshot_catches_up_every_revision_after_cursor(capsys, monkeypatch, slim):
     from shape_manipulator import config
     from shape_manipulator.store import Store
 
+    monkeypatch.setenv("SM_SNAPSHOT_SLIM", slim)
     store = Store(config.load().db_path)
 
     def append(kind, **payload):
