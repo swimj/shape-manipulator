@@ -192,10 +192,11 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def event_query(ctx: Context, kinds: str | list[str] | None = None, subject: str | None = None,
-                          after: int = 0, limit: int = 20) -> dict[str, Any]:
-        """Read events in sequence order. Filter by kind(s) and/or exact subject (including a packet handle).
-        Pass next_after as after for the next page. Limit 1–50. Large payloads return a marked preview. [chief, research]"""
-        return await call(ctx, "event_query", kinds=kinds, subject=subject, after=after, limit=limit)
+                          after: int = 0, limit: int = 20, since: str | None = None) -> dict[str, Any]:
+        """Read events in sequence order. Filter by kind(s), exact subject (including a packet handle),
+        or inclusive since timestamp (ISO 8601 with a UTC offset or Z). Combine filters and keep them
+        when passing next_after as after. Limit 1–50. Large payloads return a marked preview. [chief, research]"""
+        return await call(ctx, "event_query", kinds=kinds, subject=subject, after=after, limit=limit, since=since)
 
     @registry.add_tool
     async def handoff_run(ctx: Context, id: str, lines: int = 40) -> dict[str, Any]:

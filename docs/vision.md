@@ -117,7 +117,7 @@ How it stays cheap and correct:
 
 Two roles carry the coherence of the whole project's delivery, and they are where the system spends its thinking.
 
-- **The chief**, the human's chief of staff, is the only part of the system they talk to. It captures ideas, works through open questions and records decisions, each judged against everything it knows about the project.
+- **The chief** is the human's thought partner for the project. Together they make sense of recent work, consider where the project should go and coordinate the agents. The chief captures work when asked or when it clearly emerges, works through open questions and records the human's decisions.
 - **The shaper** compacts intake into packets and tensions, deciding what is ready, what conflicts and what to ask.
 
 Both are immersed in the project's state: the wiki for the stable picture, and the control state (intake, open questions, packets in flight) for everything moving. Both get the strongest models and room to reason. The other roles are scoped: the implementer is strong but sees one packet, and the wiki compactor folds deltas into pages. Neither owns the project's coherence.

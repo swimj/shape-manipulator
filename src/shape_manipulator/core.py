@@ -492,7 +492,7 @@ class Core:
 
     @handle("chief", "research")
     def event_query(self, caller: Caller, kinds: str | list[str] | None = None, subject: str | None = None,
-                    after: int = 0, limit: int = 20) -> dict[str, Any]:
+                    after: int = 0, limit: int = 20, since: str | None = None) -> dict[str, Any]:
         _require(type(after) is int and 0 <= after <= 2**63 - 1, "after must be a nonnegative SQLite sequence")
         _require(type(limit) is int and 1 <= limit <= inspection.MAX_EVENTS,
                  f"limit must be between 1 and {inspection.MAX_EVENTS}")
@@ -501,7 +501,15 @@ class Core:
             _require(isinstance(filters, list) and filters and all(isinstance(k, str) and k for k in filters),
                      "kinds must be an event kind or a nonempty list of kinds")
         _require(subject is None or isinstance(subject, str), "subject must be a string")
-        return inspection.event_page(self.store, filters or [], subject, after, limit)
+        if since is not None:
+            try:
+                start = datetime.fromisoformat(since)
+                if start.tzinfo is None:
+                    raise ValueError
+                since = start.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            except (TypeError, ValueError, OverflowError):
+                raise HandleError("since must be an ISO 8601 timestamp with a UTC offset or Z") from None
+        return inspection.event_page(self.store, filters or [], subject, after, limit, since)
 
     @handle("chief", "research")
     def handoff_run(self, caller: Caller, id: str, lines: int = 40) -> dict[str, Any]:
