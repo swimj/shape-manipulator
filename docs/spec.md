@@ -158,7 +158,7 @@ Justin’s decision to act becomes intake through the usual chief flow, in his w
 ### Interactive research threads
 
 Justin can drive an investigation himself in Codex. Use the chief’s investigator for a
-question to answer in the current exchange, or `research_ask` for a background answer later.
+question in the open chief session, or `research_ask` for a report kept in the instance store.
 The chief calls `open_research_thread(topic, refs?)` for an interactive session. The equivalent
 CLI is `sm -i <project> research-thread open "<topic>" [--ref <ref> ...]`. Each ref resolves to
 the chief’s view of an intake item, tension, wiki page or packet (by handle or full ID).
@@ -826,7 +826,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   session ID and the requested path. Reopening a chat with `sm chief --continue` loads
   its read-only attachment grant.
 - In either mode the chief can delegate a focused code, public web or sm state question to
-  `investigator` and wait for its answer in the same session. It inherits the chief's model.
+  `investigator`. It inherits the chief's model.
   Its tool list grants Read, Grep, Glob, WebSearch, WebFetch and explicitly named read-only
   chief MCP handles. The investigator finds a packet's worktree with `packet_get`.
   Its private read-only stdio tools read and search that checkout while the packet is
@@ -841,6 +841,16 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   Instances without a codeline can still research sm state and public sources.
   The chief tells Justin what was researched, cites the evidence and records missing
   wiki-worthy facts with `wiki_gap`.
+- The investigator can run while Justin continues talking to the chief. Claude Code
+  2.1.341 delivers its completion to the open session and can start a new chief turn
+  from idle without another message from Justin. The chief tells him what it started
+  and reports the result when it arrives. It can wait in the Agent call when the answer
+  is needed immediately, or cancel a background task with `TaskStop`. The investigator's
+  tool list, working-directory limits and PreToolUse guards apply in the background.
+- For a timed check the chief can use `ScheduleWakeup`, then read the run through sm
+  when Claude Code wakes the open session. Packet state changes themselves do not wake
+  the chief. Only a transition chief launched with `--allow-bash` also has `Monitor`,
+  which can run shell commands and follows Bash permission rules.
 - Both chief modes enable and pre-allow `WebSearch` and `WebFetch` for outside facts the code
   and wiki cannot answer. The chief keeps project names, private repository names, file paths,
   IDs and personal details out of search queries and fetched URLs. When using a result, it
