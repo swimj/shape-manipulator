@@ -2,6 +2,32 @@ import Combine
 import Foundation
 
 @MainActor
+final class WikiCache: ObservableObject {
+    private struct Entry {
+        let sequences: ClosedRange<Int>
+        let snapshot: WikiSnapshot
+    }
+    @Published private var entries: [Connection: Entry] = [:]
+
+    func snapshot(for connection: Connection, at sequence: Int) -> WikiSnapshot? {
+        guard let entry = entries[connection], entry.sequences.contains(sequence) else { return nil }
+        return entry.snapshot
+    }
+
+    func load(for connection: Connection, at sequence: Int, read: () async throws -> WikiSnapshot) async throws {
+        guard snapshot(for: connection, at: sequence) == nil else { return }
+        let wiki = try await read()
+        try Task.checkCancellation()
+        guard wiki.wiki_seq >= sequence else {
+            entries.removeValue(forKey: connection)
+            throw ConnectionError.message("The mini’s wiki sequence moved backwards. Refresh the project to load its current wiki.")
+        }
+        // A publish can land between the live read and the wiki read.
+        entries[connection] = Entry(sequences: sequence...wiki.wiki_seq, snapshot: wiki)
+    }
+}
+
+@MainActor
 final class SnapshotRefresh: ObservableObject {
     @Published private(set) var idleSince: ContinuousClock.Instant? = .now
     @Published private(set) var snapshotStarted: Date?

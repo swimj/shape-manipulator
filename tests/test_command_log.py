@@ -88,7 +88,7 @@ def test_upgrade_records_global_result_for_each_instance(monkeypatch):
 
 @pytest.mark.parametrize("argv", [
     ["check-shaper"], ["tick", "shaper"], ["record-chief"], ["harvest", "--once"], ["dispatch", "--once"],
-    ["heartbeat"], ["snapshot"], ["serve"], ["wiki-rebuild", "--scheduled"], ["instances"],
+    ["heartbeat"], ["snapshot"], ["snapshot", "--wiki"], ["serve"], ["wiki-rebuild", "--scheduled"], ["instances"],
 ])
 def test_background_commands_skip_history(argv, tmp_path, monkeypatch):
     monkeypatch.setenv("SM_HOME", str(tmp_path))

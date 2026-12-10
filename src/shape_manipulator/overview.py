@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from typing import Literal
 
 from .activity import recent_activity
 from .config import Config
@@ -83,7 +84,34 @@ def _app_actions(packet: dict, *, is_queue_front: bool) -> list[str]:
     return [action.replace("_", "-") for action in ("go", "no_go", "defer") if state in DECISIONS[action][1]]
 
 
-def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
+def _wiki_seq(db: sqlite3.Connection) -> int:
+    # One seek to the end of each kind in events_kind_seq, including direct page edits.
+    return max(db.execute("SELECT coalesce(max(seq),0) FROM events WHERE kind=?", (kind,)).fetchone()[0]
+               for kind in ("page_written", "page_deleted", "wiki_compacted", "rebuild_diffed"))
+
+
+def _wiki_data(db: sqlite3.Connection) -> dict:
+    diffs = []
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='wiki_diffs'").fetchone():
+        diffs = [dict(row) for row in db.execute("""
+            SELECT d.seq,e.ts,d.actor,d.before_seq,d.changes,json_extract(e.payload,'$.summary') AS summary
+            FROM wiki_diffs d JOIN events e ON e.seq=d.seq ORDER BY d.seq DESC
+        """)]
+        for diff in diffs:
+            diff["changes"] = json.loads(diff["changes"])
+    audit = db.execute("SELECT seq,ts,subject,payload FROM events WHERE kind='rebuild_diffed' "
+                       "ORDER BY seq DESC LIMIT 1").fetchone()
+    comparison = None
+    if audit:
+        payload = json.loads(audit["payload"])
+        comparison = {"seq": audit["seq"], "ts": audit["ts"], "revision": audit["subject"],
+                      "before_seq": payload.get("through_seq", 0), "changes": payload.get("changes", {})}
+    pages = db.execute("SELECT path,content FROM wiki_pages ORDER BY path != 'index.md',path")
+    return {"wiki": [dict(page) for page in pages], "diffs": diffs, "rebuild": comparison}
+
+
+def snapshot(cfg: Config, *, revisions_after: int | None = None,
+             view: Literal["full", "live", "wiki"] = "full") -> dict:
     db = open_reader(cfg.db_path)
     db.row_factory = sqlite3.Row
 
@@ -92,6 +120,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
 
     try:
         db.execute("BEGIN")
+        if view == "wiki":
+            return {"wiki_seq": _wiki_seq(db), **_wiki_data(db)}
         backlog = rows("""
             SELECT i.id, i.text, i.state, CASE WHEN i.state='held' THEN i.note END AS hold_reason,
                    round((julianday('now') - julianday(e.ts)) * 24, 2) AS age_hours
@@ -166,19 +196,6 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
         for packet in completed:
             packet["completion"] = _completion(json.loads(packet.pop("payload")), packet.pop("harvested_at"),
                                                packet.pop("pending_seq") is not None)
-        diffs = []
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='wiki_diffs'").fetchone():
-            diffs = rows("SELECT d.seq,e.ts,d.actor,d.before_seq,d.changes,json_extract(e.payload,'$.summary') AS summary"
-                         " FROM wiki_diffs d JOIN events e ON e.seq=d.seq ORDER BY d.seq DESC")
-            for diff in diffs:
-                diff["changes"] = json.loads(diff["changes"])
-        audit = db.execute("SELECT seq,ts,subject,payload FROM events WHERE kind='rebuild_diffed' "
-                           "ORDER BY seq DESC LIMIT 1").fetchone()
-        comparison = None
-        if audit:
-            payload = json.loads(audit["payload"])
-            comparison = {"seq": audit["seq"], "ts": audit["ts"], "revision": audit["subject"],
-                          "before_seq": payload.get("through_seq", 0), "changes": payload.get("changes", {})}
         result = {
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
             "packets": packets + completed, "pr_stacks": pr_stacks(packets),
@@ -194,9 +211,11 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s,"
                          + ("code_reads" if index_version >= 18 else "NULL AS code_reads")
                          + " FROM runs ORDER BY recorded_seq DESC LIMIT 25"),
-            "wiki": rows("SELECT path,content FROM wiki_pages ORDER BY path != 'index.md',path"),
-            "diffs": diffs, "rebuild": comparison,
         }
+        if view == "live":
+            result["wiki_seq"] = _wiki_seq(db)
+        else:
+            result.update(_wiki_data(db))
         if revisions_after is not None:
             result["packet_revisions"] = rows("""
                 SELECT e.seq,e.ts,e.kind,e.subject,p.handle,p.title FROM events e

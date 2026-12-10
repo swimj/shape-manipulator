@@ -134,6 +134,36 @@ def test_compactions_publish_once_replay_and_keep_the_last_five(tmp_path):
     assert snapshot(cfg) == view and store.verify() == []
 
 
+def test_wiki_snapshot_sequence_tracks_only_changes_to_its_content(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml")
+    store = Store(cfg.db_path)
+
+    def observe(expected_seq):
+        live = snapshot(cfg, view="live")
+        wiki = snapshot(cfg, view="wiki")
+        assert live.pop("wiki_seq") == wiki.pop("wiki_seq") == expected_seq
+        assert wiki.keys() == {"wiki", "diffs", "rebuild"}
+        assert live.keys().isdisjoint(wiki)
+        assert live | wiki == snapshot(cfg)
+        return wiki
+
+    assert observe(0) == {"wiki": [], "diffs": [], "rebuild": None}
+    written = store.append("page_written", actor="compactor", subject="topic.md", payload={"content": "First"})
+    assert observe(written.seq)["wiki"] == [{"path": "topic.md", "content": "First"}]
+    published = store.append("wiki_compacted", actor="compactor", subject="run", payload={
+        "pages": [{"path": "topic.md", "content": "Updated"}], "summary": "Clarified topic",
+    })
+    store.append("gap_reported", actor="chief", subject="topic.md")
+    store.append("compaction_started", actor="compactor", subject="run2")
+    wiki = observe(published.seq)
+    assert wiki["wiki"][0]["content"] == "Updated" and wiki["diffs"][0]["summary"] == "Clarified topic"
+    deleted = store.append("page_deleted", actor="compactor", subject="topic.md")
+    assert observe(deleted.seq)["wiki"] == []
+    compared = store.append("rebuild_diffed", actor="compactor", subject="comparison", payload={"changes": {"x": "+new"}})
+    store.append("shape_requested", actor="chief", subject="")
+    assert observe(compared.seq)["rebuild"]["changes"] == {"x": "+new"}
+
+
 def test_conflict_and_late_arrivals_leave_pending_work():
     store = Store(":memory:")
     core = Core(store)

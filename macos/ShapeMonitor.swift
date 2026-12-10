@@ -172,6 +172,7 @@ private struct Overview: View {
     @ViewState private var discoveryError: String?
     @ViewState private var heartbeatError: String?
     @ViewState private var snapshots: [Connection: (snapshot: Snapshot, fetchedAt: Date)] = [:]
+    @StateObject private var wikiCache = WikiCache()
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
     @ViewState private var confirmation: PacketDecision?
@@ -195,7 +196,10 @@ private struct Overview: View {
                                                           through: snapshot.through_seq)
                         }
                     } else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
-                    else { WikiView(snapshot: snapshot) }
+                    else if let wiki = snapshot.includedWiki { WikiView(snapshot: wiki) }
+                    else if let sequence = snapshot.wiki_seq {
+                        WikiTab(connection: connection, sequence: sequence, cache: wikiCache)
+                    }
                 }
                 .id(connection)
             } else if refreshes.loading {
@@ -1123,8 +1127,39 @@ struct BacklogView: View {
     }
 }
 
+private struct WikiTab: View {
+    let connection: Connection
+    let sequence: Int
+    @ObservedObject var cache: WikiCache
+    @ViewState private var error: String?
+    @ViewState private var attempt = 0
+
+    var body: some View {
+        VStack {
+            if let wiki = cache.snapshot(for: connection, at: sequence) {
+                WikiView(snapshot: wiki)
+            } else if let error {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+                Button("Retry Wiki") { attempt += 1 }
+            } else {
+                ProgressView("Loading wiki…")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: [sequence, attempt]) {
+            error = nil
+            do {
+                try await cache.load(for: connection, at: sequence) { try await connection.readWiki() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = "Wiki failed at \(Date().formatted(date: .omitted, time: .standard)). \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
 struct WikiView: View {
-    let snapshot: Snapshot
+    let snapshot: WikiSnapshot
     @Environment(\.colorScheme) private var scheme
     @ViewState private var toggled: Set<String> = []
     var body: some View {

@@ -162,12 +162,19 @@ The toolbar picker and the **Project** menu share the same selection and snapsho
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
 On a switch, the app immediately shows the last snapshot and fetch time cached in memory
 for that SSH host and instance. The first successful fetch sets the “Needs you” alert baseline.
-Refresh and ⌘R replace an in-flight read immediately. The app also refreshes on wake
+Refresh and ⌘R replace an in-flight live refresh immediately. The app also refreshes on wake
 and network path changes. Heartbeats can run during a slow snapshot. Reads have a
 30-second wall-clock timeout and show a timed error on failure. Decisions run once
 on a separate SSH process. Rebase PR has no timeout. Each command logs its kind,
 duration, outcome and remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
+
+The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
+`sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
+rebuild comparison in memory per host and instance. A change in the live snapshot’s
+`wiki_seq` marks that copy stale. Plain `sm snapshot` returns the full version 1
+snapshot. Older minis ignore the environment variable and supply the wiki inline.
+All snapshot reads skip the CLI command log.
 
 Work rows accept confirmed go, no-go and defer on proposals and discussions, undefer on
 deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
@@ -199,7 +206,7 @@ Use the first rule that matches the diff.
    `codesign --verify --deep --strict 'dist/Shape Manipulator.app'` and check that
    `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
 2. If the diff changes what `sm snapshot` or `sm heartbeat` returns, run only `macos/check.sh`.
-   It type-checks the app's Swift sources once for the host architecture.
+   It type-checks the app's Swift sources for the host architecture and exercises wiki loading and cache reuse.
 3. For all other diffs, skip Mac app checks.
 
 Stick to these commands. Skip ad hoc builds for extra architectures, throwaway test windows and
