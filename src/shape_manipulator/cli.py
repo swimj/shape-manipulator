@@ -364,7 +364,7 @@ def cmd_events(args: argparse.Namespace) -> int:
 
 
 def mcp_client_config(
-    cfg: config.Config, role: str, run_id: str | None = None, name: str = "sm"
+    cfg: config.Config, role: str, run_id: str | None = None, name: str = "sm", *, chief_channel: bool = False
 ) -> dict[str, Any]:
     """MCP config for `claude --mcp-config` (also the shape `.mcp.json` uses).
 
@@ -372,6 +372,8 @@ def mcp_client_config(
     Interactive sessions that see several instances need a distinct name per instance.
     """
     headers = {"Authorization": f"Bearer {cfg.tokens[role]}"}
+    if chief_channel and role == "chief":
+        headers["X-SM-Channel"] = "chief"
     if run_id:
         headers["X-SM-Run"] = run_id
     return {"mcpServers": {name: {"type": "http", "url": cfg.mcp_url, "headers": headers}}}
@@ -470,6 +472,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         "claude",
         *(["--session-id", session_id] if resume is None else []),
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
+        "--dangerously-load-development-channels", "server:sm",
         *(["--permission-mode", "manual"] if allow_bash else []),
         "--settings", json.dumps(settings),
         "--agents", json.dumps(definitions), "--agent", "chief",
@@ -537,7 +540,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
         return 0
     fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(mcp_client_config(cfg, "chief"), indent=2))
+        f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
     os.chdir(cwd)
     return _interactive(argv)
 

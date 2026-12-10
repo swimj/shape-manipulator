@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import projector
+from . import chief_events, projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
     "research": frozenset({"research_thread_opened", "research_asked", "research_started", "research_reported", "research_finished"}),
@@ -149,6 +149,8 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._depth = 0
+        self._wake_chief = False
+        self.chief_wake_pipe = None if self.path == ":memory:" else Path(self.path + ".chief-wake")
         if self.path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
@@ -168,6 +170,7 @@ class Store:
             outer = self._depth == 0
             if outer:
                 self.conn.execute("BEGIN IMMEDIATE")
+                self._wake_chief = False
             self._depth += 1
             try:
                 yield self.conn
@@ -180,6 +183,8 @@ class Store:
                 self._depth -= 1
                 if outer:
                     self.conn.execute("COMMIT")
+                    if self._wake_chief and self.chief_wake_pipe is not None:
+                        chief_events.pulse(self.chief_wake_pipe)
 
     # -- the log ------------------------------------------------------------
 
@@ -213,6 +218,7 @@ class Store:
                 payload=json.loads(dumps(payload)),
             )
             projector.apply(conn, event)
+            self._wake_chief |= chief_events.wakes_chief(kind, payload)
         return event
 
     def events(

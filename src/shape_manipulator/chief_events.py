@@ -1,0 +1,129 @@
+"""Live chief notices. A nonblocking pipe wakes the server after a relevant SQLite commit."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import stat
+from collections import defaultdict
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .ids import is_handle
+
+if TYPE_CHECKING:
+    from .store import Store
+
+
+def wakes_chief(kind: str, payload: dict) -> bool:
+    return (kind in ("packet_merged", "run_blocked")
+            or (kind == "research_finished" and payload.get("state") == "answered")
+            or (kind == "run_recorded" and payload.get("role") == "shaper"))
+
+
+def pulse(path: Path) -> None:
+    # ENOENT/ENXIO: no listener. EAGAIN: the pipe already contains a wake.
+    # Never wait for a reader, write a payload, or create anything on the producer path.
+    with suppress(OSError):
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                os.write(fd, b"*")
+        finally:
+            os.close(fd)
+
+
+def notices(store: Store, after: int, through: int) -> list[str]:
+    rows = store.query("""
+        SELECT e.kind, e.actor, p.handle, e.subject FROM events e
+        LEFT JOIN packets p ON p.id=e.subject
+        WHERE e.seq>? AND e.seq<=? AND (
+            e.kind='packet_merged' OR (e.kind='run_blocked' AND p.execution='handoff') OR
+            (e.kind='research_finished' AND json_extract(e.payload,'$.state')='answered') OR
+            (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper'))
+        ORDER BY e.seq""", (after, through))
+    groups = defaultdict(list)
+    for row in rows:
+        kind = row["kind"]
+        if kind == "run_recorded":
+            pending = store.query("""
+                SELECT DISTINCT p.handle FROM packets p JOIN events e ON e.subject=p.id
+                WHERE p.state IN ('proposed','discuss') AND e.actor=?
+                AND e.kind IN ('packet_proposed','packet_reproposed_after_go','packet_flagged')
+                ORDER BY p.created_seq""", (row["actor"],))
+            groups["Awaiting decision"].extend(p[0] for p in pending if is_handle(p[0]))
+        elif kind == "research_finished":
+            if re.fullmatch(r"q-[1-9][0-9]{0,18}", row["subject"]):
+                groups["Research answered"].append(row["subject"])
+        elif row["handle"] and is_handle(row["handle"]):
+            label = "Packet merged" if kind == "packet_merged" else "Hand-off blocked on a question"
+            groups[label].append(row["handle"])
+
+    messages = []
+    for label, ids in groups.items():
+        handles = list(dict.fromkeys(ids))
+        if handles:
+            extra = f" and {len(handles) - 8} more (see status)" if len(handles) > 8 else ""
+            messages.append(f"sm event. {label}: {', '.join(handles[:8])}{extra}.")
+    return messages
+
+
+class ChiefEvents:
+    def __init__(self, store: Store):
+        self.store = store
+        self.waiters: set[asyncio.Event] = set()
+
+    @contextmanager
+    def listening(self):
+        # One pipe per store, shared by every connected chief. Empty pipes carry
+        # no history. A leftover FIFO after a crash is safe to open again.
+        loop = asyncio.get_running_loop()
+        if not self.waiters:
+            path = self.store.chief_wake_pipe
+            assert path is not None
+            with suppress(FileExistsError):
+                os.mkfifo(path, 0o600)
+            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise PermissionError("expected a private chief wake FIFO")
+                loop.add_reader(fd, self._wake, fd)
+            except BaseException:
+                os.close(fd)
+                raise
+            self.fd = fd
+        waiter = asyncio.Event()
+        self.waiters.add(waiter)
+        try:
+            yield waiter
+        finally:
+            self.waiters.remove(waiter)
+            if not self.waiters:
+                loop.remove_reader(self.fd)
+                os.close(self.fd)
+
+    def _wake(self, fd: int) -> None:
+        os.read(fd, 65536)
+        for waiter in self.waiters:
+            waiter.set()
+
+    async def stream(self):
+        with self.listening() as changed:
+            after = await asyncio.to_thread(self.store.max_seq)
+            # Flush headers and establish the live boundary, even on an idle instance.
+            yield {"comment": "sm chief connected"}
+            while True:
+                await changed.wait()
+                await asyncio.sleep(0.25)  # collect nearby commits into the same read
+                changed.clear()
+                through = await asyncio.to_thread(self.store.max_seq)
+                for message in await asyncio.to_thread(notices, self.store, after, through):
+                    yield {"event": "message", "data": json.dumps({
+                        "jsonrpc": "2.0", "method": "notifications/claude/channel",
+                        "params": {"content": message},
+                    })}
+                after = through
