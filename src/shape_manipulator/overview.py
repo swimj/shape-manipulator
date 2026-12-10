@@ -67,10 +67,12 @@ def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
     return result
 
 
-def _app_actions(packet: dict) -> list[str]:
+def _app_actions(packet: dict, *, is_queue_front: bool) -> list[str]:
     state = packet["state"]
     if can_prioritize(packet):
-        return ["not-urgent" if packet["urgent"] else "urgent"]
+        if packet["urgent"]:
+            return ["not-urgent"]
+        return [] if is_queue_front else ["urgent"]
     if state == "deferred":
         return ["undefer"]
     if state == "failed":
@@ -137,9 +139,10 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None) -> dict:
             "SELECT id,handle,title,size,execution,state,urgent,go_on_clear,body_md,decision_note,discussion_owner,"
             f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
             f" FROM {source} p WHERE {OPEN_PACKET} ORDER BY {packet_order}"))
+        queue_front_id = next((p["id"] for p in packets if can_prioritize(p) and p.get("waiting_on") is None), None)
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
-            packet["app_actions"] = _app_actions(packet)
+            packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
             stage = feedback_stage(packet)

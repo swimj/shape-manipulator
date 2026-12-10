@@ -205,7 +205,7 @@ In **Work**, choose **Go**, **No-go** or **Defer** on a proposal or discussion, 
 
 An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden while a rebase or PR feedback job is pending. To update a clean PR against its base, use `sm rebase <handle>`.
 
-For an approved packet waiting to start, choose **Run next** to mark it urgent or **Clear urgent** to return it to normal priority. Urgent approvals run first among eligible packets. Work marks them **Urgent**.
+For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button on the first approval ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
 
 The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next status check and flags any conflict with your conversation.
 
