@@ -1,12 +1,13 @@
 """Lesson decisions on a throwaway instance, including the gh process boundary."""
 import json
 import os
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from shape_manipulator import cli, config
+from shape_manipulator import cli, config, lessons
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.store import Store
 
@@ -172,7 +173,8 @@ else:
         assert core.store.events(kinds=["lesson_edited"]) == []
         assert cli.main(["verify"]) == 0
         core = cli._core(config.load())  # Retry from a fresh service, even if config changed.
-        core.policy["lesson_issue_repo"] = "elsewhere/other"
+        core.policy["lesson_issue_repo"] = core.project["github"]
+        assert core.lesson_proposal_list(CHIEF)[0]["issue_repo"] == "example/upstream"
     monkeypatch.setenv("ATTEMPT", "success")
     core.lesson_decide(CHIEF, proposal, "approve")
     core.lesson_decide(CHIEF, proposal, "approve")
@@ -186,3 +188,33 @@ else:
     assert closed["note"] == "https://github.com/example/upstream/issues/52"
     assert core.lesson_proposal_list(CHIEF) == []
     assert cli.main(["rebuild-index"]) == 0 and cli.main(["verify"]) == 0
+
+
+@pytest.mark.parametrize("origin, local", [
+    ("git@github.com:Example/Upstream.git", True),
+    ("https://github.com/example/upstream", True),
+    ("https://other.example/example/upstream.git", False),
+    (None, False),
+])
+def test_sm_approval_with_only_a_checkout(trial, tmp_path, monkeypatch, origin, local):
+    core, lesson = trial
+    checkout = tmp_path / "codeline"
+    subprocess.run(["git", "init", "-q", checkout], check=True)
+    if origin:
+        subprocess.run(["git", "remote", "add", "origin", origin], cwd=checkout, check=True)
+    del core.project["github"]
+    core.project["repo_path"] = str(checkout)
+    proposal = core.lesson_propose(REVIEWER, lesson, lessons.SM, "Clarify the gate.", "Require signing.",
+                                   "Release gates")["proposal_id"]
+
+    def gh(args, *unused):
+        assert not local and args[:4] == ["issue", "create", "--repo", "example/upstream"]
+        return "https://github.com/example/upstream/issues/7"
+
+    monkeypatch.setattr(lessons, "_gh", gh)
+    assert core.lesson_proposal_list(CHIEF)[0]["issue_repo"] == (None if local else "example/upstream")
+    decision = core.lesson_decide(CHIEF, proposal, "approve")
+    if local:
+        assert decision["state"] == "active" and decision["item_id"]
+    else:
+        assert decision["state"] == "integrated" and decision["note"] == "https://github.com/example/upstream/issues/7"

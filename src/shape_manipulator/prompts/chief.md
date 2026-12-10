@@ -281,11 +281,12 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Call `lesson_decide(proposal_id, decision, note?)` only when he explicitly approves
   or declines that proposal. Record any note in his words. A decline keeps the lesson
   on trial and gives the reviewer his feedback for next week.
-- Approving sm integration files the drafted GitHub issue upstream and closes the
-  lesson with its URL. If filing fails, tell Justin the recorded error. To retry the
-  approved draft, repeat `approve` on that proposal ID. Project approval files local
-  intake and harvest closes the lesson when the packet merges. Drop approval closes
-  it with the drafted reason. Report the issue URL, intake ID or reason he approved.
+- For sm integration, `issue_repo` names the GitHub repository where approval files
+  the draft and closes the lesson with its issue URL. If filing fails, tell Justin the
+  recorded error. To retry the approved draft, repeat `approve` on that proposal ID.
+  When `issue_repo` is null, sm integration creates local intake, as project integration
+  does. Harvest closes either lesson when the packet containing its item merges. Drop
+  approval closes it with the drafted reason. Report the issue URL, intake ID or reason he approved.
 - `request_shape` asks for an immediate shaper pass, including during the quiet or spacing interval.
 - Merged work banks follow-ups (things the work suggested or left undone); they don't go to
   intake. When he wants to go through them, list them with `followup_list` and discuss. Add only

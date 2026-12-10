@@ -15,6 +15,7 @@ from .store import LEDGER_KINDS, Store
 SM = "integrate-into-sm"
 PROJECT = "integrate-into-project"
 OUTCOMES = (SM, PROJECT, "drop")
+REPO_SLUG = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
 
 REVIEWABLE = """FROM interventions i WHERE i.state = 'active' AND NOT EXISTS (
     SELECT 1 FROM lesson_proposals p WHERE p.lesson_id = i.seq AND p.state IN ('pending','approved'))"""
@@ -24,15 +25,39 @@ PROPOSALS = """FROM lesson_proposals p JOIN interventions i ON i.seq = p.lesson_
 GUIDANCE = files("shape_manipulator") / "prompts"
 
 
-def proposals(store: Store, issue_repo: str, *, drafts: bool = False) -> list[dict]:
-    fields = ("p.seq AS proposal_id, p.lesson_id, p.outcome, p.rationale, p.state, p.error,"
-              " CASE WHEN p.outcome = ? THEN coalesce(p.issue_repo, ?) END AS issue_repo")
+def _targets_project(repo: str, project: dict) -> bool:
+    """Compare GitHub identities locally so an intake approval never needs gh."""
+    if not isinstance(repo, str) or not REPO_SLUG.fullmatch(repo):
+        return False
+    github = project.get("github")
+    if github:
+        return isinstance(github, str) and github.casefold().removeprefix("github.com/") == repo.casefold()
+    checkout = project.get("repo_path")
+    if not isinstance(checkout, str) or not checkout:
+        return False
+    try:
+        remote = subprocess.check_output(["git", "remote", "get-url", "origin"],
+                                         cwd=Path(checkout).expanduser(),
+                                         stderr=subprocess.DEVNULL, text=True, timeout=5).strip()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return False
+    return re.fullmatch(r"(?:https?://github\.com/|git://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+                        + re.escape(repo) + r"(?:\.git)?/?", remote, re.IGNORECASE | re.ASCII) is not None
+
+
+def proposals(store: Store, issue_repo: str, project: dict, *, drafts: bool = False) -> list[dict]:
+    fields = "p.seq AS proposal_id, p.lesson_id, p.outcome, p.rationale, p.state, p.error, p.issue_repo"
     if drafts:
         fields += ", p.draft, p.issue_title"
     rows = store.query(f"SELECT {fields} {PROPOSALS} WHERE i.state = 'active'"
-                       " AND (p.state = 'pending' OR (p.state = 'approved' AND p.outcome = ?))"
-                       " ORDER BY p.seq", (SM, issue_repo, SM))
-    return [dict(r) for r in rows]
+                       " AND (p.state = 'pending' OR (p.state = 'approved' AND p.issue_repo IS NOT NULL))"
+                       " ORDER BY p.seq")
+    result = [dict(r) for r in rows]
+    pending_sm = [p for p in result if p["state"] == "pending" and p["outcome"] == SM]
+    if pending_sm and not _targets_project(issue_repo, project):
+        for p in pending_sm:
+            p["issue_repo"] = issue_repo
+    return result
 
 
 def review_context(store: Store) -> dict:
@@ -65,8 +90,8 @@ def close_merged_lessons(store: Store, packet_id: str, pr_url: str, actor: str) 
     """Called inside harvest's packet_merged transaction. Only the approved item counts."""
     for row in store.query(f"SELECT i.seq, i.packet_id {PROPOSALS}"
                            " JOIN items item ON item.id = p.item_id"
-                           " WHERE i.state = 'active' AND p.state = 'approved' AND p.outcome = ?"
-                           " AND item.packet_id = ? ORDER BY i.seq", (PROJECT, packet_id)):
+                           " WHERE i.state = 'active' AND p.state = 'approved'"
+                           " AND item.packet_id = ? ORDER BY i.seq", (packet_id,)):
         store.append("lesson_integrated", subject=row["packet_id"], actor=actor,
                      payload={"lesson_id": row["seq"], "note": pr_url})
 
@@ -95,23 +120,25 @@ def _issue(proposal: dict, repo: str, lock_fd: int, *, retry: bool) -> str:
     return url
 
 
-def _record_decision(store: Store, p: dict, actor: str, decision: str, note: str | None, repo: str) -> None:
+def _record_decision(store: Store, p: dict, actor: str, decision: str, note: str | None, repo: str,
+                     project: dict) -> None:
     """Record Justin's decision and any local artifact in the caller's transaction."""
     payload = {"proposal_id": p["seq"], "lesson_id": p["lesson_id"], "decision": decision, "note": note}
     if decision == "approve":
-        if p["outcome"] == SM:
-            if not isinstance(repo, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo, re.ASCII):
+        if p["outcome"] == SM and not _targets_project(repo, project):
+            if not isinstance(repo, str) or not REPO_SLUG.fullmatch(repo):
                 raise ValueError("policy.lesson_issue_repo must be a GitHub owner/repo")
             payload["issue_repo"] = repo
-        elif p["outcome"] == PROJECT:
+        elif p["outcome"] in (PROJECT, SM):
             payload["item_id"] = new_id("itm")
 
     store.append("lesson_proposal_decided", subject=p["packet_id"], actor=actor, payload=payload)
     if decision == "decline":
         return
-    if p["outcome"] == PROJECT:
+    if "item_id" in payload:
+        text = f"{p['issue_title']}\n\n{p['draft']}" if p["outcome"] == SM else p["draft"]
         store.append("item_added", subject=payload["item_id"], actor=actor,
-                     payload={"text": p["draft"], "refs": [f"lesson:{p['lesson_id']}"]})
+                     payload={"text": text, "refs": [f"lesson:{p['lesson_id']}"]})
     elif p["outcome"] == "drop":
         store.append("lesson_dropped", subject=p["packet_id"], actor=actor,
                      payload={"lesson_id": p["lesson_id"], "note": p["draft"]})
@@ -126,12 +153,12 @@ def _proposal(store: Store, proposal_id: int) -> dict:
 
 
 def decide(store: Store, actor: str, proposal_id: int, decision: str, note: str | None, repo: str,
-           instance_dir: Path) -> dict:
+           project: dict, instance_dir: Path) -> dict:
     from .agents import locked
 
-    filing = decision == "approve" and _proposal(store, proposal_id)["outcome"] == SM
+    sm_approval = decision == "approve" and _proposal(store, proposal_id)["outcome"] == SM
     # Only the filing lock spans network I/O. Other instance writes can proceed.
-    lock = locked(instance_dir, f"lesson-issue-{proposal_id}") if filing else nullcontext()
+    lock = locked(instance_dir, f"lesson-issue-{proposal_id}") if sm_approval else nullcontext()
     with lock as filing_lock:
         with store.transaction():
             p = _proposal(store, proposal_id)
@@ -142,10 +169,10 @@ def decide(store: Store, actor: str, proposal_id: int, decision: str, note: str 
             else:
                 if p["lesson_state"] != "active":
                     raise ValueError(f"lesson #{p['lesson_id']} is already {p['lesson_state']}")
-                _record_decision(store, p, actor, decision, note, repo)
+                _record_decision(store, p, actor, decision, note, repo, project)
                 p = _proposal(store, proposal_id)
 
-        if filing_lock is not None and p["lesson_state"] == "active":
+        if filing_lock is not None and p["issue_repo"] and p["lesson_state"] == "active":
             # Approval and repository are durable before gh runs. Replay only reads the result.
             try:
                 url = _issue(p, p["issue_repo"], filing_lock.f.fileno(), retry=retry)

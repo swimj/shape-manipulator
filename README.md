@@ -100,7 +100,8 @@ on trial and makes your note available at the next review.
 
 | Approved outcome | Artifact | When the lesson closes |
 | --- | --- | --- |
-| Integrate into sm | GitHub issue with the lesson and proposed guidance or code change | When filing succeeds, with the issue URL |
+| Integrate into sm on the instance managing the upstream repo | Local intake item with the draft title and body | When harvest records the item's merged packet, with the PR URL |
+| Integrate into sm on other instances | GitHub issue with the lesson and proposed guidance or code change | When filing succeeds, with the issue URL |
 | Integrate into the project | Intake item linked to the lesson in this instance | When harvest records a merged packet containing that item, with the PR URL |
 | Drop | The drafted reason in the lesson record | On approval |
 

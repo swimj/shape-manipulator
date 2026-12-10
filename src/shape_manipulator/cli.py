@@ -300,11 +300,11 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             out.append(f"  #{lesson['id']}  packet {packet}  {lesson['what_happened']}")
             out.append(f"      {lesson['why_premature']}")
         out.append("")
-    proposals = lessons.proposals(store, cfg.policy["lesson_issue_repo"])
+    proposals = lessons.proposals(store, cfg.policy["lesson_issue_repo"], cfg.project)
     if proposals:
         out.append(f"Lesson proposals  (review in `sm -i {name} chief`)")
         for p in proposals:
-            target = f" ({p['issue_repo']})" if p["issue_repo"] else ""
+            target = f" ({p['issue_repo'] or 'local intake'})" if p["outcome"] == lessons.SM else ""
             out.append(f"  #{p['proposal_id']}  lesson #{p['lesson_id']}  {p['outcome']}{target}  {p['rationale']}")
             if p["state"] == "approved":
                 out.append(f"      Approved · awaiting issue filing. {p['error'] or ''}".rstrip())

@@ -101,7 +101,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **restack_comments** holds each completed restack’s PR URL and comment until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge.
 - **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status. Its request event identifies the author.
 - **interventions** stores one lesson per `premature_delegation` event. The event sequence is its stable ID. The lesson keeps its packet ID, `what_happened`, `why_premature`, state, and the note and actor from its closure.
-- **lesson_proposals** stores each draft under its proposal event sequence, with the lesson ID, outcome, rationale, decision and note. Project approvals name their intake item. Upstream approvals pin the repository and retain filing errors for retry.
+- **lesson_proposals** stores each draft under its proposal event sequence, with the lesson ID, outcome, rationale, decision and note. Local intake approvals name their item. Issue approvals pin the repository and retain filing errors for retry.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
@@ -240,16 +240,21 @@ available through `lesson_proposal_list`. Only the chief records Justin's explic
 decline on a specific proposal ID. Declining clears the proposal and carries his note into the
 lesson's next review. Approval has one of three effects.
 
-- **Integrate into sm.** sm commits approval with the configured upstream repository, then
-  calls `gh issue create` with the approved title and body. The issue describes the lesson and a
-  proposed change to sm guidance or code. Filing closes the lesson as integrated with the issue
-  URL. An error leaves it active and appears in status. Repeating approval retries the recorded
-  target. sm checks the repository for the draft's marker to recover an already-created issue.
-- **Integrate into the project.** Approval and a local intake item commit together. The
-  item's `refs` contains `lesson:<id>`. The lesson continues to guide every shaper pass.
-  Harvest records its integration and the PR URL in the same transaction as the merge of
-  a packet containing the approved item. Wiki compaction follows the ordinary merge path.
+- **Integrate into sm.** When `policy.lesson_issue_repo` matches the project's GitHub repository,
+  approval creates local intake with the issue title followed by the draft body. sm compares
+  `project.github` case-insensitively or, when unset, reads the checkout's GitHub `origin`.
+  For a different or unidentified repository, sm commits approval with the issue target, then
+  calls `gh issue create` with the approved title and body. Filing closes the lesson with the
+  issue URL. An error leaves it active and appears in status. Repeating approval retries the
+  recorded target. sm checks the repository for the draft's marker to recover an already-created issue.
+- **Integrate into the project.** Approval creates local intake from the draft text.
 - **Drop.** Approval closes the lesson as dropped with the drafted reason.
+
+Both local intake routes commit the approval and item together. The item's `refs` contains
+`lesson:<id>`. The lesson continues to guide every shaper pass until harvest records its
+integration and the PR URL in the same transaction as the merge of a packet containing
+the approved item. Wiki compaction follows the ordinary merge path. Proposal lists name
+an `issue_repo` only for issue filing.
 
 The chief can also record Justin's direct closure with `lesson_close` for a lesson on trial.
 An approved integration closes on its issue or merge. Closed lessons remain available by

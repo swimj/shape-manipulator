@@ -711,7 +711,7 @@ class Core:
             "awaiting_resume": [self._summary(p) for p in blocked if p["reply_queued"]],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
-            "lesson_proposals": lessons.proposals(self.store, self.policy["lesson_issue_repo"]),
+            "lesson_proposals": lessons.proposals(self.store, self.policy["lesson_issue_repo"], self.project),
             "recent_steers": _rows(self.store.query(RECENT_STEERS)),
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -1020,7 +1020,7 @@ class Core:
         if outcome == lessons.SM:
             _nonempty(issue_title, "issue_title")
         else:
-            _require(issue_title is None, "only an upstream issue takes an issue_title")
+            _require(issue_title is None, "only integrate-into-sm takes an issue_title")
         with self.store.transaction():
             lesson = self.store.query_one(f"SELECT i.packet_id {lessons.REVIEWABLE} AND i.seq = ?", (id,))
             _require(lesson is not None, f"lesson #{id} is missing, closed, or already has a proposal")
@@ -1031,7 +1031,7 @@ class Core:
 
     @handle("chief", "research")
     def lesson_proposal_list(self, caller: Caller) -> list[dict[str, Any]]:
-        return lessons.proposals(self.store, self.policy["lesson_issue_repo"], drafts=True)
+        return lessons.proposals(self.store, self.policy["lesson_issue_repo"], self.project, drafts=True)
 
     @handle("chief", writes=True)
     def lesson_decide(self, caller: Caller, proposal_id: int, decision: str, note: str | None = None) -> dict[str, Any]:
@@ -1041,7 +1041,7 @@ class Core:
             _nonempty(note, "note")
         try:
             return lessons.decide(self.store, caller.actor, proposal_id, decision, note,
-                                  self.policy["lesson_issue_repo"], self.instance_dir)
+                                  self.policy["lesson_issue_repo"], self.project, self.instance_dir)
         except (ValueError, LockBusy) as exc:
             raise HandleError(str(exc)) from exc
 
