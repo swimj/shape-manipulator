@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 struct Packet: Decodable, Identifiable {
     let id, title, state, execution, body_md: String
@@ -293,38 +294,57 @@ struct Connection: Hashable {
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
     var revisionCursorKey: String { "packetRevisions/\(host)/\(instance)" }
 
-    private func instanceCommand(_ arguments: [String], sshConfig: URL?, revisionsAfter: Int? = nil,
-                                 timeout: TimeInterval? = 30) throws -> Data {
-        guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw ConnectionError.message("Choose a project instance.")
+    private func command<T>(_ kind: String, arguments: [String] = [], sshConfig: URL?,
+                            revisionsAfter: Int? = nil, timeout: TimeInterval? = 30,
+                            decode: (Data) throws -> T) async throws -> T {
+        guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
+              !host.contains(where: { $0.isWhitespace }) else {
+            throw ConnectionError.message("Enter an SSH host.")
         }
-        let words = ["-i", instance] + arguments
+        var words = [kind] + arguments
+        if kind != "instances" {
+            guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw ConnectionError.message("Choose a project instance.")
+            }
+            words = ["-i", instance] + words
+        }
         guard words.allSatisfy({ !$0.utf8.contains(0) }) else {
             throw ConnectionError.message("A command argument contains a null character.")
         }
         let quoted = words.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        return try run(quoted.joined(separator: " "), sshConfig: sshConfig, revisionsAfter: revisionsAfter, timeout: timeout)
+        let ssh = Process()
+        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        let options = sshConfig.map { ["-F", $0.path] } ?? []
+        // The environment lets a mini running an older sm accept the same snapshot command.
+        let cursor = revisionsAfter.map { "SM_SNAPSHOT_REVISIONS_AFTER=\($0) " } ?? ""
+        let remote = "echo \(SSHRead.remoteMarker) >&2; " + cursor + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
+        ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+                         "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "--", host, remote]
+        return try await SSHRead(kind: kind).run(ssh, timeout: timeout, decode: decode)
     }
 
-    func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, sshConfig: URL? = nil) throws {
-        var arguments = ["decide", packetID, action.rawValue, "--seen-through=\(seq)"]
+    func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, sshConfig: URL? = nil) async throws {
+        var arguments = [packetID, action.rawValue, "--seen-through=\(seq)"]
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
         // Rebasing can wait for harvest, fetch and push before returning the result.
-        _ = try instanceCommand(arguments, sshConfig: sshConfig, timeout: action == .rebase ? nil : 30)
+        try await command("decide", arguments: arguments, sshConfig: sshConfig, timeout: action == .rebase ? nil : 30) { _ in () }
     }
 
-    func heartbeat(sshConfig: URL? = nil) throws -> Int {
+    func heartbeat(sshConfig: URL? = nil) async throws -> Int {
         struct Heartbeat: Decodable { let seq: Int }
-        let data = try instanceCommand(["heartbeat"], sshConfig: sshConfig)
-        return try JSONDecoder().decode(Heartbeat.self, from: data).seq
+        return try await command("heartbeat", sshConfig: sshConfig) { try JSONDecoder().decode(Heartbeat.self, from: $0).seq }
     }
 
-    func read(sshConfig: URL? = nil, revisionsAfter: Int? = nil) throws -> Snapshot {
-        try Snapshot.decode(instanceCommand(["snapshot"], sshConfig: sshConfig, revisionsAfter: revisionsAfter))
+    func read(sshConfig: URL? = nil, revisionsAfter: Int? = nil) async throws -> Snapshot {
+        try await command("snapshot", sshConfig: sshConfig, revisionsAfter: revisionsAfter, decode: Snapshot.decode)
     }
 
-    func instances(sshConfig: URL? = nil) throws -> [String] {
-        let data = try run("instances", sshConfig: sshConfig)
+    func instances(sshConfig: URL? = nil) async throws -> [String] {
+        try await command("instances", sshConfig: sshConfig, decode: Self.parseInstances)
+    }
+
+    private static func parseInstances(_ data: Data) throws -> [String] {
         let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
         if lines.count == 1, lines[0].hasPrefix("No instances under "), lines[0].hasSuffix("sm init <project>`.") {
             return []
@@ -337,41 +357,106 @@ struct Connection: Hashable {
             return line[..<urlColumn.lowerBound].trimmingCharacters(in: .whitespaces)
         }
     }
+}
 
-    private func run(_ arguments: String, sshConfig: URL?, revisionsAfter: Int? = nil, timeout: TimeInterval? = 30) throws -> Data {
-        guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
-              !host.contains(where: { $0.isWhitespace }) else {
-            throw ConnectionError.message("Enter an SSH host.")
+// A regular file lets ssh or its helpers keep a descriptor open without holding the
+// reader at EOF. Unlink before launch and keep independent offsets for each side.
+private struct SSHOutput {
+    let writer: FileHandle
+    private let reader: FileHandle
+
+    init() throws {
+        let template = FileManager.default.temporaryDirectory.appendingPathComponent("sm-ssh.XXXXXX")
+        var path = Array(template.path.utf8CString)
+        let fd = mkstemp(&path)
+        guard fd != -1 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        writer = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { unlink(path) }
+        reader = try FileHandle(forReadingFrom: URL(fileURLWithPath: String(cString: path)))
+    }
+
+    func contents(limit: Int = .max) throws -> Data {
+        let size = try reader.seekToEnd()
+        try reader.seek(toOffset: 0)
+        return try reader.read(upToCount: min(Int(clamping: size), limit)) ?? Data()
+    }
+}
+
+struct SSHRead {
+    private enum Stop { case exited, timeout }
+    static let remoteMarker = "sm-monitor-remote-start"
+    private static let logger = Logger(subsystem: "local.shape-manipulator.monitor", category: "ssh")
+    let kind: String
+    private let id = UUID().uuidString
+    private let start = Date()
+
+    private func log(_ message: String) {
+        Self.logger.notice("\(kind, privacy: .public) \(id, privacy: .public) \(Date().timeIntervalSince(start), format: .fixed(precision: 3))s \(message, privacy: .public)")
+    }
+
+    private func terminate(_ process: Process) {
+        guard process.isRunning else { return }
+        kill(process.processIdentifier, SIGTERM)
+        DispatchQueue.global().asyncAfter(wallDeadline: .now() + 1) {
+            if process.isRunning, kill(process.processIdentifier, SIGKILL) == 0 {
+                log("killed (SIGKILL)")
+            }
         }
-        let ssh = Process()
-        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        let options = sshConfig.map { ["-F", $0.path] } ?? []
-        // The environment lets a mini running an older sm accept the same snapshot command.
-        let cursor = revisionsAfter.map { "SM_SNAPSHOT_REVISIONS_AFTER=\($0) " } ?? ""
-        ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-                         "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
-                         "--", host, cursor + "exec \"$HOME/.local/bin/sm\" " + arguments]
-        ssh.standardInput = FileHandle.nullDevice
-        let output = Pipe()
-        ssh.standardOutput = output
-        // Keep stderr separate from JSON and avoid filling a second pipe while reading stdout.
-        let errorURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data().write(to: errorURL, options: .withoutOverwriting)
-        defer { try? FileManager.default.removeItem(at: errorURL) }
-        let errorFile = try FileHandle(forWritingTo: errorURL)
-        defer { try? errorFile.close() }
-        ssh.standardError = errorFile
-        try ssh.run()
-        let terminate = DispatchWorkItem { if ssh.isRunning { ssh.terminate() } }
-        if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: terminate) }
-        defer { terminate.cancel() }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        ssh.waitUntilExit()
-        guard ssh.terminationStatus == 0 else {
-            let message = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
-            throw ConnectionError.message(message.isEmpty ? "SSH disconnected or timed out." : message)
+    }
+
+    func run<T>(_ process: Process, timeout: TimeInterval?, decode: (Data) throws -> T) async throws -> T {
+        log("start")
+        var phase = "awaiting remote shell"
+        var stderr = ""
+        do {
+            try Task.checkCancellation()
+            let output = try SSHOutput()
+            let errors = try SSHOutput()
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output.writer
+            process.standardError = errors.writer
+            let (events, signal) = AsyncStream<Stop>.makeStream()
+            process.terminationHandler = { _ in signal.yield(.exited) }
+            let deadline = timeout.map { start.addingTimeInterval($0) }
+            let timer = deadline.map { end in
+                let timer = DispatchSource.makeTimerSource()
+                timer.schedule(wallDeadline: .now() + max(0, end.timeIntervalSinceNow))
+                timer.setEventHandler { signal.yield(.timeout) }
+                timer.activate()
+                return timer
+            }
+            defer {
+                timer?.cancel()
+                signal.finish()
+            }
+            try process.run()
+            var iterator = events.makeAsyncIterator()
+            let stop = await iterator.next() // Task cancellation also wakes the iterator.
+            let timedOut = stop == .timeout || deadline.map { Date() >= $0 } == true
+            if timedOut || Task.isCancelled { terminate(process) }
+
+            let lines = String(decoding: try errors.contents(limit: 8192), as: UTF8.self).components(separatedBy: .newlines)
+            if lines.contains(Self.remoteMarker) {
+                phase = "remote shell reached"
+            }
+            stderr = lines.filter { $0 != Self.remoteMarker }.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if timedOut { throw ConnectionError.message("SSH \(kind) timed out (\(phase)).") }
+            try Task.checkCancellation()
+            if process.terminationReason == .uncaughtSignal {
+                throw ConnectionError.message("SSH killed by signal \(process.terminationStatus).")
+            }
+            guard process.terminationStatus == 0 else {
+                throw ConnectionError.message("SSH exited with status \(process.terminationStatus)." + (stderr.isEmpty ? "" : " " + stderr))
+            }
+            let value = try decode(output.contents())
+            try Task.checkCancellation()
+            log("ok · " + phase)
+            return value
+        } catch {
+            let outcome = error is CancellationError ? "abandoned" : error.localizedDescription
+            log("\(phase) · \(outcome)" + (stderr.isEmpty || outcome.contains(stderr) ? "" : " · " + stderr))
+            throw error
         }
-        return data
     }
 }
