@@ -41,9 +41,11 @@ def test_commands_record_completion_in_selected_instance(capsys):
 def test_arguments_and_errors_cannot_echo_secrets(tmp_path, monkeypatch, capsys):
     home = tmp_path / "instance"
     monkeypatch.setenv("SM_HOME", str(home))
-    cfg, _ = config.init(home / "config.toml")
-    secret = cfg.tokens["chief"]
+    config.init(home / "config.toml")
+    # A generated token can start with "-", which argparse treats as an option.
+    secret = "test-chief-token"
     with config.edit_config(home / "config.toml") as doc:
+        doc["roles"]["chief"] = secret
         doc["implementer"] = {"model": "demo", "reasoning_effort": "low", "service_tier": "default"}
     assert cli.main(["add", "Bearer", secret]) == 0
     assert cli.main(["call", "intake_add", "--json", json.dumps({"text": secret})]) == 0
