@@ -198,7 +198,13 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open Connection Settings in the app, enter the same SSH host, and connect. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order. When you return to a project during the same session, its last snapshot and “Updated” time appear immediately while the app refreshes. If the refresh fails, the snapshot stays visible alongside the error.
 
-The app discovers new projects and refreshes the selected snapshot every 5 minutes by default. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Press ⌘R to refresh immediately and restart the countdown. Role tokens stay on the mini.
+The app discovers new projects and refreshes the selected snapshot every 5 minutes by default. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Refresh and ⌘R start a fresh read immediately, including during a slow read. The app also refreshes on wake and network path changes. After five seconds it shows how long it has been waiting. A failed refresh displays the error time and retries after 15 seconds. Role tokens stay on the mini.
+
+To diagnose a stall, run this on the laptop. Each SSH command has a request ID linking its start, result and any forced kill. A timeout marked “remote shell reached” means the laptop received the mini’s marker just before it invoked `sm`. Look for successful heartbeats during that snapshot read to help narrow down where it stalled.
+
+```sh
+/usr/bin/log show --last 1h --predicate 'subsystem == "local.shape-manipulator.monitor" AND category == "ssh"'
+```
 
 The app also checks the selected instance's event sequence every 15 seconds and refreshes when it changes. It asks for notification permission the first time a packet enters Work's “Needs you” group or its brief is revised. A revision alert names the packet, says whether the change came before or after go, and calls for a fresh decision if the shaper withdrew go. The app remembers which revisions it has seen for each project and catches up when you reopen it or switch back. Click a notification to bring the app forward.
 

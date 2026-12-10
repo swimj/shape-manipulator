@@ -48,7 +48,7 @@ if [ "$#" -eq 3 ]; then
 fi
 for arch in arm64 x86_64; do
     xcrun swiftc -parse-as-library -O -module-cache-path "$stage/cache" -target "${arch}-apple-macosx14.0" \
-        "$@" macos/Snapshot.swift macos/ShapeMonitor.swift -o "$stage/$arch"
+        "$@" macos/Snapshot.swift macos/SnapshotRefresh.swift macos/ShapeMonitor.swift -o "$stage/$arch"
 done
 lipo -create "$stage/arm64" "$stage/x86_64" -output "$app/Contents/MacOS/ShapeMonitor"
 codesign --force --sign - "$app"

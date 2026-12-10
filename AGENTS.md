@@ -162,6 +162,12 @@ The toolbar picker and the **Project** menu share the same selection and snapsho
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
 On a switch, the app immediately shows the last snapshot and fetch time cached in memory
 for that SSH host and instance. The first successful fetch sets the “Needs you” alert baseline.
+Refresh and ⌘R replace an in-flight read immediately. The app also refreshes on wake
+and network path changes. Heartbeats can run during a slow snapshot. Reads have a
+30-second wall-clock timeout and show a timed error on failure. Decisions run once
+on a separate SSH process. Rebase PR has no timeout. Each command logs its kind,
+duration, outcome and remote shell acknowledgement to the laptop’s unified log
+under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
 Work rows accept confirmed go, no-go and defer on proposals and discussions, undefer on
 deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off

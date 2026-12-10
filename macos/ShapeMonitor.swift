@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import Network
 import Carbon.HIToolbox
 #if SM_UPDATES
 import Combine
@@ -59,43 +60,6 @@ private enum RefreshInterval: Int, CaseIterable {
     case fifteenSeconds = 15, oneMinute = 60, fiveMinutes = 300, twentyMinutes = 1200
 
     var label: String { self == .fifteenSeconds ? "15 s" : "\(rawValue / 60) min" }
-}
-
-@MainActor
-private final class SnapshotRefresh: ObservableObject {
-    @Published private(set) var idleSince: ContinuousClock.Instant? = .now
-    var loading: Bool { idleSince == nil }
-    private var current: Task<Void, Never>?
-
-    func pollHeartbeats(_ connection: Connection, onSequence: @escaping @MainActor (Int) -> Void) async {
-        guard !connection.host.isEmpty, !connection.instance.isEmpty else { return }
-        while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            guard current == nil else { continue }
-            current = Task {
-                guard !Task.isCancelled else { return }
-                let seq = try? await Task.detached { try connection.heartbeat() }.value
-                guard !Task.isCancelled else { return }
-                current = nil
-                if let seq { onSequence(seq) }
-            }
-        }
-    }
-
-    func run(_ read: @escaping @MainActor () async -> Void) {
-        let previous = current
-        previous?.cancel()
-        idleSince = nil
-        current = Task {
-            // Cancellation discards stale results. The SSH process still has to finish.
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            await read()
-            guard !Task.isCancelled else { return }
-            current = nil
-            idleSince = .now
-        }
-    }
 }
 
 private final class NotificationDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -206,6 +170,7 @@ private struct Overview: View {
     @ViewState private var projects: [String] = []
     @ViewState private var projectKeyMonitor: Any?
     @ViewState private var discoveryError: String?
+    @ViewState private var heartbeatError: String?
     @ViewState private var snapshots: [Connection: (snapshot: Snapshot, fetchedAt: Date)] = [:]
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
@@ -219,7 +184,7 @@ private struct Overview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let error = error ?? discoveryError {
+            if let error = error ?? discoveryError ?? heartbeatError {
                 Text(error).foregroundStyle(.red).textSelection(.enabled).padding()
             }
             if let snapshot {
@@ -278,6 +243,7 @@ private struct Overview: View {
             ConnectionForm(host: host) { newHost in
                 if host != newHost {
                     projects = []
+                    discoveryError = nil
                     select("")
                 }
                 host = newHost
@@ -295,15 +261,47 @@ private struct Overview: View {
         }
         .task(id: nextRefresh) { [nextRefresh] in await autoRefresh(at: nextRefresh) }
         .task(id: connection) { [connection] in
-            await refreshes.pollHeartbeats(connection) { seq in
-                if connection == self.connection, seq != snapshot?.through_seq { refresh() }
+            guard !connection.host.isEmpty, !connection.instance.isEmpty else { return }
+            await refreshes.pollHeartbeats {
+                do {
+                    let seq = try await connection.heartbeat()
+                    guard !Task.isCancelled, connection == self.connection else { return }
+                    heartbeatError = nil
+                    if !refreshes.loading, seq != snapshot?.through_seq { refresh() }
+                } catch {
+                    guard !Task.isCancelled, connection == self.connection else { return }
+                    heartbeatError = failure("Heartbeat", error)
+                }
             }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            if !host.isEmpty { refresh() }
+        }
+        .task { await watchNetwork() }
+    }
+
+    private func watchNetwork() async {
+        let monitor = NWPathMonitor()
+        let (paths, updates) = AsyncStream<NWPath>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        monitor.pathUpdateHandler = { updates.yield($0) }
+        monitor.start(queue: DispatchQueue(label: "sm.network-path"))
+        defer { monitor.cancel() }
+        var previous: NWPath?
+        for await path in paths {
+            if let previous, path != previous, !host.isEmpty { refresh() }
+            previous = path
         }
     }
 
+    private func failure(_ kind: String, _ error: Error) -> String {
+        "\(kind) failed at \(Date().formatted(date: .omitted, time: .standard)). \(error.localizedDescription)"
+    }
+
+    private var hasReadError: Bool { error != nil || discoveryError != nil || heartbeatError != nil }
+
     private var nextRefresh: ContinuousClock.Instant? {
         guard !host.isEmpty else { return nil }
-        return refreshes.idleSince?.advanced(by: .seconds(refreshInterval.rawValue))
+        return refreshes.idleSince?.advanced(by: .seconds(hasReadError ? 15 : refreshInterval.rawValue))
     }
 
     private func autoRefresh(at deadline: ContinuousClock.Instant?) async {
@@ -322,6 +320,18 @@ private struct Overview: View {
                     .disabled(!updates.canCheck)
             }
             #endif
+            if let start = refreshes.snapshotStarted ?? refreshes.heartbeatStarted {
+                TimelineView(.periodic(from: start, by: 1)) { tick in
+                    let seconds = Int(tick.date.timeIntervalSince(start))
+                    if seconds >= 5 {
+                        Text("Waiting for SSH · \(seconds)s").foregroundStyle(.orange)
+                    } else if refreshes.loading {
+                        Text(hasReadError ? "Retrying…" : "Refreshing…")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption).monospacedDigit()
+            }
             Spacer()
             Text("Auto-refresh")
             Slider(value: refreshStep, in: 0...Double(RefreshInterval.allCases.count - 1), step: 1) {
@@ -331,7 +341,7 @@ private struct Overview: View {
             .accessibilityValue(refreshInterval.label)
             Text(refreshInterval.label).monospacedDigit().frame(minWidth: 44, alignment: .leading)
             Button { refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                .keyboardShortcut("r").disabled(refreshes.loading || host.isEmpty)
+                .keyboardShortcut("r").disabled(host.isEmpty)
         }
         .padding(.horizontal).padding(.vertical, 8)
     }
@@ -410,31 +420,32 @@ private struct Overview: View {
     private func select(_ project: String) {
         selectionID = UUID()
         arrivalBaseline = nil
+        error = nil
+        heartbeatError = nil
         instance = project
     }
 
     @MainActor
     private func refresh(discoverProjects: Bool = true) {
         let discoveryHost = connection
-        error = nil
-        if discoverProjects { discoveryError = nil }
         refreshes.run {
             if discoverProjects {
                 do {
-                    let names = try await Task.detached { try discoveryHost.instances() }.value
+                    let names = try await discoveryHost.instances()
                     guard !Task.isCancelled else { return }
+                    discoveryError = nil
                     projects = names
                     if !names.contains(instance) { select(names.first ?? "") }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    discoveryError = "Couldn't load projects. " + error.localizedDescription
+                    discoveryError = failure("Project discovery", error)
                 }
             }
             guard !instance.isEmpty else { return }
             let selected = connection
             let cursor = UserDefaults.standard.object(forKey: selected.revisionCursorKey) as? Int
             do {
-                let next = try await Task.detached { try selected.read(revisionsAfter: cursor) }.value
+                let next = try await selected.read(revisionsAfter: cursor)
                 guard !Task.isCancelled, selected == connection else { return }
                 if let cursor, cursor <= next.through_seq {
                     let notices = next.packetNotices(since: arrivalBaseline, revisionsAfter: cursor)
@@ -444,10 +455,12 @@ private struct Overview: View {
                     selectionID = UUID()
                     UserDefaults.standard.set(next.through_seq, forKey: selected.revisionCursorKey)
                 }
+                error = nil
+                heartbeatError = nil
                 snapshots[selected] = (next, Date())
                 arrivalBaseline = next
             } catch {
-                if !Task.isCancelled, selected == connection { self.error = error.localizedDescription }
+                if !Task.isCancelled, selected == connection { self.error = failure("Snapshot", error) }
             }
         }
     }
@@ -520,7 +533,10 @@ private struct DecisionConfirmation: View {
                     .frame(maxHeight: 100)
             }
             HStack {
-                if submitting { ProgressView().controlSize(.small) }
+                if submitting {
+                    ProgressView().controlSize(.small)
+                    Button("Refresh", action: refresh).keyboardShortcut("r")
+                }
                 Spacer()
                 Button(error == nil ? "Cancel" : "Close") { dismiss() }
                     .keyboardShortcut(.cancelAction).disabled(submitting)
@@ -540,9 +556,7 @@ private struct DecisionConfirmation: View {
         submitting = true
         Task { @MainActor [decision, note] in
             do {
-                try await Task.detached {
-                    try decision.connection.decide(decision.action, packetID: decision.packet.id, note: note, through: decision.through)
-                }.value
+                try await decision.connection.decide(decision.action, packetID: decision.packet.id, note: note, through: decision.through)
                 dismiss()
             } catch {
                 self.error = error.localizedDescription
