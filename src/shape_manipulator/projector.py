@@ -66,9 +66,14 @@ CREATE TABLE IF NOT EXISTS items (
     packet_id   TEXT,
     subsumed_by TEXT,
     note        TEXT,                    -- hold reason or subsume rationale
+    revisit_at  TEXT,                    -- UTC deadline of the current hold
+    revisit_due_seq INTEGER,             -- item_revisit_due for this hold
     created_seq INTEGER NOT NULL,
     updated_seq INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS items_pending_revisit ON items(revisit_at)
+    WHERE revisit_at IS NOT NULL AND revisit_due_seq IS NULL;
+CREATE INDEX IF NOT EXISTS items_due_seq ON items(revisit_due_seq) WHERE revisit_due_seq IS NOT NULL;
 CREATE TABLE IF NOT EXISTS packets (
     id            TEXT PRIMARY KEY,
     handle        TEXT NOT NULL UNIQUE,  -- short name for people, never reused (ids.short_handle)
@@ -243,7 +248,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 31
+INDEX_VERSION = 32
 
 INDEX_TABLES: dict[str, str] = {
     "research_questions": "id",
@@ -311,11 +316,12 @@ def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
     )
 
 
-def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, **cols: Any) -> None:
+def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, *, revisit_at: str | None = None, **cols: Any) -> None:
+    # Every disposition replaces the previous hold, including a re-hold.
     sets = ", ".join(f"{c} = ?" for c in cols)
     conn.execute(
-        f"UPDATE items SET {sets}, updated_seq = ? WHERE id = ?",
-        (*cols.values(), e.seq, item_id),
+        f"UPDATE items SET {sets}, revisit_at = ?, revisit_due_seq = NULL, updated_seq = ? WHERE id = ?",
+        (*cols.values(), revisit_at, e.seq, item_id),
     )
 
 
@@ -536,7 +542,18 @@ def _run_reply_deferred(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("item_held")
 def _item_held(conn: sqlite3.Connection, e: Event) -> None:
-    _set_item(conn, e, e.subject, state="held", note=_str(e.payload.get("reason")))
+    _set_item(conn, e, e.subject, state="held", note=_str(e.payload.get("reason")),
+              revisit_at=_str(e.payload.get("revisit_at")) or None)
+
+
+@_on("item_revisit_due")
+def _item_revisit_due(conn: sqlite3.Connection, e: Event) -> None:
+    hold_seq = e.payload.get("hold_seq")
+    if type(hold_seq) is not int or not 0 < hold_seq < e.seq:
+        return
+    conn.execute("UPDATE items SET revisit_due_seq = ? WHERE id = ? AND updated_seq = ?"
+                 " AND state = 'held' AND revisit_at IS NOT NULL AND revisit_due_seq IS NULL",
+                 (e.seq, e.subject, hold_seq))
 
 
 @_on("item_subsumed")

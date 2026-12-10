@@ -32,6 +32,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
             "tension_opened",
             "tension_resolved",
             "item_held",
+            "item_revisit_due",
             "item_subsumed",
             "packet_cleared",
             "packet_flagged",
@@ -127,8 +128,12 @@ class Event:
         }
 
 
+def utc_iso(when: datetime) -> str:
+    return when.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
 def now_iso() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return utc_iso(datetime.now(UTC))
 
 
 def open_reader(path: Path) -> sqlite3.Connection:

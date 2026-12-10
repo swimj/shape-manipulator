@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -410,6 +411,21 @@ def test_compactor_publishes_summary_over_mcp(server):
     changes = json.loads(core.store.query_one("SELECT changes FROM wiki_diffs WHERE seq = ?", (event.seq,))[0])
     assert set(changes) == {"index.md", "log.md"} and changes["log.md"].endswith("-Legacy log\n")
     assert core.store.verify() == []
+
+
+def test_chief_sets_timed_hold_over_mcp(tmp_path):
+    cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=tmp_path, db_path=tmp_path / "state.db")
+    cfg.policy["shape_on_request"] = False
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    with serving(cfg, Core(Store(cfg.db_path), clock=lambda: now)):
+        item = payload(call(cfg, "chief", "intake_add", {"text": "Review exports"}))["id"]
+        hold = payload(call(cfg, "chief", "item_hold", {"id": item, "reason": "Wait", "revisit_after_days": 10}))
+        assert payload(call(cfg, "chief", "item_get", {"id": item}))["revisit_at"] == hold["revisit_at"]
+        context = payload(call(cfg, "shaper", "shaper_context"))
+        assert context["held_not_due"] == 1 and context["open_items"] == []
+        now += timedelta(days=10)
+        due, = payload(call(cfg, "shaper", "shaper_context"))["open_items"]
+        assert due["id"] == item and due["due"]
 
 
 def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):

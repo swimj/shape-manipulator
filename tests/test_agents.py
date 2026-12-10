@@ -83,6 +83,36 @@ def test_only_explicit_requests_override_spacing():
     assert not agents.should_shape(store, policy)
 
 
+def test_timed_hold_wakes_once_at_spacing_even_if_it_matures_during_a_pass():
+    store = Store(":memory:")
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    core = Core(store, clock=lambda: now)
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    item = store.append("item_added", actor=chief.actor, subject="itm_exports", payload={"text": "Review exports"},
+                        ts="2026-12-10T00:00:00.000000Z").subject
+    core.item_hold(chief, item, "Wait", revisit_after_days=1)
+    assert not agents.should_shape(store, core.policy, now=now + timedelta(hours=23))
+    assert not agents.has_work(store, "shaper", now=now + timedelta(hours=23))
+    before = core.shaper_context(shaper)
+    now += timedelta(days=1)
+    core.run_complete(shaper, "shaper", before["through_seq"])
+    store.append("run_recorded", actor="shaper:r", subject="", ts=now.isoformat(), payload={"role": "shaper"})
+    last_event = store.max_seq()
+    assert not agents.should_shape(store, core.policy, now=now)
+    now += timedelta(minutes=core.policy["shaper_min_spacing_minutes"])
+    assert agents.should_shape(store, core.policy, now=now)
+    assert store.max_seq() == last_event
+
+    # The chief and an interrupted shaping pass can observe the deadline first.
+    assert core.status(chief)["holds_due_since_last_look"][0]["id"] == item
+    assert not agents.has_work(store, "shaper", now=now)  # custodial checks use the spaced deadline signal
+    context = core.shaper_context(shaper)
+    assert agents.should_shape(store, core.policy, now=now)
+    core.run_complete(shaper, "shaper", context["through_seq"])
+    assert not agents.should_shape(store, core.policy, now=now + timedelta(days=1))
+    assert len(store.events(kinds=["item_revisit_due"])) == 1
+
+
 def test_intake_quiet_period_restarts_on_new_intake():
     store = Store(":memory:")
     policy = Config().policy

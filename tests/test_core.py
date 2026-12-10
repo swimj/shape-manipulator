@@ -69,7 +69,7 @@ SPEC_ROLES = {
     "restack_onto_base": {"shaper"},
     "run_steer": {"shaper"},
     "run_reply_defer": {"shaper"},
-    "item_hold": {"shaper"},
+    "item_hold": {"chief", "shaper"},
     "item_subsume": {"shaper"},
     "run_complete": {"shaper", "compactor"},
     "wiki_read": {"chief", "shaper", "compactor", "reviewer", "research"},
@@ -364,7 +364,7 @@ def test_chief_reads_items_and_tensions(core):
     with pytest.raises(HandleError):
         core.item_list(CHIEF, state="bogus")
     assert core.status(CHIEF)["held_items"] == [
-        {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": []}
+        {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": [], "revisit_at": None}
     ]
 
     got = core.tension_get(CHIEF, t)
@@ -874,6 +874,89 @@ def test_item_hold_and_subsume(core):
         core.item_hold(SHAPER, old, "again")
     with pytest.raises(HandleError):
         core.item_subsume(SHAPER, new, new, "self")
+
+
+def test_timed_and_legacy_holds_in_shaper_context(core):
+    now = datetime(2026, 12, 10, 15, tzinfo=UTC)
+    core.clock = lambda: now
+    timed = core.intake_add(CHIEF, "Revisit exports", labels=["export"])["id"]
+    record = core.intake_add(CHIEF, "Keep the decision")["id"]
+    core.store.append("item_held", actor=SHAPER.actor, subject=record, payload={"reason": "decision record"})
+    hold = core.item_hold(CHIEF, timed, "Wait for launch", revisit_after_days=7)
+    deadline = "2026-12-17T15:00:00.000000Z"
+    assert hold["revisit_at"] == deadline
+    event = core.store.events(after=hold["seq"] - 1)[0]
+    assert (event.kind, event.actor, event.payload) == (
+        "item_held", CHIEF.actor, {"reason": "Wait for launch", "revisit_at": deadline})
+    assert core.item_get(CHIEF, timed)["revisit_at"] == deadline
+    assert [i["revisit_at"] for i in core.item_list(CHIEF, state="held")] == [deadline, None]
+
+    now += timedelta(days=7) - timedelta(microseconds=1)
+    core.store.rebuild_index()
+    before = core.shaper_context(SHAPER)
+    assert before["held_not_due"] == 1
+    legacy, = before["open_items"]
+    assert (legacy["id"], legacy["due"], legacy["revisit_at"]) == (record, True, None)
+    assert all(e["subject"] != timed for e in before["new_events"])
+
+    now += timedelta(microseconds=1)
+    after = core.shaper_context(SHAPER)
+    assert after["held_not_due"] == 0
+    assert [(i["id"], i["due"], i["revisit_at"]) for i in after["open_items"]] == [
+        (timed, True, deadline), (record, True, None)]
+    assert after["open_items"][0]["updated_seq"] == hold["seq"]
+    assert core.store.verify() == []
+
+
+def test_chief_sees_elapsed_holds_once_even_after_shaping(core):
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    core.clock = lambda: now
+    item = core.intake_add(CHIEF, "Review exports")["id"]
+    hold = core.item_hold(SHAPER, item, "Wait for launch", 1)
+    assert core.status(CHIEF)["holds_due_since_last_look"] == []
+    now += timedelta(days=1)
+    notice = {"id": item, "text": "Review exports", "reason": "Wait for launch", "revisit_at": hold["revisit_at"]}
+    before = core.store.max_seq()
+    assert core.status(CHIEF, peek=True)["holds_due_since_last_look"] == [notice]
+    assert core.store.max_seq() == before
+    core.item_hold(SHAPER, item, "Check launch results", 3)
+    assert core.shaper_context(SHAPER)["held_not_due"] == 1
+    assert "holds_due_since_last_look" not in core.status(SHAPER)
+    core.store.rebuild_index()
+    assert core.status(CHIEF)["holds_due_since_last_look"] == [notice]
+    assert core.status(CHIEF)["holds_due_since_last_look"] == []
+
+    # Changing a hold before its deadline cancels the old reminder.
+    core.item_hold(CHIEF, item, "Keep for the record")
+    now += timedelta(days=3)
+    assert core.status(CHIEF)["holds_due_since_last_look"] == []
+    assert core.item_get(CHIEF, item)["revisit_at"] is None
+
+
+@pytest.mark.parametrize("days", [0, -1, True, 1.5, 10**10])
+def test_reject_invalid_revisit_time(core, days):
+    item = core.intake_add(CHIEF, "Review exports")
+    with pytest.raises(HandleError, match="revisit_after_days"):
+        core.item_hold(CHIEF, item["id"], "Wait", days)
+    assert core.store.max_seq() == item["seq"]
+
+
+def test_packet_and_subsume_clear_hold_deadlines(core):
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    core.clock = lambda: now
+    first, extra, obsolete = [core.intake_add(CHIEF, text)["id"] for text in ("Export", "CSV", "Old format")]
+    for item in (first, extra, obsolete):
+        core.item_hold(SHAPER, item, "Review after launch", 1)
+    packet = propose(core, [first])
+    core.packet_revise(SHAPER, packet, "Support CSV", "Same export", item_ids=[extra])
+    core.item_subsume(SHAPER, obsolete, extra, "Covered by CSV")
+    core.packet_decide(CHIEF, packet, "no_go")
+    now += timedelta(days=1)
+    assert core.status(CHIEF)["holds_due_since_last_look"] == []
+    assert [(i["id"], i["revisit_at"]) for i in core.shaper_context(SHAPER)["open_items"]] == [
+        (first, None), (extra, None)]
+    assert core.item_get(CHIEF, obsolete)["revisit_at"] is None
+    assert core.store.verify() == []
 
 
 # -- wiki -------------------------------------------------------------------------

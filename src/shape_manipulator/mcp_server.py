@@ -270,8 +270,9 @@ def registered_tools() -> list[Tool]:
                      peek: bool = False) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
         active lessons, lesson proposals, and completions since this role last looked. Chiefs also see pending
-        outside hand-ins, Mac app decisions since their last look, open or stopped research and newly answered questions. Set peek=true to include
-        older answers and preserve the last-look cursor. Chiefs pass their current guidance_version and
+        outside hand-ins, holds that came due and Mac app decisions since their last look, open or stopped
+        research and newly answered questions. Set peek=true to include older answers and preserve the
+        last-look cursor. Chiefs pass their current guidance_version and
         tools_version={tools_version}. [chief, shaper, research]"""
         return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version, peek=peek)
 
@@ -337,7 +338,7 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def item_list(ctx: Context, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
-        """List intake items with text, refs, labels, state, hold reason or subsume rationale,
+        """List intake items with text, refs, labels, state, hold reason and revisit time or subsume rationale,
         and open tensions. Omit state for open and held items, or choose open, held, in_packet
         or subsumed. Supply a label for an exact match after normalization. [chief, shaper, research]"""
         return await call(ctx, "item_list", state=state, label=label)
@@ -439,8 +440,9 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def shaper_context(ctx: Context) -> dict[str, Any]:
-        """Everything a shaper run needs: new events since its cursor, open and held items with ages,
-        active and deferred packets, open tensions, the wiki index, every active lesson, policy. [shaper]"""
+        """Everything a shaper run needs: new events since its cursor, open items and due holds with ages,
+        a count of future holds, active and deferred packets, open tensions, the wiki index,
+        every active lesson, policy. [shaper]"""
         return await call(ctx, "shaper_context")
 
     @registry.add_tool
@@ -524,9 +526,10 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "run_reply_defer", tension_id=tension_id, reason=reason)
 
     @registry.add_tool
-    async def item_hold(ctx: Context, id: str, reason: str) -> dict[str, Any]:
-        """Hold an item that needs more time or context, with the reason. [shaper]"""
-        return await call(ctx, "item_hold", id=id, reason=reason)
+    async def item_hold(ctx: Context, id: str, reason: str, revisit_after_days: int | None = None) -> dict[str, Any]:
+        """Hold or re-hold intake for a positive whole number of days. Omit the time for a pure record.
+        The chief holds items on Justin's word. [chief, shaper]"""
+        return await call(ctx, "item_hold", id=id, reason=reason, revisit_after_days=revisit_after_days)
 
     @registry.add_tool
     async def item_subsume(ctx: Context, id: str, by: str, rationale: str) -> dict[str, Any]:
