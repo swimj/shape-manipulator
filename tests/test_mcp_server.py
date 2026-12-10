@@ -561,6 +561,34 @@ def test_shaper_is_refused_packet_decide(server):
     assert core.store.max_seq() == before
 
 
+def test_packet_routing_through_mcp(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from shape_manipulator import codex_app
+
+    low = {"reasoning_effort": "low"}
+    cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=tmp_path, db_path=tmp_path / "state.db",
+                 implementer={"model": "test", "reasoning_effort": "high", "service_tier": "default"})
+    cfg.policy.update(light_implementers=[low], shape_on_request=False)
+    (tmp_path / "config.toml").write_text(config.render(cfg))
+    server = Mock(spec=codex_app.AppServer)
+    server.request.return_value = {"data": [{"model": "test", "supportedReasoningEfforts": [
+        {"reasoningEffort": "high"}, {"reasoningEffort": "low"}]}]}
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
+    monkeypatch.setattr(launchd, "kick_dispatcher", lambda home: None)
+    with serving(cfg, cli._core(cfg)):
+        item = payload(call(cfg, "chief", "intake_add", {"text": "Rename a label"}))["id"]
+        proposal = {"title": "Rename", "body_md": "Rename a label.", "size": "S",
+                    "item_ids": [item], "rationale": "One literal", "implementer": low}
+        ref = {"id": payload(call(cfg, "shaper", "packet_propose", proposal))["handle"]}
+        assert payload(call(cfg, "chief", "status"))["awaiting_decision"][0]["implementer"] == low
+        revision = {**ref, "body_md": "Rename the menu label.", "rationale": "One menu", "implementer": {}}
+        payload(call(cfg, "shaper", "packet_revise", revision))
+        assert payload(call(cfg, "chief", "packet_get", ref))["implementer"] == {}
+        payload(call(cfg, "chief", "packet_route", {**ref, "implementer": {"model": "test"}}))
+        payload(call(cfg, "chief", "packet_decide", {**ref, "decision": "go", "implementer": low}))
+        assert payload(call(cfg, "chief", "packet_get", ref))["implementer"] == low
+
+
 def test_chief_steer_by_handle_uses_the_authenticated_role(server):
     cfg, core = server
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")

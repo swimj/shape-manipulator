@@ -34,6 +34,7 @@ import tomlkit
 
 ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
+PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
 
 DEFAULT_MERGE_POLICY = "review"
 
@@ -47,6 +48,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_min_spacing_minutes": 15,
     "harvest_interval_seconds": 60,
     "handoff_lanes": 1,
+    "light_implementers": [],
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
     "lesson_issue_repo": "swimj/shape-manipulator",
@@ -97,6 +99,18 @@ DEFAULT_AGENTS: dict[str, list[str]] = {
 
 class LockBusy(RuntimeError):
     pass
+
+
+def validate_identifiers(values: dict[str, str]) -> None:
+    for key, value in values.items():
+        if not isinstance(value, str) or not value or not value.isprintable() or any(c.isspace() for c in value):
+            raise ValueError(f"implementer.{key} requires a nonempty identifier without whitespace")
+
+
+def validate_packet_implementer(choice: dict[str, str]) -> None:
+    if not isinstance(choice, dict) or choice.keys() - PACKET_IMPLEMENTER_KEYS:
+        raise ValueError("packet implementer accepts only model and reasoning_effort")
+    validate_identifiers(choice)
 
 
 def validate_merge_policy(value: str) -> str:
@@ -341,6 +355,11 @@ def load(path: Path | None = None) -> Config:
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
+    choices = policy.get("light_implementers", [])
+    if not isinstance(choices, list) or not all(choices):
+        raise ValueError("policy.light_implementers must list tables with a model and/or reasoning_effort identifier")
+    for choice in choices:
+        validate_packet_implementer(choice)
     # init used to write the three-hour default into every instance's config.
     old_interval = policy.pop("shaper_interval_hours", 3)
     if old_interval != 3:
@@ -365,6 +384,10 @@ def _toml_value(value: Any) -> str:
         return str(value)
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        inline = tomlkit.inline_table()
+        inline.update(value)
+        return inline.as_string()
     escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 

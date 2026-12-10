@@ -34,7 +34,7 @@ from uuid import uuid4
 from . import agents, config, implementer, launchd, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
-from .config import IMPLEMENTER_KEYS, Config
+from .config import Config
 from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
 from .dependencies import PACKETS_WITH_PARENT
 from .ids import new_id
@@ -695,11 +695,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent)
                             if packet["execution"] == "handoff" else None)
                 settings = None
-                if amendment and packet["run_id"] == plan.run_id and packet["model"]:
-                    # Reconnect with the settings already recorded for this reply.
-                    settings = {k: packet[k] for k in IMPLEMENTER_KEYS}
-                elif packet["execution"] == "handoff":
-                    settings = implementer.settings(cfg, instance_dir, cwd=cwd)
+                if packet["execution"] == "handoff":
+                    settings = implementer.handoff_settings(cfg, store, instance_dir, packet, plan)
                 # If dispatch dies, keep a retry out until this app-server has exited.
                 result = agents.execute_app_thread(plan, git_dirs=git_dirs,
                                                    pass_fds=(lock.f.fileno(),),

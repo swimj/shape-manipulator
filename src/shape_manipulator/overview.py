@@ -7,7 +7,7 @@ from contextlib import closing
 from typing import Literal
 
 from .activity import recent_activity
-from .config import Config
+from .config import PACKET_IMPLEMENTER_KEYS, Config
 from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
 from .projector import NEEDS_YOU, OPEN_PACKET, PACKET_ORDER
@@ -162,6 +162,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             run_fields += ",feedback_question"
         if index_version >= 31:
             run_fields += ",pr_conflicting"
+        if index_version >= 33:
+            run_fields += ",implementer"
         packet_order = "urgent DESC, created_seq"
         if index_version >= 30:
             packet_order = f"(state = 'approved' AND waiting_on IS NOT NULL), {PACKET_ORDER}"
@@ -172,6 +174,9 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
         queue_front_id = next((p["id"] for p in packets if can_prioritize(p) and p.get("waiting_on") is None), None)
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         for packet in packets:
+            choice = packet.pop("implementer", None)
+            if choice and packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued"):
+                packet.update({k: choice[k] for k in PACKET_IMPLEMENTER_KEYS if isinstance(choice.get(k), str)})
             packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])

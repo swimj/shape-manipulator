@@ -101,7 +101,7 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "handoff_run": "id", "pr_read": "id", "pr_rebase": "id", "pr_feedback": "id",
-                "packet_decide": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
+                "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
     verbatim = {"pr_feedback": "message", "pr_read": "path", "research_ask": "question", "open_research_thread": "topic"}
     kwargs = json.loads(args.json) if args.json else _parse_kv(
         args.args, text_key=text_key, verbatim=verbatim.get(args.handle))
@@ -246,6 +246,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             state = p["state"]
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
+            if p["execution"] == "handoff" and p["implementer"] and state in ("proposed", "discuss", "deferred", "approved", "queued"):
+                out.append("      Hand-off settings · " + " · ".join(f"{k}={v}" for k, v in p["implementer"].items()))
             if state == "deferred" and p["decision_note"]:
                 out.append(f"      {p['decision_note']}")
             if p["waiting_on"]:
@@ -965,12 +967,9 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
 
 
 def _codex_resume_settings(cfg: config.Config, store: Store, packet_id: str) -> list[str]:
-    # A pending reply clears the packet's settings until its next run_started.
-    latest = store.query_one("SELECT payload FROM events WHERE subject=? AND kind='run_started'"
-                             " ORDER BY seq DESC LIMIT 1", (packet_id,))
-    settings = json.loads(latest["payload"]) if latest else {}
-    if not any(settings.get(key) for key in config.IMPLEMENTER_KEYS):
-        settings = config.ImplementerSettings(cfg.implementer).values
+    from .implementer import recorded_settings
+
+    settings = recorded_settings(store, packet_id) or config.ImplementerSettings(cfg.implementer).values
 
     args = []
     for key in config.IMPLEMENTER_KEYS:

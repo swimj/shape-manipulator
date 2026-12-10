@@ -1,5 +1,6 @@
 """Codex hand-off settings and thread lifecycle."""
 
+import json
 import logging
 import sys
 from collections.abc import Iterator
@@ -11,8 +12,9 @@ from typing import Any
 import tomlkit
 
 from . import codex_app
-from .agents import is_app_server, locked
-from .config import DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, edit_config
+from .agents import RunPlan, is_app_server, locked
+from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, edit_config,
+                     validate_identifiers, validate_packet_implementer)
 from .store import Store
 
 
@@ -50,12 +52,6 @@ def archive_finished_thread(cfg: Config, store: Store, instance_dir: Path, packe
         logging.getLogger(__name__).warning("Could not archive Codex thread for %s: %s", packet_id, exc)
 
 
-def _validate(values: dict[str, str]) -> None:
-    for key, value in values.items():
-        if not isinstance(value, str) or not value or not value.isprintable() or any(c.isspace() for c in value):
-            raise ValueError(f"implementer.{key} requires a nonempty identifier without whitespace")
-
-
 def _choices(catalog: list[dict[str, Any]], model: str | None) -> dict[str, list[str]]:
     entries = {m["model"]: m for m in catalog}
     choices = {"model": list(entries)}
@@ -79,6 +75,33 @@ def _validate_choices(values: dict[str, str], edited_key: str, choices: dict[str
             model = "" if key == "model" else f" for model {values['model']!r}"
             raise ValueError(f"Unsupported implementer.{key} {values[key]!r}{model}. "
                              f"Valid options: {', '.join(options) or '(none)'}.")
+
+
+def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: dict[str, str]) -> dict[str, str]:
+    """Check the requested route with the same model-specific choices as sm config."""
+    validate_packet_implementer(choice)
+    if not is_app_server(cfg):
+        raise ValueError("packet implementer settings require a Codex app-server hand-off")
+    try:
+        with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
+            server.initialize()
+            catalog = list(codex_app.model_entries(server))
+            if any(k not in defaults for k in IMPLEMENTER_KEYS):
+                defaults = {**codex_app.discover_settings(server, cwd, defaults, catalog), **defaults}
+        values = {**defaults, **choice}
+        edited_key = "model" if "model" in choice else "reasoning_effort"
+        _validate_choices(values, edited_key, _choices(catalog, values["model"]))
+    except (OSError, codex_app.AppServerError, KeyError, TypeError) as exc:
+        raise ValueError(f"Could not validate packet settings against the Codex catalog: {exc}") from exc
+    return values
+
+
+def recorded_settings(store: Store, packet_id: str) -> dict[str, str]:
+    # A pending reply clears the projected run settings before its next run_started.
+    latest = store.query_one("SELECT payload FROM events WHERE subject=? AND kind='run_started'"
+                             " ORDER BY seq DESC LIMIT 1", (packet_id,))
+    payload = json.loads(latest["payload"]) if latest else {}
+    return {key: payload[key] for key in IMPLEMENTER_KEYS if payload.get(key)}
 
 
 def configure_document(
@@ -109,7 +132,7 @@ def configure_document(
                     probe = pins.copy()
                     if value is not None and until is None:
                         probe.pop(key, None)
-                    _validate(probe)
+                    validate_identifiers(probe)
                     pins = {**codex_app.discover_settings(server, project, probe, catalog), **pins}
         except (OSError, codex_app.AppServerError) as exc:
             message = f"Could not read settings from the Codex app-server: {exc}"
@@ -122,7 +145,7 @@ def configure_document(
             print(message, file=sys.stderr)
     if value is not None and until is None:
         pins[key] = value
-    _validate(pins)
+    validate_identifiers(pins)
     if any(table.get(k) != v for k, v in pins.items()):
         table = doc.setdefault("implementer", tomlkit.table())
         table.update(pins)
@@ -136,7 +159,7 @@ def configure_document(
     settings = ImplementerSettings(table)
     if until is not None and until <= settings.now:
         raise ValueError("--until must be in the future")
-    _validate(settings.values)
+    validate_identifiers(settings.values)
     if catalog is not None:
         choices = _choices(catalog, settings.values.get("model"))
         if key is not None:
@@ -165,3 +188,22 @@ def settings(cfg: Config, instance_dir: Path, *, cwd: Path | None = None, wait: 
     """Resolve defaults and read effective settings for this hand-off."""
     resolved, _ = configure(cfg, instance_dir, cwd=cwd, wait=wait)
     return resolved.values
+
+
+def handoff_settings(cfg: Config, store: Store, instance_dir: Path, packet: dict, plan: RunPlan) -> dict[str, str]:
+    choice = packet["implementer"]
+    if plan.reply:
+        retry = packet["run_id"] == plan.run_id and packet["model"]
+        if choice or retry:
+            if recorded := recorded_settings(store, packet["id"]):
+                return recorded
+    defaults = settings(cfg, instance_dir, cwd=plan.cwd)
+    if plan.reply or not choice:
+        return defaults
+    try:
+        return packet_settings(cfg, plan.cwd, defaults, choice)
+    except ValueError as exc:
+        plan.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with plan.log_path.open("a") as log:
+            log.write(f"# Using instance implementer settings {defaults} for this run. Packet settings {choice}: {exc}\n")
+        return defaults

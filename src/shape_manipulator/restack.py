@@ -453,7 +453,8 @@ class Restack:
                 before_send=before_send if feedback else None, on_receipt=delivered if feedback else None)
             return agents.execute_app_thread(
                 plan, git_dirs=self.project.git_writable_roots(wt, self.cmd),
-                network_access=bool(job.get("agent_push")), settings=implementer.settings(cfg, self.home, cwd=wt),
+                network_access=bool(job.get("agent_push")),
+                settings=implementer.handoff_settings(cfg, self.store, self.home, p, plan),
                 pass_fds=pass_fds)
 
     def resolve(self, cfg: Config, pid: str) -> str:

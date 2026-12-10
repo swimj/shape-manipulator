@@ -24,7 +24,12 @@ struct Packet: Decodable, Identifiable {
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
 
     var handoffSettings: String? {
-        guard state == "running", execution == "handoff", let model else { return nil }
+        guard execution == "handoff" else { return nil }
+        if ["proposed", "discuss", "deferred", "approved", "queued"].contains(state) {
+            let choice = [model, reasoning_effort.map { "\($0) effort" }].compactMap { $0 }
+            return choice.isEmpty ? nil : "Hand-off settings · " + choice.joined(separator: " · ")
+        }
+        guard state == "running", let model else { return nil }
         let tier = service_tier == "default" ? nil : service_tier
         return [model, reasoning_effort, tier].compactMap { $0 }.joined(separator: " · ")
     }

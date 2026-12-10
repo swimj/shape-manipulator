@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS packets (
     discussion_owner TEXT,               -- shaper after Justin's discuss, human after a fast-lane flag
     run_id        TEXT,
     run_started_at TEXT,
+    implementer   TEXT NOT NULL DEFAULT '{{}}',  -- requested model and/or effort for a fresh hand-off
     model         TEXT,
     reasoning_effort TEXT,
     service_tier  TEXT,
@@ -248,7 +249,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 32
+INDEX_VERSION = 33
 
 INDEX_TABLES: dict[str, str] = {
     "research_questions": "id",
@@ -398,6 +399,13 @@ def _item_labels_changed(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE items SET labels = ? WHERE id = ?", (_json(sorted(labels)), e.subject))
 
 
+@_on("packet_routed")
+def _packet_route(conn: sqlite3.Connection, e: Event) -> None:
+    choice = e.payload.get("implementer")
+    if isinstance(choice, dict):
+        _set_packet(conn, e, implementer=_json(choice))
+
+
 @_on("packet_proposed")
 def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
@@ -432,6 +440,7 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
             e.seq,
         ),
     )
+    _packet_route(conn, e)
     for item_id in item_ids:
         _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)
 
@@ -453,6 +462,7 @@ def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
         go_on_clear=go_on_clear if kept_go else 0,
         **({"builds_on": _str(p["builds_on"]) or None} if "builds_on" in p else {}),
     )
+    _packet_route(conn, e)
     for item_id in added:
         _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)
 
@@ -571,6 +581,7 @@ def _item_subsumed(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("packet_go")
 def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
+    _packet_route(conn, e)
     _set_packet(conn, e, state="approved", approved_seq=e.seq, queue_seq=None,
                 decision_note=_str(e.payload.get("note")) or None)
     if e.payload.get("execution") in EXECUTIONS:

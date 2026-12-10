@@ -348,7 +348,7 @@ def test_dependency_readers_before_and_after_old_index_replay(tmp_path):
     store.append("packet_proposed", actor="shaper", subject="pkt_legacy")
     store.append("packet_revised", actor="shaper", subject="pkt_legacy", payload={"body_md": "legacy brief"})
     store.conn.execute("DROP INDEX packets_parent")
-    for column in ("builds_on", "base_branch", "base_commit", "pr_state", "queue_seq"):
+    for column in ("builds_on", "base_branch", "base_commit", "pr_state", "queue_seq", "implementer"):
         store.conn.execute(f"ALTER TABLE packets DROP COLUMN {column}")
     store.conn.execute("PRAGMA user_version=19")
     store.close()
@@ -356,6 +356,7 @@ def test_dependency_readers_before_and_after_old_index_replay(tmp_path):
     packet, = snapshot(cfg)["packets"]
     assert "builds_on" not in packet and packet["body_md"] == "legacy brief"
     rebuilt = Store(cfg.db_path)
+    assert rebuilt.query_one("SELECT implementer FROM packets")[0] == "{}"
     packet, = snapshot(cfg)["packets"]
     assert packet["builds_on"] is None and packet["waiting_on"] is None
     assert heartbeat(cfg) == before and rebuilt.verify() == []
