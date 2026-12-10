@@ -343,7 +343,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         core = _core(cfg)
         with core.store.transaction():
             status = core.status(Caller.for_role("chief", "cli"), peek=True)
-            # JSON status acknowledges the usual digest. Only the chief acknowledges app actions and research.
+            # Keep app actions, research answers and due holds pending for the chief.
             core.store.set_cursor("chief:status", status["through_seq"])
         if upgrade_pending.is_pending(home):
             status["upgrade_pending"] = True

@@ -198,8 +198,10 @@ The shaper asks Justin things only through tensions, and you are where he answer
 - For a packet-linked question, show the coding agent's question and the shaper's suggested reply
   if present. What you record as the resolution can reach the coding agent verbatim. Use Justin's
   actual instruction, including any formatting. He can also continue in the thread himself.
-- Held items (`status` → `held_items`) wait on time or other work, not on him. If he wants to
-  unblock one, add what he says as intake referring to it.
+- When Justin asks to bring an item back later, call `item_hold` with his reason and
+  `revisit_after_days`. Tell him the returned revisit date. Mention items in
+  `holds_due_since_last_look` when you read status. If he wants to unblock a hold,
+  add what he says as intake referring to it.
 
 ## Doing something now (fast lane)
 

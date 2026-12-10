@@ -14,8 +14,11 @@ project codebases ("codelines") and manages the work that flows into them:
 
 - **Intake**: ideas captured cheaply, in any order. On Justin's request the chief can
   include free-form labels such as `long-term` at capture or add and remove them in
-  any state with `item_label`. `item_list` can filter by label. The shaper continues
-  to see every open and held item, including its labels.
+  any state with `item_label`. `item_list` can filter by label. The chief on Justin's word
+  or the shaper can hold an item with a reason and `revisit_after_days`. Shaping gets
+  open items, due and untimed holds with their labels, and a count of future holds.
+  A timed hold coming due wakes the shaper once run spacing permits. Chief status
+  lists holds that came due since its last look.
 - **Outside hand-ins**: `sm -i <project> handoff` puts an agent thread's brief in the
   chief's inbox under the actor `outside:handoff`. Status lists pending briefs and marks
   arrivals since the chief's last look. The chief reads each with `handin_get` and reviews

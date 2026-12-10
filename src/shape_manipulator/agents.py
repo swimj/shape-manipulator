@@ -26,10 +26,10 @@ from typing import Any, Callable
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config, LockBusy
-from .core import BLOCKED_WITHOUT_TENSION, HANDLES, Caller, Core
+from .core import BLOCKED_WITHOUT_TENSION, HANDLES, PENDING_REVISITS, Caller, Core
 from .ids import new_id
 from .steering import Steering
-from .store import Store
+from .store import Store, utc_iso
 
 READ_TOOLS = ["Read", "Grep", "Glob"]
 
@@ -82,12 +82,17 @@ class RunResult:
     turn_id: str | None = None
 
 
-def has_work(store: Store, role: str) -> bool:
+# Item events omitted from shaping context should not wake a pass by themselves.
+VISIBLE_TO_SHAPER = "NOT EXISTS (SELECT 1 FROM items i WHERE i.id = e.subject AND i.revisit_at > ?)"
+
+
+def has_work(store: Store, role: str, *, now: datetime | None = None) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    if store.query_one("SELECT 1 FROM events WHERE seq > ? AND ledger NOT IN ('inbox','research')"
-                       " AND actor NOT GLOB 'research:*' AND actor NOT GLOB ? LIMIT 1",
-                       (cursor, f"{role}:*")):
+    if store.query_one("SELECT 1 FROM events e WHERE seq > ? AND ledger NOT IN ('inbox','research')"
+                       " AND actor NOT GLOB 'research:*' AND actor NOT GLOB ?"
+                       f" AND (? != 'shaper' OR (e.kind != 'item_revisit_due' AND {VISIBLE_TO_SHAPER})) LIMIT 1",
+                       (cursor, f"{role}:*", role, utc_iso(now or datetime.now(UTC)))):
         return True
     return role == "shaper" and bool(store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} LIMIT 1"))
 
@@ -111,14 +116,20 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
     last = store.query_one("SELECT ts FROM events WHERE seq = (SELECT MAX(recorded_seq) FROM runs WHERE role = 'shaper')")
     if last and now - datetime.fromisoformat(last[0]) < timedelta(minutes=policy["shaper_min_spacing_minutes"]):
         return False
+    as_of = utc_iso(now)
+    if store.query_one(f"SELECT 1 {PENDING_REVISITS} LIMIT 1", (as_of,)):
+        return True
+    if store.query_one("SELECT 1 FROM items WHERE revisit_due_seq > ? LIMIT 1", (cursor,)):
+        return True
     if store.query_one("SELECT 1 FROM events WHERE kind IN ('packet_discuss', 'tension_resolved', 'run_blocked')"
                        " AND seq > ? LIMIT 1", (cursor,)):
         return True
     if store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} AND p.blocked_seq > ? LIMIT 1", (attempted_through,)):
         return True
 
-    intake = store.query_one("SELECT ts FROM events WHERE kind = 'item_added' AND seq > ?"
-                             " AND json_extract(payload, '$.fast_track') IS NOT 1 ORDER BY seq DESC LIMIT 1", (cursor,))
+    intake = store.query_one("SELECT ts FROM events e WHERE kind = 'item_added' AND seq > ?"
+                             " AND json_extract(payload, '$.fast_track') IS NOT 1"
+                             f" AND {VISIBLE_TO_SHAPER} ORDER BY seq DESC LIMIT 1", (cursor, as_of))
     return bool(intake and now - datetime.fromisoformat(intake[0]) >= timedelta(minutes=policy["shaper_quiet_minutes"]))
 
 
