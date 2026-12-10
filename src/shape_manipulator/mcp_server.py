@@ -16,13 +16,21 @@ from contextlib import asynccontextmanager
 from functools import cache
 from typing import Any
 
+from mcp import MCPError
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.tools import Tool, ToolManager
+from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
+from mcp_types import METHOD_NOT_FOUND
+from sse_starlette import EventSourceResponse
+from starlette.datastructures import Headers
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Match, Route
 
-from . import agents, chief_guidance, research
+from . import agents, chief_events, chief_guidance, research
 from .config import Config
 from .core import Caller, Core, HandleError, RoleError
 
@@ -69,6 +77,22 @@ def _bearer(headers: Any) -> str | None:
     return value[7:].strip()
 
 
+def _chief_channel(request: Request) -> bool:
+    return request.headers.get("x-sm-channel") == "chief" and "chief" in request.auth.scopes
+
+
+async def _channel_handshake(ctx, call_next):
+    if ctx.method in ("server/discover", "initialize") and ctx.request and _chief_channel(ctx.request):
+        # Claude Code cannot register channels on MCP 2026-07-28. The
+        # method-not-found response makes this client use its 2025 handshake.
+        if ctx.method == "server/discover":
+            raise MCPError(code=METHOD_NOT_FOUND, message="Use initialize for the sm chief channel")
+        result = await call_next(ctx)
+        result["capabilities"].setdefault("experimental", {})["claude/channel"] = {}
+        return result
+    return await call_next(ctx)
+
+
 def build_server(core: Core, cfg: Config) -> MCPServer:
     verifier = RoleTokenVerifier(cfg, core)
 
@@ -108,6 +132,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         instructions=guidance.instructions,
         tools=tools,
         lifespan=lifespan,
+        middleware=[_channel_handshake],
         token_verifier=verifier,
         # The verifier checks both configured credentials and per-run research credentials.
         auth=AuthSettings(issuer_url=base, resource_server_url=f"{base}/mcp", validate_token_resource=False),
@@ -554,14 +579,37 @@ def registered_tools() -> list[Tool]:
 
 
 def http_app(core: Core, cfg: Config):
-    """The Starlette app: /mcp, stateless JSON responses (each role run is short-lived)."""
+    """Stateless MCP tool requests and the interactive chief's standalone SSE stream."""
     from . import handoff_socket
 
-    app = build_server(core, cfg).streamable_http_app(
-        stateless_http=True, json_response=True, host=cfg.host
+    security = TransportSecuritySettings(
+        allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+        allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
     )
-    mcp_lifespan = app.router.lifespan_context
+    app = build_server(core, cfg).streamable_http_app(
+        stateless_http=True, json_response=True, host=cfg.host, transport_security=security)
     home = cfg.instance_dir or core.instance_dir
+    if core.store.chief_wake_pipe is None:  # in-memory instance
+        core.store.chief_wake_pipe = home / "chief-wake"
+    events = chief_events.ChiefEvents(core.store)
+
+    async def chief_stream(request: Request):
+        if error := await TransportSecurityMiddleware(security).validate_request(request):
+            return error
+        if not request.user.is_authenticated:
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        if not _chief_channel(request):
+            return Response(status_code=403)
+        return EventSourceResponse(events.stream(), send_timeout=5)
+
+    class ChannelRoute(Route):
+        def matches(self, scope):
+            if scope["type"] != "http" or scope["method"] != "GET" or Headers(scope=scope).get("x-sm-channel") != "chief":
+                return Match.NONE, {}
+            return super().matches(scope)
+
+    app.router.routes.insert(0, ChannelRoute("/mcp", chief_stream, methods=["GET"]))
+    mcp_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(app):

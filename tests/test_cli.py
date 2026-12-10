@@ -548,6 +548,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     assert out.splitlines()[0] == f"cd {copy}"
     argv = shlex.split(out.splitlines()[1])
     assert "--strict-mcp-config" in argv and "--add-dir" not in argv
+    assert argv[argv.index("--dangerously-load-development-channels") + 1] == "server:sm"
     builtins = {
         "Agent", "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
         "TaskStop", "ScheduleWakeup",

@@ -48,6 +48,9 @@ project codebases ("codelines") and manages the work that flows into them:
   file at the PR head. The chief can also delegate focused code, web or sm questions,
   cite the result and report missing wiki facts itself. The investigator can work in
   the background while Justin and the chief continue their conversation.
+  The open chief also receives sm channel notices for new proposals at the end of
+  a shaper pass, merges, blocked hand-offs and answered research. It reads the
+  referenced records and tells Justin in the terminal or through Remote Control.
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. The minute `sm tick research` job claims the oldest question under a separate
   lock and runs Claude once, with a 20-turn and ten-minute cap. It shares the investigator's
@@ -503,8 +506,15 @@ Claude Code `2.1.341` (interactive chief background tasks):
   [Claude Code background subagents](https://code.claude.com/docs/en/sub-agents#run-subagents-in-foreground-or-background)
 - The chief has `TaskStop` for cancellation and `ScheduleWakeup` for a timed status
   check. The latter delivered the requested prompt to the idle terminal session.
-  The chief reads sm on waking. sm events do not push into the conversation.
+  The chief reads sm on waking.
   The shell-capable `Monitor` tool shares the transition chief's `--allow-bash` gate.
+- `sm chief` passes `--dangerously-load-development-channels server:sm`. Accept
+  Claude Code's local development channel confirmation in the terminal at launch.
+  The chief's HTTP client requests the channel with its role token and `X-SM-Channel`.
+  It uses the MCP 2025 handshake and a live SSE GET on the same `/mcp` URL. Notices
+  carry generated handles only. The chief reads the titles and details through its
+  existing tools. Disconnected sessions catch up through status.
+  [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
 
 Codex app-server (the default implementer):
 

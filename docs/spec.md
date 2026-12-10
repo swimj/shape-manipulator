@@ -847,9 +847,16 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   and reports the result when it arrives. It can wait in the Agent call when the answer
   is needed immediately, or cancel a background task with `TaskStop`. The investigator's
   tool list, working-directory limits and PreToolUse guards apply in the background.
+- The interactive chief receives live notices over its authenticated `/mcp` connection.
+  A completed shaper pass reports the handles it left awaiting a decision together.
+  A merge, a hand-off blocked on a question and an answered research question also
+  wake the chief. It looks up the handles and tells Justin in the conversation, including
+  through Remote Control. Only Justin's explicit word authorizes a decision or reply.
+  Notices contain fixed text and generated references. The server reads committed events
+  after a nonblocking wake on the store's private FIFO. Each connected stream starts at
+  the current event sequence. Status remains the way to catch up after a disconnect.
 - For a timed check the chief can use `ScheduleWakeup`, then read the run through sm
-  when Claude Code wakes the open session. Packet state changes themselves do not wake
-  the chief. Only a transition chief launched with `--allow-bash` also has `Monitor`,
+  when Claude Code wakes the open session. Only a transition chief launched with `--allow-bash` also has `Monitor`,
   which can run shell commands and follows Bash permission rules.
 - Both chief modes enable and pre-allow `WebSearch` and `WebFetch` for outside facts the code
   and wiki cannot answer. The chief keeps project names, private repository names, file paths,

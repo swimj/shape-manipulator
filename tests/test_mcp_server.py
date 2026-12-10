@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import socket
 import sys
@@ -99,6 +100,106 @@ def test_lists_every_handle(server):
     cfg, _ = server
     tools = call(cfg, "shaper", "__list__")
     assert {t.name for t in tools.tools} == set(HANDLES)
+
+
+def test_only_the_interactive_chief_negotiates_a_channel(server):
+    cfg, _ = server
+
+    async def negotiate(headers):
+        transport = streamable_http_client(cfg.mcp_url, http_client=create_mcp_http_client(headers=headers))
+        async with Client(transport) as client:
+            return client.protocol_version, client.server_capabilities.experimental or {}
+
+    for role, channel, expected in [("chief", True, True), ("chief", False, False), ("shaper", True, False)]:
+        headers = {"Authorization": f"Bearer {TOKENS[role]}"}
+        if channel:
+            headers["X-SM-Channel"] = "chief"
+        version, caps = asyncio.run(negotiate(headers))
+        assert version == ("2025-11-25" if expected else "2026-07-28")
+        assert ("claude/channel" in caps) == expected
+    for token, status in [("unknown", 401), (TOKENS["shaper"], 403)]:
+        headers = {"X-SM-Channel": "chief", "Authorization": f"Bearer {token}"}
+        assert httpx.get(cfg.mcp_url, headers=headers).status_code == status
+
+
+def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+    producer = Store(cfg.db_path)  # a dispatcher, harvester or role worker owns its own connection
+    headers = cli.mcp_client_config(cfg, "chief", chief_channel=True)["mcpServers"]["sm"]["headers"]
+    secret = "private token or free-form instructions"
+
+    def append(kind, subject, actor="shaper:run_1", **payload):
+        return producer.append(kind, actor=actor, subject=subject, payload=payload)
+
+    @contextmanager
+    def connected():
+        with httpx.stream("GET", cfg.mcp_url, headers=headers, timeout=3) as stream:
+            stream.raise_for_status()
+            lines = stream.iter_lines()
+            assert next(lines) == ": sm chief connected"
+            yield (json.loads(line[6:]) for line in lines if line.startswith("data: "))
+
+    def message(notifications):
+        notice = next(notifications)
+        assert notice["method"] == "notifications/claude/channel"
+        assert secret not in json.dumps(notice)
+        return notice["params"]["content"]
+
+    append("packet_proposed", "pkt_old", handle="zz", title=secret)
+    append("packet_merged", "pkt_old")
+    assert not (tmp_path / "state.db.chief-wake").exists()
+    with serving(cfg, core):
+        with connected() as notifications:
+            for handle in ("aa", "bb", "cc", "dd", "ee"):
+                append("packet_proposed", "pkt_" + handle, handle=handle, title=secret,
+                       execution="attached" if handle == "ee" else "handoff")
+            with producer.transaction():
+                append("packet_merged", "pkt_cc", completion={"summary": secret})
+                append("run_blocked", "pkt_dd", question=secret)
+                append("run_blocked", "pkt_ee", question=secret, stop_reason="plan_ready")
+                append("run_recorded", "", role="shaper", run_id="run_1")
+                for q in ("q-10", "q-11"):
+                    append("research_asked", q, question=secret)
+                    append("research_started", q, token_hash=secret)
+                append("research_reported", "q-11", findings=secret)
+                append("research_finished", "q-10", state="capped", reason=secret)
+                append("research_finished", "q-11", state="answered")
+            assert [message(notifications) for _ in range(4)] == [
+                "sm event. Packet merged: cc.", "sm event. Hand-off blocked on a question: dd.",
+                "sm event. Awaiting decision: aa, bb.", "sm event. Research answered: q-11.",
+            ]
+        append("packet_merged", "pkt_dd")
+        with connected() as notifications:
+            with pytest.raises(ValueError), producer.transaction():
+                append("packet_merged", "pkt_bb")
+                raise ValueError("rollback")
+            append("packet_merged", "pkt_aa")
+            assert message(notifications) == "sm event. Packet merged: aa."
+    producer.close()
+    core.store.close()
+
+
+def test_broken_chief_wake_pipe_does_not_fail_a_commit(tmp_path):
+    db = tmp_path / "state.db"
+    path = tmp_path / "state.db.chief-wake"
+    path.write_bytes(b"leave this file alone")
+    store = Store(db)
+    store.append("research_finished", actor="sm:research", subject="q-5", payload={"state": "answered"})
+    assert store.max_seq() == 1
+    assert path.read_bytes() == b"leave this file alone"
+    path.unlink()
+    os.mkfifo(path, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        with pytest.raises(BlockingIOError):
+            while True:
+                os.write(fd, b"*")
+        store.append("packet_merged", actor="harvester", subject="pkt_slow_reader")
+        assert store.max_seq() == 2
+    finally:
+        os.close(fd)
+    store.close()
 
 
 def test_missing_tools_version_requires_restart(server):
