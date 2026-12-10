@@ -8,6 +8,8 @@ from unittest.mock import Mock
 import pytest
 
 from shape_manipulator import cli, codex_app, command_log, config, inspection
+from shape_manipulator.core import Caller, HandleError
+from shape_manipulator.overview import snapshot
 
 
 @pytest.fixture
@@ -88,6 +90,79 @@ def test_model_change_checks_existing_service_tier(catalog, capsys):
     assert cli.main(["config", "implementer.model", "second"]) == 1
     assert "service_tier 'priority' for model 'second'. Valid options: default" in capsys.readouterr().err
     assert path.read_bytes() == before
+
+
+def test_propose_revise_and_decide_packet_settings(catalog):
+    path, factory, _ = catalog
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    low = {"reasoning_effort": "low"}
+    second = {"model": "second", **low}
+    allowed = [low, second, {"model": "second"}, {"model": "unknown"}, {"reasoning_effort": "unknown"}]
+    with config.edit_config(path) as doc:
+        doc["policy"]["light_implementers"] = allowed
+    cfg = config.load(path)
+    core = cli._core(cfg)
+    item = core.intake_add(chief, "Adjust the label")["id"]
+    args = (shaper, "Label", "S", "Rename the label", [item], "One literal")
+    assert core.shaper_context(shaper)["policy"]["light_implementers"] == allowed
+    assert core.config_view(chief)["policy"]["light_implementers"] == allowed
+    with pytest.raises(HandleError, match="policy.light_implementers"):
+        core.packet_propose(*args, implementer={"model": "first"})
+    factory.assert_not_called()
+    for choice, error in [(allowed[2], "reasoning_effort 'high'"), (allowed[3], "Unsupported implementer.model"),
+                          (allowed[4], "Unsupported implementer.reasoning_effort")]:
+        with pytest.raises(HandleError, match=error):
+            core.packet_propose(*args, implementer=choice)
+    assert config.load(path).implementer == {} and not core.store.events(kinds=["packet_proposed"])
+    pid = core.packet_propose(*args, implementer=second)["id"]
+    assert core.packet_get(chief, pid)["implementer"] == core.status(chief)["awaiting_decision"][0]["implementer"] == second
+    row, = snapshot(cfg)["packets"]
+    assert (row["model"], row["reasoning_effort"], row["service_tier"]) == ("second", "low", None)
+    assert "model=second · reasoning_effort=low" in cli.board(cfg, core.store, path.parent)
+    core.packet_revise(shaper, pid, "Change two labels", "Mechanical")
+    assert core.packet_get(chief, pid)["implementer"] == second
+    with pytest.raises(HandleError, match="Unsupported implementer.reasoning_effort"):
+        core.packet_revise(shaper, pid, "Bad revision", "Mechanical", implementer=allowed[4])
+    assert core.packet_get(chief, pid)["body_md"] == "Change two labels"
+    core.packet_revise(shaper, pid, "Change two labels", "Mechanical", implementer=low)
+    row, = snapshot(cfg, view="live")["packets"]
+    assert (row["model"], row["reasoning_effort"]) == (None, "low")
+    factory.reset_mock()
+    core.packet_route(chief, pid, {})
+    factory.assert_not_called()
+    assert core.packet_get(chief, pid)["implementer"] == {}
+    core.packet_route(chief, pid, {"model": "first"})
+    with pytest.raises(HandleError, match="Unsupported implementer"):
+        core.packet_decide(chief, pid, "go", implementer={"model": "unknown"})
+    assert core.packet_get(chief, pid)["state"] == "proposed"
+    core.packet_decide(chief, pid, "go", implementer=low)
+    with pytest.raises(HandleError, match="fresh go"):
+        core.packet_revise(shaper, pid, "Two labels", "Routine", minor=True, implementer={})
+    core.packet_revise(shaper, pid, "Across interfaces", "Interactions", minor=False, implementer={})
+    assert core.packet_get(chief, pid)["implementer"] == {}
+    core.packet_route(chief, pid, second)
+    core.packet_decide(chief, pid, "go", implementer={})
+    core.store.rebuild_index()
+    assert core.packet_get(chief, pid)["implementer"] == {} and core.store.verify() == []
+
+
+def test_shaper_cannot_route_without_light_choices(catalog):
+    path, factory, _ = catalog
+    core = cli._core(config.load(path))
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    item = core.intake_add(chief, "Simplify label")["id"]
+    args = (shaper, "Label", "S", "Edit label", [item], "One file")
+    with pytest.raises(HandleError, match="light_implementers"):
+        core.packet_propose(*args, implementer={"reasoning_effort": "low"})
+    pid = core.packet_propose(*args)["id"]
+    with pytest.raises(HandleError, match="light_implementers"):
+        core.packet_revise(shaper, pid, "Edit label", "Mechanical", implementer={"model": "first"})
+    factory.assert_not_called()
+    with pytest.raises(HandleError, match="only model and reasoning_effort"):
+        core.packet_route(chief, pid, {"service_tier": "priority"})
+    core.packet_route(chief, pid, {"model": "first"})
+    core.packet_decide(chief, pid, "go", execution="attached")
+    assert core.packet_get(chief, pid)["implementer"] == {}
 
 
 def test_repair_unknown_offline_model_before_first_bootstrap(catalog, capsys):

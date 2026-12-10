@@ -63,7 +63,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"restack_job", "refs", "labels", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
+JSON_COLUMNS = {"restack_job", "implementer", "refs", "labels", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 
 
@@ -418,7 +418,7 @@ class Core:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
-            "model", "reasoning_effort", "service_tier", "restack_note", "feedback_question",
+            "implementer", "model", "reasoning_effort", "service_tier", "restack_note", "feedback_question",
         )
         return {**{k: p.get(k) for k in keys}, "feedback_stage": feedback_stage(p)}
 
@@ -797,7 +797,7 @@ class Core:
     @handle("chief", writes=True)
     def packet_decide(
         self, caller: Caller, id: str, decision: str, note: str | None = None, execution: str | None = None,
-        *, seen_through: int | None = None,
+        implementer: dict[str, str] | None = None, *, seen_through: int | None = None,
     ) -> dict[str, Any]:
         decision = decision.replace("-", "_").lower() if isinstance(decision, str) else decision
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
@@ -805,14 +805,34 @@ class Core:
         payload: dict[str, Any] = {"note": note}
         if execution and decision == "go":
             payload["execution"] = execution
+        if implementer is not None:
+            _require(decision == "go", "only go accepts an implementer override")
+            self._check_implementer(caller, implementer)
+            payload["implementer"] = implementer
         kind, allowed_states = DECISIONS[decision]
         with self.store.transaction():
             p = self._packet(id, seen_through=seen_through)
             _require(p["state"] in allowed_states,
                      f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
+            if decision == "go" and (execution or p["execution"]) == "attached":
+                _require(not implementer, "packet implementer settings apply only to hand-offs")
+                if p["implementer"]:
+                    payload["implementer"] = {}
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
             state = self._packet(p["id"])["state"]
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def packet_route(self, caller: Caller, id: str, implementer: dict[str, str]) -> dict[str, Any]:
+        self._check_implementer(caller, implementer)
+        with self.store.transaction():
+            p = self._packet(id)
+            _require(p["state"] in DECISIONS["go"][1], "routing requires a proposed, discuss or deferred packet")
+            _require(p["execution"] == "handoff" or not implementer,
+                     "packet implementer settings apply only to hand-offs")
+            ev = self.store.append("packet_routed", actor=caller.actor, subject=p["id"],
+                                   payload={"implementer": implementer})
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": implementer, "seq": ev.seq}
 
     @handle("chief", writes=True)
     def packet_prioritize(self, caller: Caller, id: str, urgent: bool | None = None, before: str | None = None,
@@ -1164,6 +1184,7 @@ class Core:
             ],
             "transition": self._transition(),
             "policy": {
+                "light_implementers": self.policy["light_implementers"],
                 "build_bias_hours": self.policy["build_bias_hours"],
                 "max_pending_proposals": self.policy["max_pending_proposals"],
                 "pending_proposals": awaiting,
@@ -1173,6 +1194,22 @@ class Core:
         self._measure_shaper_input(caller, context["wiki_index"], items=len(items), events=len(events),
                                    packets=len(context["packets"]), tensions=len(context["open_tensions"]))
         return context
+
+    def _check_implementer(self, caller: Caller, choice: dict[str, str]) -> None:
+        from . import config, implementer
+
+        if choice == {}:
+            return
+        if caller.role == "shaper":
+            _require(choice in self.policy["light_implementers"],
+                     f"implementer {choice} is not in policy.light_implementers. "
+                     "Choose one entry from shaper_context or omit implementer for the instance defaults.")
+        try:
+            cfg = config.load(self.instance_dir / "config.toml")
+            cwd = Path(cfg.project.get("repo_path") or self.instance_dir).expanduser()
+            implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values, choice)
+        except (OSError, ValueError) as exc:
+            raise HandleError(str(exc)) from exc
 
     @handle("shaper", writes=True)
     def packet_propose(
@@ -1187,12 +1224,16 @@ class Core:
         execution: str = "handoff",
         supersedes: str | None = None,
         builds_on: str | None = None,
+        implementer: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
+        if implementer is not None:
+            _require(execution == "handoff" or not implementer, "packet implementer settings apply only to hand-offs")
+            self._check_implementer(caller, implementer)
         packet_id = new_id("pkt")
         with self.store.transaction():
             self._check_items(item_ids, states=("open", "held"))
@@ -1222,6 +1263,7 @@ class Core:
                     "rationale": rationale,
                     "wiki_refs": wiki_refs or [],
                     "execution": execution,
+                    **({"implementer": implementer} if implementer else {}),
                     "supersedes": supersedes,
                     "builds_on": self._parent_id(builds_on, packet_id) if builds_on is not None else None,
                 },
@@ -1241,11 +1283,13 @@ class Core:
     @handle("shaper", writes=True)
     def packet_revise(
         self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None, builds_on: str | None = None,
+        minor: bool | None = None, builds_on: str | None = None, implementer: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(item_ids is None or isinstance(item_ids, list), "item_ids must be a list")
+        if implementer is not None:
+            self._check_implementer(caller, implementer)
         with self.store.transaction():
             p = self._packet(id)
             _require(not (p["state"] == "proposed" and p["go_on_clear"]),
@@ -1268,6 +1312,12 @@ class Core:
                 self._check_items(added, states=("open", "held"))
                 self._observe_due_holds(utc_iso(self.clock()))
             payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
+            if implementer is not None:
+                _require(p["execution"] == "handoff" or not implementer,
+                         "packet implementer settings apply only to hand-offs")
+                _require(not minor or p["implementer"] == implementer,
+                         "changing the approved implementer requires a fresh go")
+                payload["implementer"] = implementer
             if builds_on is not None:
                 payload["builds_on"] = None if builds_on == "" else self._parent_id(builds_on, p["id"])
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)

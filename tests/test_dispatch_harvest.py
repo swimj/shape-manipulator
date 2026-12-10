@@ -1765,6 +1765,74 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(
     assert store.verify() == []
 
 
+@pytest.mark.parametrize(("choice", "drift"), [
+    ({"model": "light"}, None), ({"reasoning_effort": "low"}, None),
+    ({"model": "light", "reasoning_effort": "low"}, "model retired"),
+    ({"model": "light"}, "catalog unavailable"),
+])
+def test_routed_handoff_launch_fallback_and_reply(world, monkeypatch, choice, drift):
+    from shape_manipulator import codex_app
+
+    cfg, core, instance, _ = app_world(world)
+    cfg.implementer = {"model": "standard", "reasoning_effort": "medium", "service_tier": "fast"}
+    cfg.policy["light_implementers"] = [choice]
+    path = instance / "config.toml"
+    path.write_text(config.render(cfg))
+    core = cli._core(config.load(path))
+    catalog = [{"model": m, "supportedReasoningEfforts": [{"reasoningEffort": e} for e in ("low", "medium")]}
+               for m in ("standard", "light")]
+    server = Mock(spec=codex_app.AppServer)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
+    starts = []
+    expected = cfg.implementer if drift else {**cfg.implementer, **choice}
+
+    def request(method, params):
+        if method == "model/list":
+            if not catalog:
+                raise codex_app.AppServerError("catalog unavailable")
+            return {"data": catalog}
+        if method in ("thread/start", "thread/resume"):
+            starts.append((params["model"], params["config"]["model_reasoning_effort"], params["serviceTier"]))
+            return {"thread": {"id": "routed"}, "model": params["model"], "reasoningEffort": "low",
+                    "serviceTier": "priority"}
+        if method == "thread/turns/list":
+            return {"data": [{"id": "first", "status": "completed", "itemsView": "full", "items": []}]}
+        if method == "turn/start":
+            return {"turn": {"id": "first"}}
+        assert method == "thread/name/set"
+        return {}
+
+    server.request.side_effect = request
+    server.next_message.return_value = {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
+    item = core.intake_add(CHIEF, "Edit a label")["id"]
+    pid = core.packet_propose(SHAPER, "Label", "S", "Edit the label", [item], "Mechanical", implementer=choice)["id"]
+    core.packet_decide(CHIEF, pid, "go")
+    if drift == "model retired":
+        catalog.pop()
+    elif drift:
+        catalog.clear()
+    assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
+    assert starts == [(expected["model"], expected["reasoning_effort"], "fast")]
+    event, = core.store.events(kinds=["run_started"])
+    readback = {"model": expected["model"], "reasoning_effort": "low", "service_tier": "priority"}
+    assert {k: event.payload[k] for k in readback} == readback
+    if drift:
+        log = (instance / "runs" / (event.payload["run_id"] + ".log")).read_text()
+        assert "Using instance implementer settings" in log
+        assert ("Unsupported implementer.model" if drift == "model retired" else drift) in log
+
+    # A later instance edit and an unavailable catalog must not reroute the recorded thread.
+    catalog.clear()
+    with config.edit_config(path) as doc:
+        doc["implementer"]["model"] = "changed"
+    tension = core.tension_open(SHAPER, "Question", packet_id=pid)["id"]
+    core.tension_resolve(CHIEF, tension, "Proceed")
+    core.run_reply(SHAPER, tension)
+    assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
+    assert starts[1:] == [(readback["model"], "low", "priority")]
+    assert core.store.verify() == []
+
+
 def test_asked_question_hands_thread_to_justin(world, monkeypatch, archive_codex):
     cfg, core, instance, repo = app_world(world)
     pid = approve(core)

@@ -166,6 +166,14 @@ open question gets proposed, whatever its strategic timing.
 - If `policy.may_propose` is false, the queue is full. You can still revise existing packets before startup,
   handle blocked runs, open tensions, hold and subsume.
 - Prefer small packets. Split rather than bundle. An L packet's rationale must say why it can't be split.
+- Size describes the delivery. S touches one file or a narrow surface, M spans several related
+  files or surfaces, and L coordinates changes across several distinct surfaces.
+- Give a short difficulty judgment in the rationale. Consider ambiguity, interactions and how
+  directly the result can be checked. Even a one-file change can require deep reasoning.
+  For a clearly mechanical, well-bounded hand-off, you may supply one exact
+  `policy.light_implementers` entry from `shaper_context` as `implementer`. Otherwise use
+  instance defaults. An empty list means omit the suggestion. On revision, omission keeps
+  the existing route and an empty object clears it. Changing an approved route requires a fresh go.
 - When a packet needs code from another packet, pass its handle or id in `builds_on` on
   `packet_propose` or `packet_revise`. Independent edits can overlap and rebase. Leave
   `builds_on` unset for those. A revision keeps an omitted parent and clears it with an empty string.

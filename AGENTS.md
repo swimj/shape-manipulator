@@ -27,6 +27,9 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
+  S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
+  For a clearly mechanical hand-off, the shaper can suggest one exact model and/or effort
+  entry from `policy.light_implementers` on proposal or revision. The default list is empty.
 - **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
   all control state, connects recent work with his thinking about direction and captures intake
   when he asks or concrete work clearly emerges. In a weekly sync it reviews decisions, merges,
@@ -246,7 +249,13 @@ the override. Both forms accept `--all-instances`.
 ## Execution modes
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. A hand-off turn runs until the agent finishes or stops, or the harness exits.
+override it on go. The chief shows any suggested hand-off settings and can replace them
+on Justin's word with `packet_route` before go or `implementer` on go. An empty object
+clears the route. The Mac Work row and `sm status` show it before dispatch.
+Fresh Codex hand-offs inherit each missing key from the effective instance settings.
+Dispatch rechecks a packet's route against the Codex catalog and logs any fallback
+to the instance defaults. Replies and PR resumes on routed packets use the recorded
+run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback or a rebase conflict.
 Set `policy.handoff_lanes` to a positive integer (default 1).
 Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
