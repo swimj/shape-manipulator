@@ -2535,18 +2535,29 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     assert core._packet(child)["state"] == "failed"
 
 
-def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world):
+@pytest.mark.parametrize("outcome, title", [("integrate-into-project", None), ("integrate-into-sm", "Release gates")])
+def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, monkeypatch, outcome, title):
     cfg, core, instance, _ = world
+    core.policy["lesson_issue_repo"] = cfg.policy["lesson_issue_repo"] = "O/Demo"
     reviewer = Caller.for_role("reviewer")
     source = propose(core)
     lesson = core.intervention_log(CHIEF, source, "Had to redo packaging", "The project workflow was unclear")["id"]
-    proposed = core.lesson_propose(reviewer, lesson, "integrate-into-project", "A project rule covers it.",
-                                   "Document when to package a release in AGENTS.md.")["proposal_id"]
-    item = core.lesson_decide(CHIEF, proposed, "approve")["item_id"]
-    assert core.lesson_decide(CHIEF, proposed, "approve")["item_id"] == item
+    draft = "Document when to package a release in AGENTS.md."
+    proposed = core.lesson_propose(reviewer, lesson, outcome, "Clarify release gates.", draft, title)["proposal_id"]
+    assert core.lesson_proposal_list(CHIEF)[0]["issue_repo"] is None
+    assert core.status(CHIEF)["lesson_proposals"][0]["issue_repo"] is None
+    if title:
+        assert "integrate-into-sm (local intake)" in cli.board(cfg, core.store, instance)
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", Mock(side_effect=AssertionError("local approval invoked a subprocess")))
+        item = core.lesson_decide(CHIEF, proposed, "approve")["item_id"]
+        core.policy["lesson_issue_repo"] = "elsewhere/other"
+        assert core.lesson_decide(CHIEF, proposed, "approve")["item_id"] == item
+    assert core.item_get(CHIEF, item)["text"] == (f"{title}\n\n{draft}" if title else draft)
     assert core.item_get(CHIEF, item)["refs"] == [f"lesson:{lesson}"]
     assert core.review_context(reviewer)["lessons"] == []
     assert core.lesson_proposal_list(CHIEF) == []
+    assert core.status(CHIEF)["lesson_proposals"] == []
     assert core.shaper_context(SHAPER)["active_lessons"][0]["id"] == lesson
     unrelated = core.intake_add(CHIEF, "Publish release notes", refs=[f"lesson:{lesson}"])["id"]
     for index, item_id in enumerate([unrelated, item]):

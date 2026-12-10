@@ -75,7 +75,9 @@ project codebases ("codelines") and manages the work that flows into them:
   upstream sm issue, a project intake item or a reason to drop a lesson. Only the chief
   records Justin's decision. On his explicit word, the chief can revise an active lesson's wording
   with `lesson_edit`. Edits preserve pending drafts. Approval locks the lesson's wording.
-  Project lessons keep guiding the shaper until harvest sees the merge.
+  When the instance manages the sm issue repository, approving an sm draft creates local
+  intake with its title and body. Lessons linked to local intake keep guiding the shaper
+  until harvest sees the packet containing that item merge.
 - **Wiki** (compaction 2): the compactor rewrites affected sections in place so the chief and
   shaper can read how the product works now. Pages point to source files and keep event
   provenance in `source_seqs`. A publish can delete an obsolete page along with its index
