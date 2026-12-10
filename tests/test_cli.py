@@ -291,12 +291,14 @@ def test_app_priority_actions_and_status_follow_dispatch_order(sm_home, capsys, 
         store.append("packet_go", actor="chief", subject=f"pkt_{handle}")
     capsys.readouterr()
     snap = json.loads(run(capsys, "snapshot")[1])
-    assert [(p["handle"], p["app_actions"]) for p in snap["packets"]] == [(h, ["urgent"]) for h in ("yg", "42", "hx")]
+    assert [(p["handle"], p["app_actions"]) for p in snap["packets"]] == [
+        ("yg", []), ("42", ["urgent"]), ("hx", ["urgent"])]
     assert run(capsys, "decide", "hx", "urgent", "--seen-through", str(snap["through_seq"]))[0] == 0
     event, = store.events(after=snap["through_seq"])
     assert (event.actor, event.kind, event.payload) == ("human:app", "packet_reprioritized", {"urgent": True})
-    first = json.loads(run(capsys, "snapshot")[1])["packets"][0]
-    assert (first["handle"], first["urgent"], first["app_actions"]) == ("hx", 1, ["not-urgent"])
+    packets = json.loads(run(capsys, "snapshot")[1])["packets"]
+    assert [(p["handle"], p["urgent"], p["app_actions"]) for p in packets] == [
+        ("hx", 1, ["not-urgent"]), ("yg", 0, ["urgent"]), ("42", 0, ["urgent"])]
     assert "changed" in run(capsys, "decide", "hx", "not-urgent", "--seen-through", str(snap["through_seq"]))[2]
     assert run(capsys, "decide", "hx", "not-urgent")[0] == 0
     assert run(capsys, "decide", "hx", "before", "42")[0] == 0

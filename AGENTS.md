@@ -163,7 +163,8 @@ Work rows accept confirmed go, no-go and defer on proposals and discussions, und
 deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
 PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
 harvest observed a conflict. A pending rebase or feedback job hides the button.
-Approved, unstarted rows show Run next or Clear urgent and mark urgent work.
+Work hides Run next on the first approved, unstarted packet in dispatch order that can
+proceed without waiting for a parent. Urgent approvals still show Clear urgent and the Urgent marker.
 The optional snapshot field `app_actions` lists the available buttons.
 The app calls `sm -i <project> decide <handle-or-id> <action> [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new

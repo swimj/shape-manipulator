@@ -278,9 +278,9 @@ def test_snapshot_lists_only_available_app_actions(tmp_path):
         ("proposal", [], proposals),
         ("discussion", [("packet_discuss", {})], proposals),
         ("parked", [("packet_deferred", {})], ["undefer"]),
-        ("approved", [("packet_go", {})], ["urgent"]),
         ("claimed", [("packet_queued", {})], []),
         ("already-started", [("run_started", {}), ("packet_go", {})], []),
+        ("approved", [("packet_go", {})], []),
         ("failed", [("run_failed", {})], ["dismiss"]),
         ("running", [("run_started", {})], []),
         ("open", [("pr_opened", open_pr)], []),
@@ -301,6 +301,20 @@ def test_snapshot_lists_only_available_app_actions(tmp_path):
     assert {p["id"]: p["app_actions"] for p in snapshot(cfg)["packets"]} == {
         pid: actions for pid, _, actions in cases
     }
+
+
+def test_snapshot_waiting_approval_keeps_run_next(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    store.append("packet_proposed", actor="shaper", subject="parent")
+    store.append("packet_proposed", actor="shaper", subject="child", payload={"builds_on": "parent"})
+    store.append("packet_go", actor="chief", subject="child")
+    child, = [p for p in snapshot(cfg)["packets"] if p["state"] == "approved"]
+    assert child["app_actions"] == ["urgent"]
+
+    store.append("packet_go", actor="chief", subject="parent")
+    assert [(p["id"], p["app_actions"]) for p in snapshot(cfg)["packets"]] == [
+        ("parent", []), ("child", ["urgent"])]
 
 
 def test_snapshot_recent_steers_follow_packet_state(tmp_path):
