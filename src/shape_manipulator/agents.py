@@ -151,7 +151,7 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
 
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     result = core.call(caller, name, **kwargs)
-    if not HANDLES[name].writes or name in ("open_research_thread", "research_ask", "research_report"):
+    if not HANDLES[name].writes or name in ("open_research_thread", "close_research_thread", "research_ask", "research_report"):
         return result
     try:
         changes_parent = name == "packet_revise" and kwargs.get("builds_on") is not None

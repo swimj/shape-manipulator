@@ -443,6 +443,13 @@ class Core:
             raise HandleError(f"Could not prepare research thread: {exc}") from exc
 
     @handle("chief", writes=True)
+    def close_research_thread(self, caller: Caller, id: str) -> dict:
+        from . import config, research_threads
+
+        cfg = config.load(self.instance_dir / "config.toml")
+        return research_threads.close(cfg, self.store, caller, id)
+
+    @handle("chief", writes=True)
     def research_ask(self, caller: Caller, question: str, refs: list[str] | None = None) -> dict[str, Any]:
         _nonempty(question, "question")
         _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) for r in refs),

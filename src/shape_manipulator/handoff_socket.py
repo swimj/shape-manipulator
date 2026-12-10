@@ -49,27 +49,29 @@ def submit(endpoint: str, project: str | None, summary: str, source: str, body: 
 
 
 def _receive(store: Store, home: Path, project: str, data: bytes) -> str:
-    from .research_threads import OPENED, source_label
+    from .research_threads import OPENED, require_open, source_label
 
     message = json.loads(data)
     if message["project"] != project:
         raise HandleError("hand-in targets a different instance")
     source = message["source"]
-    opened = store.query_one(
-        "SELECT subject, json_extract(payload, '$.topic') AS topic FROM events"
-        " WHERE kind=? AND json_extract(payload, '$.handoff_key_hash')=?",
-        (OPENED, token_hash(message["key"])),
-    )
-    if not opened:
-        raise HandleError("invalid research hand-in credential")
-    if source != source_label(opened["subject"], opened["topic"]):
-        raise HandleError("use the research thread source from the seed brief")
     for key in ("refs", "labels"):
         if not isinstance(message[key], list) or not all(isinstance(x, str) for x in message[key]):
             raise HandleError(f"{key} must be a list of strings")
     started = time.monotonic_ns()
-    receipt = receive_handin(store, message["summary"], source, message["body"].encode(),
-                             message["refs"], message["labels"])
+    with store.transaction():
+        opened = store.query_one(
+            "SELECT subject, json_extract(payload, '$.topic') AS topic FROM events"
+            " WHERE kind=? AND json_extract(payload, '$.handoff_key_hash')=?",
+            (OPENED, token_hash(message["key"])),
+        )
+        if not opened:
+            raise HandleError("invalid research hand-in credential")
+        require_open(store, opened["subject"])
+        if source != source_label(opened["subject"], opened["topic"]):
+            raise HandleError("use the research thread source from the seed brief")
+        receipt = receive_handin(store, message["summary"], source, message["body"].encode(),
+                                 message["refs"], message["labels"])
     args = argparse.Namespace(command="handoff", summary=message["summary"], source=source,
                               ref=message["refs"], label=message["labels"], body_file="-")
     command_log.record(args, [home], started, 0, None)

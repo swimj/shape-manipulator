@@ -1030,15 +1030,22 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
             result = core.open_research_thread(Caller("chief", "human:cli"), args.topic, args.ref)
             print(result["join_command"])
             return 0
+        if args.action == "close":
+            core = Core(store, instance_dir=cfg.instance_dir)
+            result = core.close_research_thread(Caller("chief", "human:cli"), args.thread_id)
+            print(f"{result['thread_id']} closed")
+            if result.get("archive_warning"):
+                print(result["archive_warning"], file=sys.stderr)
+            return 0
         if args.action == "list":
             for thread in research_threads.list_threads(store, cfg.name):
-                print(f"{thread['topic']}  {thread['join_command']}")
+                print(f"{thread['state']}  {thread['topic']}  {thread['join_command'] or thread['thread_id']}")
             return 0
         try:
-            argv = research_threads.resume(cfg, store, args.thread_id)
+            with research_threads.join(cfg, store, args.thread_id) as (argv, lock_fd):
+                return _interactive(argv, pass_fds=(lock_fd,))
         except (OSError, AppServerError) as exc:
             return _failure(args, 2, exc, "error: ", "Could not join the research thread")
-    return _interactive(argv)
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
@@ -1136,12 +1143,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
-    p = command("research-thread", "one instance", "open, list or join interactive Codex research")
+    p = command("research-thread", "one instance", "open, list, join or close interactive Codex research")
     actions = p.add_subparsers(dest="action", required=True)
     start = actions.add_parser("open", help="prepare a read-only session for Justin")
     start.add_argument("topic")
     start.add_argument("--ref", action="append", default=[], help="item or tension ID, wiki path or packet handle")
-    actions.add_parser("list", help="list research topics and join commands")
+    actions.add_parser("list", help="show open and closed research threads and commands to join open ones")
+    close = actions.add_parser("close", help="retire the session and remove its checkout and scratch space")
+    close.add_argument("thread_id")
     app_help = ("To continue in the Codex desktop or phone app, type /app in that session, then exit terminal Codex. "
                 "Until you exit Codex, the app reports that another app controls the thread. "
                 "If the thread is missing on another device, send one message in it on the mini.")

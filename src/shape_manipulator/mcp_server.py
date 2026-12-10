@@ -164,6 +164,11 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "open_research_thread", topic=topic, refs=refs)
 
     @registry.add_tool
+    async def close_research_thread(ctx: Context, id: str) -> dict:
+        """Close Justin's finished research thread by ID, revoke its hand-in key and remove its checkout and scratch space. [chief]"""
+        return await call(ctx, "close_research_thread", id=id)
+
+    @registry.add_tool
     async def research_ask(ctx: Context, question: str, refs: list[str] | None = None) -> dict[str, Any]:
         """Queue Justin's exact question and optional refs for one background research run. [chief]"""
         return await call(ctx, "research_ask", question=question, refs=refs)

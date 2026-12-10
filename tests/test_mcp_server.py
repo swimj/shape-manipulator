@@ -706,6 +706,28 @@ def test_handle_errors_surface_as_tool_errors(server):
     assert result.is_error and "no packet" in result.content[0].text
 
 
+def test_chief_tool_closes_interactive_research_thread(tmp_path, archive_codex):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+    root = tmp_path / "research-threads/session-test"
+    code = root / "code"
+    code.mkdir(parents=True)
+    (root / "tmp").mkdir()
+    thread_id = "test-research-thread"
+    core.store.append("research_thread_opened", actor="human:cli", subject=thread_id,
+                      payload={"checkout": str(code), "topic": "tradeoffs"})
+    with serving(cfg, core):
+        args = {"id": thread_id}
+        assert call(cfg, "shaper", "close_research_thread", args).is_error
+        result = payload(call(cfg, "chief", "close_research_thread", args))
+    event, = core.store.events(kinds=["research_thread_closed"])
+    assert (event.subject, event.actor) == (thread_id, "human:chief")
+    assert result == {"thread_id": thread_id, "state": "closed", "seq": event.seq}
+    assert not root.exists()
+    assert (archive_codex / "archived" / thread_id).is_file()
+    core.store.close()
+
+
 def test_chief_dismissal_keeps_failed_packet_items_closed_after_replay(server):
     cfg, core = server
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")

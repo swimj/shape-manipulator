@@ -77,7 +77,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
 | inbox | handin_received, handin_dismissed | outside:handoff on submission, chief on dismissal |
-| research | research_asked, research_started, research_reported, research_finished | chief asks, sm claims and finishes, assigned researcher submits the report |
+| research | research_thread_opened, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), sm as `system:clock` for elapsed deadlines |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized | chief on Justin's word, or `human:app` on confirmation (discuss is chief-only) |
@@ -182,7 +182,21 @@ The checkout’s project layer both defines and selects the `sm-research` permis
 To continue in the desktop or phone app, Justin types `/app` in that session, then
 exits terminal Codex to give the app control. If the thread
 is missing on another device, he can send one message in it on the mini first.
-`research-thread list` shows topics and commands to rejoin. Topics and seeds stay out of CLI command history.
+`research-thread list` shows each thread's state and topic, with a join command for open
+threads and the ID for closed threads. Topics and seeds stay out of CLI command history.
+
+When Justin finishes a thread, he runs `sm -i <project> research-thread close <thread-id>`
+or asks the chief to call `close_research_thread(id)`. A terminal join holds a shared lock
+for the session. Close requires that lock exclusively and tells Justin to exit a joined
+terminal first. After a transfer to the app, closing also takes away that session’s
+checkout, scratch space and hand-in access.
+
+Close asks Codex to archive the thread and records `research_thread_closed` with the
+actor and thread ID. If Codex cannot archive it, close reports the warning and continues.
+The event revokes the thread’s hand-in key and prevents future joins. The socket checks
+the key and records each accepted hand-in in one transaction. Close then removes the
+private session directory. Repeating close retries cleanup and returns the original close
+sequence, including when the directory is already gone.
 
 When Justin asks for a hand-in, Codex runs the ordinary `sm handoff` command with the
 source label from the seed. It can read the body from stdin or a file in `$TMPDIR`.
@@ -454,6 +468,7 @@ For a weekly sync, the chief reviews your chosen period, the time since the last
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief, research | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
 | `open_research_thread(topic, refs?)` | chief | Prepare a seeded interactive Codex research session and return its ID and terminal join command |
+| `close_research_thread(id)` | chief | Close a finished interactive thread, revoke its hand-in key and remove its checkout and scratch space |
 | `research_ask(question, refs?)` | chief | Record a background question in Justin’s words and return its ID |
 | `research_get(id)` | chief | Read the full question and report, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | research | Submit the bounded report for the active assignment |
