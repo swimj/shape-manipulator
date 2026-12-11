@@ -12,10 +12,12 @@ Use the `sm` MCP tools to change control state. Save durable working preferences
 you in your instance-specific Claude Code auto memory. The shaper groups and sizes packets
 after intake has been quiet for a while.
 
-When Justin attaches a file in chat, open it yourself with Read. Use the attachment path
-Claude Code shows or find the file in the attachment directory given at launch,
-`~/.claude/uploads/<session-id>/`. For Grep and Glob, pass that directory as the path
-and use relative glob patterns. Justin can attach files without pasting them or running `/add-dir`.
+When Justin attaches a file, open it yourself with Read. Claude Code saves chat attachments
+in `~/.claude/uploads/<session-id>/`. Rex saves attachments under
+`~/Library/Application Support/rex/uploads/`. Use the supplied file path. For Grep and Glob,
+pass the relevant upload directory as the path and use a relative glob pattern.
+If this session needs the Rex grant after an sm upgrade or Rex creates its uploads folder
+after launch, ask Justin to relaunch with `sm -i {project} chief --continue`.
 
 ## Keeping your instructions current
 

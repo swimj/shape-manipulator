@@ -367,9 +367,12 @@ Tried first, written into `docs/spec.md` once they hold up:
   and prints the path. Claude Code receives `memory/`'s absolute path as `autoMemoryDirectory`.
   A PreToolUse hook confines Edit and Write to memory. The built-in tool list includes
   Read, Grep, Glob and AskUserQuestion. In either mode the chief can open Justin's
-  chat attachments under `~/.claude/uploads/<session-id>/` without a prompt. sm
-  prepares and grants that one directory for the selected conversation. The read
-  hook checks the session ID on each call and reserves attachments for the main chief.
+  Claude Code attachments under `~/.claude/uploads/<session-id>/` and Rex attachments under
+  `~/Library/Application Support/rex/uploads/` without a prompt. sm prepares the conversation's
+  directory and grants Rex uploads when its directory exists with no symlink components.
+  Relaunch with `sm chief --continue` to pick up a new Rex folder. The hook reserves uploads
+  for the main chief and checks the live session ID for Claude Code attachments. Read refusals
+  explain the agent's scope and identify a readable code copy or in-flight worktree when relevant.
   `--allow-bash` adds Bash and Monitor with Bash's usual permission checks in transition mode.
 - **Chief web access.** Both modes pre-allow WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and

@@ -418,13 +418,17 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     transition = bool(cfg.project.get("transition"))
     session = session or chief_launch.Session.select(cfg, instance_dir)
     uploads = chief_reads.session_uploads(session.id, prepare=prepare_uploads)
-    code = chief_copy.current(instance_dir) if transition or cfg.project.get("repo_path") else None
+    rex_granted = chief_reads.rex_uploads_available()
+    repo = cfg.project.get("repo_path")
+    code = chief_copy.current(instance_dir) if transition or repo else None
     allow_bash = allow_bash and transition
     db = str(cfg.db_path.resolve())
     mcp_path = instance_dir / "mcp-chief.json"
     guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
-                             "transition" if transition else "wiki", str(code) if code else "", db])
+                             "transition" if transition else "wiki", str(code) if code else "", db,
+                             str(Path(repo).expanduser().absolute()) if repo else "",
+                             *(["--rex-uploads"] if rex_granted else [])])
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
@@ -440,14 +444,24 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         facts.append(f"This boot's diagnostics are available with chief_launch(launch_id={launch_id}).")
     if snapshot:
         facts.append(f"At launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).")
+    # Claude's outside-read block also applies to hook approvals. Its directory
+    # grants are loaded at startup and skip directories that don't exist yet.
+    directories = []
+    write_denials = []
     if uploads is not None:
-        # Claude's outside-read block also applies to hook approvals. Its directory
-        # grants are loaded at startup and skip directories that don't exist yet.
-        settings["permissions"]["additionalDirectories"] = [str(uploads)]
-        settings["permissions"]["deny"] = ["Edit(~/.claude/uploads/**)"]
-        if allow_bash:
-            settings["sandbox"] = {"filesystem": {"denyWrite": ["~/.claude/uploads"]}}
+        directories.append(str(uploads))
+        write_denials.append("~/.claude/uploads")
         facts.append(f"This chat's attachment directory is {uploads}.")
+    if rex_granted:
+        rex = chief_reads.REX_UPLOADS
+        directories.append(str(rex.expanduser()))
+        write_denials.append(str(rex))
+        facts.append(f"The Rex uploads directory is {rex.expanduser()}.")
+    if directories:
+        settings["permissions"]["additionalDirectories"] = directories
+        settings["permissions"]["deny"] = [f"Edit({root}/**)" for root in write_denials]
+        if allow_bash:
+            settings["sandbox"] = {"filesystem": {"denyWrite": write_denials}}
     if facts:
         settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": [
             {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])},

@@ -912,14 +912,15 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   An explicit built-in tool list permits code reading in transition mode, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
   the memory directory. The transition chief can use Bash when Justin passes `--allow-bash` at launch.
-- Both chief modes can Read, Grep and Glob Justin's chat attachments without prompting.
+- In both modes the main chief can Read, Grep and Glob Justin's Claude Code and Rex attachments without prompting.
   sm pins a fresh session's UUID or uses the resumed conversation's UUID. It prepares
   `~/.claude/uploads/<session-id>/` at launch and lists that directory in Claude Code's
-  `permissions.additionalDirectories`. SessionStart supplies the full attachment path
-  alongside any checkout information. The outside-workspace read and write blocks stay
-  enabled. On each upload read the hook checks the main chief's identity, the live
-  session ID and the requested path. Reopening a chat with `sm chief --continue` loads
-  its read-only attachment grant.
+  `permissions.additionalDirectories`. It also grants `~/Library/Application Support/rex/uploads/`
+  when that directory exists at launch and its path has no symlink components. SessionStart
+  lists the granted directories. The hook checks the main chief's identity, the requested path
+  and, for Claude Code attachments, the live session ID. Edit rules and the write hook protect
+  granted uploads. A Bash-enabled launch also denies sandbox writes there. Reopening a chat
+  with `sm chief --continue` loads the grants, including a Rex directory created since launch.
 - In either mode the chief can delegate a focused code, public web or sm state question to
   `investigator`. It inherits the chief's model.
   Its tool list grants Read, Grep, Glob, WebSearch, WebFetch and explicitly named read-only
@@ -931,7 +932,10 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   file at the head commit. The main agent's tool list and read hook reserve this handle
   for the investigator. The chief delegates worktree and open-PR questions in both modes.
   The launch directory stays at `chief-code/`. The read hook confines wiki-only chief
-  file reads to memory and this chat's uploads. A wiki-only chief with a configured
+  file reads to memory and the granted attachments. A refusal explains the requesting
+  agent's scope and the reason. For code reads it directs the chief to the investigator
+  when the requested code is available in the published copy or a recorded in-flight worktree.
+  A wiki-only chief with a configured
   codeline calls `chief_refresh` before delegating a question about the merged base.
   Instances without a codeline can still research sm state and public sources.
   The chief tells Justin what was researched, cites the evidence and records missing

@@ -763,6 +763,7 @@ def chief_read_check(cfg, home):
             event["agent_id"] = agent_id
         result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
         assert result.returncode == (0 if allowed else 2), (event, result.stderr)
+        return result.stderr
 
     return check
 
@@ -793,7 +794,7 @@ def test_chief_session_uploads(sm_home, transition):
         check("investigator", tool, False, session_id=sid, **valid)
         check("chief", tool, False, session_id=sid, agent_id="child", **valid)
         for invalid in (None, "", ".", "..", str(own), other.name):
-            check("chief", tool, False, session_id=invalid, **valid)
+            assert "this session's own" in check("chief", tool, False, session_id=invalid, **valid)
         for outside in (other / suffix, uploads, own / ".." / other.name / suffix, own / "link" / suffix):
             check("chief", tool, False, session_id=sid, **{key: str(outside), **args})
     for pattern in (str(other / "*"), "../*", "~/.claude/uploads/*"):
@@ -825,13 +826,133 @@ def test_chief_launch_skips_linked_upload_directories(sm_home, tmp_path, linked)
 
 
 @pytest.mark.parametrize("transition", [False, True])
+def test_chief_rex_uploads(sm_home, capsys, transition):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    cfg.project.update(transition=transition)
+    (sm_home / "config.toml").write_text(config.render(cfg))
+    rex = Path.home() / "Library/Application Support/rex/uploads"
+    image = rex / "phone" / "screenshot.png"
+    check_before_upload = chief_read_check(cfg, sm_home)
+    image.parent.mkdir(parents=True)
+    image.touch()
+    assert "relaunch with sm chief --continue" in check_before_upload("chief", "Read", False, file_path=str(image))
+
+    code, out, _ = run(capsys, "chief", "--dry-run", *(["--allow-bash"] if transition else []))
+    assert code == 0
+    argv = shlex.split(out.splitlines()[1])
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert str(rex) in settings["permissions"]["additionalDirectories"]
+    assert "Edit(~/Library/Application Support/rex/uploads/**)" in settings["permissions"]["deny"]
+    if transition:
+        assert "~/Library/Application Support/rex/uploads" in settings["sandbox"]["filesystem"]["denyWrite"]
+    write_rule, = [r for r in settings["hooks"]["PreToolUse"] if re.fullmatch(r["matcher"], "Write")]
+    (sm_home / "chief-code/memory").mkdir(parents=True)
+    for name in ("Edit", "Write"):
+        assert re.fullmatch(write_rule["matcher"], name)
+        event = {"tool_name": name, "tool_input": {"file_path": str(image)}}
+        result = subprocess.run(shlex.split(write_rule["hooks"][0]["command"]), input=json.dumps(event),
+                                text=True, capture_output=True)
+        assert result.returncode == 2
+
+    check = chief_read_check(cfg, sm_home)
+    (rex / "elsewhere").symlink_to(sm_home, target_is_directory=True)
+    for tool, key, suffix, args in (("Read", "file_path", "screenshot.png", {}),
+                                    ("Grep", "path", "", {"pattern": "image"}),
+                                    ("Glob", "path", "", {"pattern": "**/*.png"})):
+        request = {key: str(image.parent / suffix), **args}
+        assert check("chief", tool, True, **request) == ""
+        assert "reserved for the main chief" in check("investigator", tool, False, **request)
+        for agent in ("chief", "other"):
+            assert "subagent has no file-read access" in check(agent, tool, False, agent_id="child", **request)
+        for path, reason in ((rex / "elsewhere" / suffix, "symlink"), (rex / "phone/.." / suffix, ".. component")):
+            assert reason in check("chief", tool, False, **{key: str(path), **args})
+    for pattern, reason in (("../*", "relative glob"), (str(sm_home / "*"), "relative glob"),
+                            ("~/*", "relative glob"), ("elsewhere/*", "symlink")):
+        assert reason in check("chief", "Glob", False, path=str(rex), pattern=pattern)
+        assert reason in check("chief", "Grep", False, path=str(rex), pattern="note", glob=pattern)
+    rex.rename(rex.with_name("original"))
+    rex.symlink_to(sm_home, target_is_directory=True)
+    assert "symlink" in check("chief", "Read", False, file_path=str(image))
+
+
+@pytest.mark.parametrize("component", ["Library", "Application Support", "rex", "uploads"])
+def test_chief_skips_rex_grant_with_symlink_component(sm_home, component):
+    from shape_manipulator import config
+
+    rex = Path.home() / "Library/Application Support/rex/uploads"
+    path = next(p for p in (rex, *rex.parents) if p.name == component)
+    outside = sm_home / "elsewhere"
+    outside.mkdir()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(outside, target_is_directory=True)
+    rex.mkdir(parents=True, exist_ok=True)
+    _, argv, _ = cli.chief_command(config.load(), sm_home, prepare_uploads=True)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert str(rex) not in settings["permissions"]["additionalDirectories"]
+    assert "--rex-uploads" not in str(settings["hooks"])
+
+
+@pytest.mark.parametrize("transition", [False, True])
+def test_checkout_refusal_identifies_mode_and_available_copy(sm_home, tmp_path, transition):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    repo = tmp_path / "main checkout"
+    alias = tmp_path / "configured checkout"
+    alias.symlink_to(repo, target_is_directory=True)
+    cfg.project.update(transition=transition, repo_path=str(alias))
+    check = chief_read_check(cfg, sm_home)
+    current = sm_home / "chief-code/current"
+    path = repo / "notes.md"
+    repo.mkdir()
+    path.touch()
+    message = check("chief", "Read", False, file_path=str(path))
+    assert message == check("chief", "Read", False, file_path=str(alias / path.name))
+    if transition:
+        assert "transition chief" in message and f"published copy at {current}" in message
+    else:
+        assert "Transition mode is off" in message and "no published code copy" in message
+    assert "Ask the investigator" not in message
+    current.mkdir(parents=True)
+    (current / path.name).touch()
+    message = check("chief", "Read", False, file_path=str(path))
+    assert "repo checkout" in message and str(current) in message
+    assert ("Ask the investigator" in message) == (not transition)
+    (current / path.name).unlink()
+    (current / path.name).symlink_to(sm_home / "config.toml")
+    assert "Ask the investigator" not in check("chief", "Read", False, file_path=str(path))
+    assert "Ask the investigator" not in check("chief", "Read", False, file_path=str(sm_home / "config.toml"))
+
+
+def test_chief_read_hook_accepts_older_launch_arguments(sm_home):
+    from shape_manipulator import chief_reads, config
+
+    memory = sm_home / "chief-code/memory"
+    memory.mkdir(parents=True)
+    code = memory.parent / "current"
+    code.mkdir()
+    rex = Path.home() / "Library/Application Support/rex/uploads"
+    rex.mkdir(parents=True)
+    for paths in ([], [str(code)], [str(code), str(config.load().db_path)]):
+        guard = [sys.executable, "-I", chief_reads.__file__, str(memory), "wiki", *paths]
+        for agent, path, status in (("chief", memory, 0), ("investigator", code, 0 if paths else 2),
+                                    ("chief", rex, 2)):
+            event = {"agent_type": agent, "cwd": str(memory.parent), "tool_name": "Grep",
+                     "tool_input": {"path": str(path), "pattern": "test"}}
+            result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
+            assert result.returncode == status, result.stderr
+
+
+@pytest.mark.parametrize("transition", [False, True])
 def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     from shape_manipulator import config
 
     cfg = config.load()
     cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
     check = chief_read_check(cfg, sm_home)
-    check("chief", "mcp__sm__pr_read", False, id="k7")
+    assert "Only the investigator can call pr_read" in check("chief", "mcp__sm__pr_read", False, id="k7")
     check("investigator", "mcp__sm__pr_read", True, id="k7")
     memory, copy = sm_home / "chief-code/memory", sm_home / "chief-code/current"
     slot = copy.parent / ".checkout-a"
@@ -890,7 +1011,7 @@ def test_worktree_read_hook_follows_live_packets(sm_home, tmp_path, transition):
     for name, args in [("Read", {"file_path": str(note)}), ("Grep", {"path": str(tree)}),
                        ("Glob", {"path": str(tree), "pattern": "**/*.md"})]:
         check("investigator", name, True, **args)
-        check("chief", name, False, **args)
+        assert "Ask the investigator" in check("chief", name, False, **args)
     check("investigator", "Read", False, file_path=str(unknown / "spike.md"))
     check("investigator", "Read", False, file_path=str(tree / "../repo/spike.md"))
     check("investigator", "Grep", False, path=str(tree / "other"))
@@ -901,6 +1022,7 @@ def test_worktree_read_hook_follows_live_packets(sm_home, tmp_path, transition):
         check("investigator", "Read", True, file_path=str(note))
     db.append("packet_merged" if transition else "packet_abandoned", subject="pkt_example", actor="test")
     check("investigator", "Read", False, file_path=str(note))
+    assert "Ask the investigator" not in check("chief", "Read", False, file_path=str(note))
     db.close()
 
 
@@ -918,6 +1040,7 @@ def test_chief_prompt_renders(sm_home, transition):
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
     assert "app_actions_since_last_look" in prompt and "conflicts with your" in prompt
     assert "~/.claude/uploads/<session-id>/" in prompt
+    assert "~/Library/Application Support/rex/uploads/" in prompt
 
 
 def test_work_and_status_show_the_board(capsys):
