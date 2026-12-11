@@ -64,6 +64,11 @@ def job_label(home: Path, role: str) -> str:
     return f"local.shape-manipulator.{tag}.{digest}.{role}"
 
 
+def job_installed(home: Path, role: str) -> bool:
+    directory = Path.home() / "Library" / "LaunchAgents"
+    return any(path.is_file() for path in directory.glob(f"{job_label(home, role)}.plist"))
+
+
 def kick_dispatcher(home: Path) -> None:
     """Wake the installed dispatcher if available. A running job keeps its lock."""
     target = f"gui/{os.getuid()}/{job_label(home, 'dispatcher')}"

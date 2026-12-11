@@ -31,7 +31,9 @@ Reinstall after changing a schedule, executable location, or tool PATH. A schedu
 
 macOS can announce new LaunchAgents at first install. Older plists with Python in `ProgramArguments` stay registered while they still match the installation. Each switches to the launcher the next time it needs reloading, which macOS may announce. Subsequent interpreter or PATH changes only update the instance script.
 
-To inspect or restart one job, substitute its printed label.
+To apply saved light routes, run `sm -i <project> config policy.light_implementers --restart`.
+It restarts the server once active work finishes and wakes the dispatcher.
+To inspect a job or restart an idle timer, substitute its printed label.
 
 ```sh
 launchctl print "gui/$(id -u)/$label"
