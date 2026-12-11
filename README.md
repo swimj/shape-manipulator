@@ -196,9 +196,11 @@ In a laptop terminal, connect to the mini once using your normal SSH host or ali
 ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 ```
 
-Open Connection Settings in the app, enter the same SSH host, and connect. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order. When you return to a project during the same session, its last snapshot and “Updated” time appear immediately while the app refreshes. If the refresh fails, the snapshot stays visible alongside the error.
+Open Connection Settings in the app, enter the same SSH host, and connect. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order. When you switch to a project with a cached snapshot, its latest data and “Updated” time appear immediately while the app refreshes. If the refresh fails, the snapshot stays visible alongside the error.
 
-The app discovers new projects and refreshes the selected snapshot every 5 minutes by default. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Refresh and ⌘R start a fresh read immediately, including during a slow read. The app also refreshes on wake and network path changes. After five seconds it shows how long it has been waiting. A failed refresh displays the error time and retries after 15 seconds. Role tokens stay on the mini.
+While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
+
+Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. After five seconds it shows how long it has been waiting. If that refresh fails, the app displays the error time and retries after 15 seconds. Role tokens stay on the mini.
 
 To diagnose a stall, run this on the laptop. Each SSH command has a request ID linking its start, result and any forced kill. A timeout marked “remote shell reached” means the laptop received the mini’s marker just before it invoked `sm`. Look for successful heartbeats during that snapshot read to help narrow down where it stalled.
 

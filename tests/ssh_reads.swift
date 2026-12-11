@@ -40,7 +40,7 @@ do {
     precondition(error.localizedDescription.contains("timed out (remote shell reached)"), error.localizedDescription)
 }
 precondition(ContinuousClock.now - start < .seconds(2))
-try await waitFor("ssh survived escalation") { !stuck.isRunning }
+precondition(!stuck.isRunning, "read returned while its SSH process was still running")
 precondition(stuck.terminationReason == .uncaughtSignal && stuck.terminationStatus == SIGKILL)
 
 // Resume setup with an already elapsed wall deadline, as can happen across sleep.
