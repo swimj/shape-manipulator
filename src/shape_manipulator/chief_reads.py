@@ -4,10 +4,13 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
 from shape_manipulator.store import open_reader
+
+REX_UPLOADS = Path("~/Library/Application Support/rex/uploads")
 
 
 def active_worktree_path(db: Path, path: Path) -> Path | None:
@@ -58,56 +61,168 @@ def session_uploads(session_id: str | None, *, prepare: bool = False) -> Path | 
     return root
 
 
-def permitted(event: dict, memory: Path, code: Path | None, transition: bool, db: Path | None = None) -> bool:
-    if event["tool_name"] == "mcp__sm__pr_read":
-        return event.get("agent_type") == "investigator"
-    chief = event.get("agent_type") == "chief" and not event.get("agent_id")
-    if not chief and event.get("agent_type") != "investigator":
-        return False
-    tool = event["tool_name"]
-    if tool not in ("Read", "Grep", "Glob"):
-        return False
-    args = event["tool_input"]
-    cwd = Path(event["cwd"])
-    if not cwd.is_absolute():
-        return False
-    if tool == "Glob" and not relative_glob(args["pattern"]):
-        return False
-    if tool == "Grep" and args.get("glob") and not relative_glob(args["glob"]):
-        return False
-    path = cwd / Path(args["file_path"] if tool == "Read" else args.get("path", ".")).expanduser()
-    if ".." in path.parts:
-        return False
-    target = path.resolve()
-    if chief:
-        root = memory.parent if transition else memory
-        if path.is_relative_to(root):
-            return root.resolve(strict=True) == root and target.is_relative_to(root)
-        uploads = session_uploads(event.get("session_id"))
-        if uploads is None or not path.is_relative_to(uploads) or not target.is_relative_to(uploads):
-            return False
-        return tool != "Glob" or (path / args["pattern"]).resolve().is_relative_to(uploads)
-    if code is not None and code.is_dir():
-        published = code.resolve(strict=True)
-        if published.parent == code.parent and published != memory.resolve():
-            if (path.is_relative_to(code) or path.is_relative_to(published)) and target.is_relative_to(published):
-                return True
-    return db is not None and active_worktree_path(db, path) is not None
+def rex_uploads_available() -> bool:
+    """Rex owns this directory. Grant it only while every component is a real directory."""
+    root = REX_UPLOADS.expanduser()
+    return root.is_dir() and root.resolve() == root
 
 
-def main() -> int:
-    memory, mode, *paths = sys.argv[1:]
+def _upload_refusal(path: Path, root: Path, pattern: str | None) -> str | None:
+    if not path.resolve().is_relative_to(root):
+        return "A symlink takes the requested path outside the uploads folder."
+    if pattern and not (path / pattern).resolve().is_relative_to(root):
+        return "A symlink takes the glob pattern outside the uploads folder."
+    return None
+
+
+@dataclass
+class ReadScope:
+    memory: Path
+    transition: bool
+    code: Path | None
+    db: Path | None
+    repo: Path | None
+    rex_granted: bool
+
+    def describe(self, agent: str) -> str:
+        if agent == "chief":
+            if self.transition:
+                workspace = f"The transition chief can read its workspace at {self.memory.parent}"
+            else:
+                workspace = f"Transition mode is off, so the chief has no direct code access. It can read memory at {self.memory}"
+            attachments = "this session's Claude Code attachment folder"
+            if self.rex_granted:
+                attachments += " and the Rex uploads folder"
+            return f"{workspace} and {attachments}."
+        if agent == "investigator":
+            if self.published_root():
+                return f"The investigator can read the published copy at {self.code} and recorded in-flight worktrees."
+            return "The investigator can read recorded in-flight worktrees. This instance has no readable published copy."
+        return f"The {agent} has no file-read access in this session."
+
+    def published_root(self) -> Path | None:
+        try:
+            if self.code and self.code.is_dir():
+                published = self.code.resolve(strict=True)
+                if published.parent == self.code.parent and published != self.memory.resolve():
+                    return published
+        except (OSError, RuntimeError):
+            pass  # A missing or unresolvable publication grants no access.
+        return None
+
+    def refusal(self, event: dict, agent: str) -> str | None:
+        tool = event["tool_name"]
+        if tool == "mcp__sm__pr_read":
+            return None if agent == "investigator" else "Only the investigator can call pr_read."
+        if agent not in ("chief", "investigator"):
+            return "Only the main chief and the investigator can use file tools."
+        if tool not in ("Read", "Grep", "Glob"):
+            return "This hook accepts only Read, Grep, Glob and investigator PR reads."
+        args = event["tool_input"]
+        cwd = Path(event["cwd"])
+        if not cwd.is_absolute():
+            return "The working directory must be absolute to check this read."
+        pattern = args["pattern"] if tool == "Glob" else args.get("glob")
+        if (tool == "Glob" or pattern) and not relative_glob(pattern):
+            return "Use a relative glob pattern with an explicit path. Empty, absolute, ~ and .. patterns are refused."
+        path = cwd / Path(args["file_path"] if tool == "Read" else args.get("path", ".")).expanduser()
+        if ".." in path.parts:
+            return "The requested path contains a .. component. Use an explicit path inside a readable directory."
+
+        rex = REX_UPLOADS.expanduser()
+        if path.is_relative_to(rex):
+            if agent != "chief":
+                return "Rex uploads are reserved for the main chief."
+            if not rex_uploads_available():
+                return ("The Rex uploads directory is missing or has a symlink in its path. "
+                        "Relaunch with sm chief --continue once every component is a real directory.")
+            if not self.rex_granted:
+                return "This launch has no Rex uploads grant. To load it, relaunch with sm chief --continue."
+            return _upload_refusal(path, rex, pattern)
+        if path.is_relative_to(Path.home().resolve() / ".claude/uploads"):
+            if agent != "chief":
+                return "Chat attachments are reserved for the main chief."
+            uploads = session_uploads(event.get("session_id"))
+            if uploads is None or not path.is_relative_to(uploads):
+                return "Claude Code uploads must be under this session's own symlink-free attachment folder."
+            return _upload_refusal(path, uploads, pattern)
+
+        if agent == "chief":
+            root = self.memory.parent if self.transition else self.memory
+            if path.is_relative_to(root):
+                if root.resolve(strict=True) == root and path.resolve().is_relative_to(root):
+                    return None
+                return "A symlink takes the requested path outside the chief's workspace."
+        return self.code_refusal(path, agent)
+
+    def code_refusal(self, path: Path, agent: str) -> str | None:
+        published = self.published_root()
+        if published and (path.is_relative_to(self.code) or path.is_relative_to(published)):
+            if not path.resolve().is_relative_to(published):
+                return "A symlink takes the requested path outside the published code copy."
+            if agent == "investigator":
+                return None
+            if path.exists():
+                return f"Ask the investigator to read this path in the published copy at {self.code}."
+            return "The requested path is missing from the published copy."
+
+        if self.db and self.db.is_file() and active_worktree_path(self.db, path) is not None:
+            if agent == "investigator":
+                return None
+            if path.exists():
+                return "Ask the investigator to read this in-flight worktree with its packet file tools."
+            return "The requested path is missing from the recorded in-flight worktree."
+
+        # Match both spellings for diagnostics only. Neither grants a checkout read.
+        if self.repo:
+            repo, candidate = self.repo, path
+            if not candidate.is_relative_to(repo):
+                repo, candidate = repo.resolve(), path.resolve()
+            if candidate.is_relative_to(repo):
+                return self.checkout_refusal(candidate.relative_to(repo), published, agent)
+
+        if agent == "investigator" and path.is_relative_to(self.memory):
+            return "Chief memory is private to the main chief."
+        if agent == "chief" and not self.transition and not published:
+            return "This path is outside memory and attachments. This instance has no published code copy."
+        return "The requested path falls outside the readable directories."
+
+    def checkout_refusal(self, relative: Path, published: Path | None, agent: str) -> str:
+        if self.transition and agent == "chief":
+            return f"The repo checkout is outside scope. Read project code through the published copy at {self.code}."
+        if not published:
+            return "The repo checkout is outside scope. This instance has no published code copy for the investigator."
+        if agent == "investigator":
+            return f"The repo checkout is outside scope. Read base code through {self.code}."
+        counterpart = published / relative
+        if counterpart.exists() and counterpart.resolve().is_relative_to(published):
+            return f"The repo checkout is outside scope. Ask the investigator for the corresponding path in {self.code}."
+        return "The repo checkout is outside scope. The investigator's published copy has no readable counterpart here."
+
+
+def main(memory: str, mode: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "") -> int:
+    # Already running sessions keep their original arguments. Only a new interactive
+    # launch with a matching Claude directory grant opts into Rex.
+    scope = ReadScope(Path(memory), mode == "transition", Path(code) if code else None,
+                      Path(db) if db else None, Path(repo) if repo else None, rex_flag == "--rex-uploads")
+    agent = "unrecognized agent"
     try:
-        # Earlier chief launches pass just memory, mode and the optional code copy.
-        code = Path(paths[0]) if paths and paths[0] else None
-        db = Path(paths[1]) if len(paths) == 2 else None
-        if permitted(json.load(sys.stdin), Path(memory), code, mode == "transition", db):
+        event = json.load(sys.stdin)
+        if event.get("agent_type") == "chief":
+            agent = "chief subagent" if event.get("agent_id") else "chief"
+        elif event.get("agent_type") == "investigator":
+            agent = "investigator"
+        elif event.get("agent_id"):
+            agent = "subagent"
+        reason = scope.refusal(event, agent)
+        if reason is None:
             return 0
-    except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
-        pass
-    print("Read outside this agent's scope. Delegate packet reads to the investigator and use explicit paths.", file=sys.stderr)
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        # Tool input and OS/database errors may contain sensitive paths or content.
+        reason = "The hook could not verify the tool input or its read scope."
+    print(reason, scope.describe(agent), file=sys.stderr)
     return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(*sys.argv[1:]))
