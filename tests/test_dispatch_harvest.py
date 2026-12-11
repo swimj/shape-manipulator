@@ -345,6 +345,43 @@ def test_wiki_only_chief_can_publish_first_copy_for_investigator(world, monkeypa
     assert memory.read_text() == "preferences"
 
 
+def test_chief_launch_keeps_publish_evidence_across_refresh_and_failure(world, monkeypatch):
+    cfg, core, instance, repo = world
+    cfg.project["transition"] = True
+    (instance / "config.toml").write_text(config.render(cfg))
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("HOME", str(instance))
+    launches = []
+    monkeypatch.setattr(cli, "_interactive", lambda argv: launches.append(argv) or 0)
+    assert cli.main(["chief", "--allow-bash"]) == 0
+    first = core.chief_launch(CHIEF)
+    copy = instance / "chief-code/current"
+    assert first["mode"] == "transition" and first["allow_bash"]
+    assert first["publish"] == {"status": "succeeded", "error": None}
+    assert first["code_copy_at_launch"] == {"path": str(copy), "exists": True, "target": str(copy.resolve()),
+                                            "commit": git("rev-parse", "HEAD", cwd=copy).strip()}
+
+    git("commit", "--allow-empty", "-qm", "next", cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    refreshed = core.chief_refresh(CHIEF)
+    assert refreshed["commit"] != first["code_copy_at_launch"]["commit"]
+    assert core.chief_launch(CHIEF, first["launch_id"]) == first
+    cfg.project["base_branch"] = "missing"
+    (instance / "config.toml").write_text(config.render(cfg))
+    assert cli.main(["chief", "--resume", first["session_id"]]) == 1 and len(launches) == 1
+    failed = core.chief_launch(CHIEF)
+    assert failed["previous_session_launch_id"] == first["launch_id"]
+    assert failed["publish"] == {"status": "failed", "error": "Remote ref not found"}
+    assert failed["code_copy_at_launch"]["commit"] == refreshed["commit"]
+
+    cfg.project["transition"] = False
+    (instance / "config.toml").write_text(config.render(cfg))
+    assert cli.main(["chief"]) == 0
+    wiki = core.chief_launch(CHIEF)
+    assert wiki["mode"] == "wiki-only" and wiki["publish"] == {"status": "not_attempted", "error": None}
+    assert wiki["code_copy_at_launch"] == failed["code_copy_at_launch"]
+
+
 def test_failed_chief_checkout_keeps_published_files_readable(world, monkeypatch):
     from shape_manipulator import chief_copy
 

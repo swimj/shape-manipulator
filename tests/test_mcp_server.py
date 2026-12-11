@@ -103,6 +103,55 @@ def test_lists_every_handle(server):
     assert {t.name for t in tools.tools} == set(HANDLES)
 
 
+def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
+    home = tmp_path / "demo"
+    cfg, _ = config.init(home / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+    monkeypatch.setenv("SM_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+    monkeypatch.chdir(tmp_path)
+    commands = []
+    monkeypatch.setattr(cli, "_interactive", lambda argv: commands.append(argv) or 0)
+
+    def launch(*args):
+        assert cli.main(["chief", *args]) == 0
+        argv = commands[-1]
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        hook = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        launch_id = int(re.search(r"chief_launch\(launch_id=(\d+)\)", hook)[1])
+        return payload(call(cfg, "chief", "chief_launch", {"launch_id": launch_id}))
+
+    with serving(cfg, core):
+        assert cli.main(["chief", "--dry-run"]) == 0
+        assert call(cfg, "chief", "chief_launch").is_error
+        first = launch()
+        sid = first["session_id"]
+        assert sid == commands[-1][commands[-1].index("--session-id") + 1]
+        assert first["mode"] == "wiki-only" and first["launch_kind"] == "fresh"
+        assert first["channel_notices"] and not first["allow_bash"] and not first["resume_selected"]
+        assert first["previous_session_launch_id"] is None
+        assert first["code_copy_at_launch"]["exists"] is False
+
+        cwd = home / "chief-code"
+        slug = re.sub(r"[^a-zA-Z0-9]", "-", str(cwd))
+        transcript = tmp_path / ".claude/projects" / slug / f"{sid}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text(json.dumps({"type": "user", "cwd": str(cwd)}) + "\n")
+        second = launch("--continue")
+        assert second["launch_kind"] == "continue" and second["resume_selected"] and second["session_id"] == sid
+        assert second["previous_session_launch_id"] == first["launch_id"]
+        assert str(transcript) == commands[-1][commands[-1].index("--resume") + 1]
+        other = launch()
+        assert other["previous_session_launch_id"] is None and other["session_id"] != sid
+        third = launch("--resume", sid)
+        assert third["launch_kind"] == "resume" and third["previous_session_launch_id"] == second["launch_id"]
+        assert payload(call(cfg, "chief", "chief_launch")) == third
+        assert payload(call(cfg, "chief", "chief_launch", {"launch_id": first["launch_id"]})) == first
+        assert call(cfg, "shaper", "chief_launch").is_error
+        assert core.store.max_seq() == 0
+
+
 def test_only_the_interactive_chief_negotiates_a_channel(server):
     cfg, _ = server
 
@@ -220,7 +269,10 @@ def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
     core = cli._core(cfg)
 
     def launch_prompt(*, continue_session=False):
-        _, argv, _ = cli.chief_command(cfg, home, continue_session=continue_session)
+        from shape_manipulator.chief_launch import Session
+
+        session = Session.select(cfg, home, continue_session=continue_session)
+        _, argv, _ = cli.chief_command(cfg, home, session=session)
         return argv[argv.index("--append-system-prompt") + 1]
 
     def text_version(prompt):

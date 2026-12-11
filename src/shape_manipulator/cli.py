@@ -15,8 +15,7 @@ import time
 from contextlib import ExitStack, closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from uuid import uuid4
+from typing import TYPE_CHECKING, Any
 
 import tomlkit
 
@@ -27,6 +26,9 @@ from .core import (
 )
 from .ids import is_handle
 from .store import Store
+
+if TYPE_CHECKING:
+    from .chief_launch import Session
 
 
 def _store(cfg: config.Config) -> Store:
@@ -406,23 +408,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = False,
-                  snapshot: dict[str, str] | None = None, *, continue_session: bool = False,
-                  resume: str | None = None, prepare_uploads: bool = False) -> tuple[Path, list[str], Path]:
+                  snapshot: dict[str, str] | None = None, *, session: Session | None = None,
+                  launch_id: int | None = None, prepare_uploads: bool = False) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
-    from . import agents, chief_copy, chief_guidance, chief_memory, chief_reads, chief_usage, research
+    from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, research
 
     instance_dir = instance_dir.resolve()
     memory = chief_copy.memory_dir(instance_dir)
     transition = bool(cfg.project.get("transition"))
-    session_id = resume
-    if continue_session:
-        transcript = chief_usage.latest_conversation(instance_dir, include_legacy=not transition)
-        if transcript:
-            resume = str(transcript)
-            session_id = transcript.stem
-    if resume is None:
-        session_id = str(uuid4())
-    uploads = chief_reads.session_uploads(session_id, prepare=prepare_uploads)
+    session = session or chief_launch.Session.select(cfg, instance_dir)
+    uploads = chief_reads.session_uploads(session.id, prepare=prepare_uploads)
     code = chief_copy.current(instance_dir) if transition or cfg.project.get("repo_path") else None
     allow_bash = allow_bash and transition
     db = str(cfg.db_path.resolve())
@@ -441,6 +436,8 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         ]},
     }
     facts = []
+    if launch_id is not None:
+        facts.append(f"This boot's diagnostics are available with chief_launch(launch_id={launch_id}).")
     if snapshot:
         facts.append(f"At launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).")
     if uploads is not None:
@@ -472,7 +469,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     }
     argv = [
         "claude",
-        *(["--session-id", session_id] if resume is None else []),
+        *(["--session-id", session.id] if session.resume_arg is None else []),
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
         "--dangerously-load-development-channels", "server:sm",
         *(["--permission-mode", "manual"] if allow_bash else []),
@@ -483,9 +480,9 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         *config.JUDGMENT_MODEL,
         "--append-system-prompt", chief_guidance.build(cfg.project).prompt,
     ]
-    if resume is not None:
-        argv.extend(["--resume", resume])
-    if continue_session or resume is not None:
+    if session.resume_arg is not None:
+        argv.extend(["--resume", session.resume_arg])
+    if session.kind != "fresh":
         argv.extend(["--system-prompt-snapshot", "off"])
     return memory.parent, argv, mcp_path
 
@@ -509,28 +506,38 @@ def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
 
 
 def cmd_chief(args: argparse.Namespace) -> int:
-    from . import chief_copy
+    from . import chief_copy, chief_launch
     from .dispatch import CommandError
 
     cfg = config.load()
     instance_dir = config.config_path().parent.resolve()
     if args.allow_bash and not cfg.project.get("transition"):
         return _failure(args, 2, "--allow-bash requires transition mode. Wiki-only code questions go to the investigator.")
+    session = chief_launch.Session.select(cfg, instance_dir, continue_session=args.continue_session, resume=args.resume)
     snapshot = None
+    launch_id = None
     if not args.dry_run:
+        publishing = False
+        preparation_error = None
         try:
             imported = chief_copy.prepare_memory(instance_dir)
             if imported:
                 print(f"Both chief memory directories contained files. Imported chief-memory/ into {imported}.",
                       file=sys.stderr, flush=True)
             if cfg.project.get("transition"):
+                publishing = True
                 snapshot = chief_copy.refresh(cfg, instance_dir)
-                print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
         except (CommandError, OSError, ValueError) as exc:
-            return _failure(args, 1, exc, "Could not start chief: ", "Could not prepare chief memory or checkout")
+            preparation_error = exc
+        launch_id = chief_launch.record(cfg, instance_dir, session, args.allow_bash, snapshot,
+                                        preparation_error if publishing else None)
+        if preparation_error:
+            return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
+        if snapshot:
+            print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
     try:
         cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot,
-                                            continue_session=args.continue_session, resume=args.resume,
+                                            session=session, launch_id=launch_id,
                                             prepare_uploads=not args.dry_run)
     except (OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "Could not prepare chief session: ")

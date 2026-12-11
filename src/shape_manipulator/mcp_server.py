@@ -232,6 +232,12 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "chief_steer", packet_id=packet_id, message=message)
 
     @registry.add_tool
+    async def chief_launch(ctx: Context, launch_id: int | None = None) -> dict[str, Any]:
+        """Read immutable boot diagnostics. Pass the launch_id from SessionStart for your own boot,
+        or previous_session_launch_id for its predecessor. Omit for the latest attempt on this instance. [chief]"""
+        return await call(ctx, "chief_launch", launch_id=launch_id)
+
+    @registry.add_tool
     async def chief_refresh(ctx: Context) -> dict[str, str]:
         """Publish the configured base for code research and return its path, ref, commit and check time. [chief]"""
         return await call(ctx, "chief_refresh")

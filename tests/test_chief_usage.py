@@ -185,7 +185,9 @@ def test_wiki_continue_across_memory_migration(instance):
         return path
 
     def launch(**kwargs):
-        _, argv, _ = cli.chief_command(cfg, home, **kwargs)
+        from shape_manipulator.chief_launch import Session
+
+        _, argv, _ = cli.chief_command(cfg, home, session=Session.select(cfg, home, **kwargs))
         settings = json.loads(argv[argv.index("--settings") + 1])
         target = Path(argv[argv.index("--resume") + 1])
         uploads = Path.home() / ".claude/uploads" / target.stem

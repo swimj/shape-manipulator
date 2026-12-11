@@ -19,6 +19,11 @@ If both contain files, sm keeps the active memory index and prints the path to t
 tree beneath `memory/`. In wiki-only mode, `chief --continue` also finds conversations
 started from `chief-memory/`.
 
+Ask the chief “How were you launched?” to see its versions, binaries, session, terminal,
+flags and code access at startup. It can compare boots of a resumed conversation.
+To inspect the most recent attempt from a terminal, including a failed code publish,
+run `sm -i <project> call chief_launch`. Use `chief_refresh` for the current base commit.
+
 After `sm upgrade`, the chief checks its guidance on its next `status` call. If the
 instructions changed, it calls `chief_reload`, tells you briefly and carries on in the
 same conversation. Startup and reload use the same chief prompt and server instructions.
