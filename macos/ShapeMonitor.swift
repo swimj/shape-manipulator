@@ -171,7 +171,7 @@ private struct Overview: View {
     @ViewState private var projectKeyMonitor: Any?
     @ViewState private var discoveryError: String?
     @ViewState private var heartbeatError: String?
-    @ViewState private var snapshots: [Connection: (snapshot: Snapshot, fetchedAt: Date)] = [:]
+    @ViewState private var snapshots = LiveSnapshotCache()
     @StateObject private var wikiCache = WikiCache()
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
@@ -239,7 +239,7 @@ private struct Overview: View {
                 if decision.connection == connection {
                     refresh(discoverProjects: false)
                 } else {
-                    snapshots.removeValue(forKey: decision.connection)
+                    snapshots.remove(decision.connection)
                 }
             }
         }
@@ -264,6 +264,7 @@ private struct Overview: View {
             projectKeyMonitor = nil
         }
         .task(id: nextRefresh) { [nextRefresh] in await autoRefresh(at: nextRefresh) }
+        .task(id: nextBackground) { [nextBackground] in await refreshBackground(nextBackground) }
         .task(id: connection) { [connection] in
             guard !connection.host.isEmpty, !connection.instance.isEmpty else { return }
             await refreshes.pollHeartbeats {
@@ -313,6 +314,23 @@ private struct Overview: View {
         do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
         guard deadline == nextRefresh else { return }
         refresh()
+    }
+
+    private var nextBackground: BackgroundSnapshot? {
+        snapshots.nextBackground(for: connection, projects: projects, interval: .seconds(refreshInterval.rawValue))
+    }
+
+    @MainActor
+    private func refreshBackground(_ request: BackgroundSnapshot?) async {
+        guard let request else { return }
+        if let deadline = request.deadline {
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+        }
+        guard !Task.isCancelled, request == nextBackground else { return }
+        let next = try? await refreshes.snapshot(for: request.connection, background: true)
+        guard !Task.isCancelled, request == nextBackground else { return }
+        // A failed attempt keeps the cached snapshot and uses the regular interval.
+        snapshots.record(next, for: request.connection)
     }
 
     private var refreshControls: some View {
@@ -439,6 +457,7 @@ private struct Overview: View {
                     guard !Task.isCancelled else { return }
                     discoveryError = nil
                     projects = names
+                    snapshots.keepProjects(names, on: discoveryHost.host)
                     if !names.contains(instance) { select(names.first ?? "") }
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -449,7 +468,7 @@ private struct Overview: View {
             let selected = connection
             let cursor = UserDefaults.standard.object(forKey: selected.revisionCursorKey) as? Int
             do {
-                let next = try await selected.read(revisionsAfter: cursor)
+                let next = try await refreshes.snapshot(for: selected, revisionsAfter: cursor)
                 guard !Task.isCancelled, selected == connection else { return }
                 if let cursor, cursor <= next.through_seq {
                     let notices = next.packetNotices(since: arrivalBaseline, revisionsAfter: cursor)
@@ -461,10 +480,13 @@ private struct Overview: View {
                 }
                 error = nil
                 heartbeatError = nil
-                snapshots[selected] = (next, Date())
+                snapshots.record(next, for: selected)
                 arrivalBaseline = next
             } catch {
-                if !Task.isCancelled, selected == connection { self.error = failure("Snapshot", error) }
+                if !Task.isCancelled, selected == connection {
+                    snapshots.record(nil, for: selected)
+                    self.error = failure("Snapshot", error)
+                }
             }
         }
     }

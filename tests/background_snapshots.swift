@@ -1,0 +1,84 @@
+// Executed by macos/check.sh with the app's snapshot cache and refresh coordinator.
+let a = Connection(host: "mini", instance: "a")
+let b = Connection(host: "mini", instance: "b")
+let c = Connection(host: "mini", instance: "c")
+let other = Connection(host: "other", instance: "a")
+let projects = ["a", "b", "c"]
+let interval = Duration.seconds(300)
+let start = ContinuousClock.now
+let data = Data(#"{"version":1,"project":"demo","through_seq":9,"packets":[],"events":[],"runs":[],"tensions":[],"wiki_seq":0}"#.utf8)
+let snapshot = try Snapshot.decode(data)
+var cache = LiveSnapshotCache()
+func next(_ selected: Connection = a) -> BackgroundSnapshot? {
+    cache.nextBackground(for: selected, projects: projects, interval: interval)
+}
+
+// Warm projects before their first visit, including after an earlier project failed.
+cache.record(snapshot, for: a, at: start)
+let selectedTime = cache[a]!.fetchedAt
+precondition(next() == BackgroundSnapshot(connection: b, deadline: nil))
+cache.record(nil, for: b, at: start + .seconds(1))
+precondition(next() == BackgroundSnapshot(connection: c, deadline: nil))
+cache.record(snapshot, for: c, at: start + .seconds(2))
+precondition(next() == BackgroundSnapshot(connection: b, deadline: start + .seconds(301)))
+cache.record(snapshot, for: b, at: start + .seconds(301))
+precondition(cache[a]!.fetchedAt == selectedTime)
+precondition(cache[b]!.snapshot.through_seq == 9)
+precondition(next() == BackgroundSnapshot(connection: c, deadline: start + .seconds(302)))
+
+// A failure preserves the displayed data and fetch time, including on selection.
+let fetchedAt = cache[b]!.fetchedAt
+cache.record(nil, for: b, at: start + .seconds(602))
+precondition(cache[b]!.fetchedAt == fetchedAt && cache[b]!.snapshot.through_seq == 9)
+precondition(next(b)?.connection == a)
+precondition(cache.nextBackground(for: a, projects: ["a", "b"], interval: .seconds(15))?.deadline == start + .seconds(617))
+
+// Discovery is scoped to the configured host. A rediscovered project starts fresh.
+cache.record(snapshot, for: other)
+cache.keepProjects(["a", "c"], on: "mini")
+precondition(cache[b] == nil && cache[c] != nil && cache[other] != nil)
+precondition(cache.nextBackground(for: a, projects: ["a"], interval: interval) == nil)
+precondition(next()?.connection == b && next()?.deadline == nil)
+precondition(next(other)?.connection == Connection(host: "other", instance: "b"))
+
+@MainActor
+func waitFor(_ description: String, _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !condition() {
+        precondition(ContinuousClock.now < deadline, description)
+        try await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+// Hold one SSH read open through cancellation. Foreground work on another
+// project can finish, while promotion of the same project waits for exit.
+var finishBackground: CheckedContinuation<Void, Never>?
+var stopping = false
+var started: [Connection] = []
+let refreshes = SnapshotRefresh { connection, cursor in
+    started.append(connection)
+    if connection == b && cursor == nil {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { finishBackground = $0 }
+        } onCancel: { Task { @MainActor in stopping = true } }
+    }
+    return snapshot
+}
+let background = Task { try await refreshes.snapshot(for: b, background: true) }
+try await waitFor("background read never started") { finishBackground != nil }
+precondition(!refreshes.loading && refreshes.heartbeatStarted == nil)
+let queued = Task { try await refreshes.snapshot(for: c, background: true) }
+_ = try await refreshes.snapshot(for: a, revisionsAfter: 2)
+precondition(started == [b, a])
+
+let switched = Task { try await refreshes.snapshot(for: b, revisionsAfter: 4) }
+try await waitFor("selection did not supersede its background read") { stopping }
+precondition(started == [b, a])
+finishBackground!.resume()
+do {
+    _ = try await background.value
+    fatalError("superseded background read returned a snapshot")
+} catch is CancellationError {}
+_ = try await switched.value
+_ = try await queued.value
+precondition(started.count == 4 && Set(started.suffix(2)) == [b, c])

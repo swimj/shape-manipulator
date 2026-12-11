@@ -342,7 +342,7 @@ struct Connection: Hashable {
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
                          "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "--", host, remote]
-        let logKind = kind == "snapshot" && arguments == ["--wiki"] ? "snapshot --wiki" : kind
+        let logKind = kind == "snapshot" ? ([kind] + arguments + ["-i", instance]).joined(separator: " ") : kind
         return try await SSHRead(kind: logKind).run(ssh, timeout: timeout, decode: decode)
     }
 
@@ -461,7 +461,18 @@ struct SSHRead {
             var iterator = events.makeAsyncIterator()
             let stop = await iterator.next() // Task cancellation also wakes the iterator.
             let timedOut = stop == .timeout || deadline.map { Date() >= $0 } == true
-            if timedOut || Task.isCancelled { terminate(process) }
+            if timedOut || Task.isCancelled {
+                terminate(process)
+                // A queued snapshot for this instance can start when this read returns.
+                if process.isRunning {
+                    await withCheckedContinuation { finished in
+                        DispatchQueue.global().async {
+                            process.waitUntilExit()
+                            finished.resume()
+                        }
+                    }
+                }
+            }
 
             let lines = String(decoding: try errors.contents(limit: 8192), as: UTF8.self).components(separatedBy: .newlines)
             if lines.contains(Self.remoteMarker) {
