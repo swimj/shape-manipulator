@@ -258,8 +258,11 @@ the override. Both forms accept `--all-instances`.
 `sm config` lists the catalog model IDs and configured light routes. Use
 `sm config policy.light_implementers --add MODEL` to add that exact model with its
 catalog default effort, or supply `--effort EFFORT`. An offline add requires both values.
-Read the list with the key alone and empty it with `--clear`. Restart the instance's MCP
-server after editing the list so the shaper receives the policy.
+Read the list with the key alone and empty it with `--clear`. Add `--restart` to a light-route
+edit to apply it once active work finishes. To apply a saved edit later, run
+`sm -i <project> config policy.light_implementers --restart`. With `--all-instances`,
+sm restarts the servers whose routes changed, or all selected servers if nothing changed.
+For a server started by hand, sm asks Justin to restart `sm serve` himself.
 
 ## Execution modes
 
@@ -466,7 +469,7 @@ sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config implementer.reasoning_effort high
-sm -i <project> config policy.light_implementers --add MODEL  # use the catalog ID shown by sm config
+sm -i <project> config policy.light_implementers --add MODEL --restart  # apply the route once active work finishes
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges

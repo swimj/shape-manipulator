@@ -8,12 +8,11 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 
-from . import agents, chief_copy, command_log, config, implementer, launchd, upgrade_pending
+from . import agents, chief_copy, command_log, config, implementer, launchd, server_restart
 
 REPO = "https://github.com/swimj/shape-manipulator"
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -41,7 +40,7 @@ def upgrade() -> int:
         print(f"sm {installed} is current (latest release {tag}).")
         return prepare_instances()
     print(f"Upgrading sm {installed} -> {tag}")
-    with _pending_marks():
+    with server_restart.pending_marks(managed_instances()):
         subprocess.run(["uv", "tool", "install", "--reinstall", f"git+{REPO}@{tag}"], check=True)
         # exec keeps the marks active until the new release restarts each server.
         sm = shutil.which("sm") or sys.argv[0]
@@ -50,20 +49,8 @@ def upgrade() -> int:
 
 
 def managed_instances() -> list[Path]:
-    agents_dir = Path.home() / "Library" / "LaunchAgents"
     homes = [config.root() / name for name in config.instances()]
-    return [h for h in homes if any(agents_dir.glob(f"{launchd.job_label(h, '*')}.plist"))]
-
-
-@contextmanager
-def _pending_marks() -> Iterator[dict[Path, Path]]:
-    with ExitStack() as cleanup:
-        marks = {}
-        for home in managed_instances():
-            mark = upgrade_pending.mark(home)
-            cleanup.callback(mark.unlink, missing_ok=True)
-            marks[home] = mark
-        yield marks
+    return [home for home in homes if launchd.job_installed(home, "*")]
 
 
 def configured_homes() -> list[Path]:
@@ -109,47 +96,6 @@ def prepare_instances() -> int:
     return result
 
 
-def _restart(home: Path, prepare: bool) -> int:
-    with ExitStack() as locks:
-        for role in launchd.SERVER_LOCKS:
-            locks.enter_context(agents.locked(home, role))
-        result = _prepare(home, wait=False) if prepare else 0
-        label = launchd.job_label(home, "serve")
-        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], check=True)
-    return result
-
-
 def finish(poll: float = 10.0) -> int:
-    with _pending_marks() as marks:
-        configured = configured_homes()
-        # A successful refresh only needs to run once, even if the restart has to wait.
-        pending = dict.fromkeys([*marks, *configured], False)
-        result = 0
-        while pending:
-            for home, agents_refreshed in list(pending.items()):
-                what = "prepare the instance"
-                try:
-                    if home in marks:
-                        if not agents_refreshed:
-                            what = "refresh LaunchAgents"
-                            launchd.install(config.load(home / "config.toml"), home)
-                            pending[home] = True
-                        what = "restart the server"
-                        result |= _restart(home, home in configured)
-                    else:
-                        result |= _prepare(home, wait=False)
-                except agents.LockBusy as busy:
-                    print(f"{home.name}: waiting to {what} ({busy})", flush=True)
-                    continue
-                except (ValueError, RuntimeError, subprocess.CalledProcessError, OSError) as exc:
-                    print(f"{home.name}: could not {what}: {exc}", file=sys.stderr)
-                    result = 1
-                else:
-                    if home in marks:
-                        marks[home].unlink()
-                        print(f"{home.name}: server restarted on sm {version('shape-manipulator')}", flush=True)
-                        launchd.kick_dispatcher(home)
-                del pending[home]
-            if pending:
-                time.sleep(poll)
-        return result
+    preparations = {home: partial(_prepare, home, wait=False) for home in configured_homes()}
+    return server_restart.restart_servers(managed_instances(), refresh_jobs=True, preparations=preparations, poll=poll)

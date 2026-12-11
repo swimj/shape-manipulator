@@ -1,13 +1,17 @@
 """The config CLI validates a whole edit before pinning anything."""
 
+import os
 import subprocess
 import sys
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import cli, codex_app, command_log, config, inspection
+from shape_manipulator import (
+    agents, cli, codex_app, command_log, config, inspection, launchd, server_restart, upgrade_pending,
+)
 from shape_manipulator.core import Caller, HandleError
 from shape_manipulator.overview import snapshot
 
@@ -101,6 +105,7 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     factory.assert_not_called()
 
     assert cli.main([*command, "--add", "first", "--effort", "low"]) == 0
+    assert "sm -i demo config policy.light_implementers --restart" in capsys.readouterr().out
     assert cli.main([*command, "--add", "second"]) == 0
     saved = path.read_bytes()
     assert cli.main([*command, "--add", "second"]) == 0 and path.read_bytes() == saved
@@ -128,6 +133,88 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     assert cli.main([*command, "--clear"]) == 0
     assert config.load(path).policy["light_implementers"] == []
     factory.assert_not_called()
+
+
+def restart_kicks(home):
+    prefix = f"gui/{os.getuid()}/"
+    return [["kickstart", "-k", prefix + launchd.job_label(home, "serve")],
+            ["kickstart", prefix + launchd.job_label(home, "dispatcher")]]
+
+
+def test_config_restart_writes_before_waiting_and_holds_server_locks(catalog, launchctl, monkeypatch, capsys):
+    path, _, _ = catalog
+    home = path.parent
+    launchd.install(config.load(path), home)
+    _, actions = launchctl
+    actions.clear()
+    run = subprocess.run
+
+    def check_kick(argv, **kwargs):
+        assert argv[:2] == ["launchctl", "kickstart"]
+        if "-k" in argv:
+            assert upgrade_pending.is_pending(home)
+            for role in launchd.SERVER_LOCKS:
+                with pytest.raises(agents.LockBusy), agents.locked(home, role):
+                    pytest.fail(f"{role} lock is free during server restart")
+        else:
+            assert not upgrade_pending.is_pending(home)
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", check_kick)
+    with ExitStack() as held:
+        held.enter_context(agents.locked(home, "shaper"))
+
+        def release(_):
+            assert "waiting to restart the server (shaper" in capsys.readouterr().out
+            assert not actions
+            with config.lock_config_directory(home, wait=False):
+                assert config.load(path).policy["light_implementers"] == [{"model": "first", "reasoning_effort": "high"}]
+            assert cli.main(["-i", "demo", "dispatch", "--once"]) == 0
+            assert upgrade_pending.PAUSED in capsys.readouterr().out
+            held.close()
+
+        monkeypatch.setattr(server_restart.time, "sleep", release)
+        assert cli.main(["-i", "demo", "config", "policy.light_implementers", "--add", "first", "--restart"]) == 0
+    assert actions == restart_kicks(home)
+    assert "demo: server restarted" in capsys.readouterr().out
+    row, = command_log.recent(home, "config", 1)
+    assert row["args"]["restart"] and row["args"]["add"] == command_log.REDACTED
+
+
+@pytest.mark.parametrize("flags", [[], ["--clear"]])
+def test_config_restart_applies_unchanged_settings(catalog, launchctl, capsys, flags):
+    path, _, _ = catalog
+    launchd.install(config.load(path), path.parent)
+    _, actions = launchctl
+    actions.clear()
+    assert cli.main(["config", "policy.light_implementers", *flags, "--restart"]) == 0
+    assert "Nothing changed" in capsys.readouterr().out
+    assert actions == restart_kicks(path.parent)
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_config_restart_cleans_up_on_failure_or_interrupt(catalog, launchctl, monkeypatch, interrupt):
+    path, _, _ = catalog
+    home = path.parent
+    launchd.install(config.load(path), home)
+    command = ["config", "policy.light_implementers", "--restart"]
+
+    def fail(argv, **kwargs):
+        assert upgrade_pending.is_pending(home)
+        raise subprocess.CalledProcessError(1, argv)
+
+    def cancel(_):
+        assert upgrade_pending.is_pending(home)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    if interrupt:
+        monkeypatch.setattr(server_restart.time, "sleep", cancel)
+        with agents.locked(home, "research"), pytest.raises(KeyboardInterrupt):
+            cli.main(command)
+    else:
+        assert cli.main(command) == 1
+    assert not upgrade_pending.is_pending(home)
 
 
 @pytest.mark.parametrize(("flags", "error"), [
@@ -297,10 +384,44 @@ def test_bulk_light_routes_validate_inherited_tier_before_writing(catalog, capsy
     assert "alpha: Unsupported implementer.service_tier" in capsys.readouterr().err
     assert [p.read_bytes() for p in (demo, alpha)] == before
     assert cli.main([*command, "--add", "first"]) == 0
+    assert "sm config --all-instances policy.light_implementers --restart" in capsys.readouterr().out
     for path in (demo, alpha):
         assert config.load(path).policy["light_implementers"] == [{"model": "first", "reasoning_effort": "high"}]
     assert cli.main([*command, "--clear"]) == 0
     assert all(config.load(p).policy["light_implementers"] == [] for p in (demo, alpha))
+
+
+def test_bulk_restart_selects_changed_instances_and_reports_unmanaged(catalog, launchctl, capsys):
+    demo, _, _ = catalog
+    other = pinned_instance("other")
+    shared = pinned_instance("shared")
+    shared.unlink()
+    shared.symlink_to(demo)
+    unmanaged = pinned_instance("unmanaged")
+    for path in (demo, other, shared):
+        launchd.install(config.load(path), path.parent)
+    _, actions = launchctl
+    actions.clear()
+    (config.root() / "demo-alias").symlink_to(demo.parent, target_is_directory=True)
+    for path in (demo, unmanaged):
+        with config.edit_config(path) as doc:
+            doc["policy"]["light_implementers"] = [{"reasoning_effort": "low"}]
+
+    command = ["config", "--all-instances", "policy.light_implementers", "--restart"]
+    assert cli.main([*command, "--clear"]) == 1
+    assert "unmanaged: not managed by launchd; restart `sm serve` yourself" in capsys.readouterr().err
+    assert config.load(unmanaged).policy["light_implementers"] == []
+
+    assert actions == restart_kicks(demo.parent) + restart_kicks(shared.parent)
+    actions.clear()
+    with config.edit_config(demo) as doc:
+        doc["policy"]["light_implementers"] = [{"reasoning_effort": "low"}]
+    assert cli.main([*command, "--clear"]) == 0  # The unmanaged instance was already up to date.
+    assert actions == restart_kicks(demo.parent) + restart_kicks(shared.parent)
+    actions.clear()
+    assert cli.main(command) == 1
+    assert "Nothing changed" in capsys.readouterr().out
+    assert actions == restart_kicks(demo.parent) + restart_kicks(other.parent) + restart_kicks(shared.parent)
 
 
 def test_bulk_tier_read_write_and_history(catalog, capsys, monkeypatch, tmp_path):

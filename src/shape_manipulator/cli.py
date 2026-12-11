@@ -880,6 +880,38 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     return old_policy, policy
 
 
+def _apply_light_routes(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
+    from . import launchd, server_restart
+
+    if not args.restart:
+        if changed:
+            if args.all_instances:
+                command = "sm config --all-instances"
+            elif os.environ.get("SM_HOME"):
+                command = f"SM_HOME={shlex.quote(str(homes[0].absolute()))} sm config"
+            else:
+                instance = args.instance or os.environ.get("SM_INSTANCE") or homes[0].name
+                command = f"sm -i {shlex.quote(instance)} config"
+            print(f"To apply the shaper policy, run {command} {args.key} --restart")
+        return 0
+
+    if not changed:
+        print("Nothing changed. Restarting to apply the saved settings.", flush=True)
+    managed = []
+    result = 0
+    # Directory aliases share a serve job. Separate homes can share just the config file.
+    for home in dict.fromkeys(home.resolve() for home in changed or homes):
+        if launchd.job_installed(home, "serve"):
+            managed.append(home)
+        else:
+            print(f"{home.name}: not managed by launchd; restart `sm serve` yourself", file=sys.stderr)
+            result = 1
+    result |= server_restart.restart_servers(managed)
+    if result:
+        args._error = "Could not restart every requested server"
+    return result
+
+
 def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
     if args.instance is not None:
         return _failure(args, 2, "--all-instances cannot be combined with -i/--instance", "error: ")
@@ -926,8 +958,9 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
             print(f"{home.name}: {args.key} {old} (unchanged)")
         else:
             print(f"{home.name}: {args.key} {old} -> {new}")
-    if args.key == "policy.light_implementers" and any(old != new for old, new in reports.values()):
-        print("Restart each changed instance's MCP server to apply the shaper policy.")
+    if args.key == "policy.light_implementers":
+        changed = [home for home, path in paths.items() if reports[path][0] != reports[path][1]]
+        return _apply_light_routes(args, homes, changed)
     return 0
 
 
@@ -936,6 +969,8 @@ def cmd_config(args: argparse.Namespace) -> int:
 
     implementer_key = args.key and args.key.startswith("implementer.")
     light_key = args.key == "policy.light_implementers"
+    if args.restart and not light_key:
+        return _failure(args, 2, "--restart requires policy.light_implementers", "error: ")
     if (args.add is not None or args.clear) and not light_key:
         return _failure(args, 2, "--add and --clear require policy.light_implementers", "error: ")
     if args.effort is not None and args.add is None:
@@ -962,8 +997,8 @@ def cmd_config(args: argparse.Namespace) -> int:
                 old, new = _config_value(home, args, None)
             label = "project.merge_policy" if args.key == "merge_policy" else args.key
             print(f"{label} = {new}")
-            if light_key and old != new:
-                print("Restart this instance's MCP server to apply the shaper policy.")
+            if light_key:
+                return _apply_light_routes(args, [home], [home] if old != new else [])
             return 0
         cfg = config.load(home / "config.toml")
         if args.key is None:
@@ -1268,6 +1303,8 @@ def build_parser() -> argparse.ArgumentParser:
     override.add_argument("--add", metavar="MODEL", help="add a light route using this catalog model's default effort")
     override.add_argument("--clear", action="store_true", help="clear policy.light_implementers")
     p.add_argument("--effort", metavar="EFFORT", help="choose the reasoning effort for --add (required offline)")
+    p.add_argument("--restart", action="store_true",
+                   help="apply policy.light_implementers by restarting managed servers after active work finishes")
     p.set_defaults(func=cmd_config)
 
     status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "

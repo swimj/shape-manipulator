@@ -53,8 +53,11 @@ compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L,
 how much context each measured shaper run received.
 
 To enable light hand-offs, run `sm -i <project> config` and copy the Sol model ID from
-the catalog. Run `sm -i <project> config policy.light_implementers --add MODEL` with that ID
-to save its default effort, then restart the instance's MCP server. Use
+the catalog. Run `sm -i <project> config policy.light_implementers --add MODEL --restart` with that ID
+to save its default effort and apply the route. The dispatcher finishes active hand-offs
+before sm restarts the managed server. To apply an earlier edit, run
+`sm -i <project> config policy.light_implementers --restart`. If you start `sm serve`
+by hand, restart it yourself. Use
 `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
 feedback turns, steer requests and outcomes by route. Add `--json` for packet-level data
 and totals.
