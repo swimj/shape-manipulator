@@ -181,6 +181,17 @@ def model_entries(server: AppServer, provider: str | None = None) -> Iterator[di
         params["cursor"] = page["nextCursor"]
 
 
+def catalog_default_effort(models: Iterable[dict[str, Any]], model: str) -> str:
+    ids = []
+    for entry in models:
+        ids.append(entry["model"])
+        if entry["model"] == model:
+            if effort := entry.get("defaultReasoningEffort"):
+                return effort
+            raise AppServerError(f"Codex reports no default reasoning effort for {model!r}. Supply an explicit effort.")
+    raise AppServerError(f"Unsupported implementer.model {model!r}. Valid options: {', '.join(ids) or '(none)'}.")
+
+
 def _effective_settings(server: AppServer, response: dict[str, Any],
                         models: Iterable[dict[str, Any]] | None = None) -> dict[str, str]:
     model = response.get("model")
@@ -191,11 +202,7 @@ def _effective_settings(server: AppServer, response: dict[str, Any],
         # An unset effort inherits the catalog entry for the resolved model/provider.
         if models is None:
             models = model_entries(server, response.get("modelProvider"))
-        entry = next((m for m in models if m["model"] == model), None)
-        if entry is None:
-            raise AppServerError(f"Codex reports no default reasoning effort for {model!r}. "
-                                 "Set it with sm config --offline implementer.reasoning_effort <effort>.")
-        effort = entry["defaultReasoningEffort"]
+        effort = catalog_default_effort(models, model)
     return {"model": model, "reasoning_effort": effort, "service_tier": response.get("serviceTier") or "default"}
 
 

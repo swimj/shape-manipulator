@@ -77,7 +77,8 @@ def _validate_choices(values: dict[str, str], edited_key: str, choices: dict[str
                              f"Valid options: {', '.join(options) or '(none)'}.")
 
 
-def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: dict[str, str]) -> dict[str, str]:
+def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: dict[str, str],
+                    *, model_default_effort: bool = False) -> dict[str, str]:
     """Check the requested route with the same model-specific choices as sm config."""
     validate_packet_implementer(choice)
     if not is_app_server(cfg):
@@ -86,6 +87,8 @@ def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: di
         with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
             server.initialize()
             catalog = list(codex_app.model_entries(server))
+            if model_default_effort:
+                choice = {**choice, "reasoning_effort": codex_app.catalog_default_effort(catalog, choice["model"])}
             if any(k not in defaults for k in IMPLEMENTER_KEYS):
                 defaults = {**codex_app.discover_settings(server, cwd, defaults, catalog), **defaults}
         values = {**defaults, **choice}

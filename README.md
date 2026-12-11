@@ -52,6 +52,13 @@ merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The re
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 how much context each measured shaper run received.
 
+To enable light hand-offs, run `sm -i <project> config` and copy the Sol model ID from
+the catalog. Run `sm -i <project> config policy.light_implementers --add MODEL` with that ID
+to save its default effort, then restart the instance's MCP server. Use
+`sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
+feedback turns, steer requests and outcomes by route. Add `--json` for packet-level data
+and totals.
+
 ### Hand a thread’s findings to the chief
 
 From a shape-manipulator checkout on the mini, install the shared skill for the agents

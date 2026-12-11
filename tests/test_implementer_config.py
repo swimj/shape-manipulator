@@ -31,7 +31,8 @@ def catalog(tmp_path, monkeypatch):
                               "serviceTiers": [{"id": "priority"}], "additionalSpeedTiers": ["fast"]}],
                     "nextCursor": "second-page"}
         assert params["cursor"] == "second-page"
-        return {"data": [{"model": "second", "supportedReasoningEfforts": [{"reasoningEffort": "low"}],
+        return {"data": [{"model": "second", "defaultReasoningEffort": "low",
+                          "supportedReasoningEfforts": [{"reasoningEffort": "low"}],
                           "serviceTiers": []},
                          {"model": "legacy", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]}
 
@@ -90,6 +91,67 @@ def test_model_change_checks_existing_service_tier(catalog, capsys):
     assert cli.main(["config", "implementer.model", "second"]) == 1
     assert "service_tier 'priority' for model 'second'. Valid options: default" in capsys.readouterr().err
     assert path.read_bytes() == before
+
+
+def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
+    path, factory, _ = catalog
+    command = ["config", "policy.light_implementers"]
+    assert cli.main(command) == 0
+    assert "policy.light_implementers = []" in capsys.readouterr().out
+    factory.assert_not_called()
+
+    assert cli.main([*command, "--add", "first", "--effort", "low"]) == 0
+    assert cli.main([*command, "--add", "second"]) == 0
+    saved = path.read_bytes()
+    assert cli.main([*command, "--add", "second"]) == 0 and path.read_bytes() == saved
+    cfg = config.load(path)
+    light = {"model": "second", "reasoning_effort": "low"}
+    choices = [{"model": "first", "reasoning_effort": "low"}, light]
+    assert cfg.policy["light_implementers"] == choices and cfg.implementer == {}
+    core = cli._core(cfg)
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    assert core.shaper_context(shaper)["policy"]["light_implementers"] == choices
+    assert core.config_view(chief)["policy"]["light_implementers"] == choices
+    item = core.intake_add(chief, "Hide the button")["id"]
+    args = (shaper, "Button", "S", "Hide the button", [item], "Checked by the UI test")
+    with pytest.raises(HandleError, match="not in policy.light_implementers"):
+        core.packet_propose(*args, implementer={"model": "first", "reasoning_effort": "high"})
+    pid = core.packet_propose(*args, implementer=light)["id"]
+    assert core.packet_get(chief, pid)["implementer"] == light
+
+    capsys.readouterr()
+    assert cli.main(["config"]) == 0
+    listing = capsys.readouterr().out
+    assert 'policy.light_implementers = [{"model": "first"' in listing
+    assert "choices: first, second, legacy" in listing
+    factory.reset_mock()
+    assert cli.main([*command, "--clear"]) == 0
+    assert config.load(path).policy["light_implementers"] == []
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize(("flags", "error"), [
+    (["--add", "unknown"], "Valid options: first, second, legacy"),
+    (["--add", "second", "--effort", "high"], "for model 'second'. Valid options: low"),
+    (["--add", "legacy"], "no default reasoning effort"),
+    (["--add", "two words", "--effort", "low", "--offline"], "without whitespace"),
+    (["--add", "second", "--offline"], "--effort"),
+])
+def test_invalid_light_route_leaves_config_intact(catalog, capsys, flags, error):
+    path, _, _ = catalog
+    before = path.read_bytes()
+    assert cli.main(["config", "policy.light_implementers", *flags]) != 0
+    assert error in capsys.readouterr().err and path.read_bytes() == before
+
+
+def test_offline_light_route_preserves_partial_entries(catalog):
+    path, factory, _ = catalog
+    with config.edit_config(path) as doc:
+        doc["policy"]["light_implementers"] = [{"reasoning_effort": "low"}]
+    assert cli.main(["config", "policy.light_implementers", "--add", "unlisted", "--effort", "medium", "--offline"]) == 0
+    assert config.load(path).policy["light_implementers"] == [
+        {"reasoning_effort": "low"}, {"model": "unlisted", "reasoning_effort": "medium"}]
+    factory.assert_not_called()
 
 
 def test_propose_revise_and_decide_packet_settings(catalog):
@@ -224,6 +286,21 @@ def pinned_instance(name, model="first", tier="default"):
     with config.edit_config(path) as doc:
         doc["implementer"] = {"model": model, "reasoning_effort": "low", "service_tier": tier}
     return path
+
+
+def test_bulk_light_routes_validate_inherited_tier_before_writing(catalog, capsys):
+    demo, _, _ = catalog
+    alpha = pinned_instance("alpha", tier="priority")
+    command = ["config", "--all-instances", "policy.light_implementers"]
+    before = [p.read_bytes() for p in (demo, alpha)]
+    assert cli.main([*command, "--add", "second"]) == 1
+    assert "alpha: Unsupported implementer.service_tier" in capsys.readouterr().err
+    assert [p.read_bytes() for p in (demo, alpha)] == before
+    assert cli.main([*command, "--add", "first"]) == 0
+    for path in (demo, alpha):
+        assert config.load(path).policy["light_implementers"] == [{"model": "first", "reasoning_effort": "high"}]
+    assert cli.main([*command, "--clear"]) == 0
+    assert all(config.load(p).policy["light_implementers"] == [] for p in (demo, alpha))
 
 
 def test_bulk_tier_read_write_and_history(catalog, capsys, monkeypatch, tmp_path):
