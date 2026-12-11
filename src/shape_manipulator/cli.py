@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, closing, suppress
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -745,6 +745,18 @@ def cmd_runs(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_routes(args: argparse.Namespace) -> int:
+    from . import routes
+
+    since = args.since or datetime.now(UTC).date() - timedelta(days=29)
+    report = routes.report(config.load().db_path, since)
+    if args.json:
+        _print(report)
+    else:
+        print(routes.render(report))
+    return 0
+
+
 def cmd_spend(args: argparse.Namespace) -> int:
     from .spend import report
 
@@ -785,11 +797,42 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         return _failure(args, 1, exc, "upgrade failed: ", "Could not complete the upgrade")
 
 
-def _config_value(home: Path, key: str, value: str | None, doc: tomlkit.TOMLDocument | None,
+def _light_routes(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None) -> tuple[str, str]:
+    from . import implementer
+
+    cfg = config.load(home / "config.toml")
+    routes = cfg.policy["light_implementers"]
+    old = json.dumps(routes)
+    if doc is None:
+        return old, old
+    if args.clear:
+        if routes:
+            doc["policy"]["light_implementers"] = []
+        return old, "[]"
+    choice = {"model": args.add}
+    if args.effort is not None:
+        choice["reasoning_effort"] = args.effort
+    if args.offline:
+        config.validate_packet_implementer(choice)
+    else:
+        cwd = Path(cfg.project.get("repo_path") or home).expanduser()
+        values = implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values,
+                                             choice, model_default_effort=args.effort is None)
+        choice["reasoning_effort"] = values["reasoning_effort"]
+    entries = doc.setdefault("policy", {}).setdefault("light_implementers", [])
+    if choice not in entries:
+        entries.append(choice)
+    return old, json.dumps(entries)
+
+
+def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None,
                   until: datetime | None = None) -> tuple[str, str]:
     """Read one value or stage an edit and report the before and after labels."""
     from . import implementer
 
+    key, value = args.key, args.value
+    if key == "policy.light_implementers":
+        return _light_routes(home, args, doc)
     path = home / "config.toml"
     merge_policy = key in ("project.merge_policy", "merge_policy")
     if key.startswith("implementer."):
@@ -834,7 +877,7 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
     if not homes:
         raise config.InstanceError(f"no instances under {config.root()}")
     paths = {home: (home / "config.toml").resolve() for home in homes}
-    editing = args.value is not None or args.clear_override
+    editing = args.value is not None or args.clear_override or args.add is not None or args.clear
     reports = {}
     failures = []
     with ExitStack() as edits:
@@ -848,7 +891,9 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
                         edits.enter_context(config.lock_config_directory(path.parent))
                         locked_dirs.add(path.parent)
                     documents[path] = edits.enter_context(config.edit_locked_config(path))
-                labels = _config_value(home, args.key, args.value, documents.get(path), until)
+                labels = _config_value(home, args, documents.get(path), until)
+                if path in reports and reports[path][1] != labels[1]:
+                    raise ValueError(f"shared config {path} would receive different values")
                 reports.setdefault(path, labels)
             except (Exception, SystemExit) as exc:
                 # Report malformed settings and catalog responses per instance.
@@ -867,6 +912,8 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
             print(f"{home.name}: {args.key} {old} (unchanged)")
         else:
             print(f"{home.name}: {args.key} {old} -> {new}")
+    if args.key == "policy.light_implementers" and any(old != new for old, new in reports.values()):
+        print("Restart each changed instance's MCP server to apply the shaper policy.")
     return 0
 
 
@@ -874,31 +921,44 @@ def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
     implementer_key = args.key and args.key.startswith("implementer.")
+    light_key = args.key == "policy.light_implementers"
+    if (args.add is not None or args.clear) and not light_key:
+        return _failure(args, 2, "--add and --clear require policy.light_implementers", "error: ")
+    if args.effort is not None and args.add is None:
+        return _failure(args, 2, "--effort requires --add MODEL", "error: ")
+    if light_key and args.value is not None:
+        return _failure(args, 2, "use --add MODEL [--effort EFFORT] or --clear with policy.light_implementers", "error: ")
     if args.until is not None and (not implementer_key or args.value is None):
         return _failure(args, 2, "--until requires an implementer key and value", "error: ")
     if args.clear_override and (not implementer_key or args.value is not None):
         return _failure(args, 2, "--clear-override requires an implementer key without a value", "error: ")
-    if args.offline and (args.value is None or not implementer_key):
-        return _failure(args, 2, "--offline requires an implementer key and value", "error: ")
+    if args.offline and not ((implementer_key and args.value is not None) or
+                             (light_key and args.add is not None and args.effort is not None)):
+        return _failure(args, 2, "--offline requires an implementer key and value or --add MODEL --effort EFFORT", "error: ")
     try:
         until = config.parse_until(args.until) if args.until is not None else None
         if args.all_instances:
             return _config_all(args, until)
-        if args.key in (None, "project.merge_policy", "merge_policy", "policy.handoff_lanes"):
-            home = config.home()
-            if args.value is not None:
+        home = config.home()
+        if args.key and not implementer_key:
+            if args.value is not None or args.add is not None or args.clear:
                 with config.edit_config(home / "config.toml") as doc:
-                    _config_value(home, args.key, args.value, doc)
-            cfg = config.load(home / "config.toml")
-            if args.key != "policy.handoff_lanes":
-                print(f"project.merge_policy = {cfg.merge_policy}")
-            if args.key in (None, "policy.handoff_lanes"):
-                print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
-            if args.key:
-                return 0
+                    old, new = _config_value(home, args, doc)
+            else:
+                old, new = _config_value(home, args, None)
+            label = "project.merge_policy" if args.key == "merge_policy" else args.key
+            print(f"{label} = {new}")
+            if light_key and old != new:
+                print("Restart this instance's MCP server to apply the shaper policy.")
+            return 0
+        cfg = config.load(home / "config.toml")
+        if args.key is None:
+            print(f"project.merge_policy = {cfg.merge_policy}")
+            print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
+            print(f"policy.light_implementers = {json.dumps(cfg.policy['light_implementers'])}")
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
-        settings, choices = implementer.configure(config.load(), config.home(), key=edit_key, value=args.value,
+        settings, choices = implementer.configure(cfg, home, key=edit_key, value=args.value,
                                                   until=until, show_choices=key is None, offline=args.offline)
     except (ValueError, OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "instance settings: ", "Could not read or update instance settings")
@@ -1178,18 +1238,22 @@ def build_parser() -> argparse.ArgumentParser:
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy", "policy.handoff_lanes",
+                                              "policy.light_implementers",
                                               *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
                        help="read a key for every instance listed by 'sm instances', or validate it for all before writing")
     scope.add_argument("--offline", action="store_true",
-                       help="save an implementer value without contacting Codex or checking catalog choices")
+                       help="save an explicit implementer value or light model/effort pair without a catalog check")
     override = p.add_mutually_exclusive_group()
     override.add_argument("--until", metavar="TIME",
                           help="override an implementer pin until local HH:MM today or an ISO datetime")
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
+    override.add_argument("--add", metavar="MODEL", help="add a light route using this catalog model's default effort")
+    override.add_argument("--clear", action="store_true", help="clear policy.light_implementers")
+    p.add_argument("--effort", metavar="EFFORT", help="choose the reasoning effort for --add (required offline)")
     p.set_defaults(func=cmd_config)
 
     status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "
@@ -1291,6 +1355,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("runs", "one instance", "recent runs with tokens, cost and chief code reads")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
+
+    p = command("routes", "one instance", "compare hand-off outcomes, tokens and rework by implementer route")
+    p.add_argument("--since", type=date.fromisoformat, metavar="YYYY-MM-DD",
+                   help="include hand-offs first started on or after this UTC date (default last 30 days)")
+    p.add_argument("--json", action="store_true", help="show per-packet records and per-route totals as JSON")
+    p.set_defaults(func=cmd_routes)
 
     p = command("spend", "one instance", "Claude spend trends, cost per merge, cache hits and shaper context",
                 description="Show recorded Claude spend by role, merge efficiency, cache hits and context size.")

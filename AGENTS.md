@@ -28,8 +28,11 @@ project codebases ("codelines") and manages the work that flows into them:
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
-  For a clearly mechanical hand-off, the shaper can suggest one exact model and/or effort
-  entry from `policy.light_implementers` on proposal or revision. The default list is empty.
+  For a hand-off, the rationale names the route and why. The shaper can suggest one exact
+  `policy.light_implementers` entry when the brief determines the diff, a mechanical check
+  catches mistakes, the blast radius is small and the change stays within one surface.
+  Event schema, projector, concurrency, locks, permissions, security, Git, dispatch and
+  merge work use the default. Doubt or an empty list also calls for the default.
 - **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
   all control state, connects recent work with his thinking about direction and captures intake
   when he asks or concrete work clearly emerges. In a weekly sync it reviews decisions, merges,
@@ -244,13 +247,19 @@ The log keeps one rotated copy. The chief can filter the newest records by subco
 Single-instance commands use `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the merge policy, hand-off lane count and public implementer keys. Each instance validates an edit
+It accepts the merge policy, hand-off lane count, light routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 For an implementer key, add `--until 23:59` for local time today or supply a future ISO
 datetime. Each read checks expiry. An active override appears as `fast (until 23:59, then default)`.
 Use `sm config <key> --clear-override` to restore the pin early, or set a new pin to replace
 the override. Both forms accept `--all-instances`.
+
+`sm config` lists the catalog model IDs and configured light routes. Use
+`sm config policy.light_implementers --add MODEL` to add that exact model with its
+catalog default effort, or supply `--effort EFFORT`. An offline add requires both values.
+Read the list with the key alone and empty it with `--clear`. Restart the instance's MCP
+server after editing the list so the shaper receives the policy.
 
 ## Execution modes
 
@@ -454,6 +463,8 @@ sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config implementer.reasoning_effort high
+sm -i <project> config policy.light_implementers --add MODEL  # use the catalog ID shown by sm config
+sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
 sm -i <project> feedback <handle> "<message>"  # revise the open PR in its original thread

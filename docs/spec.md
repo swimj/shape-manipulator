@@ -596,7 +596,7 @@ Readiness signals weigh on proposals; none is a hard gate:
 - serves the current priority, if the wiki records one
 - accounts for any conditions in `active_lessons` that made similar work premature
 
-S, M and L describe the delivery. S touches one file or narrow surface, M spans several related files or surfaces, and L coordinates several distinct surfaces. The rationale includes a short difficulty judgment about ambiguity, interactions and verification. Only clearly mechanical, well-bounded hand-offs warrant a light suggestion.
+S, M and L describe the delivery. S touches one file or narrow surface, M spans several related files or surfaces, and L coordinates several distinct surfaces. The rationale gives a short difficulty judgment and explains the chosen hand-off route. A light suggestion requires a fully determined diff, a mechanical check that catches mistakes, a small blast radius and no cross-surface interactions. Event schema or projector changes, concurrency, locks, permissions or security, Git, dispatch and merge paths use the default. When in doubt the shaper uses the default.
 
 The bias to build: an item sized S that has been open for at least `build_bias_hours` (default 4) with no open question is proposed, whatever its strategic timing.
 
@@ -761,6 +761,24 @@ bytes, open and held intake, packets outside the merged, rejected, abandoned and
 Ratios show USD per KiB or per entry. The shaper table pairs measured inputs with each
 run's cost. Runs predating measurement still contribute to the other views.
 
+### Comparing hand-off routes
+
+`sm -i <project> routes --since YYYY-MM-DD` includes hand-offs whose first recorded
+start falls on or after that UTC date. A failure before the thread opens uses the failure
+date. The default window starts 29 days before today. Each row shows the handle, title,
+size, kickoff route, current packet state and lifetime totals. The report reads the local
+event log and its projections. `--json` also gives the requested settings and recorded
+kickoff model and effort.
+
+Instance-routed hand-offs group under `default`. Explicit routes group by the recorded
+model and effort, including inherited keys. If the recorded settings differ from the
+request, the report counts the kickoff under `default`. A requested route with missing kickoff settings counts
+under `unverified`. Later replies and PR turns contribute to the same hand-off. Input counts
+uncached tokens and cache counts reads plus writes. Token sums include only recorded
+implementer usage. A dash (JSON null) means no value was recorded for that metric.
+Rework counts blocked stops, delivered PR feedback turns and steer requests. The totals
+show the hand-off count, sums and outcome counts for each route.
+
 ### Joining implementation work
 
 `sm work` prints the board. Run `sm -i <project> attach <handle-or-id>` in a terminal on the mini to join a packet with a recorded thread and worktree. This works during a run, after a planned stop or question, and when revisiting a PR. The command runs the interactive client in the recorded worktree using the resume command for the harness in `run_started`. Older runs default to Codex. A packet that has never started and an older run without a thread report why joining is unavailable.
@@ -794,6 +812,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - `[project]` names the codeline, repo path on disk, GitHub `owner/repo`, base branch and worktree root. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - `[policy]`: `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - Under `[policy]` in the instance’s `config.toml`, `light_implementers` lists the exact choices a shaper may suggest. Each table contains `model`, `reasoning_effort`, or both. For example, `light_implementers = [{ reasoning_effort = "low" }]` permits the instance model with low effort. The default is an empty list. The MCP server loads shaping policy at startup. Every proposal, revision or chief edit that supplies settings checks the resulting combination against the Codex catalog used by `sm config`.
+- `sm config` shows the light routes alongside the implementer pins and catalog model IDs. Read just the list with `sm config policy.light_implementers`. Add a route with `sm config policy.light_implementers --add MODEL` to store that model's catalog default effort explicitly. Supply `--effort EFFORT` to select another supported effort. The check includes the inherited service tier. Repeating an entry keeps one copy. With `--offline`, supply both the model and effort for syntax-only validation. `sm config policy.light_implementers --clear` empties the list. Restart the instance's MCP server after a change for the shaper to use the edited list.
 - `[policy].lesson_issue_repo` selects the upstream GitHub repository for approved sm lessons. It defaults to `swimj/shape-manipulator`.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, first set the count to 1. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
@@ -804,7 +823,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` returns effective values in `implementer` and the active keys' `until` and `pinned` fields in `implementer_overrides`.
 - A plain set replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the merge policy, hand-off lane count and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the merge policy, hand-off lane count, light routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Processes (launchd, in `ops/launchd/`)
