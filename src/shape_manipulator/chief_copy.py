@@ -121,11 +121,13 @@ def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
                 if link.is_dir() and not link.is_symlink():
                     _remove(link)  # repair a broken publication
                 pending.replace(link)
+                active = slot
             except BaseException:
                 _remove(pending)
                 _remove(checkout)
                 raise
-        return {"path": str(link), "ref": f"origin/{project.base}", "commit": revision, "checked_at": checked_at}
+        return {"path": str(link), "target": str(root / active), "ref": f"origin/{project.base}",
+                "commit": revision, "checked_at": checked_at}
 
 
 def prepare_shaper(cfg: Config, home: Path, *, dry_run: bool = False) -> tuple[Path, str | None]:

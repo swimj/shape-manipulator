@@ -574,6 +574,21 @@ class Core:
             raise HandleError(str(exc)) from exc
 
     @handle("chief")
+    def chief_launch(self, caller: Caller, launch_id: int | None = None) -> dict[str, Any]:
+        if launch_id is not None:
+            _require(type(launch_id) is int and 0 < launch_id < 2**63, "launch_id must be a positive integer")
+        row = self.store.query_one("""
+            SELECT boot.id, boot.record,
+                   (SELECT MAX(id) FROM chief_launches
+                     WHERE session_id = boot.session_id AND id < boot.id) AS previous_id
+              FROM chief_launches AS boot
+             WHERE boot.id = COALESCE(?, (SELECT MAX(id) FROM chief_launches))
+        """, (launch_id,))
+        if row is None:
+            raise HandleError("No matching chief launch recorded for this instance")
+        return {"launch_id": row["id"], "previous_session_launch_id": row["previous_id"], **json.loads(row["record"])}
+
+    @handle("chief")
     def chief_refresh(self, caller: Caller) -> dict[str, str]:
         if self.refresh_chief_copy is None:
             raise HandleError("No codeline copy configured")

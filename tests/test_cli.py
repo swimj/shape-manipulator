@@ -579,7 +579,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
     investigator = definitions["investigator"]
     assert investigator["model"] == "inherit" and str(copy / "current") in investigator["prompt"]
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
-    reads -= {"chief_refresh", "chief_reload", "research_get"}  # Reserved for the main chief.
+    reads -= {"chief_launch", "chief_refresh", "chief_reload", "research_get"}  # Reserved for the main chief.
     assert set(investigator["tools"]) == {
         "Read", "Grep", "Glob", "WebFetch", "WebSearch", *packet_files, *("mcp__sm__" + h for h in reads),
     }
@@ -816,7 +816,10 @@ def test_chief_launch_skips_linked_upload_directories(sm_home, tmp_path, linked)
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     directory.symlink_to(outside, target_is_directory=True)
-    _, argv, _ = cli.chief_command(config.load(), sm_home, resume=sid, prepare_uploads=True)
+    from shape_manipulator.chief_launch import Session
+
+    cfg = config.load()
+    _, argv, _ = cli.chief_command(cfg, sm_home, session=Session.select(cfg, sm_home, resume=sid), prepare_uploads=True)
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert "additionalDirectories" not in settings["permissions"] and not list(outside.iterdir())
 

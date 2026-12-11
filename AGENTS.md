@@ -154,6 +154,7 @@ src/shape_manipulator/
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # publish the fetched base and pin its commit for shaper passes
+  chief_launch.py        # immutable diagnostics for each interactive chief boot
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
@@ -345,6 +346,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   to ask Justin to exit and run `sm -i <project> chief --continue`.
   Use `--resume <session-id>` for a specific conversation. Both resumed launches pass
   `--system-prompt-snapshot off` to load the current prompt alongside the current tools.
+- **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
+  Each record fixes the versions, paths, flags, mode, environment and published copy at boot.
+  The chief can follow the preceding launch ID for the same conversation. With no ID,
+  the tool reads the instance's latest attempt, including a failed launch publish.
+  Use `chief_refresh` for the current base and `config_view` for current settings.
 - **Chief memory** lives in `<instance>/chief-code/memory/`. Both modes launch in
   `<instance>/chief-code/`, so workspace trust covers memory. Refresh rotates the checkout
   slots beside it. On launch, sm moves `<instance>/chief-memory/` into place. If both

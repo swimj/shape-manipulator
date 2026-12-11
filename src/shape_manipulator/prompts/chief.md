@@ -19,6 +19,15 @@ and use relative glob patterns. Justin can attach files without pasting them or 
 
 ## Keeping your instructions current
 
+When something about your own session seems off, look first at `chief_launch` with
+the launch ID from your latest SessionStart message. For example, check the boot mode
+when you cannot read code. A wiki-only chief delegates code reads even if a copy exists.
+Every field describes that launch. Use `chief_refresh` for the current published base
+and `config_view` for current settings. Follow `previous_session_launch_id` to compare
+boots of this conversation. Calling `chief_launch` without an ID gives the instance's
+latest launch attempt, which can belong to another conversation. Terminal and parent
+process details describe startup. Justin can connect through Remote Control later.
+
 For each `status` or `chief_reload` call, copy `tools_version` from that tool's description
 in your current tool list. Claude Code refreshes tool definitions on `--continue` and
 can replay the old MCP server instructions. If the description has no stamp, ask Justin

@@ -462,6 +462,7 @@ For a weekly sync, the chief reviews your chosen period, the time since the last
 | --- | --- | --- |
 | `chief_reload(tools_version?)` | chief | Return the current chief prompt, MCP instructions and guidance version with a supersession notice. A missing or stale tools version prompts Justin to reopen the session. |
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
+| `chief_launch(launch_id?)` | chief | Read the boot identified by SessionStart. Omit the ID for the instance's latest attempt. The result links to the previous boot of the same Claude conversation. |
 | `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
@@ -839,6 +840,25 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   configured `origin/<base_branch>` on launch. A SessionStart hook gives the chief the commit and UTC check time.
   `sm upgrade`, the first harvest and each newly harvested merge also refresh the copy. A failed fetch leaves the published
   revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
+- Each interactive launch attempt records its UTC time, sm version, executable and package
+  path, Claude executable resolved on PATH and version, instance and working directories,
+  session UUID, launch kind, resume selection, mode, Bash and channel flags. A version probe
+  has a one-second timeout and reports `unknown` on failure. The code-copy fields describe
+  the presence, target and commit of `current/` at launch. The publish status distinguishes
+  a successful refresh, a failed attempt with a short reason, and a launch that skipped refresh.
+  Later refreshes leave the record intact.
+- `chief_launch(launch_id)` reads the record named in the SessionStart hook. Its
+  `previous_session_launch_id` leads back through boots of the same session, including
+  explicit resumes and continuations. With no ID, the tool returns the instance's latest
+  attempt. On `--continue` with no eligible transcript, the record shows the requested
+  launch kind and the newly allocated UUID, with `resume_selected` false. The instance keeps these
+  diagnostics in the `chief_launches` table outside the event projection. Dry runs and
+  headless roles skip recording.
+- Environment capture allows PATH, TERM, TERM_PROGRAM and CLAUDE_CODE_ENTRYPOINT. SSH,
+  tmux, Rex and Claude remote markers record presence only. The parent chain contains
+  executable names in nearest-parent-first order. The chief uses these as startup evidence.
+  A Remote Control connection made during the session can have the same boot record as
+  the local terminal that started it.
 - Chief launch and `chief_reload` share one builder for the instance’s rendered prompt and
   MCP server instructions. sm hashes the two instruction texts before adding their version
   stamps. The launch prompt carries that guidance version. Both sources identify the server

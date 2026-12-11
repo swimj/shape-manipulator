@@ -87,6 +87,14 @@ CREATE TABLE IF NOT EXISTS chief_transcript_cursors (
     last_ts     TEXT
 );
 
+-- Local boot diagnostics. These survive projection rebuilds and have no activity events.
+CREATE TABLE IF NOT EXISTS chief_launches (
+    id         INTEGER PRIMARY KEY,
+    session_id TEXT,
+    record     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chief_launches_session ON chief_launches (session_id, id);
+
 -- Guard against accidental edits of the log.
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
