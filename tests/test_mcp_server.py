@@ -20,7 +20,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
-from shape_manipulator import agents, cli, config, launchd, mcp_server
+from shape_manipulator import agents, chief_events, cli, config, launchd, mcp_server
 from shape_manipulator.config import Config
 from shape_manipulator.core import HANDLES, Caller, Core
 from shape_manipulator.mcp_server import http_app
@@ -219,6 +219,14 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
                 "sm event. Packet merged: cc.", "sm event. Hand-off blocked on a question: dd.",
                 "sm event. Awaiting decision: aa, bb.", "sm event. Research answered: q-11.",
             ]
+            append("packet_proposed", "pkt_ff", handle="ff", execution="handoff")
+            append("pr_opened", "pkt_ff")
+            event = append("pr_feedback_finished", "pkt_ff", reason=secret)
+            assert chief_events.wakes_chief(event.kind, event.payload)
+            assert chief_events.notices(core.store, event.seq - 1, event.seq) == [
+                "sm event. PR feedback needs you: ff.",
+            ]
+            assert message(notifications) == "sm event. PR feedback needs you: ff."
         append("packet_merged", "pkt_dd")
         with connected() as notifications:
             with pytest.raises(ValueError), producer.transaction():
@@ -228,6 +236,20 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
             assert message(notifications) == "sm event. Packet merged: aa."
     producer.close()
     core.store.close()
+
+
+@pytest.mark.parametrize("reason_payload", [{}, {"reason": ""}, {"reason": None}])
+def test_pr_feedback_finish_without_reason_does_not_notify_chief(reason_payload):
+    store = Store(":memory:")
+    try:
+        store.append("packet_proposed", actor="shaper:run_1", subject="pkt_ff",
+                     payload={"handle": "ff", "execution": "handoff"})
+        event = store.append("pr_feedback_finished", actor="harvester", subject="pkt_ff",
+                             payload={"result": "new-head", **reason_payload})
+        assert not chief_events.wakes_chief(event.kind, event.payload)
+        assert chief_events.notices(store, event.seq - 1, event.seq) == []
+    finally:
+        store.close()
 
 
 def test_broken_chief_wake_pipe_does_not_fail_a_commit(tmp_path):

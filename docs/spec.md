@@ -969,9 +969,10 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   tool list, working-directory limits and PreToolUse guards apply in the background.
 - The interactive chief receives live notices over its authenticated `/mcp` connection.
   A completed shaper pass reports the handles it left awaiting a decision together.
-  A merge, a hand-off blocked on a question and an answered research question also
-  wake the chief. It looks up the handles and tells Justin in the conversation, including
-  through Remote Control. Only Justin's explicit word authorizes a decision or reply.
+  Merges, hand-offs blocked on a question, PR feedback finishes that record a
+  `feedback_question` and answered research questions also wake the chief. It looks up
+  the handles and tells Justin in the conversation, including through Remote Control.
+  Only Justin's explicit word authorizes a decision or reply.
   Notices contain fixed text and generated references. The server reads committed events
   after a nonblocking wake on the store's private FIFO. Each connected stream starts at
   the current event sequence. Status remains the way to catch up after a disconnect.
