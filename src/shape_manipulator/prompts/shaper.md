@@ -170,8 +170,9 @@ open question gets proposed, whatever its strategic timing.
   files or surfaces, and L coordinates changes across several distinct surfaces.
 - Give a short difficulty judgment in the rationale. Consider ambiguity, interactions and how
   directly the result can be checked. Even a one-file change can require deep reasoning.
-- For a hand-off, suggest one exact `policy.light_implementers` entry from `shaper_context`
-  as `implementer` only when all four conditions hold.
+- For a hand-off, choose `route="light"` when it is configured and all four conditions hold.
+  `shaper_context.routes` gives each available name and its model and effort. Pass the name.
+  Dispatch resolves it at kickoff.
   1. The brief fully determines the diff. Examples include specified copy or docs, a prompt edit,
      config following an existing pattern, and tests mirroring existing ones.
   2. A test, build or other deterministic check would catch a mistake.
@@ -182,8 +183,8 @@ open question gets proposed, whatever its strategic timing.
   A prompt-text tweak, pinning a test token or hiding a button can qualify when each has a
   mechanical check. Dispatch changes, the Mac app's async refresh, the read-scope hook and
   the event model always use the default. If in doubt, use the default. In the rationale,
-  name the route you chose and why. An empty list means use the default. Omit `implementer`
-  on a default proposal. On revision, omission keeps the route and an empty object restores the default.
+  name the route you chose and why. Use the default when no suitable named route is configured. Omit `route`
+  on a default proposal. On revision, omission keeps the route and `route="default"` restores the default.
   Changing an approved route requires a fresh go.
 - When a packet needs code from another packet, pass its handle or id in `builds_on` on
   `packet_propose` or `packet_revise`. Independent edits can overlap and rebase. Leave

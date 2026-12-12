@@ -454,7 +454,7 @@ class Restack:
             return agents.execute_app_thread(
                 plan, git_dirs=self.project.git_writable_roots(wt, self.cmd),
                 network_access=bool(job.get("agent_push")),
-                settings=implementer.handoff_settings(cfg, self.store, self.home, p, plan),
+                settings=implementer.resume_settings(cfg, self.store, self.home, p, plan),
                 pass_fds=pass_fds)
 
     def resolve(self, cfg: Config, pid: str) -> str:

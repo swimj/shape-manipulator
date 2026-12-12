@@ -5,6 +5,7 @@ import logging
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,8 +14,8 @@ import tomlkit
 
 from . import codex_app
 from .agents import RunPlan, is_app_server, locked
-from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, edit_config,
-                     validate_identifiers, validate_packet_implementer)
+from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, configured_routes, edit_config,
+                     packet_route_name, route_defaults, validate_identifiers, validate_packet_implementer)
 from .store import Store
 
 
@@ -176,37 +177,52 @@ def configure_document(
 
 def configure(cfg: Config, instance_dir: Path, *, key: str | None = None, value: str | None = None,
               until: datetime | None = None, show_choices: bool = False, offline: bool = False,
-              cwd: Path | None = None, wait: bool = True) -> tuple[ImplementerSettings, dict[str, list[str]]]:
+              cwd: Path | None = None, wait: bool = True) -> tuple[ImplementerSettings, dict[str, list[str]], dict[str, dict[str, str]]]:
     """Resolve, validate and commit against the same locked snapshot of the pins."""
     with edit_config(instance_dir / "config.toml", wait=wait) as doc:
         settings, choices, bootstrap = configure_document(
             doc, cfg, instance_dir, key=key, value=value, until=until,
             show_choices=show_choices, offline=offline, cwd=cwd)
+        routes = {"default": route_defaults(settings.values), **configured_routes(doc)}
     if bootstrap and not offline and all(k in settings.pins for k in IMPLEMENTER_KEYS):
         print(f"{cfg.name}: pinned implementer " + ", ".join(f"{k}={v}" for k, v in settings.pins.items()), flush=True)
-    return settings, choices
+    return settings, choices, routes
 
 
 def settings(cfg: Config, instance_dir: Path, *, cwd: Path | None = None, wait: bool = True) -> dict[str, str]:
     """Resolve defaults and read effective settings for this hand-off."""
-    resolved, _ = configure(cfg, instance_dir, cwd=cwd, wait=wait)
+    resolved, _, _ = configure(cfg, instance_dir, cwd=cwd, wait=wait)
     return resolved.values
 
 
-def handoff_settings(cfg: Config, store: Store, instance_dir: Path, packet: dict, plan: RunPlan) -> dict[str, str]:
-    choice = packet["implementer"]
-    if plan.reply:
-        retry = packet["run_id"] == plan.run_id and packet["model"]
-        if choice or retry:
-            if recorded := recorded_settings(store, packet["id"]):
-                return recorded
-    defaults = settings(cfg, instance_dir, cwd=plan.cwd)
-    if plan.reply or not choice:
-        return defaults
+def resume_settings(cfg: Config, store: Store, instance_dir: Path, packet: dict, plan: RunPlan) -> dict[str, str]:
+    retry = packet["run_id"] == plan.run_id and packet["model"]
+    if packet["route"] != "default" or retry:
+        if recorded := recorded_settings(store, packet["id"]):
+            return recorded
+    return settings(cfg, instance_dir, cwd=plan.cwd)
+
+
+@dataclass
+class KickoffSettings:
+    values: dict[str, str]
+    requested: dict[str, str]
+    applied_route: str
+
+
+def kickoff_settings(cfg: Config, instance_dir: Path, packet: dict, plan: RunPlan) -> KickoffSettings:
+    defaults, _, routes = configure(cfg, instance_dir, cwd=plan.cwd)
+    route = packet_route_name(packet, routes)
+    choice = packet["implementer"] if route == "pinned" else routes.get(route)
+    if route == "default":
+        return KickoffSettings(defaults.values, {}, route)
     try:
-        return packet_settings(cfg, plan.cwd, defaults, choice)
+        if not choice:
+            raise ValueError(f"the {route} route has no configured entry")
+        values = packet_settings(cfg, plan.cwd, defaults.values, choice)
+        return KickoffSettings(values, choice, route)
     except ValueError as exc:
         plan.log_path.parent.mkdir(parents=True, exist_ok=True)
         with plan.log_path.open("a") as log:
-            log.write(f"# Using instance implementer settings {defaults} for this run. Packet settings {choice}: {exc}\n")
-        return defaults
+            log.write(f"# Using instance implementer settings {defaults.values} for this run. Packet {route} settings {choice}: {exc}\n")
+        return KickoffSettings(defaults.values, choice or {}, "default")

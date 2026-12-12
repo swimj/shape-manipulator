@@ -620,7 +620,8 @@ def test_packet_routing_through_mcp(tmp_path, monkeypatch):
     low = {"reasoning_effort": "low"}
     cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=tmp_path, db_path=tmp_path / "state.db",
                  implementer={"model": "test", "reasoning_effort": "high", "service_tier": "default"})
-    cfg.policy.update(light_implementers=[low], shape_on_request=False)
+    cfg.routes = {"light": {"model": "test", **low}}
+    cfg.policy["shape_on_request"] = False
     (tmp_path / "config.toml").write_text(config.render(cfg))
     server = Mock(spec=codex_app.AppServer)
     server.request.return_value = {"data": [{"model": "test", "supportedReasoningEfforts": [
@@ -630,15 +631,19 @@ def test_packet_routing_through_mcp(tmp_path, monkeypatch):
     with serving(cfg, cli._core(cfg)):
         item = payload(call(cfg, "chief", "intake_add", {"text": "Rename a label"}))["id"]
         proposal = {"title": "Rename", "body_md": "Rename a label.", "size": "S",
-                    "item_ids": [item], "rationale": "One literal", "implementer": low}
+                    "item_ids": [item], "rationale": "One literal", "route": "light"}
         ref = {"id": payload(call(cfg, "shaper", "packet_propose", proposal))["handle"]}
-        assert payload(call(cfg, "chief", "status"))["awaiting_decision"][0]["implementer"] == low
-        revision = {**ref, "body_md": "Rename the menu label.", "rationale": "One menu", "implementer": {}}
+        assert payload(call(cfg, "chief", "status"))["awaiting_decision"][0]["route"] == "light"
+        revision = {**ref, "body_md": "Rename the menu label.", "rationale": "One menu", "route": "default"}
         payload(call(cfg, "shaper", "packet_revise", revision))
         assert payload(call(cfg, "chief", "packet_get", ref))["implementer"] == {}
+        payload(call(cfg, "chief", "packet_route", {**ref, "route": "light"}))
+        assert payload(call(cfg, "chief", "packet_get", ref))["route"] == "light"
+        assert call(cfg, "chief", "packet_decide", {**ref, "decision": "go", "route": "light", "implementer": low}).is_error
         payload(call(cfg, "chief", "packet_route", {**ref, "implementer": {"model": "test"}}))
         payload(call(cfg, "chief", "packet_decide", {**ref, "decision": "go", "implementer": low}))
-        assert payload(call(cfg, "chief", "packet_get", ref))["implementer"] == low
+        pinned = payload(call(cfg, "chief", "packet_get", ref))
+        assert pinned["implementer"] == low and pinned["route"] == "pinned"
 
 
 def test_chief_steer_by_handle_uses_the_authenticated_role(server):

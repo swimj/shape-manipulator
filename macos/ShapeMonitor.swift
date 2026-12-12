@@ -980,7 +980,8 @@ struct WorkView: View {
                     if let question = packet.feedback_question, ["pr_open", "merge_blocked"].contains(packet.state) {
                         Markdown.inline(question).font(.callout)
                     }
-                    if let settings = packet.handoffSettings {
+                    if let settings = packet.handoffSettings(expanded: expanded.contains(packet.id),
+                                                            routes: snapshot.implementer_routes) {
                         Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
                     }
                     if packet.waitingOnShaper || packet.state == "deferred", let note = packet.decision_note {

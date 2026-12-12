@@ -42,7 +42,9 @@ def _arguments(args: argparse.Namespace, code: int) -> dict:
         if value is None or value is False or value == []:
             continue
         numeric_option = key in {"after", "last", "days", "timeout", "port"} and type(value) is int
-        if key in CHOICE_FIELDS.get(args.command, ()) or type(value) is bool or (numeric_option and value.bit_length() <= 63):
+        if args.command == "config" and key == "key" and value.startswith("routes."):
+            result[key] = "routes.[redacted]"
+        elif key in CHOICE_FIELDS.get(args.command, ()) or type(value) is bool or (numeric_option and value.bit_length() <= 63):
             result[key] = value
         elif args.command == "config" and key == "value" and value in PUBLIC_SETTINGS.get(args.key, ()):
             result[key] = value

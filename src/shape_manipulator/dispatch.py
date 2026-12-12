@@ -639,6 +639,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
     trace = plan.log_path.with_suffix(".worktrees")
 
+    kickoff_settings: implementer.KickoffSettings | None = None
+
     def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> None:
         nonlocal queued_seq
         payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name, **(effective or {})}
@@ -648,6 +650,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 return
             payload["resumed"] = True
         else:
+            if kickoff_settings:
+                payload.update(applied_route=kickoff_settings.applied_route, requested_implementer=kickoff_settings.requested)
             payload["base_branch"] = packet["base_branch"]
             if packet["base_commit"]:
                 payload["base_commit"] = packet["base_commit"]
@@ -696,7 +700,11 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                             if packet["execution"] == "handoff" else None)
                 settings = None
                 if packet["execution"] == "handoff":
-                    settings = implementer.handoff_settings(cfg, store, instance_dir, packet, plan)
+                    if plan.reply:
+                        settings = implementer.resume_settings(cfg, store, instance_dir, packet, plan)
+                    else:
+                        kickoff_settings = implementer.kickoff_settings(cfg, instance_dir, packet, plan)
+                        settings = kickoff_settings.values
                 # If dispatch dies, keep a retry out until this app-server has exited.
                 result = agents.execute_app_thread(plan, git_dirs=git_dirs,
                                                    pass_fds=(lock.f.fileno(),),

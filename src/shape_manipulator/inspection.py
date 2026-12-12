@@ -67,8 +67,6 @@ def public_config(home: Path) -> dict:
             policy[key] = value if type(value) in (int, float, bool) else "[redacted]"
     policy["notify_command_configured"] = bool(cfg.policy.get("notify_command"))
     policy["lesson_issue_repo"] = public_text(cfg.policy["lesson_issue_repo"], repo_slug)
-    policy["light_implementers"] = [{k: public_text(v) for k, v in choice.items()}
-                                    for choice in cfg.policy["light_implementers"]]
     settings = config.ImplementerSettings(cfg.implementer)
     return {
         "server": {"host": public_text(cfg.host, r"[\w.:\[\]-]+"), "port": cfg.port,
@@ -85,6 +83,8 @@ def public_config(home: Path) -> dict:
             for key, until in settings.expiries.items()
         },
         "policy": policy,
+        "routes": {public_text(name): {k: public_text(v) for k, v in pair.items()}
+                   for name, pair in cfg.route_settings.items()},
         "timer_seconds": {role: job["StartInterval"] for role, job in job_templates(cfg).items()
                           if "StartInterval" in job},
     }
