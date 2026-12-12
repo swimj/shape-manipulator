@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import tomllib
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
@@ -99,38 +100,40 @@ def test_model_change_checks_existing_service_tier(catalog, capsys):
 
 def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     path, factory, _ = catalog
-    command = ["config", "policy.light_implementers"]
+    command = ["config", "routes.light"]
     assert cli.main(command) == 0
-    assert "policy.light_implementers = []" in capsys.readouterr().out
+    assert "routes.light = (unset)" in capsys.readouterr().out
     factory.assert_not_called()
 
-    assert cli.main([*command, "--add", "first", "--effort", "low"]) == 0
-    assert "sm -i demo config policy.light_implementers --restart" in capsys.readouterr().out
-    assert cli.main([*command, "--add", "second"]) == 0
+    assert cli.main([*command, "first", "--effort", "low"]) == 0
+    assert "sm -i demo config routes.light --restart" in capsys.readouterr().out
+    assert cli.main([*command, "second"]) == 0
     saved = path.read_bytes()
-    assert cli.main([*command, "--add", "second"]) == 0 and path.read_bytes() == saved
+    assert cli.main([*command, "second"]) == 0 and path.read_bytes() == saved
     cfg = config.load(path)
     light = {"model": "second", "reasoning_effort": "low"}
-    choices = [{"model": "first", "reasoning_effort": "low"}, light]
-    assert cfg.policy["light_implementers"] == choices and cfg.implementer == {}
+    assert cli.main(["config", "routes.batch", "first", "--effort", "low"]) == 0
+    cfg = config.load(path)
+    choices = {"light": light, "batch": {"model": "first", "reasoning_effort": "low"}}
+    assert cfg.routes == choices and cfg.implementer == {}
     core = cli._core(cfg)
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
-    assert core.shaper_context(shaper)["policy"]["light_implementers"] == choices
-    assert core.config_view(chief)["policy"]["light_implementers"] == choices
+    assert core.shaper_context(shaper)["routes"] == {"default": {}, **choices}
+    assert core.config_view(chief)["routes"] == {"default": {}, **choices}
     item = core.intake_add(chief, "Hide the button")["id"]
     args = (shaper, "Button", "S", "Hide the button", [item], "Checked by the UI test")
     pid = core.packet_propose(*args, route="light")["id"]
     assert core.packet_get(chief, pid)["route"] == "light"
-    assert snapshot(cfg)["implementer_routes"]["light"] == choices[0]
+    assert snapshot(cfg)["implementer_routes"]["light"] == light
 
     capsys.readouterr()
     assert cli.main(["config"]) == 0
     listing = capsys.readouterr().out
-    assert 'policy.light_implementers = [{"model": "first"' in listing
+    assert '"light": {"model": "second", "reasoning_effort": "low"}' in listing
     assert "choices: first, second, legacy" in listing
     factory.reset_mock()
     assert cli.main([*command, "--clear"]) == 0
-    assert config.load(path).policy["light_implementers"] == []
+    assert config.load(path).routes == {"batch": choices["batch"]}
     factory.assert_not_called()
 
 
@@ -167,17 +170,17 @@ def test_config_restart_writes_before_waiting_and_holds_server_locks(catalog, la
             assert "waiting to restart the server (shaper" in capsys.readouterr().out
             assert not actions
             with config.lock_config_directory(home, wait=False):
-                assert config.load(path).policy["light_implementers"] == [{"model": "first", "reasoning_effort": "high"}]
+                assert config.load(path).routes == {"light": {"model": "first", "reasoning_effort": "high"}}
             assert cli.main(["-i", "demo", "dispatch", "--once"]) == 0
             assert upgrade_pending.PAUSED in capsys.readouterr().out
             held.close()
 
         monkeypatch.setattr(server_restart.time, "sleep", release)
-        assert cli.main(["-i", "demo", "config", "policy.light_implementers", "--add", "first", "--restart"]) == 0
+        assert cli.main(["-i", "demo", "config", "routes.light", "first", "--restart"]) == 0
     assert actions == restart_kicks(home)
     assert "demo: server restarted" in capsys.readouterr().out
     row, = command_log.recent(home, "config", 1)
-    assert row["args"]["restart"] and row["args"]["add"] == command_log.REDACTED
+    assert row["args"]["restart"] and row["args"]["value"] == command_log.REDACTED
 
 
 @pytest.mark.parametrize("flags", [[], ["--clear"]])
@@ -186,7 +189,7 @@ def test_config_restart_applies_unchanged_settings(catalog, launchctl, capsys, f
     launchd.install(config.load(path), path.parent)
     _, actions = launchctl
     actions.clear()
-    assert cli.main(["config", "policy.light_implementers", *flags, "--restart"]) == 0
+    assert cli.main(["config", "routes.light", *flags, "--restart"]) == 0
     assert "Nothing changed" in capsys.readouterr().out
     assert actions == restart_kicks(path.parent)
 
@@ -196,7 +199,7 @@ def test_config_restart_cleans_up_on_failure_or_interrupt(catalog, launchctl, mo
     path, _, _ = catalog
     home = path.parent
     launchd.install(config.load(path), home)
-    command = ["config", "policy.light_implementers", "--restart"]
+    command = ["config", "routes.light", "--restart"]
 
     def fail(argv, **kwargs):
         assert upgrade_pending.is_pending(home)
@@ -217,27 +220,61 @@ def test_config_restart_cleans_up_on_failure_or_interrupt(catalog, launchctl, mo
 
 
 @pytest.mark.parametrize(("flags", "error"), [
-    (["--add", "unknown"], "Valid options: first, second, legacy"),
-    (["--add", "second", "--effort", "high"], "for model 'second'. Valid options: low"),
-    (["--add", "legacy"], "no default reasoning effort"),
-    (["--add", "two words", "--effort", "low", "--offline"], "without whitespace"),
-    (["--add", "second", "--offline"], "--effort"),
+    (["unknown"], "Valid options: first, second, legacy"),
+    (["second", "--effort", "high"], "for model 'second'. Valid options: low"),
+    (["legacy"], "no default reasoning effort"),
+    (["two words", "--effort", "low", "--offline"], "without whitespace"),
+    (["second", "--offline"], "--effort"),
 ])
 def test_invalid_light_route_leaves_config_intact(catalog, capsys, flags, error):
     path, _, _ = catalog
     before = path.read_bytes()
-    assert cli.main(["config", "policy.light_implementers", *flags]) != 0
+    assert cli.main(["config", "routes.light", *flags]) != 0
     assert error in capsys.readouterr().err and path.read_bytes() == before
 
 
-def test_offline_light_route_preserves_partial_entries(catalog):
+@pytest.mark.parametrize("legacy", [{"model": "first", "reasoning_effort": "low"}, {"reasoning_effort": "low"}])
+def test_single_legacy_light_entry_migrates_at_bootstrap(catalog, legacy):
+    from shape_manipulator import upgrade
+
+    path, _, _ = catalog
+    cfg = config.load(path)
+    cfg.policy["light_implementers"] = [legacy]
+    path.write_text(config.render(cfg))
+    before = path.read_bytes()
+    assert config.load(path).routes["light"] == legacy and path.read_bytes() == before
+    assert upgrade._prepare(path.parent, wait=True) == 0
+    saved = tomllib.loads(path.read_text())
+    assert "light_implementers" not in saved["policy"]
+    assert saved["routes"] == {"light": {"model": "first", "reasoning_effort": "low"}}
+    migrated = path.read_bytes()
+    assert upgrade._prepare(path.parent, wait=True) == 0 and path.read_bytes() == migrated
+
+
+def test_offline_set_and_clear_replace_only_the_named_route(catalog):
     path, factory, _ = catalog
-    with config.edit_config(path) as doc:
-        doc["policy"]["light_implementers"] = [{"reasoning_effort": "low"}]
-    assert cli.main(["config", "policy.light_implementers", "--add", "unlisted", "--effort", "medium", "--offline"]) == 0
-    assert config.load(path).policy["light_implementers"] == [
-        {"reasoning_effort": "low"}, {"model": "unlisted", "reasoning_effort": "medium"}]
+    cfg = config.load(path)
+    cfg.policy["light_implementers"] = [{"model": "first", "reasoning_effort": "high"}]
+    path.write_text(config.render(cfg))
+    assert cli.main(["config", "routes.batch", "unlisted", "--offline", "--effort", "low"]) == 0
+    assert cli.main(["config", "routes.light", "--clear"]) == 0
+    saved = tomllib.loads(path.read_text())
+    assert "light_implementers" not in saved["policy"]
+    assert saved["routes"] == {"batch": {"model": "unlisted", "reasoning_effort": "low"}}
+    before = path.read_bytes()
+    assert cli.main(["config", "routes.default", "--clear"]) != 0
+    assert before == path.read_bytes()
     factory.assert_not_called()
+
+
+def test_named_route_requires_one_complete_pair(catalog):
+    path, _, _ = catalog
+    cfg = config.load(path)
+    for invalid in ([{"model": "first"}], {"reasoning_effort": "low"}, {"model": "first"}):
+        cfg.routes = {"light": invalid}
+        path.write_text(config.render(cfg))
+        with pytest.raises(ValueError, match="requires exactly model and reasoning_effort"):
+            config.load(path)
 
 
 def test_propose_revise_and_decide_packet_settings(catalog):
@@ -246,7 +283,7 @@ def test_propose_revise_and_decide_packet_settings(catalog):
     low = {"reasoning_effort": "low"}
     second = {"model": "second", **low}
     with config.edit_config(path) as doc:
-        doc["policy"]["light_implementers"] = [low, second]
+        doc["routes"] = {"light": {"model": "first", **low}, "batch": second}
         doc["implementer"] = {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
     cfg = config.load(path)
     core = cli._core(cfg)
@@ -263,7 +300,7 @@ def test_propose_revise_and_decide_packet_settings(catalog):
     assert "Light route" in cli.board(cfg, core.store, path.parent)
     view = snapshot(cfg)
     assert view["implementer_routes"] == {"default": {"model": "first", "reasoning_effort": "high"},
-                                          "light": {"model": "first", "reasoning_effort": "low"}}
+                                          "light": {"model": "first", "reasoning_effort": "low"}, "batch": second}
     assert view["packets"][0]["route"] == "light"
     core.packet_revise(shaper, pid, "Change two labels", "Mechanical")
     assert core.packet_get(chief, pid)["route"] == "light"
@@ -297,10 +334,10 @@ def test_shaper_cannot_route_without_light_choices(catalog):
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
     item = core.intake_add(chief, "Simplify label")["id"]
     args = (shaper, "Label", "S", "Edit label", [item], "One file")
-    with pytest.raises(HandleError, match="light_implementers"):
+    with pytest.raises(HandleError, match="route must be"):
         core.packet_propose(*args, route="light")
     pid = core.packet_propose(*args)["id"]
-    with pytest.raises(HandleError, match="light_implementers"):
+    with pytest.raises(HandleError, match="route must be"):
         core.packet_revise(shaper, pid, "Edit label", "Mechanical", route="light")
     factory.assert_not_called()
     with pytest.raises(HandleError, match="only model and reasoning_effort"):
@@ -374,17 +411,17 @@ def pinned_instance(name, model="first", tier="default"):
 def test_bulk_light_routes_validate_inherited_tier_before_writing(catalog, capsys):
     demo, _, _ = catalog
     alpha = pinned_instance("alpha", tier="priority")
-    command = ["config", "--all-instances", "policy.light_implementers"]
+    command = ["config", "--all-instances", "routes.light"]
     before = [p.read_bytes() for p in (demo, alpha)]
-    assert cli.main([*command, "--add", "second"]) == 1
+    assert cli.main([*command, "second"]) == 1
     assert "alpha: Unsupported implementer.service_tier" in capsys.readouterr().err
     assert [p.read_bytes() for p in (demo, alpha)] == before
-    assert cli.main([*command, "--add", "first"]) == 0
-    assert "sm config --all-instances policy.light_implementers --restart" in capsys.readouterr().out
+    assert cli.main([*command, "first"]) == 0
+    assert "sm config --all-instances routes.light --restart" in capsys.readouterr().out
     for path in (demo, alpha):
-        assert config.load(path).policy["light_implementers"] == [{"model": "first", "reasoning_effort": "high"}]
+        assert config.load(path).routes == {"light": {"model": "first", "reasoning_effort": "high"}}
     assert cli.main([*command, "--clear"]) == 0
-    assert all(config.load(p).policy["light_implementers"] == [] for p in (demo, alpha))
+    assert all(config.load(p).routes == {} for p in (demo, alpha))
 
 
 def test_bulk_restart_selects_changed_instances_and_reports_unmanaged(catalog, launchctl, capsys):
@@ -401,17 +438,17 @@ def test_bulk_restart_selects_changed_instances_and_reports_unmanaged(catalog, l
     (config.root() / "demo-alias").symlink_to(demo.parent, target_is_directory=True)
     for path in (demo, unmanaged):
         with config.edit_config(path) as doc:
-            doc["policy"]["light_implementers"] = [{"reasoning_effort": "low"}]
+            doc["routes"] = {"light": {"model": "first", "reasoning_effort": "low"}}
 
-    command = ["config", "--all-instances", "policy.light_implementers", "--restart"]
+    command = ["config", "--all-instances", "routes.light", "--restart"]
     assert cli.main([*command, "--clear"]) == 1
     assert "unmanaged: not managed by launchd; restart `sm serve` yourself" in capsys.readouterr().err
-    assert config.load(unmanaged).policy["light_implementers"] == []
+    assert config.load(unmanaged).routes == {}
 
     assert actions == restart_kicks(demo.parent) + restart_kicks(shared.parent)
     actions.clear()
     with config.edit_config(demo) as doc:
-        doc["policy"]["light_implementers"] = [{"reasoning_effort": "low"}]
+        doc["routes"] = {"light": {"model": "first", "reasoning_effort": "low"}}
     assert cli.main([*command, "--clear"]) == 0  # The unmanaged instance was already up to date.
     assert actions == restart_kicks(demo.parent) + restart_kicks(shared.parent)
     actions.clear()

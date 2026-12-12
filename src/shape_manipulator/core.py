@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import command_log, inspection, lessons
-from .config import DEFAULT_POLICY, ROLES, LockBusy, ShaperRoute, light_implementer, packet_route_name
+from .config import DEFAULT_POLICY, ROLES, LockBusy, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS, PACKET_ORDER
@@ -413,15 +413,14 @@ class Core:
         then = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
         return round((self.clock() - then).total_seconds() / 3600, 2)
 
-    def _route(self, packet: dict) -> str:
-        if packet["route"] is not None:
-            return packet["route"]
-        # Legacy pairs are interpreted against the live entry, including in an open chief session.
+    def _route_settings(self) -> dict[str, dict[str, str]]:
         from . import config
 
         path = self.instance_dir / "config.toml"
-        policy = config.load(path).policy if path.is_file() else self.policy
-        return packet_route_name(packet, light_implementer(policy))
+        return config.load(path).route_settings if path.is_file() else {"default": {}}
+
+    def _route(self, packet: dict) -> str:
+        return packet["route"] or packet_route_name(packet, self._route_settings())
 
     def _summary(self, p: dict[str, Any]) -> dict[str, Any]:
         keys = (
@@ -822,7 +821,7 @@ class Core:
     @handle("chief", writes=True)
     def packet_decide(
         self, caller: Caller, id: str, decision: str, note: str | None = None, execution: str | None = None,
-        implementer: dict[str, str] | None = None, *, seen_through: int | None = None,
+        implementer: dict[str, str] | None = None, *, route: str | None = None, seen_through: int | None = None,
     ) -> dict[str, Any]:
         decision = decision.replace("-", "_").lower() if isinstance(decision, str) else decision
         _require(decision in DECISIONS, f"decision must be one of {sorted(DECISIONS)}")
@@ -830,37 +829,37 @@ class Core:
         payload: dict[str, Any] = {"note": note}
         if execution and decision == "go":
             payload["execution"] = execution
-        if implementer is not None:
+        if implementer is not None or route is not None:
             _require(decision == "go", "only go accepts an implementer override")
-            self._check_implementer(implementer)
-            payload["implementer"] = implementer
+            payload.update(self._route_override(route, implementer))
         kind, allowed_states = DECISIONS[decision]
         with self.store.transaction():
             p = self._packet(id, seen_through=seen_through)
             _require(p["state"] in allowed_states,
                      f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
             if decision == "go" and (execution or p["execution"]) == "attached":
-                _require(not implementer, "packet implementer settings apply only to hand-offs")
+                _require(not implementer and route in (None, "default"), "packet implementer settings apply only to hand-offs")
                 if p["route"] != "default":
                     payload["route"] = "default"
-            elif decision == "go" and implementer is None and p["route"] is None and self._route(p) == "light":
+            elif decision == "go" and route is None and implementer is None and p["route"] is None and self._route(p) == "light":
                 payload["route"] = "light"
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
             state = self._packet(p["id"])["state"]
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
 
     @handle("chief", writes=True)
-    def packet_route(self, caller: Caller, id: str, implementer: dict[str, str]) -> dict[str, Any]:
-        self._check_implementer(implementer)
+    def packet_route(self, caller: Caller, id: str, implementer: dict[str, str] | None = None,
+                     route: str | None = None) -> dict[str, Any]:
+        override = self._route_override(route, implementer)
         with self.store.transaction():
             p = self._packet(id)
             _require(p["state"] in DECISIONS["go"][1], "routing requires a proposed, discuss or deferred packet")
-            _require(p["execution"] == "handoff" or not implementer,
+            _require(p["execution"] == "handoff" or (not implementer and route in (None, "default")),
                      "packet implementer settings apply only to hand-offs")
             ev = self.store.append("packet_routed", actor=caller.actor, subject=p["id"],
-                                   payload={"implementer": implementer})
-        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": implementer,
-                "route": "pinned" if implementer else "default", "seq": ev.seq}
+                                   payload=override)
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": implementer or {},
+                "route": route or ("pinned" if implementer else "default"), "seq": ev.seq}
 
     @handle("chief", writes=True)
     def packet_prioritize(self, caller: Caller, id: str, urgent: bool | None = None, before: str | None = None,
@@ -1181,13 +1180,15 @@ class Core:
             elif event.kind == "run_recorded":
                 entry["payload"] = {k: v for k, v in event.payload.items() if k != "receipts"}
             events.append(entry)
+        routes = self._route_settings()
         context = {
+            "routes": routes,
             "cursor": cursor,
             "through_seq": through,
             "new_events": events,
             "open_items": items,
             "held_not_due": len(hidden),
-            "packets": [{**p, "route": self._route(p)} for p in self._packets((*ACTIVE_PACKET_STATES, "blocked", "merge_blocked"))
+            "packets": [{**p, "route": packet_route_name(p, routes)} for p in self._packets((*ACTIVE_PACKET_STATES, "blocked", "merge_blocked"))
                         if p["state"] != "blocked" or p["stop_reason"] == "plan_ready"],
             "open_tensions": self._open_tensions(),
             "newly_blocked": blocked_without_tension(self.store),
@@ -1212,7 +1213,6 @@ class Core:
             ],
             "transition": self._transition(),
             "policy": {
-                "light_implementers": self.policy["light_implementers"],
                 "build_bias_hours": self.policy["build_bias_hours"],
                 "max_pending_proposals": self.policy["max_pending_proposals"],
                 "pending_proposals": awaiting,
@@ -1223,12 +1223,20 @@ class Core:
                                    packets=len(context["packets"]), tensions=len(context["open_tensions"]))
         return context
 
-    def _check_route(self, route: ShaperRoute) -> None:
-        _require(route in ("light", "default"), "route must be light or default")
-        if route == "light":
-            choice = light_implementer(self.policy)
-            _require(choice is not None, "the light route requires an entry in policy.light_implementers")
-            self._check_implementer(choice)
+    def _route_override(self, route: str | None, implementer: dict[str, str] | None) -> dict:
+        _require((route is None) != (implementer is None), "supply exactly one of route or implementer")
+        if route is not None:
+            self._check_route(route)
+            return {"route": route}
+        self._check_implementer(implementer)
+        return {"implementer": implementer}
+
+    def _check_route(self, route: str) -> None:
+        if route == "default":
+            return
+        routes = self._route_settings()
+        _require(isinstance(route, str) and route in routes, f"route must be one of {', '.join(routes)}")
+        self._check_implementer(routes[route])
 
     def _check_implementer(self, choice: dict[str, str]) -> None:
         from . import config, implementer
@@ -1255,14 +1263,14 @@ class Core:
         execution: str = "handoff",
         supersedes: str | None = None,
         builds_on: str | None = None,
-        route: ShaperRoute = "default",
+        route: str = "default",
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
-        _require(execution == "handoff" or route == "default", "the light route applies only to hand-offs")
+        _require(execution == "handoff" or route == "default", "named routes apply only to hand-offs")
         self._check_route(route)
         packet_id = new_id("pkt")
         with self.store.transaction():
@@ -1313,7 +1321,7 @@ class Core:
     @handle("shaper", writes=True)
     def packet_revise(
         self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None, builds_on: str | None = None, route: ShaperRoute | None = None,
+        minor: bool | None = None, builds_on: str | None = None, route: str | None = None,
     ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
@@ -1343,7 +1351,7 @@ class Core:
                 self._observe_due_holds(utc_iso(self.clock()))
             payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
             if route is not None:
-                _require(p["execution"] == "handoff" or route == "default", "the light route applies only to hand-offs")
+                _require(p["execution"] == "handoff" or route == "default", "named routes apply only to hand-offs")
                 _require(not minor or self._route(p) == route, "changing the approved route requires a fresh go")
                 payload["route"] = route
             if builds_on is not None:

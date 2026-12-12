@@ -14,8 +14,8 @@ import tomlkit
 
 from . import codex_app
 from .agents import RunPlan, is_app_server, locked
-from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, edit_config,
-                     light_implementer, packet_route_name, validate_identifiers, validate_packet_implementer)
+from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, configured_routes, edit_config,
+                     packet_route_name, route_defaults, validate_identifiers, validate_packet_implementer)
 from .store import Store
 
 
@@ -177,16 +177,16 @@ def configure_document(
 
 def configure(cfg: Config, instance_dir: Path, *, key: str | None = None, value: str | None = None,
               until: datetime | None = None, show_choices: bool = False, offline: bool = False,
-              cwd: Path | None = None, wait: bool = True) -> tuple[ImplementerSettings, dict[str, list[str]], dict[str, str] | None]:
+              cwd: Path | None = None, wait: bool = True) -> tuple[ImplementerSettings, dict[str, list[str]], dict[str, dict[str, str]]]:
     """Resolve, validate and commit against the same locked snapshot of the pins."""
     with edit_config(instance_dir / "config.toml", wait=wait) as doc:
-        light = light_implementer(doc.get("policy", {}))
         settings, choices, bootstrap = configure_document(
             doc, cfg, instance_dir, key=key, value=value, until=until,
             show_choices=show_choices, offline=offline, cwd=cwd)
+        routes = {"default": route_defaults(settings.values), **configured_routes(doc)}
     if bootstrap and not offline and all(k in settings.pins for k in IMPLEMENTER_KEYS):
         print(f"{cfg.name}: pinned implementer " + ", ".join(f"{k}={v}" for k, v in settings.pins.items()), flush=True)
-    return settings, choices, light
+    return settings, choices, routes
 
 
 def settings(cfg: Config, instance_dir: Path, *, cwd: Path | None = None, wait: bool = True) -> dict[str, str]:
@@ -197,7 +197,7 @@ def settings(cfg: Config, instance_dir: Path, *, cwd: Path | None = None, wait: 
 
 def resume_settings(cfg: Config, store: Store, instance_dir: Path, packet: dict, plan: RunPlan) -> dict[str, str]:
     retry = packet["run_id"] == plan.run_id and packet["model"]
-    if packet["route"] == "light" or packet["implementer"] or retry:
+    if packet["route"] != "default" or retry:
         if recorded := recorded_settings(store, packet["id"]):
             return recorded
     return settings(cfg, instance_dir, cwd=plan.cwd)
@@ -211,14 +211,14 @@ class KickoffSettings:
 
 
 def kickoff_settings(cfg: Config, instance_dir: Path, packet: dict, plan: RunPlan) -> KickoffSettings:
-    defaults, _, light = configure(cfg, instance_dir, cwd=plan.cwd)
-    route = packet_route_name(packet, light)
-    choice = light if route == "light" else packet["implementer"]
+    defaults, _, routes = configure(cfg, instance_dir, cwd=plan.cwd)
+    route = packet_route_name(packet, routes)
+    choice = packet["implementer"] if route == "pinned" else routes.get(route)
     if route == "default":
         return KickoffSettings(defaults.values, {}, route)
     try:
         if not choice:
-            raise ValueError("the light route has no configured entry in policy.light_implementers")
+            raise ValueError(f"the {route} route has no configured entry")
         values = packet_settings(cfg, plan.cwd, defaults.values, choice)
         return KickoffSettings(values, choice, route)
     except ValueError as exc:

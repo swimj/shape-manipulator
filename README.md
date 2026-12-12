@@ -52,15 +52,12 @@ merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The re
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 how much context each measured shaper run received.
 
-To enable light hand-offs, run `sm -i <project> config` and copy the Sol model ID from
-the catalog. Run `sm -i <project> config policy.light_implementers --add MODEL --restart` with that ID
-to save its default effort and apply the route. At kickoff, a light packet uses the first configured
-entry. To change it through the CLI, clear the list with `sm -i <project> config policy.light_implementers --clear`,
-then add the desired model and effort. The dispatcher finishes active hand-offs
-before sm restarts the managed server. To apply an earlier edit, run
-`sm -i <project> config policy.light_implementers --restart`. If you start `sm serve`
-by hand, restart it yourself. Use
-`sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
+Use `sm -i <project> config routes` to see how each hand-off route resolves.
+Set or replace one with `sm -i <project> config routes.light MODEL --effort high`.
+Omit `--effort` to use the model’s catalog default, or use `sm -i <project> config routes.light --clear`
+to remove that route. Add `--restart` to restart the managed server after active work finishes.
+At kickoff, waiting packets use the current setting for their route.
+Use `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
 feedback turns, steer requests and outcomes by route. Add `--json` for packet-level data
 and totals.
 

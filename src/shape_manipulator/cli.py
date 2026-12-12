@@ -146,6 +146,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     from .steering import RECENT_STEERS
 
     name = cfg.name
+    route_settings = cfg.route_settings
     paused = upgrade_pending.is_pending(instance_dir)
     packets = _rows(store.query(
         f"SELECT p.*, ({REPLY_QUEUED}) AS reply_queued FROM {PACKETS_WITH_PARENT} p"
@@ -249,9 +250,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
             if p["execution"] == "handoff" and state in ("proposed", "discuss", "deferred", "approved", "queued"):
-                route = config.packet_route_name(p, config.light_implementer(cfg.policy))
-                if route == "light":
-                    out.append("      Light route")
+                route = config.packet_route_name(p, route_settings)
+                if route not in ("default", "pinned"):
+                    out.append(f"      {route.capitalize()} route")
                 elif route == "pinned":
                     out.append("      Pinned · " + " · ".join(f"{k}={v}" for k, v in p["implementer"].items()))
             if state == "deferred" and p["decision_note"]:
@@ -829,19 +830,35 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         return _failure(args, 1, exc, "upgrade failed: ", "Could not complete the upgrade")
 
 
-def _light_routes(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None) -> tuple[str, str]:
+def _config_key(key: str) -> str:
+    if key in ("project.merge_policy", "merge_policy", "policy.handoff_lanes", "routes", "routes.default"):
+        return key
+    if key.startswith("implementer.") and key.removeprefix("implementer.") in config.IMPLEMENTER_KEYS:
+        return key
+    if key.startswith("routes.") and config.valid_route_name(key.removeprefix("routes.")):
+        return key
+    raise argparse.ArgumentTypeError(f"invalid choice: {key!r}")
+
+
+def _route_config(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None) -> tuple[str, str]:
     from . import implementer
 
     cfg = config.load(home / "config.toml")
-    routes = cfg.policy["light_implementers"]
-    old = json.dumps(routes)
+    routes = cfg.route_settings
+    if args.key == "routes":
+        current = json.dumps(routes)
+        return current, current
+    name = args.key.removeprefix("routes.")
+    old = json.dumps(routes[name]) if name in routes else "(unset)"
     if doc is None:
         return old, old
+    if name == "light":
+        # A legacy partial entry may still be waiting for its first implementer bootstrap.
+        doc.get("policy", {}).pop("light_implementers", None)
     if args.clear:
-        if routes:
-            doc["policy"]["light_implementers"] = []
-        return old, "[]"
-    choice = {"model": args.add}
+        doc.get("routes", {}).pop(name, None)
+        return old, "(unset)"
+    choice = {"model": args.value}
     if args.effort is not None:
         choice["reasoning_effort"] = args.effort
     if args.offline:
@@ -851,10 +868,9 @@ def _light_routes(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
         values = implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values,
                                              choice, model_default_effort=args.effort is None)
         choice["reasoning_effort"] = values["reasoning_effort"]
-    entries = doc.setdefault("policy", {}).setdefault("light_implementers", [])
-    if choice not in entries:
-        entries.append(choice)
-    return old, json.dumps(entries)
+    if doc.get("routes", {}).get(name) != choice:
+        doc.setdefault("routes", {})[name] = choice
+    return old, json.dumps(choice)
 
 
 def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None,
@@ -863,8 +879,8 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     from . import implementer
 
     key, value = args.key, args.value
-    if key == "policy.light_implementers":
-        return _light_routes(home, args, doc)
+    if key == "routes" or key.startswith("routes."):
+        return _route_config(home, args, doc)
     path = home / "config.toml"
     merge_policy = key in ("project.merge_policy", "merge_policy")
     if key.startswith("implementer."):
@@ -898,7 +914,7 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     return old_policy, policy
 
 
-def _apply_light_routes(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
+def _restart_route_servers(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
     from . import launchd, server_restart
 
     if not args.restart:
@@ -910,7 +926,7 @@ def _apply_light_routes(args: argparse.Namespace, homes: list[Path], changed: li
             else:
                 instance = args.instance or os.environ.get("SM_INSTANCE") or homes[0].name
                 command = f"sm -i {shlex.quote(instance)} config"
-            print(f"To apply the shaper policy, run {command} {args.key} --restart")
+            print(f"To restart with these settings, run {command} {args.key} --restart")
         return 0
 
     if not changed:
@@ -941,7 +957,7 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
     if not homes:
         raise config.InstanceError(f"no instances under {config.root()}")
     paths = {home: (home / "config.toml").resolve() for home in homes}
-    editing = args.value is not None or args.clear_override or args.add is not None or args.clear
+    editing = args.value is not None or args.clear_override or args.clear
     reports = {}
     failures = []
     with ExitStack() as edits:
@@ -976,9 +992,9 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
             print(f"{home.name}: {args.key} {old} (unchanged)")
         else:
             print(f"{home.name}: {args.key} {old} -> {new}")
-    if args.key == "policy.light_implementers":
+    if args.key == "routes" or args.key.startswith("routes."):
         changed = [home for home, path in paths.items() if reports[path][0] != reports[path][1]]
-        return _apply_light_routes(args, homes, changed)
+        return _restart_route_servers(args, homes, changed)
     return 0
 
 
@@ -986,47 +1002,47 @@ def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
     implementer_key = args.key and args.key.startswith("implementer.")
-    light_key = args.key == "policy.light_implementers"
-    if args.restart and not light_key:
-        return _failure(args, 2, "--restart requires policy.light_implementers", "error: ")
-    if (args.add is not None or args.clear) and not light_key:
-        return _failure(args, 2, "--add and --clear require policy.light_implementers", "error: ")
-    if args.effort is not None and args.add is None:
-        return _failure(args, 2, "--effort requires --add MODEL", "error: ")
-    if light_key and args.value is not None:
-        return _failure(args, 2, "use --add MODEL [--effort EFFORT] or --clear with policy.light_implementers", "error: ")
+    route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
+    if args.restart and not route_key:
+        return _failure(args, 2, "--restart requires routes or routes.NAME", "error: ")
+    if args.clear and (not route_key or args.value is not None):
+        return _failure(args, 2, "--clear requires routes.NAME without a model", "error: ")
+    if args.key in ("routes", "routes.default") and (args.value is not None or args.clear):
+        return _failure(args, 2, "set or clear routes.NAME, or use implementer keys to edit the default", "error: ")
+    if args.effort is not None and not (route_key and args.value is not None):
+        return _failure(args, 2, "--effort requires routes.NAME MODEL", "error: ")
     if args.until is not None and (not implementer_key or args.value is None):
         return _failure(args, 2, "--until requires an implementer key and value", "error: ")
     if args.clear_override and (not implementer_key or args.value is not None):
         return _failure(args, 2, "--clear-override requires an implementer key without a value", "error: ")
     if args.offline and not ((implementer_key and args.value is not None) or
-                             (light_key and args.add is not None and args.effort is not None)):
-        return _failure(args, 2, "--offline requires an implementer key and value or --add MODEL --effort EFFORT", "error: ")
+                             (route_key and args.value is not None and args.effort is not None)):
+        return _failure(args, 2, "--offline requires an implementer key and value or routes.NAME MODEL --effort EFFORT", "error: ")
     try:
         until = config.parse_until(args.until) if args.until is not None else None
         if args.all_instances:
             return _config_all(args, until)
         home = config.home()
         if args.key and not implementer_key:
-            if args.value is not None or args.add is not None or args.clear:
+            if args.value is not None or args.clear:
                 with config.edit_config(home / "config.toml") as doc:
                     old, new = _config_value(home, args, doc)
             else:
                 old, new = _config_value(home, args, None)
             label = "project.merge_policy" if args.key == "merge_policy" else args.key
             print(f"{label} = {new}")
-            if light_key:
-                return _apply_light_routes(args, [home], [home] if old != new else [])
+            if route_key:
+                return _restart_route_servers(args, [home], [home] if old != new else [])
             return 0
         cfg = config.load(home / "config.toml")
-        if args.key is None:
-            print(f"project.merge_policy = {cfg.merge_policy}")
-            print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
-            print(f"policy.light_implementers = {json.dumps(cfg.policy['light_implementers'])}")
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
-        settings, choices, _ = implementer.configure(cfg, home, key=edit_key, value=args.value,
-                                                  until=until, show_choices=key is None, offline=args.offline)
+        settings, choices, routes = implementer.configure(cfg, home, key=edit_key, value=args.value,
+                                                          until=until, show_choices=key is None, offline=args.offline)
+        if key is None:
+            print(f"project.merge_policy = {cfg.merge_policy}")
+            print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
+            print(f"routes = {json.dumps(routes)}")
     except (ValueError, OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "instance settings: ", "Could not read or update instance settings")
     for name in (key,) if key else config.IMPLEMENTER_KEYS:
@@ -1304,25 +1320,23 @@ def build_parser() -> argparse.ArgumentParser:
                 description="Show effective settings and Codex catalog choices. A model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
-    p.add_argument("key", nargs="?", choices=["project.merge_policy", "merge_policy", "policy.handoff_lanes",
-                                              "policy.light_implementers",
-                                              *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)])
+    p.add_argument("key", nargs="?", type=_config_key,
+                   help="project.merge_policy, policy.handoff_lanes, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
                        help="read a key for every instance listed by 'sm instances', or validate it for all before writing")
     scope.add_argument("--offline", action="store_true",
-                       help="save an explicit implementer value or light model/effort pair without a catalog check")
+                       help="save an explicit implementer value or route model/effort pair without a catalog check")
     override = p.add_mutually_exclusive_group()
     override.add_argument("--until", metavar="TIME",
                           help="override an implementer pin until local HH:MM today or an ISO datetime")
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
-    override.add_argument("--add", metavar="MODEL", help="add a light route using this catalog model's default effort")
-    override.add_argument("--clear", action="store_true", help="clear policy.light_implementers")
-    p.add_argument("--effort", metavar="EFFORT", help="choose the reasoning effort for --add (required offline)")
+    override.add_argument("--clear", action="store_true", help="remove the named route")
+    p.add_argument("--effort", metavar="EFFORT", help="effort for routes.NAME MODEL (catalog default if omitted, required offline)")
     p.add_argument("--restart", action="store_true",
-                   help="apply policy.light_implementers by restarting managed servers after active work finishes")
+                   help="restart managed servers after active work finishes")
     p.set_defaults(func=cmd_config)
 
     status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "

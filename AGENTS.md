@@ -31,7 +31,7 @@ project codebases ("codelines") and manages the work that flows into them:
   For a hand-off, the rationale names the route and why. The shaper can choose `route="light"`
   when the brief determines the diff, a mechanical check catches mistakes, the blast radius is small and the change stays within one surface.
   Event schema, projector, concurrency, locks, permissions, security, Git, dispatch and
-  merge work use the default. Doubt or an empty list also calls for the default.
+  merge work use the default. Doubt or an unconfigured light route also calls for the default.
 - **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
   all control state, connects recent work with his thinking about direction and captures intake
   when he asks or concrete work clearly emerges. In a weekly sync it reviews decisions, merges,
@@ -246,7 +246,7 @@ The log keeps one rotated copy. The chief can filter the newest records by subco
 Single-instance commands use `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the merge policy, hand-off lane count, light routes and public implementer keys. Each instance validates an edit
+It accepts the merge policy, hand-off lane count, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 For an implementer key, add `--until 23:59` for local time today or supply a future ISO
@@ -254,26 +254,26 @@ datetime. Each read checks expiry. An active override appears as `fast (until 23
 Use `sm config <key> --clear-override` to restore the pin early, or set a new pin to replace
 the override. Both forms accept `--all-instances`.
 
-`sm config` lists the catalog model IDs and configured light routes. Use
-`sm config policy.light_implementers --add MODEL` to add that exact model with its
-catalog default effort, or supply `--effort EFFORT`. An offline add requires both values.
-Read the list with the key alone and empty it with `--clear`. Add `--restart` to a light-route
-edit to apply it once active work finishes. To apply a saved edit later, run
-`sm -i <project> config policy.light_implementers --restart`. With `--all-instances`,
-sm restarts the servers whose routes changed, or all selected servers if nothing changed.
-For a server started by hand, sm asks Justin to restart `sm serve` himself.
+`sm config routes` lists the effective default and each named route’s model and effort.
+Set or replace one with `sm config routes.light MODEL --effort high`. Omit the effort
+to store the catalog default. An offline set requires both values. Read a single route
+with its key alone and remove it with `--clear`. Route edits accept `--all-instances`.
+Add `--restart` to restart managed servers after active work finishes, or run
+`sm -i <project> config routes --restart` later. After an edit across instances, sm
+restarts changed servers, or all selected servers when nothing changed.
 
 ## Execution modes
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. Hand-off packets carry the shaper's `light` or `default` route.
-The light route uses the first entry in `policy.light_implementers` at dispatch. Missing
-keys inherit effective instance settings. On Justin's word the chief can pin model or effort
-with `packet_route` before go or `implementer` on go. An empty object restores the default.
-The Mac Work list marks light and pinned packets. Expand a waiting packet to see what
+override it on go. Hand-off packets carry a route name from `shaper_context.routes`.
+At dispatch each named route supplies one model and effort from its `[routes.NAME]` table.
+The built-in `default` uses the effective instance settings. On Justin's word the chief can
+select a route by name or pin model or effort with `packet_route` or the go decision.
+An empty `implementer` object restores the default.
+The Mac Work list marks named routes and pinned packets. Expand a waiting packet to see what
 its route currently resolves to or which keys the chief pinned. A running row shows the
-actual settings. Dispatch logs a missing light entry or a failed catalog check and uses
-instance defaults. Replies and PR resumes on light or pinned packets use the recorded
+actual settings. Dispatch logs a missing named route or a failed catalog check and uses
+instance defaults. Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback or a rebase conflict.
 Set `policy.handoff_lanes` to a positive integer (default 1).
@@ -477,7 +477,7 @@ sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config implementer.reasoning_effort high
-sm -i <project> config policy.light_implementers --add MODEL --restart  # apply the route once active work finishes
+sm -i <project> config routes.light MODEL --effort high --restart  # apply the route once active work finishes
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges

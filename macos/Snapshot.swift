@@ -23,7 +23,7 @@ struct Packet: Decodable, Identifiable {
     var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
 
-    func handoffSettings(expanded: Bool, routes: ImplementerRoutes?) -> String? {
+    func handoffSettings(expanded: Bool, routes: [String: RouteSettings]?) -> String? {
         guard execution == "handoff" else { return nil }
         if state == "running", let model {
             let tier = service_tier == "default" ? nil : service_tier
@@ -32,9 +32,9 @@ struct Packet: Decodable, Identifiable {
         guard ["proposed", "discuss", "deferred", "approved", "queued"].contains(state) else { return nil }
         if !expanded {
             switch route {
-            case "light": return "Light route"
             case "pinned": return "Pinned settings"
-            default: return nil
+            case "default", nil: return nil
+            case let name?: return name.capitalized + " route"
             }
         }
         // An older mini can supply a requested pair without its route.
@@ -42,10 +42,10 @@ struct Packet: Decodable, Identifiable {
         if route == "pinned" {
             return RouteSettings(model: model, reasoning_effort: reasoning_effort).label.map { "Pinned · " + $0 }
         }
-        if route == "light", let routes, routes.light == nil {
-            return "Route: light → instance default" + (routes.default?.label.map { " · " + $0 } ?? "")
+        if route != "default", let routes, routes[route] == nil {
+            return "Route: " + route + " → instance default" + (routes["default"]?.label.map { " · " + $0 } ?? "")
         }
-        let settings = route == "light" ? routes?.light : routes?.default
+        let settings = routes?[route]
         return "Route: " + route + (settings?.label.map { " → currently " + $0 } ?? "")
     }
 
@@ -226,12 +226,8 @@ struct RouteSettings: Decodable {
     }
 }
 
-struct ImplementerRoutes: Decodable {
-    let light, `default`: RouteSettings?
-}
-
 struct Snapshot: Decodable {
-    let implementer_routes: ImplementerRoutes?
+    let implementer_routes: [String: RouteSettings]?
     let version, through_seq: Int
     let project: String
     private(set) var packets: [Packet]

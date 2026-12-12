@@ -1811,12 +1811,12 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     current = {**old, "reasoning_effort": "high"}
     defaults = {"model": "standard", "reasoning_effort": "medium"}
     cfg.implementer = {**defaults, "service_tier": "default"}
-    cfg.policy["light_implementers"] = [old]
+    cfg.routes = {"light": old, "batch": {"model": "batch-model", "reasoning_effort": "low"}}
     path.write_text(config.render(cfg))
     core = cli._core(cfg)
     server = Mock(spec=codex_app.AppServer)
-    server.request.return_value = {"data": [{"model": "sol", "supportedReasoningEfforts": [
-        {"reasoningEffort": "low"}, {"reasoningEffort": "high"}]}]}
+    server.request.return_value = {"data": [{"model": model, "supportedReasoningEfforts": [
+        {"reasoningEffort": "low"}, {"reasoningEffort": "high"}]} for model in ("sol", "batch-model")]}
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
 
     def waiting(route):
@@ -1827,10 +1827,13 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     pinned = waiting("light")
     core.packet_route(CHIEF, pinned, old)
     default = waiting("default")
+    batch = waiting("default")
     with config.edit_config(path) as doc:
-        doc["policy"]["light_implementers"] = [current]
+        doc["routes"]["light"] = current
+    assert core.shaper_context(SHAPER)["routes"]["light"] == current
     for pid in (light, pinned, default):
         core.packet_decide(CHIEF, pid, "go")
+    core.packet_decide(CHIEF, batch, "go", route="batch")
     # An already-approved packet from an older event log receives the same treatment on replay.
     legacy = "pkt_legacy"
     core.store.append("packet_proposed", actor="shaper:old", subject=legacy, payload={"implementer": current})
@@ -1838,11 +1841,11 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     core.store.rebuild_index()
     assert core.packet_get(CHIEF, legacy)["route"] == "light"
     snap = snapshot(config.load(path), view="live")
-    assert snap["implementer_routes"] == {"light": current, "default": defaults}
+    assert snap["implementer_routes"] == {"light": current, "batch": cfg.routes["batch"], "default": defaults}
     assert {p["id"]: p["route"] for p in snap["packets"]} == {
-        light: "light", default: "default", pinned: "pinned", legacy: "light"}
+        light: "light", default: "default", pinned: "pinned", legacy: "light", batch: "batch"}
 
-    expected = {light: current, pinned: old, default: defaults, legacy: current}
+    expected = {light: current, pinned: old, default: defaults, legacy: current, batch: cfg.routes["batch"]}
 
     def execute(plan, *, settings, on_thread_started, **kwargs):
         assert settings == {**expected[plan.subject], "service_tier": "default"}
@@ -1853,10 +1856,10 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     for _ in expected:
         assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
     with config.edit_config(path) as doc:
-        doc["policy"]["light_implementers"] = []
+        del doc["routes"]["light"]
     report = routes.report(cfg.db_path, datetime(2000, 1, 1).date())
     assert {p["id"]: p["route"] for p in report["handoffs"]} == {
-        light: "sol/high", pinned: "sol/low", default: "default", legacy: "sol/high"}
+        light: "sol/high", pinned: "sol/low", default: "default", legacy: "sol/high", batch: "batch-model/low"}
     assert core.store.verify() == []
 
 
@@ -1871,7 +1874,7 @@ def test_routed_handoff_launch_fallback_and_reply(world, monkeypatch, choice, dr
 
     cfg, core, instance, _ = app_world(world)
     cfg.implementer = {"model": "standard", "reasoning_effort": "medium", "service_tier": "fast"}
-    cfg.policy["light_implementers"] = [choice]
+    cfg.routes = {"light": {"model": "standard", "reasoning_effort": "medium", **choice}}
     path = instance / "config.toml"
     path.write_text(config.render(cfg))
     core = cli._core(config.load(path))
@@ -1907,7 +1910,7 @@ def test_routed_handoff_launch_fallback_and_reply(world, monkeypatch, choice, dr
         catalog.pop()
     elif drift == "no configured entry":
         with config.edit_config(path) as doc:
-            doc["policy"]["light_implementers"] = []
+            del doc["routes"]["light"]
     elif drift:
         catalog.clear()
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())

@@ -28,14 +28,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Literal
+from typing import Any
 
 import tomlkit
 
 ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
-ShaperRoute = Literal["default", "light"]
 
 DEFAULT_MERGE_POLICY = "review"
 
@@ -49,7 +48,6 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_min_spacing_minutes": 15,
     "harvest_interval_seconds": 60,
     "handoff_lanes": 1,
-    "light_implementers": [],
     "compactor_interval_hours": 24,
     "compactor_pending_threshold": 5,
     "lesson_issue_repo": "swimj/shape-manipulator",
@@ -108,18 +106,17 @@ def validate_identifiers(values: dict[str, str]) -> None:
             raise ValueError(f"implementer.{key} requires a nonempty identifier without whitespace")
 
 
-def light_implementer(policy: dict) -> dict[str, str] | None:
-    entries = policy.get("light_implementers", [])
-    return entries[0] if entries else None
+def valid_route_name(name: str) -> bool:
+    return isinstance(name, str) and name not in ("default", "pinned") and bool(re.fullmatch(r"[a-z][a-z0-9_-]*", name))
 
 
-def packet_route_name(packet: dict, light: dict[str, str] | None) -> str:
+def packet_route_name(packet: dict, routes: dict[str, dict[str, str]]) -> str:
     if route := packet.get("route"):
         return route
-    # Earlier shaper events recorded the suggested pair. Preserve unmatched pairs.
+    # Earlier shapers could only choose light. Preserve all other explicit settings.
     choice = packet.get("implementer")
     if choice:
-        return "light" if choice == light else "pinned"
+        return "light" if {**routes["default"], **choice} == routes.get("light") else "pinned"
     return "default"
 
 
@@ -255,6 +252,45 @@ class ImplementerSettings:
         return f"{self.values[key]} (until {when}, then {pin})"
 
 
+def route_defaults(implementer: dict) -> dict[str, str]:
+    values = ImplementerSettings(implementer).values
+    return {k: values[k] for k in PACKET_IMPLEMENTER_KEYS if k in values}
+
+
+def configured_routes(data: dict) -> dict[str, dict[str, str]]:
+    routes = data.get("routes", {})
+    if not isinstance(routes, dict):
+        raise ValueError("routes must be a table of named model and reasoning_effort pairs")
+    for name, settings in routes.items():
+        if not valid_route_name(name):
+            raise ValueError(f"invalid route name {name!r}")
+        if not isinstance(settings, dict) or set(settings) != set(PACKET_IMPLEMENTER_KEYS):
+            raise ValueError(f"routes.{name} requires exactly model and reasoning_effort")
+        validate_identifiers(settings)
+    legacy = data.get("policy", {}).get("light_implementers", [])
+    if not isinstance(legacy, list) or len(legacy) > 1:
+        raise ValueError("Give each policy.light_implementers entry its own [routes.NAME] table, then remove the list")
+    if legacy and "light" not in routes:
+        validate_packet_implementer(legacy[0])
+        if not legacy[0]:
+            raise ValueError("empty legacy light implementer")
+        return {**routes, "light": {**route_defaults(data.get("implementer", {})), **legacy[0]}}
+    return dict(routes)
+
+
+def _migrate_routes(doc: tomlkit.TOMLDocument) -> None:
+    policy = doc.get("policy", {})
+    if "light_implementers" not in policy:
+        return
+    routes = configured_routes(doc)
+    if light := routes.get("light"):
+        if set(light) != set(PACKET_IMPLEMENTER_KEYS):
+            # The first implementer bootstrap supplies the inherited key.
+            return
+        doc.setdefault("routes", {}).setdefault("light", light)
+    del policy["light_implementers"]
+
+
 @dataclass
 class Config:
     host: str = "127.0.0.1"
@@ -267,6 +303,11 @@ class Config:
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
     instance_dir: Path | None = None
     implementer: dict[str, Any] = field(default_factory=dict)
+    routes: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    @property
+    def route_settings(self) -> dict[str, dict[str, str]]:
+        return {"default": route_defaults(self.implementer), **self.routes}
 
     @property
     def name(self) -> str:
@@ -321,7 +362,9 @@ def edit_locked_config(path: Path) -> Iterator[tomlkit.TOMLDocument]:
     """Stage an edit while its directory lock is held. Commit on successful exit."""
     source = path.read_bytes()
     doc = tomlkit.parse(source.decode())
+    _migrate_routes(doc)
     yield doc
+    _migrate_routes(doc)
     updated = doc.as_string().encode()
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
@@ -371,11 +414,8 @@ def load(path: Path | None = None) -> Config:
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
-    choices = policy.get("light_implementers", [])
-    if not isinstance(choices, list) or not all(choices):
-        raise ValueError("policy.light_implementers must list tables with a model and/or reasoning_effort identifier")
-    for choice in choices:
-        validate_packet_implementer(choice)
+    routes = configured_routes(data)
+    policy.pop("light_implementers", None)
     # init used to write the three-hour default into every instance's config.
     old_interval = policy.pop("shaper_interval_hours", 3)
     if old_interval != 3:
@@ -389,7 +429,7 @@ def load(path: Path | None = None) -> Config:
         project=project,
         policy={**DEFAULT_POLICY, **policy},
         agents={**DEFAULT_AGENTS, **data.get("agents", {})},
-        implementer=dict(data.get("implementer", {})),
+        implementer=dict(data.get("implementer", {})), routes=routes,
     )
 
 
@@ -431,6 +471,8 @@ def render(cfg: Config) -> str:
         ),
         "",
     ]
+    if cfg.routes:
+        lines += [tomlkit.dumps({"routes": cfg.routes}).rstrip(), ""]
     if cfg.implementer:
         lines += [tomlkit.dumps({"implementer": cfg.implementer}).rstrip(), ""]
     if cfg.project:

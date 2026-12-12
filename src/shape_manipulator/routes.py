@@ -60,7 +60,7 @@ def report(path: Path, since: date) -> dict:
         packet_route = row.pop("packet_route")
         applied_route = row.pop("applied_route")
         route = "default"
-        if requested or packet_route == "light":
+        if requested or packet_route not in (None, "default"):
             if not row["model"] or not row["reasoning_effort"]:
                 route = "unverified"
             elif applied_route != "default" and requested and all(row.get(k) == v for k, v in requested.items()):

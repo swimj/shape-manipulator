@@ -345,7 +345,7 @@ def test_route_snapshot_before_and_after_version_33_replay(tmp_path):
 
     cfg = Config(db_path=tmp_path / "old.db")
     light = {"model": "sol", "reasoning_effort": "high"}
-    cfg.policy["light_implementers"] = [light]
+    cfg.routes = {"light": light}
     store = Store(cfg.db_path)
     store.append("packet_proposed", actor="shaper", subject="match", payload={"implementer": light})
     store.append("packet_proposed", actor="shaper", subject="unmatched", payload={"implementer": {"model": "other"}})

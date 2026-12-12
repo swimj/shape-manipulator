@@ -15,6 +15,7 @@ from dataclasses import replace
 from difflib import unified_diff
 from typing import TYPE_CHECKING, Any, Callable
 
+from .config import valid_route_name
 from .ids import is_handle, short_handle
 
 if TYPE_CHECKING:
@@ -404,7 +405,7 @@ def _item_labels_changed(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_route(conn: sqlite3.Connection, e: Event) -> None:
     choice = e.payload.get("implementer")
     route = e.payload.get("route")
-    if route in ("default", "light"):
+    if route == "default" or valid_route_name(route):
         _set_packet(conn, e, route=route, implementer="{}")
     elif isinstance(choice, dict):
         # Only a chief decision or packet_route can pin settings explicitly.
