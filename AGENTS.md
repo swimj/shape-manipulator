@@ -28,9 +28,8 @@ project codebases ("codelines") and manages the work that flows into them:
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
-  For a hand-off, the rationale names the route and why. The shaper can suggest one exact
-  `policy.light_implementers` entry when the brief determines the diff, a mechanical check
-  catches mistakes, the blast radius is small and the change stays within one surface.
+  For a hand-off, the rationale names the route and why. The shaper can choose `route="light"`
+  when the brief determines the diff, a mechanical check catches mistakes, the blast radius is small and the change stays within one surface.
   Event schema, projector, concurrency, locks, permissions, security, Git, dispatch and
   merge work use the default. Doubt or an empty list also calls for the default.
 - **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
@@ -267,12 +266,14 @@ For a server started by hand, sm asks Justin to restart `sm serve` himself.
 ## Execution modes
 
 Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. The chief shows any suggested hand-off settings and can replace them
-on Justin's word with `packet_route` before go or `implementer` on go. An empty object
-clears the route. The Mac Work row and `sm status` show it before dispatch.
-Fresh Codex hand-offs inherit each missing key from the effective instance settings.
-Dispatch rechecks a packet's route against the Codex catalog and logs any fallback
-to the instance defaults. Replies and PR resumes on routed packets use the recorded
+override it on go. Hand-off packets carry the shaper's `light` or `default` route.
+The light route uses the first entry in `policy.light_implementers` at dispatch. Missing
+keys inherit effective instance settings. On Justin's word the chief can pin model or effort
+with `packet_route` before go or `implementer` on go. An empty object restores the default.
+The Mac Work list marks light and pinned packets. Expand a waiting packet to see what
+its route currently resolves to or which keys the chief pinned. A running row shows the
+actual settings. Dispatch logs a missing light entry or a failed catalog check and uses
+instance defaults. Replies and PR resumes on light or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback or a rebase conflict.
 Set `policy.handoff_lanes` to a positive integer (default 1).

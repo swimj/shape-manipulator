@@ -7,7 +7,7 @@ from contextlib import closing
 from typing import Literal
 
 from .activity import recent_activity
-from .config import PACKET_IMPLEMENTER_KEYS, Config
+from .config import PACKET_IMPLEMENTER_KEYS, Config, ImplementerSettings, light_implementer, packet_route_name
 from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
 from .projector import NEEDS_YOU, OPEN_PACKET, PACKET_ORDER
@@ -164,6 +164,15 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             run_fields += ",pr_conflicting"
         if index_version >= 33:
             run_fields += ",implementer"
+        if index_version >= 34:
+            run_fields += ",route"
+        elif index_version == 33:
+            # A chief pin can equal the light entry even before replay adds its route column.
+            run_fields += """,CASE WHEN implementer != '{}' THEN (
+                SELECT CASE WHEN kind IN ('packet_go','packet_routed') THEN 'pinned' END FROM events
+                WHERE subject=p.id AND kind IN ('packet_proposed','packet_revised','packet_revised_after_go',
+                    'packet_reproposed_after_go','packet_go','packet_routed') AND json_type(payload,'$.implementer')='object'
+                ORDER BY seq DESC LIMIT 1) END AS route"""
         packet_order = "urgent DESC, created_seq"
         if index_version >= 30:
             packet_order = f"(state = 'approved' AND waiting_on IS NOT NULL), {PACKET_ORDER}"
@@ -173,8 +182,13 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             f" FROM {source} p WHERE {OPEN_PACKET} ORDER BY {packet_order}"))
         queue_front_id = next((p["id"] for p in packets if can_prioritize(p) and p.get("waiting_on") is None), None)
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
+        light = light_implementer(cfg.policy)
+        settings = ImplementerSettings(cfg.implementer).values
+        defaults = {k: settings[k] for k in PACKET_IMPLEMENTER_KEYS if k in settings}
         for packet in packets:
-            choice = packet.pop("implementer", None)
+            packet["route"] = packet_route_name(packet, light)
+            pin = packet.pop("implementer", None)
+            choice = light if packet["route"] == "light" else pin
             if choice and packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued"):
                 packet.update({k: choice[k] for k in PACKET_IMPLEMENTER_KEYS if isinstance(choice.get(k), str)})
             packet["app_actions"] = _app_actions(packet, is_queue_front=packet["id"] == queue_front_id)
@@ -203,6 +217,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                                                packet.pop("pending_seq") is not None)
         result = {
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
+            "implementer_routes": {"default": defaults, "light": {**defaults, **light} if light else None},
             "packets": packets + completed, "pr_stacks": pr_stacks(packets),
             "backlog": backlog, "tensions": tensions,
             "active_lessons": active_lessons,

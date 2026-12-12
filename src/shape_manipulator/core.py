@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import command_log, inspection, lessons
-from .config import DEFAULT_POLICY, ROLES, LockBusy
+from .config import DEFAULT_POLICY, ROLES, LockBusy, ShaperRoute, light_implementer, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS, PACKET_ORDER
@@ -413,14 +413,23 @@ class Core:
         then = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
         return round((self.clock() - then).total_seconds() / 3600, 2)
 
-    @staticmethod
-    def _summary(p: dict[str, Any]) -> dict[str, Any]:
+    def _route(self, packet: dict) -> str:
+        if packet["route"] is not None:
+            return packet["route"]
+        # Legacy pairs are interpreted against the live entry, including in an open chief session.
+        from . import config
+
+        path = self.instance_dir / "config.toml"
+        policy = config.load(path).policy if path.is_file() else self.policy
+        return packet_route_name(packet, light_implementer(policy))
+
+    def _summary(self, p: dict[str, Any]) -> dict[str, Any]:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
             "implementer", "model", "reasoning_effort", "service_tier", "restack_note", "feedback_question",
         )
-        return {**{k: p.get(k) for k in keys}, "feedback_stage": feedback_stage(p)}
+        return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p)}
 
     # -- chief -----------------------------------------------------------
 
@@ -789,6 +798,7 @@ class Core:
     @handle(*ALL_ROLES)
     def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:
         p = self._packet(id)
+        p["route"] = self._route(p)
         p["amendments"] = packet_amendments(self.store, p["id"])
         p["steers"] = packet_steers(self.store, p["id"])
         p["items"] = [
@@ -822,7 +832,7 @@ class Core:
             payload["execution"] = execution
         if implementer is not None:
             _require(decision == "go", "only go accepts an implementer override")
-            self._check_implementer(caller, implementer)
+            self._check_implementer(implementer)
             payload["implementer"] = implementer
         kind, allowed_states = DECISIONS[decision]
         with self.store.transaction():
@@ -831,15 +841,17 @@ class Core:
                      f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
             if decision == "go" and (execution or p["execution"]) == "attached":
                 _require(not implementer, "packet implementer settings apply only to hand-offs")
-                if p["implementer"]:
-                    payload["implementer"] = {}
+                if p["route"] != "default":
+                    payload["route"] = "default"
+            elif decision == "go" and implementer is None and p["route"] is None and self._route(p) == "light":
+                payload["route"] = "light"
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
             state = self._packet(p["id"])["state"]
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
 
     @handle("chief", writes=True)
     def packet_route(self, caller: Caller, id: str, implementer: dict[str, str]) -> dict[str, Any]:
-        self._check_implementer(caller, implementer)
+        self._check_implementer(implementer)
         with self.store.transaction():
             p = self._packet(id)
             _require(p["state"] in DECISIONS["go"][1], "routing requires a proposed, discuss or deferred packet")
@@ -847,7 +859,8 @@ class Core:
                      "packet implementer settings apply only to hand-offs")
             ev = self.store.append("packet_routed", actor=caller.actor, subject=p["id"],
                                    payload={"implementer": implementer})
-        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": implementer, "seq": ev.seq}
+        return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": implementer,
+                "route": "pinned" if implementer else "default", "seq": ev.seq}
 
     @handle("chief", writes=True)
     def packet_prioritize(self, caller: Caller, id: str, urgent: bool | None = None, before: str | None = None,
@@ -1174,7 +1187,7 @@ class Core:
             "new_events": events,
             "open_items": items,
             "held_not_due": len(hidden),
-            "packets": [p for p in self._packets((*ACTIVE_PACKET_STATES, "blocked", "merge_blocked"))
+            "packets": [{**p, "route": self._route(p)} for p in self._packets((*ACTIVE_PACKET_STATES, "blocked", "merge_blocked"))
                         if p["state"] != "blocked" or p["stop_reason"] == "plan_ready"],
             "open_tensions": self._open_tensions(),
             "newly_blocked": blocked_without_tension(self.store),
@@ -1210,15 +1223,18 @@ class Core:
                                    packets=len(context["packets"]), tensions=len(context["open_tensions"]))
         return context
 
-    def _check_implementer(self, caller: Caller, choice: dict[str, str]) -> None:
+    def _check_route(self, route: ShaperRoute) -> None:
+        _require(route in ("light", "default"), "route must be light or default")
+        if route == "light":
+            choice = light_implementer(self.policy)
+            _require(choice is not None, "the light route requires an entry in policy.light_implementers")
+            self._check_implementer(choice)
+
+    def _check_implementer(self, choice: dict[str, str]) -> None:
         from . import config, implementer
 
         if choice == {}:
             return
-        if caller.role == "shaper":
-            _require(choice in self.policy["light_implementers"],
-                     f"implementer {choice} is not in policy.light_implementers. "
-                     "Choose one entry from shaper_context or omit implementer for the instance defaults.")
         try:
             cfg = config.load(self.instance_dir / "config.toml")
             cwd = Path(cfg.project.get("repo_path") or self.instance_dir).expanduser()
@@ -1239,16 +1255,15 @@ class Core:
         execution: str = "handoff",
         supersedes: str | None = None,
         builds_on: str | None = None,
-        implementer: dict[str, str] | None = None,
+        route: ShaperRoute = "default",
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
-        if implementer is not None:
-            _require(execution == "handoff" or not implementer, "packet implementer settings apply only to hand-offs")
-            self._check_implementer(caller, implementer)
+        _require(execution == "handoff" or route == "default", "the light route applies only to hand-offs")
+        self._check_route(route)
         packet_id = new_id("pkt")
         with self.store.transaction():
             self._check_items(item_ids, states=("open", "held"))
@@ -1278,7 +1293,7 @@ class Core:
                     "rationale": rationale,
                     "wiki_refs": wiki_refs or [],
                     "execution": execution,
-                    **({"implementer": implementer} if implementer else {}),
+                    "route": route,
                     "supersedes": supersedes,
                     "builds_on": self._parent_id(builds_on, packet_id) if builds_on is not None else None,
                 },
@@ -1298,13 +1313,13 @@ class Core:
     @handle("shaper", writes=True)
     def packet_revise(
         self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None, builds_on: str | None = None, implementer: dict[str, str] | None = None,
+        minor: bool | None = None, builds_on: str | None = None, route: ShaperRoute | None = None,
     ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(item_ids is None or isinstance(item_ids, list), "item_ids must be a list")
-        if implementer is not None:
-            self._check_implementer(caller, implementer)
+        if route is not None:
+            self._check_route(route)
         with self.store.transaction():
             p = self._packet(id)
             _require(not (p["state"] == "proposed" and p["go_on_clear"]),
@@ -1327,12 +1342,10 @@ class Core:
                 self._check_items(added, states=("open", "held"))
                 self._observe_due_holds(utc_iso(self.clock()))
             payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
-            if implementer is not None:
-                _require(p["execution"] == "handoff" or not implementer,
-                         "packet implementer settings apply only to hand-offs")
-                _require(not minor or p["implementer"] == implementer,
-                         "changing the approved implementer requires a fresh go")
-                payload["implementer"] = implementer
+            if route is not None:
+                _require(p["execution"] == "handoff" or route == "default", "the light route applies only to hand-offs")
+                _require(not minor or self._route(p) == route, "changing the approved route requires a fresh go")
+                payload["route"] = route
             if builds_on is not None:
                 payload["builds_on"] = None if builds_on == "" else self._parent_id(builds_on, p["id"])
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)

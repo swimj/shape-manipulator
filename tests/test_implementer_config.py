@@ -119,10 +119,9 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     assert core.config_view(chief)["policy"]["light_implementers"] == choices
     item = core.intake_add(chief, "Hide the button")["id"]
     args = (shaper, "Button", "S", "Hide the button", [item], "Checked by the UI test")
-    with pytest.raises(HandleError, match="not in policy.light_implementers"):
-        core.packet_propose(*args, implementer={"model": "first", "reasoning_effort": "high"})
-    pid = core.packet_propose(*args, implementer=light)["id"]
-    assert core.packet_get(chief, pid)["implementer"] == light
+    pid = core.packet_propose(*args, route="light")["id"]
+    assert core.packet_get(chief, pid)["route"] == "light"
+    assert snapshot(cfg)["implementer_routes"]["light"] == choices[0]
 
     capsys.readouterr()
     assert cli.main(["config"]) == 0
@@ -246,48 +245,45 @@ def test_propose_revise_and_decide_packet_settings(catalog):
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
     low = {"reasoning_effort": "low"}
     second = {"model": "second", **low}
-    allowed = [low, second, {"model": "second"}, {"model": "unknown"}, {"reasoning_effort": "unknown"}]
     with config.edit_config(path) as doc:
-        doc["policy"]["light_implementers"] = allowed
+        doc["policy"]["light_implementers"] = [low, second]
+        doc["implementer"] = {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
     cfg = config.load(path)
     core = cli._core(cfg)
     item = core.intake_add(chief, "Adjust the label")["id"]
     args = (shaper, "Label", "S", "Rename the label", [item], "One literal")
-    assert core.shaper_context(shaper)["policy"]["light_implementers"] == allowed
-    assert core.config_view(chief)["policy"]["light_implementers"] == allowed
-    with pytest.raises(HandleError, match="policy.light_implementers"):
-        core.packet_propose(*args, implementer={"model": "first"})
-    factory.assert_not_called()
-    for choice, error in [(allowed[2], "reasoning_effort 'high'"), (allowed[3], "Unsupported implementer.model"),
-                          (allowed[4], "Unsupported implementer.reasoning_effort")]:
-        with pytest.raises(HandleError, match=error):
-            core.packet_propose(*args, implementer=choice)
-    assert config.load(path).implementer == {} and not core.store.events(kinds=["packet_proposed"])
-    pid = core.packet_propose(*args, implementer=second)["id"]
-    assert core.packet_get(chief, pid)["implementer"] == core.status(chief)["awaiting_decision"][0]["implementer"] == second
-    row, = snapshot(cfg)["packets"]
-    assert (row["model"], row["reasoning_effort"], row["service_tier"]) == ("second", "low", None)
-    assert "model=second · reasoning_effort=low" in cli.board(cfg, core.store, path.parent)
+    with pytest.raises(HandleError, match="route must be"):
+        core.packet_propose(*args, route=second)
+    with pytest.raises(HandleError, match="hand-offs"):
+        core.packet_propose(*args, route="light", execution="attached")
+    pid = core.packet_propose(*args, route="light")["id"]
+    proposal, = core.store.events(kinds=["packet_proposed"])
+    assert proposal.payload["route"] == "light" and "implementer" not in proposal.payload
+    assert core.packet_get(chief, pid)["route"] == core.status(chief)["awaiting_decision"][0]["route"] == "light"
+    assert "Light route" in cli.board(cfg, core.store, path.parent)
+    view = snapshot(cfg)
+    assert view["implementer_routes"] == {"default": {"model": "first", "reasoning_effort": "high"},
+                                          "light": {"model": "first", "reasoning_effort": "low"}}
+    assert view["packets"][0]["route"] == "light"
     core.packet_revise(shaper, pid, "Change two labels", "Mechanical")
-    assert core.packet_get(chief, pid)["implementer"] == second
-    with pytest.raises(HandleError, match="Unsupported implementer.reasoning_effort"):
-        core.packet_revise(shaper, pid, "Bad revision", "Mechanical", implementer=allowed[4])
-    assert core.packet_get(chief, pid)["body_md"] == "Change two labels"
-    core.packet_revise(shaper, pid, "Change two labels", "Mechanical", implementer=low)
+    assert core.packet_get(chief, pid)["route"] == "light"
+    core.packet_revise(shaper, pid, "Change two labels", "Mechanical", route="default")
     row, = snapshot(cfg, view="live")["packets"]
-    assert (row["model"], row["reasoning_effort"]) == (None, "low")
+    assert row["route"] == "default" and row["model"] is None and row["reasoning_effort"] is None
     factory.reset_mock()
     core.packet_route(chief, pid, {})
     factory.assert_not_called()
     assert core.packet_get(chief, pid)["implementer"] == {}
     core.packet_route(chief, pid, {"model": "first"})
+    row, = snapshot(cfg)["packets"]
+    assert (row["route"], row["model"], row["reasoning_effort"]) == ("pinned", "first", None)
     with pytest.raises(HandleError, match="Unsupported implementer"):
         core.packet_decide(chief, pid, "go", implementer={"model": "unknown"})
     assert core.packet_get(chief, pid)["state"] == "proposed"
     core.packet_decide(chief, pid, "go", implementer=low)
     with pytest.raises(HandleError, match="fresh go"):
-        core.packet_revise(shaper, pid, "Two labels", "Routine", minor=True, implementer={})
-    core.packet_revise(shaper, pid, "Across interfaces", "Interactions", minor=False, implementer={})
+        core.packet_revise(shaper, pid, "Two labels", "Routine", minor=True, route="light")
+    core.packet_revise(shaper, pid, "Across interfaces", "Interactions", minor=False, route="default")
     assert core.packet_get(chief, pid)["implementer"] == {}
     core.packet_route(chief, pid, second)
     core.packet_decide(chief, pid, "go", implementer={})
@@ -302,10 +298,10 @@ def test_shaper_cannot_route_without_light_choices(catalog):
     item = core.intake_add(chief, "Simplify label")["id"]
     args = (shaper, "Label", "S", "Edit label", [item], "One file")
     with pytest.raises(HandleError, match="light_implementers"):
-        core.packet_propose(*args, implementer={"reasoning_effort": "low"})
+        core.packet_propose(*args, route="light")
     pid = core.packet_propose(*args)["id"]
     with pytest.raises(HandleError, match="light_implementers"):
-        core.packet_revise(shaper, pid, "Edit label", "Mechanical", implementer={"model": "first"})
+        core.packet_revise(shaper, pid, "Edit label", "Mechanical", route="light")
     factory.assert_not_called()
     with pytest.raises(HandleError, match="only model and reasoning_effort"):
         core.packet_route(chief, pid, {"service_tier": "priority"})

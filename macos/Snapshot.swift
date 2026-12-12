@@ -16,22 +16,37 @@ struct Packet: Decodable, Identifiable {
     let restack_attention: Int?
     let reply_queued: Int?
     let run_id, run_started_at: String?
-    let model, reasoning_effort, service_tier: String?
+    let model, reasoning_effort, service_tier, route: String?
     let activity: [ActivityEntry]?
     let completion: Completion?
     let app_actions: [String]?
     var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
 
-    var handoffSettings: String? {
+    func handoffSettings(expanded: Bool, routes: ImplementerRoutes?) -> String? {
         guard execution == "handoff" else { return nil }
-        if ["proposed", "discuss", "deferred", "approved", "queued"].contains(state) {
-            let choice = [model, reasoning_effort.map { "\($0) effort" }].compactMap { $0 }
-            return choice.isEmpty ? nil : "Hand-off settings · " + choice.joined(separator: " · ")
+        if state == "running", let model {
+            let tier = service_tier == "default" ? nil : service_tier
+            return [model, reasoning_effort, tier].compactMap { $0 }.joined(separator: " · ")
         }
-        guard state == "running", let model else { return nil }
-        let tier = service_tier == "default" ? nil : service_tier
-        return [model, reasoning_effort, tier].compactMap { $0 }.joined(separator: " · ")
+        guard ["proposed", "discuss", "deferred", "approved", "queued"].contains(state) else { return nil }
+        if !expanded {
+            switch route {
+            case "light": return "Light route"
+            case "pinned": return "Pinned settings"
+            default: return nil
+            }
+        }
+        // An older mini can supply a requested pair without its route.
+        guard let route else { return RouteSettings(model: model, reasoning_effort: reasoning_effort).label }
+        if route == "pinned" {
+            return RouteSettings(model: model, reasoning_effort: reasoning_effort).label.map { "Pinned · " + $0 }
+        }
+        if route == "light", let routes, routes.light == nil {
+            return "Route: light → instance default" + (routes.default?.label.map { " · " + $0 } ?? "")
+        }
+        let settings = route == "light" ? routes?.light : routes?.default
+        return "Route: " + route + (settings?.label.map { " → currently " + $0 } ?? "")
     }
 
     var group: String {
@@ -202,7 +217,21 @@ struct WikiSnapshot: Decodable {
     let diffs: [WikiDiff]
     let rebuild: WikiDiff?
 }
+struct RouteSettings: Decodable {
+    let model, reasoning_effort: String?
+
+    var label: String? {
+        let keys = [model, reasoning_effort].compactMap { $0 }
+        return keys.isEmpty ? nil : keys.joined(separator: " · ")
+    }
+}
+
+struct ImplementerRoutes: Decodable {
+    let light, `default`: RouteSettings?
+}
+
 struct Snapshot: Decodable {
+    let implementer_routes: ImplementerRoutes?
     let version, through_seq: Int
     let project: String
     private(set) var packets: [Packet]

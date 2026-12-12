@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS packets (
     discussion_owner TEXT,               -- shaper after Justin's discuss, human after a fast-lane flag
     run_id        TEXT,
     run_started_at TEXT,
+    route         TEXT DEFAULT 'default',  -- NULL for a legacy shaper pair
     implementer   TEXT NOT NULL DEFAULT '{{}}',  -- requested model and/or effort for a fresh hand-off
     model         TEXT,
     reasoning_effort TEXT,
@@ -249,7 +250,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 33
+INDEX_VERSION = 34
 
 INDEX_TABLES: dict[str, str] = {
     "research_questions": "id",
@@ -402,8 +403,13 @@ def _item_labels_changed(conn: sqlite3.Connection, e: Event) -> None:
 @_on("packet_routed")
 def _packet_route(conn: sqlite3.Connection, e: Event) -> None:
     choice = e.payload.get("implementer")
-    if isinstance(choice, dict):
-        _set_packet(conn, e, implementer=_json(choice))
+    route = e.payload.get("route")
+    if route in ("default", "light"):
+        _set_packet(conn, e, route=route, implementer="{}")
+    elif isinstance(choice, dict):
+        # Only a chief decision or packet_route can pin settings explicitly.
+        route = "pinned" if e.kind in ("packet_routed", "packet_go") else None
+        _set_packet(conn, e, route=route if choice else "default", implementer=_json(choice))
 
 
 @_on("packet_proposed")

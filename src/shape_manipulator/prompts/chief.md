@@ -251,8 +251,10 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Packets in `awaiting_resume` already have Justin's reply and will resume on the next free hand-off lane.
   For `in_discussion`, bring him the shaper's fast-lane review note.
   When a proposal has a `revised_seq`, tell Justin it was revised so he can re-read the brief.
-  When a proposal has `implementer` settings, show Justin the model or effort it specifies
-  alongside the shaper's difficulty judgment from the rationale. Missing keys inherit instance settings.
+  Show Justin the hand-off route alongside the shaper's difficulty judgment. For a light route,
+  the first entry in `config_view`'s `policy.light_implementers` overrides the instance defaults
+  at kickoff. For a pinned route, show the packet's explicit `implementer` model or effort.
+  Missing keys inherit instance settings.
   On his word, use `packet_route` before a decision or pass `implementer` with go to replace
   the packet's settings. Pass an empty object to restore instance defaults.
   Handles never change and are never reused, so he can use one at any time. Don't number packets.

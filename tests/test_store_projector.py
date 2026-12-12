@@ -339,6 +339,30 @@ def test_old_index_version_rebuilds_on_open(tmp_path):
     assert reopened.verify() == []
 
 
+def test_route_snapshot_before_and_after_version_33_replay(tmp_path):
+    from shape_manipulator.config import Config
+    from shape_manipulator.overview import snapshot
+
+    cfg = Config(db_path=tmp_path / "old.db")
+    light = {"model": "sol", "reasoning_effort": "high"}
+    cfg.policy["light_implementers"] = [light]
+    store = Store(cfg.db_path)
+    store.append("packet_proposed", actor="shaper", subject="match", payload={"implementer": light})
+    store.append("packet_proposed", actor="shaper", subject="unmatched", payload={"implementer": {"model": "other"}})
+    store.append("packet_proposed", actor="shaper", subject="chief")
+    store.append("packet_go", actor="human:chief", subject="chief", payload={"implementer": light})
+    store.conn.execute("ALTER TABLE packets DROP COLUMN route")
+    store.conn.execute("PRAGMA user_version=33")
+    store.close()
+
+    before = snapshot(cfg)["packets"]
+    assert {p["id"]: p["route"] for p in before} == {"match": "light", "unmatched": "pinned", "chief": "pinned"}
+    rebuilt = Store(cfg.db_path)
+    assert snapshot(cfg)["packets"] == before
+    assert rebuilt.verify() == []
+    rebuilt.close()
+
+
 def test_dependency_readers_before_and_after_old_index_replay(tmp_path):
     from shape_manipulator.config import Config
     from shape_manipulator.overview import heartbeat, snapshot

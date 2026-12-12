@@ -19,12 +19,17 @@ def report(path: Path, since: date) -> dict:
     # Aggregate runs and interventions separately so joining them cannot multiply either count.
     with closing(open_reader(path)) as db:
         db.row_factory = sqlite3.Row
-        rows = db.execute("""
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        choice = "p.implementer" if version >= 33 else "'{}'"
+        route = "p.route" if version >= 34 else "NULL"
+        rows = db.execute(f"""
             WITH starts AS (
                 SELECT subject, min(seq) AS seq FROM events
                 WHERE kind IN ('run_started', 'run_failed') GROUP BY subject
             ), cohort AS (
-                SELECT p.id, p.handle, p.title, p.size, p.state, p.implementer, e.ts AS started_at,
+                SELECT p.id, p.handle, p.title, p.size, p.state, {choice} AS implementer, {route} AS packet_route,
+                       e.ts AS started_at, json_extract(e.payload, '$.requested_implementer') AS requested,
+                       json_extract(e.payload, '$.applied_route') AS applied_route,
                        json_extract(e.payload, '$.model') AS model,
                        json_extract(e.payload, '$.reasoning_effort') AS reasoning_effort
                 FROM starts JOIN events e USING (seq) JOIN packets p ON p.id=starts.subject
@@ -50,12 +55,15 @@ def report(path: Path, since: date) -> dict:
     totals = {}
     for record in rows:
         row = dict(record)
-        requested = json.loads(row.pop("implementer"))
+        legacy_choice = row.pop("implementer")
+        requested = json.loads(row.pop("requested") or legacy_choice)
+        packet_route = row.pop("packet_route")
+        applied_route = row.pop("applied_route")
         route = "default"
-        if requested:
+        if requested or packet_route == "light":
             if not row["model"] or not row["reasoning_effort"]:
                 route = "unverified"
-            elif all(row.get(key) == value for key, value in requested.items()):
+            elif applied_route != "default" and requested and all(row.get(k) == v for k, v in requested.items()):
                 route = f"{row['model']}/{row['reasoning_effort']}"
         row.update(route=route, requested=requested)
         handoffs.append(row)

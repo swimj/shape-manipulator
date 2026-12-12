@@ -54,7 +54,9 @@ how much context each measured shaper run received.
 
 To enable light hand-offs, run `sm -i <project> config` and copy the Sol model ID from
 the catalog. Run `sm -i <project> config policy.light_implementers --add MODEL --restart` with that ID
-to save its default effort and apply the route. The dispatcher finishes active hand-offs
+to save its default effort and apply the route. At kickoff, a light packet uses the first configured
+entry. To change it through the CLI, clear the list with `sm -i <project> config policy.light_implementers --clear`,
+then add the desired model and effort. The dispatcher finishes active hand-offs
 before sm restarts the managed server. To apply an earlier edit, run
 `sm -i <project> config policy.light_implementers --restart`. If you start `sm serve`
 by hand, restart it yourself. Use

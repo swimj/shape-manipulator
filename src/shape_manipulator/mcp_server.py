@@ -31,7 +31,7 @@ from starlette.responses import Response
 from starlette.routing import Match, Route
 
 from . import agents, chief_events, chief_guidance, research
-from .config import Config
+from .config import Config, ShaperRoute
 from .core import Caller, Core, HandleError, RoleError
 
 log = logging.getLogger(__name__)
@@ -311,14 +311,14 @@ def registered_tools() -> list[Tool]:
         Returns the packet's handle and title: repeat them back to him.
         On go, execution may override how it runs: handoff (an agent does it unattended) or
         attached (a worktree is prepared and Justin works alongside an agent). On hand-off go,
-        omit implementer to keep the packet's settings, replace them with model and/or
+        omit implementer to keep the packet's route, pin model and/or
         reasoning_effort, or pass {} to use instance defaults. [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution,
                           implementer=implementer)
 
     @registry.add_tool
     async def packet_route(ctx: Context, id: str, implementer: dict[str, str]) -> dict[str, Any]:
-        """On Justin's word, replace a pending hand-off packet's settings before go.
+        """On Justin's word, pin a pending hand-off packet's settings before go.
         Supply model and/or reasoning_effort. Pass {} to use instance defaults. [chief]"""
         return await call(ctx, "packet_route", id=id, implementer=implementer)
 
@@ -478,19 +478,19 @@ def registered_tools() -> list[Tool]:
         execution: str = "handoff",
         supersedes: str | None = None,
         builds_on: str | None = None,
-        implementer: dict[str, str] | None = None,
+        route: ShaperRoute = "default",
     ) -> dict[str, Any]:
         """Propose a work packet (size S, M or L) built from open or held items. Cite the wiki pages
         relied on in wiki_refs. An L packet's rationale must say why it can't be split. Suggest
         execution "attached" when Justin wants to work alongside it, else "handoff".
-        For a mechanical hand-off, implementer may be one exact policy.light_implementers entry
-        (model and/or reasoning_effort). Omit for instance defaults.
+        For a mechanical hand-off, route="light" uses the first policy.light_implementers entry at dispatch.
+        Omit route for instance defaults.
         Set builds_on to the handle or id of a packet whose code this one needs.
         For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
             rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes, builds_on=builds_on,
-            implementer=implementer,
+            route=route,
         )
 
     @registry.add_tool
@@ -508,18 +508,17 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def packet_revise(
         ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
-        minor: bool | None = None, builds_on: str | None = None, implementer: dict[str, str] | None = None,
+        minor: bool | None = None, builds_on: str | None = None, route: ShaperRoute | None = None,
     ) -> dict[str, Any]:
         """Supply the full revised body and rationale, optionally adding open or held items.
         Set builds_on to a parent handle or id, omit to keep it, or pass an empty string to clear it.
-        Omit implementer to keep the route, supply one exact policy.light_implementers entry to
-        replace it, or {} for instance defaults. A change after go requires minor=false.
+        Omit route to keep the packet’s routing, or set it to "light" or "default". A change after go requires minor=false.
         Omit minor on proposed/discuss packets. On approved/queued packets before run start,
         minor=true keeps Justin's go for changes within the goal and acceptance. Set minor=false
         for changes to scope or acceptance that need a fresh go. Use packet_review for pending
         fast-lane review and run_steer for an active Codex hand-off. [shaper]"""
         return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale,
-                          item_ids=item_ids, minor=minor, builds_on=builds_on, implementer=implementer)
+                          item_ids=item_ids, minor=minor, builds_on=builds_on, route=route)
 
     @registry.add_tool
     async def tension_open(ctx: Context, title: str, body: str | None = None, item_ids: list[str] | None = None,

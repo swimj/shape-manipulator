@@ -248,8 +248,12 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             state = p["state"]
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
-            if p["execution"] == "handoff" and p["implementer"] and state in ("proposed", "discuss", "deferred", "approved", "queued"):
-                out.append("      Hand-off settings · " + " · ".join(f"{k}={v}" for k, v in p["implementer"].items()))
+            if p["execution"] == "handoff" and state in ("proposed", "discuss", "deferred", "approved", "queued"):
+                route = config.packet_route_name(p, config.light_implementer(cfg.policy))
+                if route == "light":
+                    out.append("      Light route")
+                elif route == "pinned":
+                    out.append("      Pinned · " + " · ".join(f"{k}={v}" for k, v in p["implementer"].items()))
             if state == "deferred" and p["decision_note"]:
                 out.append(f"      {p['decision_note']}")
             if p["waiting_on"]:
@@ -1021,7 +1025,7 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(f"policy.light_implementers = {json.dumps(cfg.policy['light_implementers'])}")
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
-        settings, choices = implementer.configure(cfg, home, key=edit_key, value=args.value,
+        settings, choices, _ = implementer.configure(cfg, home, key=edit_key, value=args.value,
                                                   until=until, show_choices=key is None, offline=args.offline)
     except (ValueError, OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "instance settings: ", "Could not read or update instance settings")

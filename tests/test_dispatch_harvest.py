@@ -1802,10 +1802,69 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(
     assert store.verify() == []
 
 
+def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypatch):
+    from shape_manipulator import codex_app, routes
+
+    cfg, _, instance, _ = app_world(world)
+    path = instance / "config.toml"
+    old = {"model": "sol", "reasoning_effort": "low"}
+    current = {**old, "reasoning_effort": "high"}
+    defaults = {"model": "standard", "reasoning_effort": "medium"}
+    cfg.implementer = {**defaults, "service_tier": "default"}
+    cfg.policy["light_implementers"] = [old]
+    path.write_text(config.render(cfg))
+    core = cli._core(cfg)
+    server = Mock(spec=codex_app.AppServer)
+    server.request.return_value = {"data": [{"model": "sol", "supportedReasoningEfforts": [
+        {"reasoningEffort": "low"}, {"reasoningEffort": "high"}]}]}
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
+
+    def waiting(route):
+        item = core.intake_add(CHIEF, "Edit a label")["id"]
+        return core.packet_propose(SHAPER, "Label", "S", "Edit one label", [item], "Mechanical", route=route)["id"]
+
+    light = waiting("light")
+    pinned = waiting("light")
+    core.packet_route(CHIEF, pinned, old)
+    default = waiting("default")
+    with config.edit_config(path) as doc:
+        doc["policy"]["light_implementers"] = [current]
+    for pid in (light, pinned, default):
+        core.packet_decide(CHIEF, pid, "go")
+    # An already-approved packet from an older event log receives the same treatment on replay.
+    legacy = "pkt_legacy"
+    core.store.append("packet_proposed", actor="shaper:old", subject=legacy, payload={"implementer": current})
+    core.store.append("packet_go", actor="human:chief", subject=legacy)
+    core.store.rebuild_index()
+    assert core.packet_get(CHIEF, legacy)["route"] == "light"
+    snap = snapshot(config.load(path), view="live")
+    assert snap["implementer_routes"] == {"light": current, "default": defaults}
+    assert {p["id"]: p["route"] for p in snap["packets"]} == {
+        light: "light", default: "default", pinned: "pinned", legacy: "light"}
+
+    expected = {light: current, pinned: old, default: defaults, legacy: current}
+
+    def execute(plan, *, settings, on_thread_started, **kwargs):
+        assert settings == {**expected[plan.subject], "service_tier": "default"}
+        on_thread_started("thread-" + plan.subject, settings)
+        return agents.RunResult(plan.run_id, 0, "Stopped for review", 1, thread_id="thread-" + plan.subject)
+
+    monkeypatch.setattr(agents, "execute_app_thread", execute)
+    for _ in expected:
+        assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
+    with config.edit_config(path) as doc:
+        doc["policy"]["light_implementers"] = []
+    report = routes.report(cfg.db_path, datetime(2000, 1, 1).date())
+    assert {p["id"]: p["route"] for p in report["handoffs"]} == {
+        light: "sol/high", pinned: "sol/low", default: "default", legacy: "sol/high"}
+    assert core.store.verify() == []
+
+
 @pytest.mark.parametrize(("choice", "drift"), [
     ({"model": "light"}, None), ({"reasoning_effort": "low"}, None),
     ({"model": "light", "reasoning_effort": "low"}, "model retired"),
     ({"model": "light"}, "catalog unavailable"),
+    ({"model": "light"}, "no configured entry"),
 ])
 def test_routed_handoff_launch_fallback_and_reply(world, monkeypatch, choice, drift):
     from shape_manipulator import codex_app
@@ -1842,10 +1901,13 @@ def test_routed_handoff_launch_fallback_and_reply(world, monkeypatch, choice, dr
     server.request.side_effect = request
     server.next_message.return_value = {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
     item = core.intake_add(CHIEF, "Edit a label")["id"]
-    pid = core.packet_propose(SHAPER, "Label", "S", "Edit the label", [item], "Mechanical", implementer=choice)["id"]
+    pid = core.packet_propose(SHAPER, "Label", "S", "Edit the label", [item], "Mechanical", route="light")["id"]
     core.packet_decide(CHIEF, pid, "go")
     if drift == "model retired":
         catalog.pop()
+    elif drift == "no configured entry":
+        with config.edit_config(path) as doc:
+            doc["policy"]["light_implementers"] = []
     elif drift:
         catalog.clear()
     assert "needs you" in dispatch_once(cfg, core.store, instance, cmd=FakeGh())
@@ -1853,6 +1915,7 @@ def test_routed_handoff_launch_fallback_and_reply(world, monkeypatch, choice, dr
     event, = core.store.events(kinds=["run_started"])
     readback = {"model": expected["model"], "reasoning_effort": "low", "service_tier": "priority"}
     assert {k: event.payload[k] for k in readback} == readback
+    assert event.payload["applied_route"] == ("default" if drift else "light")
     if drift:
         log = (instance / "runs" / (event.payload["run_id"] + ".log")).read_text()
         assert "Using instance implementer settings" in log
@@ -2633,7 +2696,7 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     def fail(*args, **kwargs):
         raise ValueError("codex unavailable")
 
-    monkeypatch.setattr(dispatch.implementer, "settings", fail)
+    monkeypatch.setattr(dispatch.implementer, "kickoff_settings", fail)
     assert child in dispatch_once(cfg, core.store, instance, cmd=gh)
     assert core._packet(child)["state"] == "failed"
     assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []

@@ -28,13 +28,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import Any, Literal
 
 import tomlkit
 
 ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
+ShaperRoute = Literal["default", "light"]
 
 DEFAULT_MERGE_POLICY = "review"
 
@@ -105,6 +106,21 @@ def validate_identifiers(values: dict[str, str]) -> None:
     for key, value in values.items():
         if not isinstance(value, str) or not value or not value.isprintable() or any(c.isspace() for c in value):
             raise ValueError(f"implementer.{key} requires a nonempty identifier without whitespace")
+
+
+def light_implementer(policy: dict) -> dict[str, str] | None:
+    entries = policy.get("light_implementers", [])
+    return entries[0] if entries else None
+
+
+def packet_route_name(packet: dict, light: dict[str, str] | None) -> str:
+    if route := packet.get("route"):
+        return route
+    # Earlier shaper events recorded the suggested pair. Preserve unmatched pairs.
+    choice = packet.get("implementer")
+    if choice:
+        return "light" if choice == light else "pinned"
+    return "default"
 
 
 def validate_packet_implementer(choice: dict[str, str]) -> None:
