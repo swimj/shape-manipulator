@@ -702,6 +702,48 @@ def test_chief_continue_and_resume_are_mutually_exclusive(capsys):
     assert "argument --resume: not allowed with argument --continue" in capsys.readouterr().err
 
 
+def test_chief_identity_warnings_and_legacy_hooks(sm_home, monkeypatch, tmp_path):
+    from shape_manipulator import chief_launch, chief_reads, config
+
+    sid = str(uuid4())
+    job = "cafefeed"
+    binary = tmp_path / "claude"
+    binary.write_text("#!/bin/sh\n" + "echo '" + json.dumps([{
+        "kind": "background", "sessionId": sid, "id": job}]) + "'\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    memory = sm_home / "chief-code/memory"
+    memory.mkdir(parents=True)
+    # No boot record, code copy or attachment grant to trigger a facts hook.
+    cwd, argv, _ = cli.chief_command(config.load(), sm_home, session=chief_launch.Session("resume", "picker", "picker"))
+    hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
+    start, = hooks["SessionStart"][0]["hooks"]
+    read = next(rule["hooks"][0] for rule in hooks["PreToolUse"] if re.fullmatch(rule["matcher"], "Read"))
+    event = {"session_id": sid, "tool_name": "Read", "tool_input": {"file_path": str(memory / "note")}, "cwd": str(cwd)}
+
+    def invoke(command, **fields):
+        return subprocess.run(command, input=json.dumps(event | fields), capture_output=True, text=True)
+
+    guard = shlex.split(read["command"])
+    for command in (guard, guard[:-1], [sys.executable, "-I", chief_reads.__file__, str(memory), "wiki"]):
+        result = invoke(command)
+        assert result.returncode == 2
+        assert "missing sm's chief launch arguments" in result.stderr
+        assert "claude attach" in result.stderr and "background resume" in result.stderr
+        assert f"claude stop {job}" in result.stderr and f"sm -i {sm_home.name} chief --continue" in result.stderr
+    assert "missing sm's chief launch arguments" in invoke(guard, agent_type="investigator").stderr
+    subagent = invoke(guard, agent_id="child", agent_type="other")
+    assert subagent.returncode == 2 and "Only the main chief and the investigator" in subagent.stderr
+    assert "claude stop" not in subagent.stderr
+    command = shlex.split(start["command"])
+    good = invoke(command, hook_event_name="SessionStart", agent_type="chief")
+    assert good.returncode == 0 and not good.stdout and not good.stderr
+    warning = invoke(command, hook_event_name="SessionStart")
+    assert warning.returncode == 0
+    payload = json.loads(warning.stdout)
+    assert payload["systemMessage"] == payload["hookSpecificOutput"]["additionalContext"] == result.stderr.strip()
+
+
 def test_chief_bash_requires_transition_and_never_reaches_investigator(sm_home, tmp_path, capsys):
     from shape_manipulator import config
 
@@ -759,6 +801,8 @@ def chief_read_check(cfg, home):
         event = {"agent_type": agent, "cwd": str(cwd), "tool_name": name, "tool_input": args}
         if session_id is not None:
             event["session_id"] = session_id
+        if agent == "investigator" and agent_id is None:
+            agent_id = "investigator-child"
         if agent_id is not None:
             event["agent_id"] = agent_id
         result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)

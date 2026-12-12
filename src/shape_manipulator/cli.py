@@ -413,6 +413,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     """(working directory, argv, mcp config path) for an interactive chief session."""
     from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, research
 
+    instance = instance_dir.name
     instance_dir = instance_dir.resolve()
     memory = chief_copy.memory_dir(instance_dir)
     transition = bool(cfg.project.get("transition"))
@@ -428,7 +429,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
                              "transition" if transition else "wiki", str(code) if code else "", db,
                              str(Path(repo).expanduser().absolute()) if repo else "",
-                             *(["--rex-uploads"] if rex_granted else [])])
+                             "--rex-uploads" if rex_granted else "", instance])
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
@@ -462,10 +463,9 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         settings["permissions"]["deny"] = [f"Edit({root}/**)" for root in write_denials]
         if allow_bash:
             settings["sandbox"] = {"filesystem": {"denyWrite": write_denials}}
-    if facts:
-        settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": [
-            {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])},
-        ]}]
+    start_hooks = [{"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])}] if facts else []
+    start_hooks.append({"type": "command", "command": read_guard})
+    settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": start_hooks}]
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", "TaskStop", "ScheduleWakeup", *research.WEB_TOOLS]
     if allow_bash:
         # Monitor can execute a shell command and uses Bash's permission checks.
@@ -524,13 +524,27 @@ def cmd_chief(args: argparse.Namespace) -> int:
     from .dispatch import CommandError
 
     cfg = config.load()
-    instance_dir = config.config_path().parent.resolve()
+    instance_dir = config.config_path().parent.absolute()
     if args.allow_bash and not cfg.project.get("transition"):
         return _failure(args, 2, "--allow-bash requires transition mode. Wiki-only code questions go to the investigator.")
     session = chief_launch.Session.select(cfg, instance_dir, continue_session=args.continue_session, resume=args.resume)
     snapshot = None
     launch_id = None
     if not args.dry_run:
+        check = chief_launch.SessionCheck("not_checked")
+        if session.resume_arg is not None:
+            workspace = chief_copy.current(instance_dir).parent
+            cwd = workspace if workspace.is_dir() and not workspace.is_symlink() else instance_dir
+            check = chief_launch.session_check(session.id, cwd, session.resume_arg)
+            if check.status == "running":
+                chief_launch.record(cfg, instance_dir, session, args.allow_bash, None, None, check)
+                where = "in another terminal" if check.interactive else "in the background"
+                print(f"The {instance_dir.name} chief conversation {session.id} is still running {where}.",
+                      check.recovery(session.id, instance_dir.name),
+                      "Avoid `claude attach` and `--fork-session`. They bypass sm's chief arguments, hooks and tools.",
+                      sep="\n", file=sys.stderr)
+                args._error = "Chief conversation is already running"
+                return 1
         publishing = False
         preparation_error = None
         try:
@@ -544,7 +558,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
         except (CommandError, OSError, ValueError) as exc:
             preparation_error = exc
         launch_id = chief_launch.record(cfg, instance_dir, session, args.allow_bash, snapshot,
-                                        preparation_error if publishing else None)
+                                       preparation_error if publishing else None, check)
         if preparation_error:
             return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
         if snapshot:

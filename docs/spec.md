@@ -863,7 +863,9 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
-  session UUID, launch kind, resume selection, mode, Bash and channel flags. A version probe
+  session UUID, launch kind, resume selection, mode, Bash and channel flags.
+  `running_session_check` records `running`, `not_running`, `unknown` or `not_checked`
+  and the source of a conclusive result. A version probe
   has a one-second timeout and reports `unknown` on failure. The code-copy fields describe
   the presence, target and commit of `current/` at launch. The publish status distinguishes
   a successful refresh, a failed attempt with a short reason, and a launch that skipped refresh.
@@ -901,6 +903,20 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   sessions started from `chief-memory/`. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
   prompt guidance for its tools. `--dry-run` shows the guidance version and agent definitions.
+- Before either resume launches Claude, sm checks the selected conversation UUID against
+  the active sessions from `claude agents --json`. If the listing is unavailable or
+  inconclusive, sm checks its user's Claude processes for a matching session or transcript
+  argument. Process arguments stay out of output and launch records. An unknown result
+  permits the launch. A match records the attempt and exits before preparing the checkout
+  or launching. For a background conversation sm names its UUID and prints
+  `claude stop <job-id>` followed by `sm -i <instance> chief --continue`. The listing
+  supplies the short job ID that Claude accepts for stop. For a listed interactive
+  session sm asks Justin to enter `/exit` in its terminal first.
+- SessionStart checks the main agent's `agent_type`. If it is missing or differs from
+  `chief`, Justin and the agent receive recovery instructions. The read hook explains
+  the same failure on a main-agent read. A direct attach or a background resume can
+  lose sm's `--agent chief` and `--agents` arguments. Relaunch through sm to restore
+  the chief, its investigator and the instance's hooks and tools.
 - Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
   Git objects, then atomically points `current/` at it. Existing chief sessions use the same
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty

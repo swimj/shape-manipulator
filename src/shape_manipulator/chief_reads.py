@@ -1,4 +1,4 @@
-"""Claude Code PreToolUse hook for code and PR reads in a chief session."""
+"""Claude Code hooks for chief identity at startup and read scope at tool use."""
 
 import json
 import sqlite3
@@ -200,20 +200,46 @@ class ReadScope:
         return "The repo checkout is outside scope. The investigator's published copy has no readable counterpart here."
 
 
-def main(memory: str, mode: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "") -> int:
+def _missing_chief(event: dict, instance: str, workspace: Path) -> str:
+    from shape_manipulator.chief_launch import SessionCheck, session_check
+
+    session_id = event.get("session_id")
+    try:
+        session_id = str(UUID(session_id)) if isinstance(session_id, str) else None
+    except ValueError:
+        session_id = None
+    check = session_check(session_id, workspace) if session_id else SessionCheck("unknown")
+    return ("Unrecognized agent. This session is missing sm's chief launch arguments (--agent chief and --agents). "
+            "It probably came from `claude attach` or a background resume. "
+            + check.recovery(session_id or "<session-id>", instance))
+
+
+def main(memory: str, mode: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "",
+         instance: str = "") -> int:
     # Already running sessions keep their original arguments. Only a new interactive
     # launch with a matching Claude directory grant opts into Rex.
     scope = ReadScope(Path(memory), mode == "transition", Path(code) if code else None,
                       Path(db) if db else None, Path(repo) if repo else None, rex_flag == "--rex-uploads")
+    instance_name = instance or scope.memory.parent.parent.name
     agent = "unrecognized agent"
     try:
         event = json.load(sys.stdin)
+        if event.get("hook_event_name") == "SessionStart":
+            if event.get("agent_type") != "chief" and not event.get("agent_id"):
+                warning = _missing_chief(event, instance_name, scope.memory.parent)
+                print(json.dumps({"systemMessage": warning, "hookSpecificOutput": {
+                    "hookEventName": "SessionStart", "additionalContext": warning}}))
+            return 0
         if event.get("agent_type") == "chief":
             agent = "chief subagent" if event.get("agent_id") else "chief"
-        elif event.get("agent_type") == "investigator":
+        # The standalone research run uses the legacy hook form with investigator as its main agent.
+        elif event.get("agent_type") == "investigator" and (event.get("agent_id") or not instance):
             agent = "investigator"
         elif event.get("agent_id"):
             agent = "subagent"
+        else:
+            print(_missing_chief(event, instance_name, scope.memory.parent), file=sys.stderr)
+            return 2
         reason = scope.refusal(event, agent)
         if reason is None:
             return 0

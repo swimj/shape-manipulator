@@ -1,12 +1,17 @@
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
+from uuid import uuid4
 
-from shape_manipulator import chief_launch, config
+import pytest
+
+from shape_manipulator import chief_launch, cli, config
+from shape_manipulator.core import Caller
 from shape_manipulator.dispatch import CommandError
 
 
@@ -76,3 +81,77 @@ def test_secrets_and_failed_probes(tmp_path, monkeypatch):
     assert boot["session_id"] is None and boot["environment"]["TMUX"] is True
     for secret in (token, api_key, "A" * 43):
         assert secret not in json.dumps(boot)
+
+
+@pytest.mark.parametrize(("option", "listing", "process", "status", "source"), [
+    ("--continue", "background", "", "running", "claude_agents"),
+    ("--resume", "background", "", "running", "claude_agents"),
+    ("--resume", "interactive", "", "running", "claude_agents"),
+    ("--continue", "other", "", "not_running", "claude_agents"),
+    ("--resume", "[]", "", "not_running", "claude_agents"),
+    ("--continue", "unsupported", "transcript", "running", "ps"),
+    ("--resume", "{}", "uuid", "running", "ps"),
+    ("--continue", "[{}]", "other", "not_running", "ps"),
+    ("--continue", "", "", "unknown", None),
+])
+def test_resume_checks_selected_session(tmp_path, monkeypatch, capsys, option, listing, process, status, source):
+    home = tmp_path / "review"
+    cfg, _ = config.init(home / "config.toml", project_name="project")
+    monkeypatch.delenv("SM_HOME", raising=False)
+    monkeypatch.setenv("SM_ROOT", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    cwd = home / "chief-code"
+    sid = str(uuid4())
+    projects = tmp_path / "Claude data/projects"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(projects.parent))
+    transcript = projects / re.sub(r"[^a-zA-Z0-9]", "-", str(cwd)) / f"{sid}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"type": "user", "cwd": str(cwd)}) + "\n")
+    job_id = "12ab34cd"
+    private = "PRIVATE-probe-output"
+    commands = []
+    probes = []
+
+    def probe(argv, **kwargs):
+        probes.append(argv)
+        if argv == ["claude", "agents", "--json"]:
+            if listing in ("other", "background", "interactive"):
+                return json.dumps([{"kind": "interactive" if listing == "interactive" else "background",
+                                    "sessionId": str(uuid4()) if listing == "other" else sid,
+                                    "id": job_id, "name": private}])
+            return listing
+        if "ucomm=,args=" in argv:
+            assert "-e" not in argv and "-E" not in argv
+            return {
+                "transcript": f"claude /bin/claude --resume {transcript} --system-prompt-snapshot off {private}",
+                "uuid": f"2.1.330 /path/to/claude/versions/2.1.330 --session-id={sid} {private}",
+                "other": (f"sm sm chief --resume {sid}\nclaude claude --resume {sid}0 {private}\n"
+                          f"claude claude --resume {sid} --fork-session\n"
+                          f"claude claude --resume /other/file --add-dir /scratch/{sid}.jsonl"),
+                "": "",
+            }[process]
+        return ""  # Version probe and parent names.
+
+    monkeypatch.setattr(chief_launch, "_probe", probe)
+    monkeypatch.setattr(cli, "_interactive", lambda argv: commands.append(argv) or 0)
+    args = [option, sid] if option == "--resume" else [option]
+    result = cli.main(["-i", "review", "chief", *args])
+    out = capsys.readouterr()
+    record = cli._core(cfg).chief_launch(Caller.for_role("chief"))
+    assert record["session_id"] == sid and record["running_session_check"] == {"status": status, "source": source}
+    assert private not in json.dumps(record) + out.out + out.err + (home / "commands.jsonl").read_text()
+    assert any("ucomm=,args=" in argv for argv in probes) == (source != "claude_agents")
+    if status == "running":
+        assert result == 1 and commands == [] and not (home / "mcp-chief.json").exists()
+        assert f"chief conversation {sid} is still running" in out.err
+        if listing == "interactive":
+            assert "/exit" in out.err
+        else:
+            assert "in the background" in out.err
+            assert f"claude stop {job_id if listing == 'background' else sid}" in out.err
+        assert "sm -i review chief --continue" in out.err and "claude attach" in out.err and "--fork-session" in out.err
+    else:
+        assert result == 0 and len(commands) == 1
+        assert commands[0][-4:] == ["--resume", sid if option == "--resume" else str(transcript),
+                                    "--system-prompt-snapshot", "off"]

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -45,6 +47,84 @@ def _probe(argv: list[str], *, cwd: Path | None = None) -> str:
         return proc.stdout.decode(errors="replace").strip()
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+@dataclass(frozen=True)
+class SessionCheck:
+    status: str
+    source: str | None = None
+    stop_id: str | None = None
+    interactive: bool = False
+
+    def recovery(self, session_id: str, instance: str) -> str:
+        relaunch = shlex.join(["sm", "-i", instance, "chief", "--continue"])
+        if self.interactive:
+            return f"Enter /exit in that session, then run `{relaunch}`."
+        return f"Run `claude stop {self.stop_id or session_id}`, then `{relaunch}`."
+
+
+def _listed_session(uid: str, cwd: Path) -> SessionCheck | None:
+    try:
+        rows = json.loads(_probe(["claude", "agents", "--json"], cwd=cwd))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    complete = True
+    interactive = False
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("sessionId"), str):
+            complete = False
+            continue
+        if row["sessionId"].lower() != uid:
+            continue
+        if row.get("kind") == "interactive":
+            interactive = True
+            continue
+        if row.get("kind") == "background":
+            # Claude stop takes the background job's short id, not the conversation UUID.
+            job = row.get("id")
+            stop_id = job if isinstance(job, str) and re.fullmatch(r"[0-9a-f]{8}", job) else None
+            return SessionCheck("running", "claude_agents", stop_id=stop_id)
+        complete = False
+    if interactive:
+        return SessionCheck("running", "claude_agents", interactive=True)
+    return SessionCheck("not_running", "claude_agents") if complete else None
+
+
+def session_check(session_id: str, cwd: Path, resume_arg: str | None = None) -> SessionCheck:
+    try:
+        uid = str(UUID(session_id))
+    except ValueError:
+        return SessionCheck("unknown")  # A free-form --resume value need not identify one session.
+    listed = _listed_session(uid, cwd)
+    if listed is not None:
+        return listed
+
+    # ps flattens argv. Look only for an explicit session selector on a Claude
+    # process. Never put a process's arguments (or probe stderr) in diagnostics.
+    processes = _probe(["/bin/ps", "-ww", "-U", str(os.getuid()), "-o", "ucomm=,args="])
+    if not processes:
+        return SessionCheck("unknown")
+    targets = [uid, rf"/(?:\S*/)?{uid}\.jsonl"]
+    if resume_arg and Path(resume_arg).is_absolute():
+        targets.append(re.escape(resume_arg))
+    resume = re.compile(rf"(?:^|\s)(?:--resume|-r)(?:=|\s+)(?:{'|'.join(targets)})(?=\s|$)")
+    assigned = re.compile(rf"(?:^|\s)--session-id(?:=|\s+){uid}(?=\s|$)")
+    for line in processes.splitlines():
+        fields = line.split(None, 1)
+        if len(fields) != 2:
+            continue
+        name, argv = fields
+        # The native distribution installs claude as a symlink to a version-named executable.
+        native = (re.fullmatch(r"\d+\.\d+\.\d+", name)
+                  and re.match(rf"(?:\S*/)?claude\s|\S*/claude/versions/{re.escape(name)}\s", argv))
+        node_cli = name == "node" and re.match(r"\S+\s+\S*/(?:@anthropic-ai/claude-code/cli\.js|bin/claude)\s", argv)
+        if not (name == "claude" or native or node_cli):
+            continue
+        if assigned.search(argv) or (resume.search(argv) and "--fork-session" not in argv.split()):
+            return SessionCheck("running", "ps")
+    return SessionCheck("not_running", "ps")
 
 
 def _parents() -> list[str]:
@@ -106,7 +186,8 @@ def _code_copy(home: Path, publication: dict[str, str] | None) -> dict:
 
 
 def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
-          publication: dict[str, str] | None, publish_error: Exception | None) -> dict:
+          publication: dict[str, str] | None, publish_error: Exception | None,
+          check: SessionCheck = SessionCheck("not_checked")) -> dict:
     cwd = chief_copy.current(home).parent
     launched_at = now_iso()
 
@@ -151,6 +232,7 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
     return {
         "launched_at": launched_at, "session_id": session_id, "launch_kind": session.kind,
         "resume_selected": session.resume_arg is not None,
+        "running_session_check": {"status": check.status, "source": check.source},
         "sm": {"version": public(sm_version), "executable": public(os.path.abspath(sys.argv[0])),
                "package": public(str(Path(__file__).resolve().parent))},
         "claude": {"executable": public(claude) if claude else None, "version": match[1] if match else "unknown"},
@@ -164,9 +246,10 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
 
 
 def record(cfg: Config, home: Path, session: Session, allow_bash: bool,
-           publication: dict[str, str] | None, publish_error: Exception | None) -> int | None:
+           publication: dict[str, str] | None, publish_error: Exception | None,
+           check: SessionCheck) -> int | None:
     try:
-        data = build(cfg, home, session, allow_bash, publication, publish_error)
+        data = build(cfg, home, session, allow_bash, publication, publish_error, check)
         with closing(Store(cfg.db_path)) as store, store.transaction() as conn:
             return conn.execute("INSERT INTO chief_launches(session_id, record) VALUES (?, ?)",
                                 (data["session_id"], dumps(data))).lastrowid
