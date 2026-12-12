@@ -358,8 +358,15 @@ Tried first, written into `docs/spec.md` once they hold up:
   to ask Justin to exit and run `sm -i <project> chief --continue`.
   Use `--resume <session-id>` for a specific conversation. Both resumed launches pass
   `--system-prompt-snapshot off` to load the current prompt alongside the current tools.
+  Before resuming, sm looks for the selected conversation in `claude agents --json`,
+  falling back to the process table. A matching background session stops the launch.
+  Run the printed `claude stop <job-id>`, then `sm -i <project> chief --continue`.
+  The stop command uses Claude's short background job ID. Attaching or forking can
+  bypass the chief arguments, hooks and tools. An inconclusive check lets the launch proceed.
 - **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
-  Each record fixes the versions, paths, flags, mode, environment and published copy at boot.
+  Each record fixes the versions, paths, flags, mode, environment, running-session check
+  and published copy at boot. SessionStart and main-agent read refusals give recovery
+  commands when the session lacks sm's chief arguments.
   The chief can follow the preceding launch ID for the same conversation. With no ID,
   the tool reads the instance's latest attempt, including a failed launch publish.
   Use `chief_refresh` for the current base and `config_view` for current settings.

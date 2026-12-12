@@ -21,6 +21,8 @@ after launch, ask Justin to relaunch with `sm -i {project} chief --continue`.
 
 ## Keeping your instructions current
 
+Repeated “unrecognized agent” read refusals mean this session lost its chief launch arguments. Give Justin the hook’s recovery commands, including `sm -i <instance> chief --continue` with his instance name.
+
 When something about your own session seems off, look first at `chief_launch` with
 the launch ID from your latest SessionStart message. For example, check the boot mode
 when you cannot read code. A wiki-only chief delegates code reads even if a copy exists.
