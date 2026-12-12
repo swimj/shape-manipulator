@@ -59,8 +59,9 @@ project codebases ("codelines") and manages the work that flows into them:
   cite the result and report missing wiki facts itself. The investigator can work in
   the background while Justin and the chief continue their conversation.
   The open chief also receives sm channel notices for new proposals at the end of
-  a shaper pass, merges, blocked hand-offs and answered research. It reads the
-  referenced records and tells Justin in the terminal or through Remote Control.
+  a shaper pass, merges, blocked hand-offs, PR feedback that leaves a question and
+  answered research. It reads the referenced records and tells Justin in the terminal
+  or through Remote Control.
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. The minute `sm tick research` job claims the oldest question under a separate
   lock and runs Claude once, with a 20-turn and ten-minute cap. It shares the investigator's

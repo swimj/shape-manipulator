@@ -18,7 +18,17 @@ if TYPE_CHECKING:
     from .store import Store
 
 
+PACKET_NOTICE_LABELS = {
+    "packet_merged": "Packet merged",
+    "run_blocked": "Hand-off blocked on a question",
+    "pr_feedback_finished": "PR feedback needs you",
+}
+
+
 def wakes_chief(kind: str, payload: dict) -> bool:
+    if kind == "pr_feedback_finished":
+        reason = payload.get("reason")
+        return isinstance(reason, str) and bool(reason)
     return (kind in ("packet_merged", "run_blocked")
             or (kind == "research_finished" and payload.get("state") == "answered")
             or (kind == "run_recorded" and payload.get("role") == "shaper"))
@@ -42,6 +52,8 @@ def notices(store: Store, after: int, through: int) -> list[str]:
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
             e.kind='packet_merged' OR (e.kind='run_blocked' AND p.execution='handoff') OR
+            (e.kind='pr_feedback_finished' AND p.execution='handoff'
+             AND json_type(e.payload,'$.reason')='text' AND json_extract(e.payload,'$.reason')<>'') OR
             (e.kind='research_finished' AND json_extract(e.payload,'$.state')='answered') OR
             (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper'))
         ORDER BY e.seq""", (after, through))
@@ -59,8 +71,7 @@ def notices(store: Store, after: int, through: int) -> list[str]:
             if re.fullmatch(r"q-[1-9][0-9]{0,18}", row["subject"]):
                 groups["Research answered"].append(row["subject"])
         elif row["handle"] and is_handle(row["handle"]):
-            label = "Packet merged" if kind == "packet_merged" else "Hand-off blocked on a question"
-            groups[label].append(row["handle"])
+            groups[PACKET_NOTICE_LABELS[kind]].append(row["handle"])
 
     messages = []
     for label, ids in groups.items():
