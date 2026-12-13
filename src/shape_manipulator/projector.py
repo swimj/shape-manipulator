@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS items_pending_revisit ON items(revisit_at)
     WHERE revisit_at IS NOT NULL AND revisit_due_seq IS NULL;
 CREATE INDEX IF NOT EXISTS items_due_seq ON items(revisit_due_seq) WHERE revisit_due_seq IS NOT NULL;
+CREATE INDEX IF NOT EXISTS items_open_created ON items(created_seq) WHERE state = 'open';
 CREATE TABLE IF NOT EXISTS packets (
     id            TEXT PRIMARY KEY,
     handle        TEXT NOT NULL UNIQUE,  -- short name for people, never reused (ids.short_handle)

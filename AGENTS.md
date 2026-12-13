@@ -409,6 +409,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   refresh or unavailable checkout stops the pass. The shaper reads `<instance>/shaper-code/`
   with Read/Grep/Glob and receives the checkout's commit in its task. The shaper lock keeps this
   checkout at one revision throughout the pass. Wiki-only runs have no file tools.
+  `policy.shaper_quiet_minutes` sets the minimum age of each ordinary open item (default 60).
+  An item can wake the shaper when it reaches that age even if newer ideas keep arriving or
+  a pass saw it while it was young. The shaper sees all open intake and includes a younger
+  item only when it clearly relates to an eligible item being shaped. An explicit
+  `request_shape` makes every open item eligible for that pass.
 
 ## Working agreement
 

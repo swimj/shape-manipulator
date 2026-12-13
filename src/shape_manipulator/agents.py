@@ -26,7 +26,10 @@ from typing import Any, Callable
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config, LockBusy
-from .core import BLOCKED_WITHOUT_TENSION, HANDLES, PENDING_REVISITS, VISIBLE_TO_SHAPER, Caller, Core
+from .core import (
+    BLOCKED_WITHOUT_TENSION, EXPLICIT_SHAPE_REQUEST, HANDLES, PENDING_REVISITS, VISIBLE_TO_SHAPER,
+    Caller, Core, intake_created_cutoff,
+)
 from .ids import new_id
 from .steering import Steering
 from .store import Store, utc_iso
@@ -101,8 +104,7 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
     """
     cursor = max(store.get_cursor("shaper"), attempted_through)
     # Old chief resolutions appended an implicit request whose subject was the tension id.
-    if store.query_one("SELECT 1 FROM events WHERE kind = 'shape_requested' AND seq > ?"
-                       " AND subject NOT GLOB 'ten_*' LIMIT 1", (cursor,)):
+    if store.query_one(f"SELECT 1 FROM events WHERE {EXPLICIT_SHAPE_REQUEST} AND seq > ? LIMIT 1", (cursor,)):
         return True
     if store.query_one("SELECT 1 FROM packets WHERE state = 'proposed' AND go_on_clear = 1 AND created_seq > ? LIMIT 1",
                        (attempted_through,)):
@@ -123,10 +125,25 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
     if store.query_one(f"SELECT 1 {BLOCKED_WITHOUT_TENSION} AND p.blocked_seq > ? LIMIT 1", (attempted_through,)):
         return True
 
-    intake = store.query_one("SELECT ts FROM events e WHERE kind = 'item_added' AND seq > ?"
-                             " AND json_extract(payload, '$.fast_track') IS NOT 1"
-                             f" AND {VISIBLE_TO_SHAPER} ORDER BY seq DESC LIMIT 1", (cursor, as_of))
-    return bool(intake and now - datetime.fromisoformat(intake[0]) >= timedelta(minutes=policy["shaper_quiet_minutes"]))
+    # Older passes only recorded an event cursor, finish time and duration.
+    # Once we have actual snapshots, only completed reads acknowledge intake.
+    previous_cutoff = ""
+    if cursor and last and not store.query_one("SELECT 1 FROM shaper_intake_reads LIMIT 1"):
+        previous = store.query_one("""
+            SELECT e.ts, r.duration_s FROM runs r JOIN events e ON e.seq = r.recorded_seq
+            WHERE r.role = 'shaper' AND (r.exit_code = 0 OR r.exit_code IS NULL)
+            ORDER BY r.recorded_seq DESC LIMIT 1""")
+        if previous:
+            start = datetime.fromisoformat(previous["ts"]) - timedelta(seconds=previous["duration_s"] or 0)
+            previous_cutoff = intake_created_cutoff(start, policy)
+    return store.query_one("""
+        SELECT 1 FROM items i JOIN events e ON e.seq = i.created_seq
+        WHERE i.state = 'open' AND i.created_seq > ? AND e.ts <= ?
+          AND (i.created_seq > ? OR e.ts > ?)
+          AND json_extract(e.payload, '$.fast_track') IS NOT 1
+          AND NOT EXISTS (SELECT 1 FROM shaper_intake_reads r WHERE r.completed = 1
+                          AND i.created_seq <= r.through_seq AND e.ts <= r.created_cutoff)
+        LIMIT 1""", (attempted_through, intake_created_cutoff(now, policy), cursor, previous_cutoff)) is not None
 
 
 def trigger_tick(instance_dir: Path, role: str) -> None:

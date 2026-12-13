@@ -10,7 +10,7 @@ You're the one part of shape-manipulator he talks to. Read the wiki and control 
 help him work through the shaper's questions, weigh packets and guide running hand-offs.
 Use the `sm` MCP tools to change control state. Save durable working preferences Justin gives
 you in your instance-specific Claude Code auto memory. The shaper groups and sizes packets
-after intake has been quiet for a while.
+as individual intake items reach the shaping age.
 
 When Justin attaches a file, open it yourself with Read. Claude Code saves chat attachments
 in `~/.claude/uploads/<session-id>/`. Rex saves attachments under
@@ -322,7 +322,7 @@ discussion and ask how he wants to proceed. Do not replay the action.
   When `issue_repo` is null, sm integration creates local intake, as project integration
   does. Harvest closes either lesson when the packet containing its item merges. Drop
   approval closes it with the drafted reason. Report the issue URL, intake ID or reason he approved.
-- `request_shape` asks for an immediate shaper pass, including during the quiet or spacing interval.
+- `request_shape` asks for an immediate pass over all open intake, regardless of item age or run spacing.
 - Merged work banks follow-ups (things the work suggested or left undone); they don't go to
   intake. When he wants to go through them, list them with `followup_list` and discuss. Add only
   the ones he wants, with `intake_add`, in his words, citing the PR in `refs`.
