@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 
 import pytest
 
@@ -14,6 +15,42 @@ def store():
     db.close()
 
 
+def test_route_labels_split_by_kickoff_name_and_settings(store, capsys):
+    def kickoff(packet, route, model, effort, *, applied=None):
+        settings = {"model": model, "reasoning_effort": effort}
+        store.append("packet_proposed", subject=packet, actor="test", payload={"route": route})
+        store.append("run_started", subject=packet, actor="test", payload={
+            **settings, "applied_route": applied or route,
+            "requested_implementer": settings if route != "default" else {},
+        })
+
+    kickoff("old", "default", "gpt-6.2-astra", "xhigh")
+    kickoff("new", "default", "gpt-6.3-astra", "high")
+    kickoff("hard", "complex", "gpt-6.3-astra", "max")
+    kickoff("small", "light", "gpt-6.2-sol", "high")
+    kickoff("same", "pinned", "gpt-6.3-astra", "high")
+    kickoff("fallback", "light", "gpt-6.3-astra", "high", applied="default")
+    kickoff("missing", "default", "gpt-6.3-astra", None)
+    expected = {
+        "old": "default · gpt-6.2-astra/xhigh",
+        "new": "default · gpt-6.3-astra/high",
+        "hard": "complex · gpt-6.3-astra/max",
+        "small": "light · gpt-6.2-sol/high",
+        "same": "pinned · gpt-6.3-astra/high",
+        "fallback": "default · gpt-6.3-astra/high",
+        "missing": "unverified",
+    }
+    assert cli.main(["routes", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert {p["id"]: p["route"] for p in report["handoffs"]} == expected
+    assert {g["route"]: g["handoffs"] for g in report["totals"]} == Counter(expected.values())
+
+    assert cli.main(["routes"]) == 0
+    packets, totals = capsys.readouterr().out.split("Totals by route")
+    for label, count in Counter(expected.values()).items():
+        assert packets.count(label) == count and totals.count(label) == 1
+
+
 def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     def event(kind, packet, day="02", **payload):
         return store.append(kind, subject=packet, actor="test", ts=f"2026-12-{day}T00:00:00Z", payload=payload)
@@ -24,7 +61,7 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     event("run_recorded", "a", run_id="initial", role="implementer", input_tokens=11, cache_read_tokens=8, output_tokens=4)
     event("run_blocked", "a")
     event("run_resumed", "a")
-    event("run_started", "a", day="03", resumed=True, **choice)
+    event("run_started", "a", day="03", resumed=True, model="other", reasoning_effort="high")
     event("run_recorded", "a", run_id="reply", role="implementer", input_tokens=6, output_tokens=2)
     event("run_steer_requested", "a")
     event("run_steer_sending", "a")
@@ -64,23 +101,25 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     report = json.loads(capsys.readouterr().out)
     packets = {p["id"]: p for p in report["handoffs"]}
     assert set(packets) == {"a", "b", "fallback", "partial", "unknown"}
+    pinned = "pinned · lighter/low"
+    default = "default · stronger/xhigh"
     assert packets["a"] == {"id": "a", "handle": "1234", "title": "Pin the token", "size": "S", "state": "merged",
-                            "started_at": "2026-12-02T00:00:00Z", **choice, "requested": choice, "route": "lighter/low",
+                            "started_at": "2026-12-02T00:00:00Z", **choice, "requested": choice, "route": pinned,
                             "input_tokens": 20, "output_tokens": 7, "cache_tokens": 8,
                             "blocked_stops": 1, "pr_feedback_turns": 1, "steers": 1}
-    assert packets["b"]["route"] == packets["fallback"]["route"] == "default"
+    assert packets["b"]["route"] == packets["fallback"]["route"] == default
     assert packets["fallback"]["requested"] == choice and packets["fallback"]["model"] == "stronger"
     assert packets["unknown"]["route"] == "unverified" and packets["unknown"]["input_tokens"] is None
     totals = {g["route"]: g for g in report["totals"]}
-    assert totals["lighter/low"] == {"route": "lighter/low", "handoffs": 2, "outcomes": {"merged": 1, "running": 1},
-                                     "input_tokens": 21, "output_tokens": 9, "cache_tokens": 8,
-                                     "blocked_stops": 1, "pr_feedback_turns": 1, "steers": 1}
-    assert totals["default"] == {"route": "default", "handoffs": 2, "outcomes": {"abandoned": 1, "failed": 1},
-                                 "input_tokens": 71, "output_tokens": 9, "cache_tokens": 7,
-                                 "blocked_stops": 0, "pr_feedback_turns": 0, "steers": 0}
+    assert totals[pinned] == {"route": pinned, "handoffs": 2, "outcomes": {"merged": 1, "running": 1},
+                              "input_tokens": 21, "output_tokens": 9, "cache_tokens": 8,
+                              "blocked_stops": 1, "pr_feedback_turns": 1, "steers": 1}
+    assert totals[default] == {"route": default, "handoffs": 2, "outcomes": {"abandoned": 1, "failed": 1},
+                               "input_tokens": 71, "output_tokens": 9, "cache_tokens": 7,
+                               "blocked_stops": 0, "pr_feedback_turns": 0, "steers": 0}
     assert cli.main(command) == 0
     output = capsys.readouterr().out
-    assert "Pin the token" in output and "lighter/low" in output and "Totals by route" in output
+    assert "Pin the token" in output and pinned in output and "Totals by route" in output
     assert store.query_one("PRAGMA data_version")[0] == version
 
 

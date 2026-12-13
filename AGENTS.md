@@ -33,10 +33,16 @@ project codebases ("codelines") and manages the work that flows into them:
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
-  For a hand-off, the rationale names the route and why. The shaper can choose `route="light"`
-  when the brief determines the diff, a mechanical check catches mistakes, the blast radius is small and the change stays within one surface.
-  Event schema, projector, concurrency, locks, permissions, security, Git, dispatch and
-  merge work use the default. Doubt or an unconfigured light route also calls for the default.
+  For a hand-off, the rationale names the route and explains why. Use `default` for everyday
+  work, when in doubt or when the appropriate named route is unavailable. If configured,
+  choose `complex` when design choices affect invariants such as permissions or event replay,
+  correctness requires investigating behavior during the run, a failed or reworked run needs
+  a second attempt, or the problem is hard. Size alone doesn't qualify. Max effort holds a
+  hand-off lane longer. Resolve open questions during shaping or raise a tension.
+  If configured, choose `light` only when the brief determines the diff, a mechanical check
+  catches mistakes, the blast radius is small and the change stays within one surface.
+  Event schema, projector, concurrency, async code, locks, permissions, security, Git,
+  dispatch and merge work are never light.
 - **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
   all control state, connects recent work with his thinking about direction and captures intake
   when he asks or concrete work clearly emerges. Justin can ask for a sync anytime. He and
@@ -280,6 +286,10 @@ the override. Both forms accept `--all-instances`.
 Set or replace one with `sm config routes.light MODEL --effort high`. Omit the effort
 to store the catalog default. An offline set requires both values. Read a single route
 with its key alone and remove it with `--clear`. Route edits accept `--all-instances`.
+
+`sm routes` labels each hand-off and groups totals by the route and settings recorded at
+kickoff, such as `default · gpt-6.3-astra/high` or `complex · gpt-6.3-astra/max`.
+Missing model or effort gives `unverified`. Text and `--json` use the same labels.
 
 The running server reads routes for each shaping context and route check. Dispatch
 resolves them again at kickoff. Shaping limits, build bias, hold defaults, lesson

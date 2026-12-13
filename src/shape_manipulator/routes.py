@@ -58,13 +58,14 @@ def report(path: Path, since: date) -> dict:
         legacy_choice = row.pop("implementer")
         requested = json.loads(row.pop("requested") or legacy_choice)
         packet_route = row.pop("packet_route")
-        applied_route = row.pop("applied_route")
-        route = "default"
-        if requested or packet_route not in (None, "default"):
-            if not row["model"] or not row["reasoning_effort"]:
-                route = "unverified"
-            elif applied_route != "default" and requested and all(row.get(k) == v for k, v in requested.items()):
-                route = f"{row['model']}/{row['reasoning_effort']}"
+        name = row.pop("applied_route") or packet_route
+        # Older kickoffs can record explicit settings without a route name.
+        if not name:
+            name = "pinned" if requested else "default"
+        if any(row.get(k) != v for k, v in requested.items()):
+            name = "default"
+        model, effort = row["model"], row["reasoning_effort"]
+        route = f"{name} · {model}/{effort}" if model and effort else "unverified"
         row.update(route=route, requested=requested)
         handoffs.append(row)
         group = totals.setdefault(route, {"route": route, "handoffs": 0, "outcomes": Counter()})

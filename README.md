@@ -67,8 +67,9 @@ to remove that route. The next shaping context, proposal check and hand-off kick
 use the saved routes without a restart. Any `sm config` key accepts `--restart` if you
 want to restart the managed server after active work finishes.
 Use `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
-feedback turns, steer requests and outcomes by route. Add `--json` for packet-level data
-and totals.
+feedback turns, steer requests and outcomes by route and kickoff settings. Each combination
+has its own total, such as `default · gpt-6.3-astra/high`. A missing model or effort appears
+as `unverified`. Add `--json` for packet-level data and totals.
 
 ### Hand a thread’s findings to the chief
 

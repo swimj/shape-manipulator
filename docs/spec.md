@@ -641,7 +641,17 @@ Readiness signals weigh on proposals; none is a hard gate:
 - serves the current priority, if the wiki records one
 - accounts for any conditions in `active_lessons` that made similar work premature
 
-S, M and L describe the delivery. S touches one file or narrow surface, M spans several related files or surfaces, and L coordinates several distinct surfaces. The rationale gives a short difficulty judgment and explains the chosen hand-off route. A light suggestion requires a fully determined diff, a mechanical check that catches mistakes, a small blast radius and no cross-surface interactions. Event schema or projector changes, concurrency, locks, permissions or security, Git, dispatch and merge paths use the default. When in doubt the shaper uses the default.
+S, M and L describe the delivery. S touches one file or narrow surface, M spans several related files or surfaces, and L coordinates several distinct surfaces. The rationale gives a short difficulty judgment, names the hand-off route and explains the choice.
+
+- The shaper uses `default` for everyday work that takes thought, when in doubt or when the appropriate named route is unavailable.
+- If `complex` is configured, the shaper chooses it when any of these conditions hold.
+  - The brief leaves design choices that affect invariants in the event model, projector, dispatch or permissions.
+  - Correctness depends on investigating behavior during the run, such as how an outside tool handles a request or how concurrent operations interact.
+  - This is a second attempt after a failed run or one that needed rework.
+  - The shaper judges the problem hard. Size alone doesn't qualify.
+
+  The strongest model at max effort can adjust its approach as it learns what the goal requires. Max runs are slower and occupy a hand-off lane longer. The shaper still resolves open questions or raises tensions before handing off the work.
+- If `light` is configured, the shaper chooses it only when the brief fully determines the diff, a mechanical check catches mistakes, the blast radius is small and there are no cross-surface interactions. Event schema or projector changes, concurrency, async code, locks, permissions, security, Git, dispatch and merge paths are never light.
 
 The bias to build: an item sized S that has been open for at least `build_bias_hours` (default 4) with no open question is proposed, whatever its strategic timing.
 
@@ -826,14 +836,18 @@ size, kickoff route, current packet state and lifetime totals. The report reads 
 event log and its projections. `--json` also gives the requested settings and recorded
 kickoff model and effort.
 
-Default hand-offs and dispatch fallbacks group under `default`. Named and pinned routes group by the recorded
-model and effort, including inherited keys. If the recorded settings differ from the
-request, the report counts the kickoff under `default`. A requested route with missing kickoff settings counts
-under `unverified`. Later replies and PR turns contribute to the same hand-off. Input counts
+Text and `--json` label each hand-off and group totals by `route · model/effort` at kickoff.
+For example, `default · gpt-6.2-astra/xhigh`, `default · gpt-6.3-astra/high` and
+`complex · gpt-6.3-astra/max` form separate groups. The model and effort include inherited
+settings. Explicit choices without a recorded route name count as `pinned`. Dispatch
+fallbacks and settings that differ from the request count as `default` with the settings
+that ran. A missing model or effort puts the hand-off in `unverified`.
+
+Later replies and PR turns contribute to the same hand-off. Input counts
 uncached tokens and cache counts reads plus writes. Token sums include only recorded
 implementer usage. A dash (JSON null) means no value was recorded for that metric.
 Rework counts blocked stops, delivered PR feedback turns and steer requests. The totals
-show the hand-off count, sums and outcome counts for each route.
+show the hand-off count, sums and outcome counts for each group.
 
 ### Joining implementation work
 
