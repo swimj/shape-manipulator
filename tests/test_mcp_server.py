@@ -232,6 +232,9 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
                 "sm event. PR feedback needs you: ff.",
             ]
             assert message(notifications) == "sm event. PR feedback needs you: ff."
+            event = append("pr_feedback_finished", "pkt_ff", result="new-head", reason=None)
+            assert chief_events.wakes_chief(event.kind, event.payload)
+            assert message(notifications) == "sm event. PR feedback addressed: ff."
         append("packet_merged", "pkt_dd")
         with connected_chief(cfg) as notifications:
             with pytest.raises(ValueError), producer.transaction():
@@ -327,15 +330,57 @@ def test_attached_stop_without_plan_does_not_notify_chief(stop_payload):
         store.close()
 
 
-@pytest.mark.parametrize("reason_payload", [{}, {"reason": ""}, {"reason": None}])
-def test_pr_feedback_finish_without_reason_does_not_notify_chief(reason_payload):
+@pytest.mark.parametrize(("payload", "label"), [
+    ({"result": "new-head"}, "PR feedback addressed"),
+    ({"result": "new-head", "reason": ""}, "PR feedback addressed"),
+    ({"result": "new-head", "reason": "question"}, "PR feedback needs you"),
+    ({}, None),
+    ({"result": ""}, None),
+    ({"result": 123}, None),
+])
+def test_pr_feedback_finish_notice_matches_wake(payload, label):
     store = Store(":memory:")
     try:
         store.append("packet_proposed", actor="shaper:run_1", subject="pkt_ff",
                      payload={"handle": "ff", "execution": "handoff"})
         event = store.append("pr_feedback_finished", actor="harvester", subject="pkt_ff",
-                             payload={"result": "new-head", **reason_payload})
-        assert not chief_events.wakes_chief(event.kind, event.payload)
+                             payload=payload)
+        assert chief_events.wakes_chief(event.kind, event.payload) == bool(label)
+        expected = [f"sm event. {label}: ff."] if label else []
+        assert chief_events.notices(store, event.seq - 1, event.seq) == expected
+    finally:
+        store.close()
+
+
+def test_merged_notice_supersedes_addressed_feedback_for_same_packet_in_batch():
+    store = Store(":memory:")
+    try:
+        for handle in ("aa", "bb"):
+            store.append("packet_proposed", actor="shaper:run_1", subject="pkt_" + handle,
+                         payload={"handle": handle, "execution": "handoff"})
+        for handle in ("bb", "bb", "aa"):
+            finished = store.append("pr_feedback_finished", actor="harvester", subject="pkt_" + handle,
+                                    payload={"result": "new-head"})
+        merged = store.append("packet_merged", actor="harvester", subject="pkt_aa")
+        assert chief_events.notices(store, finished.seq - 1, finished.seq) == ["sm event. PR feedback addressed: aa."]
+        assert chief_events.notices(store, finished.seq - 1, merged.seq) == ["sm event. Packet merged: aa."]
+        assert chief_events.notices(store, 0, merged.seq) == [
+            "sm event. PR feedback addressed: bb.",
+            "sm event. Packet merged: aa.",
+        ]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("execution", ["attached", "handoff"])
+def test_addressed_feedback_skips_attached_and_joined_packets(execution):
+    store = Store(":memory:")
+    try:
+        store.append("packet_proposed", actor="shaper:run_1", subject="pkt_ff",
+                     payload={"handle": "ff", "execution": execution})
+        if execution == "handoff":
+            store.append("run_joined", actor="human", subject="pkt_ff")
+        event = store.append("pr_feedback_finished", actor="harvester", subject="pkt_ff", payload={"result": "head"})
         assert chief_events.notices(store, event.seq - 1, event.seq) == []
     finally:
         store.close()
