@@ -106,7 +106,7 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     factory.assert_not_called()
 
     assert cli.main([*command, "first", "--effort", "low"]) == 0
-    assert "sm -i demo config routes.light --restart" in capsys.readouterr().out
+    assert "restart" not in capsys.readouterr().out
     assert cli.main([*command, "second"]) == 0
     saved = path.read_bytes()
     assert cli.main([*command, "second"]) == 0 and path.read_bytes() == saved
@@ -135,6 +135,33 @@ def test_light_route_catalog_default_reaches_shaper_and_chief(catalog, capsys):
     assert cli.main([*command, "--clear"]) == 0
     assert config.load(path).routes == {"batch": choices["batch"]}
     factory.assert_not_called()
+
+
+def test_route_edits_reach_context_and_proposal_validation_on_the_same_core(catalog, capsys):
+    path, _, _ = catalog
+    core = cli._core(config.load(path))
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    command = ["config", "routes.batch"]
+
+    def propose():
+        item = core.intake_add(chief, "Adjust a label")["id"]
+        core.packet_propose(shaper, "Label", "S", "Edit the label", [item], "Mechanical", route="batch")
+
+    assert core.shaper_context(shaper)["routes"] == {"default": {}}
+    assert cli.main([*command, "first"]) == 0
+    assert core.shaper_context(shaper)["routes"]["batch"] == {"model": "first", "reasoning_effort": "high"}
+    propose()
+
+    # A replacement saved offline must still pass the catalog check at proposal time.
+    assert cli.main([*command, "second", "--offline", "--effort", "high"]) == 0
+    assert core.shaper_context(shaper)["routes"]["batch"] == {"model": "second", "reasoning_effort": "high"}
+    with pytest.raises(HandleError, match="Unsupported implementer.reasoning_effort"):
+        propose()
+    assert cli.main([*command, "--clear"]) == 0
+    assert core.shaper_context(shaper)["routes"] == {"default": {}}
+    with pytest.raises(HandleError, match="route must be"):
+        propose()
+    assert "restart" not in capsys.readouterr().out
 
 
 def restart_kicks(home):
@@ -191,6 +218,22 @@ def test_config_restart_applies_unchanged_settings(catalog, launchctl, capsys, f
     actions.clear()
     assert cli.main(["config", "routes.light", *flags, "--restart"]) == 0
     assert "Nothing changed" in capsys.readouterr().out
+    assert actions == restart_kicks(path.parent)
+
+
+@pytest.mark.parametrize("args", [
+    ["project.merge_policy", "auto"],
+    ["policy.handoff_lanes", "2"],
+    ["implementer.reasoning_effort", "low"],
+    ["implementer.model"],
+    ["--all-instances", "implementer.service_tier", "fast"],
+])
+def test_config_restart_accepts_other_keys(catalog, launchctl, args):
+    path, _, _ = catalog
+    launchd.install(config.load(path), path.parent)
+    _, actions = launchctl
+    actions.clear()
+    assert cli.main(["config", *args, "--restart"]) == 0
     assert actions == restart_kicks(path.parent)
 
 
@@ -417,7 +460,7 @@ def test_bulk_light_routes_validate_inherited_tier_before_writing(catalog, capsy
     assert "alpha: Unsupported implementer.service_tier" in capsys.readouterr().err
     assert [p.read_bytes() for p in (demo, alpha)] == before
     assert cli.main([*command, "first"]) == 0
-    assert "sm config --all-instances routes.light --restart" in capsys.readouterr().out
+    assert "restart" not in capsys.readouterr().out
     for path in (demo, alpha):
         assert config.load(path).routes == {"light": {"model": "first", "reasoning_effort": "high"}}
     assert cli.main([*command, "--clear"]) == 0

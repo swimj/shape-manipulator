@@ -280,9 +280,21 @@ the override. Both forms accept `--all-instances`.
 Set or replace one with `sm config routes.light MODEL --effort high`. Omit the effort
 to store the catalog default. An offline set requires both values. Read a single route
 with its key alone and remove it with `--clear`. Route edits accept `--all-instances`.
-Add `--restart` to restart managed servers after active work finishes, or run
-`sm -i <project> config routes --restart` later. After an edit across instances, sm
-restarts changed servers, or all selected servers when nothing changed.
+
+The running server reads routes for each shaping context and route check. Dispatch
+resolves them again at kickoff. Shaping limits, build bias, hold defaults, lesson
+targets and shaper wake checks also read `config.toml` on use. They fall back to
+startup policy if the file cannot be read. Existing deadlines and approved issue
+targets stay fixed.
+
+Restart `sm serve` after changing the listen address, port, database path, role
+tokens or the server's project identity, checkout, base branch or transition mode.
+Add `--restart` to any `sm config` key to restart managed servers after active
+work finishes. With `--all-instances`, this restarts changed instances, or all
+selected instances when nothing changed. For `policy.harvest_interval_seconds` and
+`policy.shaper_custodial_interval_hours`, refresh the LaunchAgent plists with
+`sm -i <project> install-launchd` or `sm upgrade --finish`. A server restart alone
+leaves the timers unchanged.
 
 ## Execution modes
 
@@ -504,7 +516,7 @@ sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config implementer.reasoning_effort high
-sm -i <project> config routes.light MODEL --effort high --restart  # apply the route once active work finishes
+sm -i <project> config routes.light MODEL --effort high  # use this route at the next kickoff
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges

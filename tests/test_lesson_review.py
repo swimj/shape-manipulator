@@ -173,7 +173,8 @@ else:
         assert core.store.events(kinds=["lesson_edited"]) == []
         assert cli.main(["verify"]) == 0
         core = cli._core(config.load())  # Retry from a fresh service, even if config changed.
-        core.policy["lesson_issue_repo"] = core.project["github"]
+        with config.edit_config(tmp_path / "config.toml") as doc:
+            doc["policy"]["lesson_issue_repo"] = core.project["github"]
         assert core.lesson_proposal_list(CHIEF)[0]["issue_repo"] == "example/upstream"
     monkeypatch.setenv("ATTEMPT", "success")
     core.lesson_decide(CHIEF, proposal, "approve")

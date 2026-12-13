@@ -63,8 +63,9 @@ how much context each measured shaper run received.
 Use `sm -i <project> config routes` to see how each hand-off route resolves.
 Set or replace one with `sm -i <project> config routes.light MODEL --effort high`.
 Omit `--effort` to use the model’s catalog default, or use `sm -i <project> config routes.light --clear`
-to remove that route. Add `--restart` to restart the managed server after active work finishes.
-At kickoff, waiting packets use the current setting for their route.
+to remove that route. The next shaping context, proposal check and hand-off kickoff
+use the saved routes without a restart. Any `sm config` key accepts `--restart` if you
+want to restart the managed server after active work finishes.
 Use `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
 feedback turns, steer requests and outcomes by route. Add `--json` for packet-level data
 and totals.
