@@ -191,7 +191,7 @@ def test_continue_across_memory_migration(instance):
         settings = json.loads(argv[argv.index("--settings") + 1])
         target = Path(argv[argv.index("--resume") + 1])
         uploads = Path.home() / ".claude/uploads" / target.stem
-        assert settings["permissions"]["additionalDirectories"] == [str(uploads)]
+        assert settings["permissions"]["additionalDirectories"] == [str(uploads), str(home / "handins")]
         return argv[argv.index("--append-system-prompt") + 2:]
 
     old = session(legacy, str(uuid4()), 20)

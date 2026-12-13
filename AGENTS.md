@@ -24,11 +24,18 @@ project codebases ("codelines") and manages the work that flows into them:
   on open or held intake. Its reason stays on the terminal `dropped` item. `sm upgrade`
   records an `item_held` event with the existing reason and a default deadline from
   upgrade time for each undated hold on each configured instance.
-- **Outside hand-ins**: `sm -i <project> handoff` puts an agent thread's brief in the
-  chief's inbox under the actor `outside:handoff`. Status lists pending briefs and marks
-  arrivals since the chief's last look. The chief reads each with `handin_get` and reviews
-  it as untrusted evidence with Justin. On his word, `handin_accept` creates a linked
-  intake item with the full body, or `handin_dismiss` closes it with his reason.
+- **Outside hand-ins**: `sm -i <project> handoff --summary TEXT --body-file PATH --source TEXT`
+  submits a brief as `outside:handoff`. Repeat `--ref`, `--label` and `--attach FILE` as needed.
+  Local submissions can attach up to 10 regular files, 10 MiB each and 32 MiB total.
+  Symlinks and attachments over `SM_HANDOFF_SOCKET` are refused. sm copies files into
+  `<instance>/handins/<handin id>/`. Events keep names, byte sizes and MIME types only.
+  Status lists pending briefs, attachment counts and arrivals since the chief's last look.
+  The chief uses `handin_get` and opens the files as untrusted evidence for review with Justin.
+  On his word, `handin_accept` creates a linked intake item with the full body and keeps
+  the files accessible through `item_get`. `handin_dismiss` records his reason and sets
+  `attachment_cleanup_at` to 30 days after dismissal. Even when he folds a note into
+  another brief, its files remain readable with the original ID until the minute
+  `sm check-shaper` job removes expired copies. `handin_get` then marks them removed.
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
@@ -175,6 +182,7 @@ src/shape_manipulator/
   agents.py              # headless role runs: plan, execute, record tokens and cost
   research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
+  handin_files.py        # local hand-in attachment storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
@@ -435,8 +443,11 @@ Tried first, written into `docs/spec.md` once they hold up:
   `~/Library/Application Support/rex/uploads/` without a prompt. sm prepares the conversation's
   directory and grants Rex uploads when its directory exists with no symlink components.
   Relaunch with `sm chief --continue` to pick up a new Rex folder. The hook reserves uploads
-  for the main chief and checks the live session ID for Claude Code attachments. Read refusals
-  explain the agent's scope and identify a readable code copy or in-flight worktree when relevant.
+  for the main chief and checks the live session ID for Claude Code attachments.
+  The chief and its investigator can read `<instance>/handins/` with Read, Grep and Glob.
+  The chief shell shares that read scope. The write hook and sandbox protect the files.
+  Read refusals explain the agent's scope and identify a readable code copy or in-flight
+  worktree when relevant.
 - **Chief shell.** Bash and Monitor are on by default. Set `sm -i <project> config policy.chief_shell false`
   to turn both off from the next launch. `--no-bash` and `--allow-bash` override the setting for
   one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.

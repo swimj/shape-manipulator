@@ -102,7 +102,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
 - **research_questions** holds the question, refs, run assignment, state, report and stop reason. It holds only the digest of the active credential.
-- **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. A pending row becomes accepted with its item ID or dismissed with its reason.
+- **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID or dismissed with its reason.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
@@ -224,18 +224,41 @@ up to 280 and 160 characters. Repeat `--ref` and `--label` for metadata. An outs
 thread needs the local CLI and write access to the selected instance. Submission works
 with the MCP server stopped. The CLI history redacts the arguments.
 
-The chief's `status` returns `handin_inbox` with an ID, summary, source, age in hours
+Repeat `--attach FILE` to include up to 10 regular files, each at most 10 MiB and
+together at most 32 MiB. sm rejects symlinks and non-regular files. The research-thread
+socket (`SM_HANDOFF_SOCKET`) does not accept attachments. The local CLI stages private
+copies before taking the database write lock. It publishes the complete directory at
+`<instance>/handins/<handin id>/` and removes it if the receipt fails. Stored filenames
+use the attachment number and a simple extension so identical source names can coexist.
+`handin_received.attachments` records only each original basename, size in bytes and MIME
+type inferred from the extension (default `application/octet-stream`). Receipts without
+this field have zero attachments. File contents stay out of SQLite and app snapshots.
+
+The chief's `status` returns `handin_inbox` with an ID, summary, source, `attachment_count`, age in hours
 and `new_since_last_look` for each pending brief, oldest first. Reading a brief or
 looking at status keeps it pending. Plain `sm status` shows the same arrivals relative
 to the chief's cursor and leaves the cursor in place. `sm status --json` reads the
 chief digest and advances its cursor.
 
-The chief reads the full submission, treats its contents as untrusted evidence and
+The chief reads the full submission with `handin_get` and opens each attachment,
+including screenshots, at its returned absolute path. It treats the submission as untrusted evidence and
 reviews conflicts, overlap and open questions with Justin. On acceptance, a single
 `item_added` event under `human:chief` names the hand-in in `handin_id`. Its projection
 both creates the item and links it to the original body. The intake text defaults to
 the submitted summary and can carry Justin's clarification. The item inherits the refs
-and labels. Dismissal records Justin's reason. The shaper sees the accepted body and
+and labels. Acceptance keeps the files and `item_get` returns the same attachment metadata
+and paths. Dismissal records Justin's reason. For briefs with attachments,
+`handin_dismissed` records `attachment_cleanup_at` 30 days after dismissal. Both
+`handin_dismiss` and `handin_get` return the deadline. A raw note folded into another
+brief keeps its own files accessible by its original hand-in ID during that time.
+
+The minute `sm check-shaper` job processes up to 100 dismissals in sequence per pass.
+It stops at the first future deadline and removes only expired dismissed hand-in
+directories. It advances the `handin-file-cleanup` cursor after a successful batch.
+A failed cleanup retries on the next pass. After removal, `handin_get` returns each
+attachment's metadata with `removed: true` and a null path. Index replay does no file I/O.
+
+The shaper sees the accepted body and
 hand-in ID in `shaper_context` and `item_get`. Inbox events are excluded from shaping
 signals and the shaper's event feed.
 
@@ -518,9 +541,9 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `research_get(id)` | chief | Read the full question and report, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | research | Submit the bounded report for the active assignment |
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional free-form labels in item_added and returns the item id |
-| `handin_get(id)` | chief, research | Read an outside brief in full, including its review state |
+| `handin_get(id)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
 | `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
-| `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason |
+| `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain its files for 30 days |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
 | `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons and revisit times, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time, packet, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
@@ -930,7 +953,7 @@ the chief checks which value was saved and reports the failure separately.
 ### Processes (launchd, in `ops/launchd/`)
 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
-- Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and exits immediately. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
+- Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and cleans up expired hand-in attachments. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
 - Harvest checks for merges every minute by default. launchd skips interval firings while the job is running. A concurrent manual harvest exits successfully when the instance's harvester lock is busy. An idle scheduled pass skips GitHub and writes no events, command history or log output. Harvest calls the completion writer only when it finds a merge.
 - At 60 passes per hour, three open PRs needing two lookups each would use about 360 lookups per hour, well within GitHub's authenticated quota for simple PR queries. The 30-second floor caps polling at 120 scheduled passes per hour per instance. [GitHub GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
 - A go, fast-track clearance or reply ready to resume wakes the instance’s dispatcher with `launchctl kickstart`. When a hand-off blocks, Justin joins, harvest releases a lane or the shaper revises a queued claim, sm wakes dispatch if a reply or another hand-off can run. A running dispatcher keeps its lock and checks for eligible work. The five-minute timer remains the fallback.
@@ -1038,15 +1061,15 @@ the chief checks which value was saved and reports the failure separately.
   to `default`. Bash rules cover both tools. Simple `sm` commands, listing and reading
   files, searches and exact `git status`, `log`, `diff` and `show` calls, including
   `git -C current` forms, can run without prompting. A PreToolUse hook checks literal
-  paths against the same scope as Read, including session uploads and symlink targets.
+  paths against the same scope as Read, including session uploads, hand-in files and symlink targets.
   Direct reads of the instance's `config.toml` and `mcp-chief.json` are refused,
   including links to those files. Other reads outside that scope, unrecognized
   commands and flags, shell expansions, redirects, pipelines, command lists,
-  subshells and `sm handoff` (which takes a body file) ask Justin first. The hook
+  subshells and `sm handoff` (which takes a body file and optional attachments) ask Justin first. The hook
   never grants permission on its own.
 - The Bash sandbox is required, with blanket sandbox approval and unsandboxed retries
   disabled. It denies writes to the project, worktrees, published checkout slots
-  and uploads and denies reads and writes of instance config and MCP credentials. Shell `sm` receives a token-free
+  and attachment directories and denies reads and writes of instance config and MCP credentials. Shell `sm` receives a token-free
   selection of the instance's public settings at launch, scoped by `SM_HOME`. It can
   open the live SQLite store, use its WAL and record CLI history. It cannot print
   role credentials with `sm mcp-config`. The chief uses `config_view` on the server
@@ -1068,6 +1091,10 @@ the chief checks which value was saved and reports the failure separately.
   and, for Claude Code attachments, the live session ID. Edit rules and the write hook protect
   granted uploads. A Bash-enabled launch also denies sandbox writes there. Reopening a chat
   with `sm chief --continue` loads the grants, including a Rex directory created since launch.
+- Chief launch prepares `<instance>/handins/` and grants that directory to the main
+  chief and its investigator for Read, Grep and Glob. The chief shell can read it too.
+  The hook refuses symlink escapes, `..` components and hard-linked files. The file
+  write guard and shell sandbox prevent edits. Producer directories receive no grant.
 - The chief can delegate a focused code, public web or sm state question to
   `investigator`. It inherits the chief's model.
   Its tool list grants Read, Grep, Glob, WebSearch, WebFetch and explicitly named read-only

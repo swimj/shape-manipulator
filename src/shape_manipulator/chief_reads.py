@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import stat
 import sys
 from contextlib import closing
 from dataclasses import dataclass
@@ -75,6 +76,22 @@ def _upload_refusal(path: Path, root: Path, pattern: str | None) -> str | None:
     return None
 
 
+def _handin_refusal(path: Path, search: bool) -> str | None:
+    # Only directories and private regular files belong here. Check search
+    # descendants too, since a hard link has no symlink target to resolve.
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return "The hand-in attachment path contains a symlink."
+    if stat.S_ISDIR(info.st_mode):
+        if search:
+            for child in path.iterdir():
+                if reason := _handin_refusal(child, True):
+                    return reason
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return "Hand-in attachments must be regular files without hard links."
+    return None
+
+
 @dataclass
 class ReadScope:
     memory: Path
@@ -83,18 +100,22 @@ class ReadScope:
     db: Path | None
     repo: Path | None
     rex_granted: bool
+    handins_granted: bool = False
 
     def describe(self, agent: str) -> str:
+        handins = (f" Hand-in attachments are readable under {self.memory.parent.parent / 'handins'}."
+                   if self.handins_granted else "")
         if agent == "chief":
             workspace = f"The chief can read files under {self.chief_root}"
             attachments = "this session's Claude Code attachment folder"
             if self.rex_granted:
                 attachments += " and the Rex uploads folder"
-            return f"{workspace} and {attachments}."
+            return f"{workspace} and {attachments}.{handins}"
         if agent == "investigator":
             if self.published_root():
-                return f"The investigator can read the published copy at {self.code} and recorded in-flight worktrees."
-            return "The investigator can read recorded in-flight worktrees. This instance has no readable published copy."
+                return f"The investigator can read the published copy at {self.code} and recorded in-flight worktrees.{handins}"
+            return ("The investigator can read recorded in-flight worktrees. "
+                    f"This instance has no readable published copy.{handins}")
         return f"The {agent} has no file-read access in this session."
 
     def published_root(self) -> Path | None:
@@ -134,6 +155,14 @@ class ReadScope:
                     return "Role credentials are private. Use config_view for public settings."
                 if tool == "Grep" and path.is_dir() and private.stat().st_nlink > 1:
                     return "Cannot search directories while a credential file has multiple links."
+
+        handins = home / "handins"
+        if path.is_relative_to(handins):
+            if not self.handins_granted:
+                return "No hand-in attachment grant. Check the handins directory and relaunch with sm chief --continue."
+            if path.resolve() != path or (pattern and (path / pattern).resolve() != path / pattern):
+                return "The hand-in attachment path or pattern contains a symlink."
+            return _handin_refusal(path, tool in ("Grep", "Glob"))
 
         rex = REX_UPLOADS.expanduser()
         if path.is_relative_to(rex):
@@ -221,12 +250,13 @@ def _missing_chief(event: dict, instance: str, workspace: Path) -> str:
 
 
 def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "",
-         instance: str = "") -> int:
+         instance: str = "", handins_flag: str = "") -> int:
     # Running sessions retain their launch arguments. Only an explicit workspace
     # grant (including its legacy spelling) permits chief reads beyond memory.
     root = Path(memory).parent if grant in ("workspace", "transition") else Path(memory)
     scope = ReadScope(Path(memory), root, Path(code) if code else None,
-                      Path(db) if db else None, Path(repo) if repo else None, rex_flag == "--rex-uploads")
+                      Path(db) if db else None, Path(repo) if repo else None, rex_flag == "--rex-uploads",
+                      handins_flag == "--handins")
     instance_name = instance or scope.memory.parent.parent.name
     agent = "unrecognized agent"
     try:
@@ -255,7 +285,7 @@ def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", 
                 return 2
             if decision := permission_decision(event, scope):
                 reason = ("The chief cannot read role credentials." if decision == "deny" else
-                          "This command is outside the chief's automatic shell permissions.")
+                          "This command is outside the chief's automatic shell permissions. " + scope.describe(agent))
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,
                 }}))

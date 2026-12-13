@@ -623,7 +623,8 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     permissions = settings["permissions"]
     assert permissions["blockReadsOutsideWorkingDirectories"] and permissions["blockWritesOutsideWorkingDirectories"]
     assert "Edit(~/.claude/uploads/**)" in permissions["deny"]
-    assert permissions["additionalDirectories"] == [str(Path.home() / ".claude/uploads" / session_id)]
+    assert permissions["additionalDirectories"] == [str(Path.home() / ".claude/uploads" / session_id),
+                                                     str(sm_home / "handins")]
     assert not copy.exists()
 
 
@@ -715,7 +716,7 @@ def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bas
     assert "--session-id" not in resumed_cmd and "--add-dir" not in resumed_cmd
     settings = json.loads(resumed_cmd[resumed_cmd.index("--settings") + 1])
     uploads = Path.home() / ".claude/uploads" / sid
-    assert settings["permissions"]["additionalDirectories"] == [str(uploads)]
+    assert settings["permissions"]["additionalDirectories"] == [str(uploads), str(sm_home / "handins")]
     start, = settings["hooks"]["SessionStart"]
     assert str(uploads) in subprocess.check_output(shlex.split(start["hooks"][0]["command"]), text=True)
     assert not uploads.parent.exists()
@@ -742,6 +743,7 @@ def test_chief_identity_warnings_and_legacy_hooks(sm_home, monkeypatch, tmp_path
     memory = sm_home / "chief-code/memory"
     memory.mkdir(parents=True)
     # No boot record, code copy or attachment grant to trigger a facts hook.
+    (sm_home / "handins").symlink_to(tmp_path)
     cwd, argv, _ = cli.chief_command(config.load(), sm_home, session=chief_launch.Session("resume", "picker", "picker"))
     hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
     start, = hooks["SessionStart"][0]["hooks"]
@@ -939,7 +941,8 @@ def test_chief_launch_skips_linked_upload_directories(sm_home, tmp_path, linked)
     cfg = config.load()
     _, argv, _ = cli.chief_command(cfg, sm_home, session=Session.select(sm_home, resume=sid), prepare_uploads=True)
     settings = json.loads(argv[argv.index("--settings") + 1])
-    assert "additionalDirectories" not in settings["permissions"] and not list(outside.iterdir())
+    assert settings["permissions"]["additionalDirectories"] == [str(sm_home / "handins")]
+    assert not list(outside.iterdir())
 
 
 @pytest.mark.parametrize("allow_bash", [False, True])
@@ -1377,3 +1380,45 @@ def test_work_has_no_launch_option():
     with pytest.raises(SystemExit) as exc:
         cli.main(["work", "--launch"])
     assert exc.value.code != 0
+
+
+@pytest.mark.parametrize("agent", ["chief", "investigator"])
+def test_handin_read_scope(sm_home, tmp_path, agent):
+    from shape_manipulator import config
+
+    root = sm_home / "handins"
+    folder = root / "hin_example"
+    folder.mkdir(parents=True)
+    image = folder / "1.png"
+    image.touch()
+    check = chief_read_check(config.load(), sm_home)
+    assert check(agent, "Read", True, file_path=str(image)) == ""
+    assert check(agent, "Grep", True, path=str(folder), pattern="image") == ""
+    assert check(agent, "Glob", True, path=str(root), pattern="**/*.png") == ""
+    assert str(root) in check(agent, "Read", False, file_path=str(sm_home / "other"))
+    assert ".. component" in check(agent, "Read", False, file_path=str(folder / "../hin_example/1.png"))
+    assert "relative glob" in check(agent, "Glob", False, path=str(folder), pattern="../*")
+    check("chief", "Read", False, agent_id="child", file_path=str(image))
+    check("other", "Read", False, agent_id="child", file_path=str(image))
+
+    link = folder / "escape"
+    link.symlink_to(tmp_path)
+    assert "symlink" in check(agent, "Read", False, file_path=str(link / "secret"))
+    assert "symlink" in check(agent, "Glob", False, path=str(folder), pattern="escape/*")
+    assert "symlink" in check(agent, "Grep", False, path=str(link), pattern="secret")
+    link.unlink()
+    secret = tmp_path / "secret"
+    secret.touch()
+    link.hardlink_to(secret)
+    assert "hard link" in check(agent, "Read", False, file_path=str(link))
+    assert "hard link" in check(agent, "Grep", False, path=str(folder), pattern="secret")
+    link.unlink()
+    link.hardlink_to(sm_home / "config.toml")
+    assert "credentials" in check(agent, "Read", False, file_path=str(link))
+    link.unlink()
+    root.rename(sm_home / "original")
+    root.symlink_to(tmp_path)
+    assert "symlink" in check(agent, "Read", False, file_path=str(root / "secret"))
+    _, argv, _ = cli.chief_command(config.load(), sm_home, prepare_uploads=True)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert str(root) not in settings["permissions"]["additionalDirectories"]
