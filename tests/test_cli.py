@@ -393,6 +393,34 @@ def test_snapshot_steering_windows_do_not_displace_recent_events(capsys):
     assert run(capsys, "verify")[0] == 0
 
 
+def test_snapshot_run_recorded_details(capsys):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    store = Store(config.load().db_path)
+    proposal = store.append("packet_proposed", subject="pkt_test", actor="shaper", payload={"handle": "k7"})
+    cases = [
+        ({"role": "shaper", "duration_s": 182.4}, "", "Shaper run · 3 min", None),
+        ({"role": "implementer", "duration_s": 480}, "pkt_test", "Implementer run · 8 min", "k7"),
+        ({"role": "completion", "duration_s": 15.2}, "pkt_test", "Completion run · 15 s", "k7"),
+        ({"role": "chief", "duration_s": 2520}, "", "Chief usage · 42 min", None),
+        ({"role": "compactor"}, "", "Compactor run", None),
+        ({"role": "reviewer", "duration_s": None}, "", "Reviewer run", None),
+        ({"role": "research", "duration_s": 0}, "", "Research run · 0 s", None),
+        ({"role": "unknown", "duration_s": 10}, "", "Run recorded", None),
+        ({"duration_s": 10}, "", "Run recorded", None),
+    ]
+    expected = {proposal.seq: (None, "k7")}
+    for payload, subject, detail, handle in cases:
+        event = store.append("run_recorded", subject=subject, actor="test", payload=payload)
+        expected[event.seq] = (detail, handle)
+    store.close()
+
+    code, out, _ = run(capsys, "snapshot")
+    assert code == 0
+    assert {e["seq"]: (e["detail"], e["handle"]) for e in json.loads(out)["events"]} == expected
+
+
 def test_snapshot_reads_for_the_app_are_compact_and_plain_snapshot_is_full(capsys, monkeypatch):
     monkeypatch.setenv("SM_SNAPSHOT_REVISIONS_AFTER", "0")
     full = json.loads(run(capsys, "snapshot")[1])
