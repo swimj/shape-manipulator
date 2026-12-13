@@ -47,6 +47,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_quiet_minutes": 60,  # Minimum age of each ordinary intake item for automatic shaping.
     "shaper_min_spacing_minutes": 15,
     "hold_revisit_days": 10,
+    "sync_interval_days": 7,
     "harvest_interval_seconds": 60,
     "handoff_lanes": 1,
     "compactor_interval_hours": 24,
@@ -400,6 +401,11 @@ def ensure_reviewer_token(cfg: Config, home: Path, *, wait: bool) -> None:
     cfg.tokens["reviewer"] = token
 
 
+def validate_sync_interval(days: int) -> None:
+    if type(days) is not int or days <= 0:
+        raise ValueError("policy.sync_interval_days must be a positive whole number")
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.exists():
@@ -417,6 +423,7 @@ def load(path: Path | None = None) -> Config:
     hold_days = policy.get("hold_revisit_days", DEFAULT_POLICY["hold_revisit_days"])
     if type(hold_days) is not int or hold_days <= 0:
         raise ValueError("policy.hold_revisit_days must be a positive whole number")
+    validate_sync_interval(policy.get("sync_interval_days", DEFAULT_POLICY["sync_interval_days"]))
     validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
     routes = configured_routes(data)
     policy.pop("light_implementers", None)

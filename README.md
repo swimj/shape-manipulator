@@ -24,6 +24,12 @@ flags and code access at startup. It can compare boots of a resumed conversation
 To inspect the most recent attempt from a terminal, including a failed code publish,
 run `sm -i <project> call chief_launch`. Use `chief_refresh` for the current base commit.
 
+Ask the chief for a sync whenever you want one, or agree on a first time and how often
+to meet. The default interval is seven days. The open chief nudges you once when a sync
+comes due. You can sync then, skip it, or pick another time. `sm status` shows the next
+appointment. During a sync the chief brings you the due holds together with the decisions
+waiting on you.
+
 After `sm upgrade`, the chief checks its guidance on its next `status` call. If the
 instructions changed, it calls `chief_reload`, tells you briefly and carries on in the
 same conversation. Startup and reload use the same chief prompt and server instructions.

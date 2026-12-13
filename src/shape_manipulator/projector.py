@@ -31,6 +31,12 @@ NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR state IN ('blocked', 'merge_blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS chief_sync (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    next_at      TEXT NOT NULL,
+    due          INTEGER NOT NULL DEFAULT 0,
+    last_held_at TEXT
+);
 CREATE TABLE IF NOT EXISTS research_questions (
     id          TEXT PRIMARY KEY,
     question    TEXT NOT NULL,
@@ -252,9 +258,10 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 34
+INDEX_VERSION = 35
 
 INDEX_TABLES: dict[str, str] = {
+    "chief_sync": "id",
     "research_questions": "id",
     "handins": "id",
     "items": "id",
@@ -331,6 +338,20 @@ def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, *, revisit_at: s
 
 def _label_set(value: Any) -> set[str]:
     return {label for label in _list(value) if isinstance(label, str)}
+
+
+@_on("sync_scheduled", "sync_held", "sync_skipped")
+def _sync_scheduled(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("""
+        INSERT INTO chief_sync (id, next_at, last_held_at) VALUES (1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET next_at = excluded.next_at, due = 0,
+            last_held_at = COALESCE(excluded.last_held_at, chief_sync.last_held_at)
+    """, (_str(e.payload.get("next_at")), e.ts if e.kind == "sync_held" else None))
+
+
+@_on("sync_due")
+def _sync_due(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE chief_sync SET due = 1 WHERE next_at = ?", (_str(e.payload.get("next_at")),))
 
 
 @_on("research_asked")

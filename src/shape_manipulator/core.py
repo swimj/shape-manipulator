@@ -188,6 +188,32 @@ def _nonempty(value: str | None, name: str) -> str:
     return value  # type: ignore[return-value]
 
 
+def _utc_timestamp(value: str, name: str) -> str:
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.tzinfo is None:
+            raise ValueError
+        return utc_iso(instant)
+    except (TypeError, ValueError, OverflowError):
+        raise HandleError(f"{name} must be an ISO 8601 timestamp with a UTC offset or Z") from None
+
+
+def sync_status(store: Store, now: datetime) -> dict[str, Any]:
+    row = store.query_one("SELECT next_at, due OR next_at <= ? AS due, last_held_at FROM chief_sync", (utc_iso(now),))
+    if row is None:
+        return {"next_at": None, "due": False, "last_held_at": None}
+    return {**dict(row), "due": bool(row["due"])}
+
+
+def observe_due_sync(store: Store, now: datetime) -> None:
+    as_of = utc_iso(now)
+    with store.transaction():
+        row = store.query_one("SELECT next_at FROM chief_sync WHERE due = 0 AND next_at <= ?", (as_of,))
+        if row:
+            store.append("sync_due", actor="system:clock", subject="chief_sync", ts=as_of,
+                         payload={"next_at": row["next_at"]})
+
+
 def record_hold(store: Store, actor: str, item_id: str, reason: str, now: datetime, days: int) -> Event:
     _require(type(days) is int and days > 0, "revisit_after_days must be a positive whole number")
     try:
@@ -548,13 +574,7 @@ class Core:
                      "kinds must be an event kind or a nonempty list of kinds")
         _require(subject is None or isinstance(subject, str), "subject must be a string")
         if since is not None:
-            try:
-                start = datetime.fromisoformat(since)
-                if start.tzinfo is None:
-                    raise ValueError
-                since = start.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
-            except (TypeError, ValueError, OverflowError):
-                raise HandleError("since must be an ISO 8601 timestamp with a UTC offset or Z") from None
+            since = _utc_timestamp(since, "since")
         return inspection.event_page(self.store, filters or [], subject, after, limit, since)
 
     @handle("chief", "research")
@@ -700,6 +720,52 @@ class Core:
                                    payload={"added": added, "removed": removed})
             return {"id": id, "labels": self._item(id)["labels"], "seq": ev.seq}
 
+    @handle("chief", writes=True)
+    def sync_set_interval(self, caller: Caller, days: int) -> dict[str, int]:
+        from . import config
+
+        try:
+            config.validate_sync_interval(days)
+        except ValueError as exc:
+            raise HandleError(str(exc)) from exc
+        try:
+            with config.edit_config(self.instance_dir / "config.toml") as doc:
+                doc.setdefault("policy", {})["sync_interval_days"] = days
+        except (OSError, TypeError, ValueError) as exc:
+            raise HandleError("Could not update the instance sync interval") from exc
+        return {"interval_days": days}
+
+    @handle("chief", writes=True)
+    def sync_schedule(self, caller: Caller, at: str | None = None, outcome: str | None = None) -> dict[str, Any]:
+        from . import config
+
+        _require((at is not None) != (outcome is not None), "supply either at or outcome")
+        with self.store.transaction():
+            now = self.clock().astimezone(UTC)
+            if at is not None:
+                next_at = _utc_timestamp(at, "at")
+                current = sync_status(self.store, now)
+                if next_at == current["next_at"]:
+                    return current
+                kind = "sync_scheduled"
+            else:
+                _require(outcome in ("held", "skipped"), "outcome must be held or skipped")
+                path = self.instance_dir / "config.toml"
+                try:
+                    policy = config.load(path).policy if path.is_file() else self.policy
+                except (OSError, TypeError, ValueError, SystemExit) as exc:
+                    raise HandleError("Could not read the instance sync interval") from exc
+                try:
+                    next_at = utc_iso(now + timedelta(days=policy["sync_interval_days"]))
+                except OverflowError as exc:
+                    raise HandleError("policy.sync_interval_days is too large") from exc
+                kind = f"sync_{outcome}"
+            # Preserve an elapsed appointment even if Justin acts between minute checks.
+            observe_due_sync(self.store, now)
+            self.store.append(kind, actor=caller.actor, subject="chief_sync", ts=utc_iso(now),
+                              payload={"next_at": next_at})
+            return sync_status(self.store, now)
+
     @handle("chief", "shaper", "research")
     def status(self, caller: Caller, guidance_version: str | None = None,
                tools_version: str | None = None, peek: bool = False) -> dict[str, Any]:
@@ -707,6 +773,7 @@ class Core:
         with self.store.transaction():
             last_look = self.store.get_cursor(cursor_role)
             now = self.clock()
+            sync = sync_status(self.store, now) if caller.role == "chief" else None
             due_holds = None
             if caller.role == "chief":
                 due_holds = [dict(row) for row in self.store.query("""
@@ -793,6 +860,8 @@ class Core:
             "transition": self._transition(),
             "through_seq": through,
         }
+        if sync is not None:
+            result["sync"] = sync
         if inbox is not None:
             result["handin_inbox"] = inbox
         if app_actions is not None:
@@ -1185,7 +1254,7 @@ class Core:
                          " VALUES (?, ?, ?)", (caller.actor, through, cutoff))
             held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at > ?", (now,))[0]
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
-                AND e.ledger NOT IN ('inbox', 'research') AND e.actor NOT GLOB 'research:*'
+                AND e.ledger NOT IN ('inbox', 'research', 'sync') AND e.actor NOT GLOB 'research:*'
                 AND e.kind != 'shaper_input_measured' AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
         for item in items:
             item.pop("revisit_due_seq")

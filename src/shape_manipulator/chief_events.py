@@ -30,7 +30,7 @@ def wakes_chief(kind: str, payload: dict) -> bool:
     if kind == "pr_feedback_finished":
         reason = payload.get("reason")
         return isinstance(reason, str) and bool(reason)
-    return (kind in ("packet_merged", "run_blocked")
+    return (kind in ("packet_merged", "run_blocked", "sync_due")
             or (kind == "research_finished" and payload.get("state") == "answered")
             or (kind == "run_recorded" and payload.get("role") == "shaper"))
 
@@ -52,7 +52,7 @@ def notices(store: Store, after: int, through: int) -> list[str]:
         SELECT e.kind, e.actor, p.handle, p.execution, e.subject FROM events e
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
-            e.kind='packet_merged' OR
+            e.kind IN ('packet_merged', 'sync_due') OR
             (e.kind='run_blocked' AND (p.execution='handoff' OR
              (p.execution='attached' AND json_extract(e.payload,'$.stop_reason')='plan_ready'))) OR
             (e.kind='pr_feedback_finished' AND p.execution='handoff'
@@ -61,9 +61,12 @@ def notices(store: Store, after: int, through: int) -> list[str]:
             (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper'))
         ORDER BY e.seq""", (after, through))
     groups = defaultdict(list)
+    messages = []
     for row in rows:
         kind = row["kind"]
-        if kind == "run_recorded":
+        if kind == "sync_due":
+            messages.append("sm event. Sync due.")
+        elif kind == "run_recorded":
             pending = store.query("""
                 SELECT DISTINCT p.handle FROM packets p JOIN events e ON e.subject=p.id
                 WHERE p.state IN ('proposed','discuss') AND e.actor=?
@@ -78,7 +81,6 @@ def notices(store: Store, after: int, through: int) -> list[str]:
                 kind = "attached_plan_ready"
             groups[PACKET_NOTICE_LABELS[kind]].append(row["handle"])
 
-    messages = []
     for label, ids in groups.items():
         handles = list(dict.fromkeys(ids))
         if handles:

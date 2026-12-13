@@ -22,7 +22,7 @@ import tomlkit
 from . import command_log, config, lessons, upgrade_pending
 from .core import (
     APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError,
-    pending_handins, receive_handin, research_status, unseen_app_actions,
+    observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
 from .store import Store
@@ -196,6 +196,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         return f"{count} {word}" + ("" if count == 1 else "s")
 
     out = [f"{name}: {n(items, 'idea')} in intake, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
+    sync = sync_status(store, datetime.now(UTC))
+    timing = sync["next_at"] or "unscheduled"
+    out.extend([f"Next sync: {timing}" + (" (due)" if sync["due"] else ""), ""])
     if paused:
         out.extend([upgrade_pending.PAUSED, ""])
     actions = unseen_app_actions(store)
@@ -591,7 +594,9 @@ def cmd_check_shaper(args: argparse.Namespace) -> int:
     from . import agents
 
     cfg = config.load()
-    agents.wake_shaper(_store(cfg), cfg, config.home())
+    with closing(_store(cfg)) as store:
+        observe_due_sync(store, datetime.now(UTC))
+        agents.wake_shaper(store, cfg, config.home())
     return 0
 
 
