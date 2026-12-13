@@ -126,6 +126,15 @@ class ReadScope:
         if ".." in path.parts:
             return "The requested path contains a .. component. Use an explicit path inside a readable directory."
 
+        # Resolving symlinks alone misses a hard link inside memory or an upload.
+        home = self.memory.parent.parent
+        for private in (home / "config.toml", home / "mcp-chief.json"):
+            if private.is_file() and path.exists():
+                if path.samefile(private):
+                    return "Role credentials are private. Use config_view for public settings."
+                if tool == "Grep" and path.is_dir() and private.stat().st_nlink > 1:
+                    return "Cannot search directories while a credential file has multiple links."
+
         rex = REX_UPLOADS.expanduser()
         if path.is_relative_to(rex):
             if agent != "chief":

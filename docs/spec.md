@@ -34,6 +34,7 @@ flowchart TB
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
     Chief["Chief<br/>interactive Claude · project thought partner"] --> MCP
     Chief -->|shell enabled| CLI["Sandboxed sm CLI"] --> Store
+    CLI -->|sm config| Launcher["Chief launcher"] --> Settings["Instance settings"]
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
     Research["Researcher<br/>claude -p, one question"] --> MCP
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
@@ -51,9 +52,9 @@ flowchart TB
 ```
 
 Claude roles use the MCP server for control operations. The chief can also inspect live
-state through the sandboxed `sm` CLI. The dispatcher sends approved packets out to the
-implementer as plain briefs, and the harvester brings merged PRs back as completion
-records, which sm writes. Both call the core library directly.
+state and change named instance settings through the sandboxed `sm` CLI. The dispatcher
+sends approved packets out to the implementer as plain briefs, and the harvester brings
+merged PRs back as completion records, which sm writes. Both call the core library directly.
 
 ## Data model
 
@@ -571,7 +572,7 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests, named instance settings on your explicit word |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -589,6 +590,7 @@ Rules that keep runs safe:
 - **Dispatcher lock.** One dispatcher claims packets in order, fetches the selected branch for each new worktree and supervises the turns concurrently. It checks for replies, new approvals and joins while turns are active. Dispatch exits when its turns finish and it finds no eligible work. On restart it checks each interrupted hand-off’s worktree for a PR and its recorded Codex thread for a stopped turn. A surviving harness holds its packet lock until exit. Recovery keeps the original kickoff and never launches it twice.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **CLI command history.** Each completed instance command appends its UTC finish time, subcommand, redacted arguments, exit code, duration in seconds and a short failure diagnostic to `commands.jsonl`. The instance keeps the current file and one rotated copy, each up to 256 KiB. This operational history lives outside SQLite. The chief reads it with `command_history`. Flags, numeric options, parser choices and recognized setting values are visible. Free text, JSON payloads, paths, custom setting values and terminal output stay private.
+- Commands from a chief shell carry `"caller": "chief"` in the log and `command_history`. Plain terminal runs omit the field, including the command that starts the chief. The marker comes from the launch environment and grants no permissions.
 - Both `upgrade` and `config --all-instances` record their overall result in each target instance. The upgrade duration includes the install and restart. Interactive `chief` and `attach` record the client exit when the session ends. A usage error leaves a record when sm can identify the subcommand and instance. The global instance listing, server, timer jobs and Mac snapshot and heartbeat polls are omitted. A command keeps its usual output and exit status if writing its history fails.
 - **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. Dispatch saves the first hand-off message, including its PR target and merge instruction, beside that log as `<run id>.kickoff.txt`. On a resumed hand-off, `handoff_run` returns the original instructions and the continuation's log, with both run IDs. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
 
@@ -885,6 +887,14 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 
+Only on Justin's explicit word, the chief changes named settings for its own instance
+through `sm config`. It reads the key first, shows the value when useful, makes the
+requested edit and reads it back to report `old -> new`. Sync frequency uses
+`sync_set_interval`. Routes, default implementer settings, merge policy and hand-off
+lanes require no restart. For a required server restart the chief warns Justin about
+the interruption and uses `sm config KEY [VALUE] --restart`. If the restart fails,
+the chief checks which value was saved and reports the failure separately.
+
 | When edits take effect | Settings |
 | --- | --- |
 | Next fresh or resumed chief launch | `policy.chief_shell` controls Bash and Monitor together. |
@@ -1023,7 +1033,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - With the shell on, only the main chief has Bash and Monitor. It uses them to run
   `sm` commands, inspect local state and logs and perform read-only checks. Control
   decisions still need Justin's word. Code changes reach the project through approved packets.
-  The chief uses the MCP handles for control writes and leaves config changes to Justin.
+  The chief uses the MCP handles for control writes and `sm config` for named settings.
 - Claude Code starts in the regular permission flow with `permissions.defaultMode` set
   to `default`. Bash rules cover both tools. Simple `sm` commands, listing and reading
   files, searches and exact `git status`, `log`, `diff` and `show` calls, including
@@ -1036,11 +1046,19 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   never grants permission on its own.
 - The Bash sandbox is required, with blanket sandbox approval and unsandboxed retries
   disabled. It denies writes to the project, worktrees, published checkout slots
-  and uploads and denies reads of instance config and MCP credentials. Shell `sm` receives a token-free
+  and uploads and denies reads and writes of instance config and MCP credentials. Shell `sm` receives a token-free
   selection of the instance's public settings at launch, scoped by `SM_HOME`. It can
   open the live SQLite store, use its WAL and record CLI history. It cannot print
   role credentials with `sm mcp-config`. The chief uses `config_view` on the server
   for current settings.
+- A shell-enabled chief launch grants access to one private Unix socket for the
+  lifetime of the session. The launcher runs `sm config` with its own interpreter,
+  environment and fixed instance directory. Only config arguments cross the socket.
+  The CLI checks the public keys and rejects `--all-instances`. Reads use current
+  settings without pinning defaults. Edits use the CLI's usual validation, locks,
+  atomic replacement and optional restart. The launcher returns the command result
+  with role tokens redacted. This path works while the MCP server is unavailable.
+  The chief's file tools and shell never receive direct access to `config.toml`.
 - The main chief can Read, Grep and Glob Justin's Claude Code and Rex attachments without prompting.
   sm pins a fresh session's UUID or uses the resumed conversation's UUID. It prepares
   `~/.claude/uploads/<session-id>/` at launch and lists that directory in Claude Code's
@@ -1085,7 +1103,11 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   word authorizes a decision or reply.
   Notices contain fixed text and generated references. The server reads committed events
   after a nonblocking wake on the store's private FIFO. Each connected stream starts at
-  the current event sequence. Status remains the way to catch up after a disconnect.
+  the current event sequence. Across a server restart at the same endpoint with the
+  same token, HTTP tool calls resume and Claude Code reopens the notice stream
+  automatically. The chief reads `status` to catch up on events during the gap.
+  If the connection stays down after the server returns, the chief asks Justin
+  to exit and run `sm -i <project> chief --continue`. The chief never exits itself.
 - For a timed check the chief can use `ScheduleWakeup`, then read the run through sm
   when Claude Code wakes the open session.
 - The chief enables and pre-allows `WebSearch` and `WebFetch` for outside facts the code
