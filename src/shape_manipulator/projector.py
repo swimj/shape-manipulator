@@ -63,10 +63,10 @@ CREATE TABLE IF NOT EXISTS items (
     text        TEXT NOT NULL,
     refs        TEXT NOT NULL,           -- JSON list
     labels      TEXT NOT NULL,           -- sorted JSON list
-    state       TEXT NOT NULL,           -- open | held | in_packet | subsumed
+    state       TEXT NOT NULL,           -- open | held | in_packet | subsumed | dropped
     packet_id   TEXT,
     subsumed_by TEXT,
-    note        TEXT,                    -- hold reason or subsume rationale
+    note        TEXT,                    -- hold or drop reason, or subsume rationale
     revisit_at  TEXT,                    -- UTC deadline of the current hold
     revisit_due_seq INTEGER,             -- item_revisit_due for this hold
     created_seq INTEGER NOT NULL,
@@ -571,6 +571,11 @@ def _item_revisit_due(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE items SET revisit_due_seq = ? WHERE id = ? AND updated_seq = ?"
                  " AND state = 'held' AND revisit_at IS NOT NULL AND revisit_due_seq IS NULL",
                  (e.seq, e.subject, hold_seq))
+
+
+@_on("item_dropped")
+def _item_dropped(conn: sqlite3.Connection, e: Event) -> None:
+    _set_item(conn, e, e.subject, state="dropped", note=_str(e.payload.get("reason")))
 
 
 @_on("item_subsumed")

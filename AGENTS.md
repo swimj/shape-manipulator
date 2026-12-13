@@ -15,10 +15,15 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Intake**: ideas captured cheaply, in any order. On Justin's request the chief can
   include free-form labels such as `long-term` at capture or add and remove them in
   any state with `item_label`. `item_list` can filter by label. The chief on Justin's word
-  or the shaper can hold an item with a reason and `revisit_after_days`. Shaping gets
-  open items, due and untimed holds with their labels, and a count of future holds.
-  A timed hold coming due wakes the shaper once run spacing permits. Chief status
-  lists holds that came due since its last look.
+  or the shaper can hold an item with a reason. Omit `revisit_after_days` to use
+  `policy.hold_revisit_days` (default 10). The shaper dates parked brainstorms, direction
+  notes and records. It sees open items and due holds with labels and a count of future
+  holds. A deadline wakes it once run spacing permits. Chief status lists holds that came
+  due since its last look for Justin to review together. He can keep an idea by re-holding
+  it, drop it, or move it into shaping. Only the chief on his word can call `item_drop`
+  on open or held intake. Its reason stays on the terminal `dropped` item. `sm upgrade`
+  records an `item_held` event with the existing reason and a default deadline from
+  upgrade time for each undated hold on each configured instance.
 - **Outside hand-ins**: `sm -i <project> handoff` puts an agent thread's brief in the
   chief's inbox under the actor `outside:handoff`. Status lists pending briefs and marks
   arrivals since the chief's last look. The chief reads each with `handin_get` and reviews

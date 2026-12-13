@@ -78,8 +78,8 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | --- | --- | --- |
 | inbox | handin_received, handin_dismissed | outside:handoff on submission, chief on dismissal |
 | research | research_thread_opened, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
-| intake | item_added, item_labels_changed | chief (including follow-ups from a resolved tension) |
-| shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), sm as `system:clock` for elapsed deadlines |
+| intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
+| shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
@@ -92,7 +92,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
-- **items:** id, text, refs, labels, state (open, held, in_packet, subsumed), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
+- **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
 - **research_questions** holds the question, refs, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. A pending row becomes accepted with its item ID or dismissed with its reason.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
@@ -403,7 +403,7 @@ stateDiagram-v2
 
 1. The shaper opens a tension with a question you can answer in a sentence or two, linked to the items behind it. The items stay open.
 2. The chief reads the tension in full, with its items and the wiki, and works through it with you for as long as it takes.
-3. When you explicitly answer, the chief records your words with `tension_resolve` and includes any work you want kept as follow-ups. Follow-ups become intake items whose refs name the tension. An item the answer drops or corrects is replaced by a follow-up that says so. The answer and follow-ups are written in one transaction.
+3. When you explicitly answer, the chief records your words with `tension_resolve` and includes any work you want kept as follow-ups. Follow-ups become intake items whose refs name the tension. A correction can replace an item through a follow-up. The answer and follow-ups are written in one transaction. When you explicitly drop an open or held item, the chief records your reason with `item_drop`.
 4. The resolution wakes the shaper as soon as the minimum run spacing permits. It sees the answer and its follow-ups as `newly_resolved` and re-decides those items: propose, subsume the replaced ones, hold, or open a narrower follow-up tension.
 
 For a blocked hand-off with a Codex app-server thread, the next shaper pass opens one tension for
@@ -436,11 +436,17 @@ If the dispatcher loses an acknowledgement, the steer is shown as unconfirmed. D
 
 ### Intake holds
 
-The shaper, or the chief on Justin's word, can hold an open or held item with a reason and
-`revisit_after_days`, a positive whole number of 24-hour periods. The `item_held` event
-stores the resulting UTC `revisit_at`. Re-holding an item replaces its schedule.
-Shaping receives only a count (`held_not_due`) for future holds. At the deadline the
-item appears with `due: true`. Untimed holds appear with the same flag on every pass.
+The shaper, or the chief on Justin's word, can hold an open or held item with a reason.
+Omitting `revisit_after_days` uses `hold_revisit_days` under `[policy]` in the instance's
+`config.toml` (default 10). Both take positive whole numbers of 24-hour periods. A running
+MCP server picks up edits to the default on restart. The `item_held` event stores the
+resulting UTC `revisit_at`. Re-holding starts a new interval.
+Shaping receives only a count (`held_not_due`) for future holds. At the deadline the item
+appears with `due: true`.
+
+`sm upgrade` dates all undated holds on each configured instance. For each it appends an
+`item_held` event as `system:upgrade`, preserving the reason and applying that instance's
+default from upgrade time. Repeating the upgrade preserves the recorded deadlines.
 
 The minute wake check looks up elapsed deadlines in the item index. When shaping reads its
 context, the chief reads status, or a write can replace a hold, sm records each newly elapsed
@@ -449,6 +455,12 @@ completed shaping pass acknowledge a deadline it saw. A hold left due stays visi
 passes. Chief `status.holds_due_since_last_look` lists elapsed deadlines with their original
 reasons, including holds already acted on. A peek or CLI status read preserves this notice
 for the chief.
+
+The chief can review due holds with Justin in a batch. He can keep an idea by re-holding
+it, drop it with a reason, or give direction to shape it into work. Only the chief can
+call `item_drop`, on Justin's explicit word. The `item_dropped` event moves an open or
+held item to the terminal `dropped` state, sets its note to his reason and clears its
+deadline. Justin can read the reason later or file the idea as new intake.
 
 ## Handles
 
@@ -483,7 +495,7 @@ For a weekly sync, the chief reviews your chosen period, the time since the last
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
 | `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons and revisit times, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
-| `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, hold reason and revisit time or subsume rationale, packet, tensions and later references. The list defaults to open and held items and accepts an exact label filter within the selected states |
+| `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time, packet, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
 | `packet_list(state?)` | chief, shaper, compactor, research | list packet summaries in any state, including dismissed packets and their decision notes |
@@ -513,7 +525,8 @@ For a weekly sync, the chief reviews your chosen period, the time since the last
 | `restack_onto_base(tension_id)` | shaper | pr_restack_authorized. Applies the chief’s answer to the current closed-parent question |
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
 | `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
-| `item_hold(id, reason, revisit_after_days?)` | chief, shaper | Record the reason and optional UTC deadline in item_held |
+| `item_hold(id, reason, revisit_after_days?)` | chief, shaper | Record the reason and UTC deadline in item_held. An omitted interval uses policy.hold_revisit_days |
+| `item_drop(id, reason)` | chief | On Justin's explicit word, append item_dropped with his nonblank reason for retiring an open or held item |
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
 | `wiki_read(path?)` | all MCP roles | the index page with no path, else that page |
@@ -568,9 +581,9 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 | --- | --- |
 | Explicit `shape_requested` after the shaper cursor, or a fast-track packet still awaiting review | Immediately, including during the spacing interval |
 | New `packet_discuss`, `tension_resolved` or `run_blocked` after the cursor, or a blocked hand-off still awaiting its first tension | Once `shaper_min_spacing_minutes` have elapsed since the last recorded shaper run finished (default 15) |
-| Ordinary intake after the cursor | After `shaper_quiet_minutes` without another eligible intake item (default 60), subject to the same run spacing. Intake on a future hold is excluded |
+| Ordinary intake after the cursor | After `shaper_quiet_minutes` without another eligible intake item (default 60), subject to the same run spacing. Future holds and dropped items are excluded |
 | A current hold reaches its revisit time | At or after its deadline, subject to the same run spacing, until a completed pass covers it |
-| Daily custodial pass | A new external event outside the inbox and background research since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on items held until a future time are excluded |
+| Daily custodial pass | A new external event outside the inbox and background research since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on future holds and dropped items are excluded |
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
 
@@ -587,8 +600,8 @@ Per item or group of items, one outcome:
 - **Revise a packet before its run starts** when late intake bears on its brief. The shaper judges fit from the items' text and refs. A proposed or discuss packet returns for a decision. After go, the approved goal and acceptance determine whether the revision keeps that go. During an active Codex hand-off the shaper can steer within the approved brief.
 - **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a complete shaping outcome. The shaper has no web access in either mode. When it needs an outside fact, it opens a research tension with the exact question for the chief to look up with Justin.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
-- **Hold** when it is waiting on time or other work. Record the reason and a revisit time. Reserve an untimed hold for a pure record. Open a tension when your input is needed.
-- **Leave it** when there is nothing new to say.
+- **Hold** ideas parked for later, including brainstorms, direction notes and records. Give the reason and use the default revisit interval unless there is a better date.
+- **Leave an item open** while it awaits the answer to a tension or fresh intake.
 
 Readiness signals weigh on proposals; none is a hard gate:
 
@@ -812,7 +825,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - `[server]`: host `127.0.0.1`, port, database path
 - `[roles]`: long-lived bearer tokens for chief, shaper, reviewer and compactor, generated by `sm init <project>`, which also picks a free port
 - `[project]` names the codeline, repo path on disk, GitHub `owner/repo`, base branch and worktree root. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
-- `[policy]`: `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
+- `[policy]`: `hold_revisit_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - Each top-level `[routes.NAME]` table contains exactly one `model` and one `reasoning_effort`. Route names start with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens. The built-in `default` comes from the effective instance implementer settings. The name `pinned` identifies a packet-specific choice. The shaper reads the current route map in `shaper_context.routes`. Choosing a named route or pinning settings checks the combination against the Codex catalog.
 - `sm config routes` lists all resolutions. Read one with `sm config routes.light`. Set or replace it with `sm config routes.light MODEL --effort high`. Omitting the effort selects and stores the model's catalog default. The catalog check includes the inherited service tier. With `--offline`, provide both model and effort. `sm config routes.light --clear` removes just that name. Waiting packets retain their route name and use the dispatch fallback if it is missing at kickoff.
 - Add `--restart` to a route edit or run `sm -i <project> config routes --restart` later. With `--all-instances`, each instance whose configuration changed gets a restart, including servers that share a config file. If nothing changed, sm requests a restart for every selected instance.

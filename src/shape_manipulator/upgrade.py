@@ -5,14 +5,19 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
+from datetime import UTC, datetime
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 
 from . import agents, chief_copy, command_log, config, implementer, launchd, server_restart
+from .core import record_hold
+from .store import Store
 
 REPO = "https://github.com/swimj/shape-manipulator"
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -57,6 +62,17 @@ def configured_homes() -> list[Path]:
     return [config.home()] if os.environ.get("SM_HOME") else [config.root() / name for name in config.instances()]
 
 
+def _date_undated_holds(cfg: config.Config) -> int:
+    if not cfg.db_path.exists():
+        return 0
+    with closing(Store(cfg.db_path)) as store, store.transaction():
+        items = store.query("SELECT id, note FROM items WHERE state = 'held' AND revisit_at IS NULL ORDER BY created_seq")
+        now = datetime.now(UTC)
+        for item in items:
+            record_hold(store, "system:upgrade", item["id"], item["note"], now, cfg.policy["hold_revisit_days"])
+        return len(items)
+
+
 def _prepare(home: Path, *, wait: bool) -> int:
     try:
         cfg = config.load(home / "config.toml")
@@ -69,6 +85,12 @@ def _prepare(home: Path, *, wait: bool) -> int:
         print(f"{home.name}: could not load configuration: {exc}", file=sys.stderr)
         return 1
     failed = False
+    try:
+        if count := _date_undated_holds(cfg):
+            print(f"{home.name}: scheduled revisits for {count} undated intake holds")
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"{home.name}: could not schedule undated holds: {exc}", file=sys.stderr)
+        failed = True
     if cfg.project.get("transition"):
         try:
             result = chief_copy.refresh(cfg, home, wait=wait)

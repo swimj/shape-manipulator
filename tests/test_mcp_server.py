@@ -509,13 +509,18 @@ def test_chief_sets_timed_hold_over_mcp(tmp_path):
     now = datetime(2026, 12, 10, tzinfo=UTC)
     with serving(cfg, Core(Store(cfg.db_path), clock=lambda: now)):
         item = payload(call(cfg, "chief", "intake_add", {"text": "Review exports"}))["id"]
-        hold = payload(call(cfg, "chief", "item_hold", {"id": item, "reason": "Wait", "revisit_after_days": 10}))
+        hold = payload(call(cfg, "chief", "item_hold", {"id": item, "reason": "Wait"}))
         assert payload(call(cfg, "chief", "item_get", {"id": item}))["revisit_at"] == hold["revisit_at"]
         context = payload(call(cfg, "shaper", "shaper_context"))
         assert context["held_not_due"] == 1 and context["open_items"] == []
         now += timedelta(days=10)
         due, = payload(call(cfg, "shaper", "shaper_context"))["open_items"]
         assert due["id"] == item and due["due"]
+        args = {"id": item, "reason": "Export retired"}
+        assert call(cfg, "shaper", "item_drop", args).is_error
+        assert payload(call(cfg, "chief", "item_drop", args))["state"] == "dropped"
+        dropped, = payload(call(cfg, "chief", "item_list", {"state": "dropped"}))
+        assert (dropped["id"], dropped["note"]) == (item, "Export retired")
 
 
 def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
@@ -523,6 +528,8 @@ def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
     cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
     cfg.policy["shape_on_request"] = False
     core = cli._core(cfg)
+    now = datetime.now(UTC)
+    core.clock = lambda: now
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
     with serving(cfg, core):
         captured = payload(call(cfg, "chief", "intake_add", {
@@ -540,6 +547,7 @@ def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
         assert refused.is_error and "refused" in refused.content[0].text
         added = payload(call(cfg, "chief", "item_label", args))
         assert payload(call(cfg, "chief", "item_label", args))["seq"] is None
+        now += timedelta(days=cfg.policy["hold_revisit_days"])
         items = core.shaper_context(shaper)["open_items"]
         assert [(i["id"], i["labels"], i["updated_seq"]) for i in items] == [
             (idea, ["long-term", "research"], captured["seq"]),

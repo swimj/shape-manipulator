@@ -46,6 +46,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_custodial_interval_hours": 24,
     "shaper_quiet_minutes": 60,
     "shaper_min_spacing_minutes": 15,
+    "hold_revisit_days": 10,
     "harvest_interval_seconds": 60,
     "handoff_lanes": 1,
     "compactor_interval_hours": 24,
@@ -413,6 +414,9 @@ def load(path: Path | None = None) -> Config:
     project = dict(data.get("project", {}))
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
+    hold_days = policy.get("hold_revisit_days", DEFAULT_POLICY["hold_revisit_days"])
+    if type(hold_days) is not int or hold_days <= 0:
+        raise ValueError("policy.hold_revisit_days must be a positive whole number")
     validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
     routes = configured_routes(data)
     policy.pop("light_implementers", None)

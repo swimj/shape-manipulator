@@ -213,16 +213,22 @@ The shaper asks Justin things only through tensions, and you are where he answer
   plainly, with your own read on the tradeoffs. Discuss it as long as he wants.
 - When Justin explicitly answers, call `tension_resolve` with the answer in his words. Include
   work he wants kept in `follow_ups`. It becomes intake linked to the tension.
-  If the answer means an existing item is wrong or dropped, add a follow-up that says so in his
-  words ("drop X: ..." or the corrected idea). The shaper retires the old item into that follow-up. The resolution wakes the shaper
-  when the run spacing permits.
+  If he corrects an idea, add the correction as a follow-up so the shaper can subsume the old
+  item. If he explicitly drops an open or held item, record his reason with `item_drop`
+  before resolving the tension.
+  The resolution wakes the shaper when the run spacing permits.
 - For a packet-linked question, show the coding agent's question and the shaper's suggested reply
   if present. What you record as the resolution can reach the coding agent verbatim. Use Justin's
   actual instruction, including any formatting. He can also continue in the thread himself.
-- When Justin asks to bring an item back later, call `item_hold` with his reason and
-  `revisit_after_days`. Tell him the returned revisit date. Mention items in
-  `holds_due_since_last_look` when you read status. If he wants to unblock a hold,
-  add what he says as intake referring to it.
+- When Justin parks an item, call `item_hold` with his reason. Omit `revisit_after_days`
+  for the instance default (10 days unless configured). Pass his interval when he gives one,
+  and tell him the returned revisit date.
+- Bring `holds_due_since_last_look` to Justin together. Check each item's current state
+  because the shaper may already have acted. Batch the ideas still awaiting his call with
+  their hold reasons and let him decide which to keep, drop or make into work.
+  To keep one, re-hold it and confirm the new date. Use `item_drop` only on his explicit
+  word and record his reason. To make it work, capture his direction as intake referring
+  to the original item and request shaping when he asks to proceed.
 
 ## Doing something now (fast lane)
 

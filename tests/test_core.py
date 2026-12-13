@@ -73,6 +73,7 @@ SPEC_ROLES = {
     "run_steer": {"shaper"},
     "run_reply_defer": {"shaper"},
     "item_hold": {"chief", "shaper"},
+    "item_drop": {"chief"},
     "item_subsume": {"shaper"},
     "run_complete": {"shaper", "compactor"},
     "wiki_read": {"chief", "shaper", "compactor", "reviewer", "research"},
@@ -144,6 +145,7 @@ EXAMPLE_ARGS = {
     "run_steer": {"packet_id": "pkt_x", "message": "Use the existing default."},
     "run_reply_defer": {"tension_id": "ten_x", "reason": "Changes acceptance"},
     "item_hold": {"id": "itm_x", "reason": "r"},
+    "item_drop": {"id": "itm_x", "reason": "r"},
     "item_subsume": {"id": "itm_x", "by": "itm_y", "rationale": "r"},
     "run_complete": {"role": "shaper", "through_seq": 0},
     "wiki_read": {},
@@ -361,7 +363,7 @@ def test_tension_resolve(core):
 def test_chief_reads_items_and_tensions(core):
     a = core.intake_add(CHIEF, "sync offline edits")["id"]
     b = core.intake_add(CHIEF, "later idea")["id"]
-    core.item_hold(SHAPER, b, "waiting on the sync rewrite")
+    hold = core.item_hold(SHAPER, b, "waiting on the sync rewrite")
     t = core.tension_open(SHAPER, "Merge or overwrite?", "On conflict, merge or last-write-wins?", [a])["id"]
 
     listed = {i["id"]: i for i in core.item_list(CHIEF)}
@@ -370,7 +372,7 @@ def test_chief_reads_items_and_tensions(core):
     with pytest.raises(HandleError):
         core.item_list(CHIEF, state="bogus")
     assert core.status(CHIEF)["held_items"] == [
-        {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": [], "revisit_at": None}
+        {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": [], "revisit_at": hold["revisit_at"]}
     ]
 
     got = core.tension_get(CHIEF, t)
@@ -914,6 +916,62 @@ def test_timed_and_legacy_holds_in_shaper_context(core):
     assert core.store.verify() == []
 
 
+@pytest.mark.parametrize("caller", [CHIEF, SHAPER])
+def test_hold_uses_instance_interval_unless_overridden(core, caller):
+    core.clock = lambda: datetime(2026, 12, 10, 15, tzinfo=UTC)
+    item = core.intake_add(CHIEF, "Brainstorm")["id"]
+    assert core.item_hold(caller, item, "Keep")["revisit_at"] == "2026-12-20T15:00:00.000000Z"
+    core.policy["hold_revisit_days"] = 2
+    assert core.item_hold(caller, item, "Sooner")["revisit_at"] == "2026-12-12T15:00:00.000000Z"
+    assert core.item_hold(caller, item, "After review", 5)["revisit_at"] == "2026-12-15T15:00:00.000000Z"
+
+
+@pytest.mark.parametrize("starting_state", ["open", "held", "due"])
+def test_drop_retires_item_and_preserves_elapsed_notice(core, starting_state):
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    core.clock = lambda: now
+    item = core.intake_add(CHIEF, "Archive exports", labels=["someday"])["id"]
+    if starting_state != "open":
+        core.item_hold(SHAPER, item, "After launch", 2)
+    if starting_state == "due":
+        now += timedelta(days=2)
+    reason = "The project no longer needs exports"
+    result = core.item_drop(CHIEF, item, reason)
+    event, = core.store.events(kinds=["item_dropped"])
+    assert (event.seq, event.subject, event.actor, event.payload) == (result["seq"], item, CHIEF.actor, {"reason": reason})
+    core.store.rebuild_index()
+    detail = core.item_get(CHIEF, item)
+    assert (detail["state"], detail["note"], detail["revisit_at"]) == ("dropped", reason, None)
+    assert core.item_list(CHIEF) == []
+    entry, = core.item_list(CHIEF, state="dropped", label="someday")
+    assert (entry["id"], entry["note"]) == (item, reason)
+    context = core.shaper_context(SHAPER)
+    assert context["open_items"] == context["new_events"] == []
+    assert context["held_not_due"] == 0
+    now += timedelta(days=10)
+    status = core.status(CHIEF)
+    assert status["items"]["open"] == status["items"]["held"] == 0
+    assert [notice["reason"] for notice in status["holds_due_since_last_look"]] == (
+        ["After launch"] if starting_state == "due" else [])
+    with pytest.raises(HandleError, match="dropped"):
+        core.item_hold(CHIEF, item, "Reopen")
+    with pytest.raises(HandleError, match="dropped"):
+        propose(core, [item])
+    assert core.store.verify() == []
+
+
+def test_drop_requires_reason_and_live_intake(core):
+    older, newer = (core.intake_add(CHIEF, text)["id"] for text in ("Old export", "Export"))
+    with pytest.raises(HandleError, match="reason"):
+        core.item_drop(CHIEF, older, "   ")
+    core.item_subsume(SHAPER, older, newer, "Same work")
+    propose(core, [newer])
+    for item, state in [(older, "subsumed"), (newer, "in_packet")]:
+        with pytest.raises(HandleError, match=state):
+            core.item_drop(CHIEF, item, "Obsolete")
+    assert core.store.events(kinds=["item_dropped"]) == []
+
+
 def test_chief_sees_elapsed_holds_once_even_after_shaping(core):
     now = datetime(2026, 12, 10, tzinfo=UTC)
     core.clock = lambda: now
@@ -936,7 +994,7 @@ def test_chief_sees_elapsed_holds_once_even_after_shaping(core):
     core.item_hold(CHIEF, item, "Keep for the record")
     now += timedelta(days=3)
     assert core.status(CHIEF)["holds_due_since_last_look"] == []
-    assert core.item_get(CHIEF, item)["revisit_at"] is None
+    assert core.item_get(CHIEF, item)["revisit_at"] == "2026-12-21T00:00:00.000000Z"
 
 
 @pytest.mark.parametrize("days", [0, -1, True, 1.5, 10**10])
