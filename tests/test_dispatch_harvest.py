@@ -1861,7 +1861,8 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
         del doc["routes"]["light"]
     report = routes.report(cfg.db_path, datetime(2000, 1, 1).date())
     assert {p["id"]: p["route"] for p in report["handoffs"]} == {
-        light: "sol/high", pinned: "sol/low", default: "default", legacy: "sol/high", batch: "batch-model/low"}
+        light: "light · sol/high", pinned: "pinned · sol/low", default: "default · standard/medium",
+        legacy: "light · sol/high", batch: "batch · batch-model/low"}
     assert core.store.verify() == []
 
 
