@@ -41,6 +41,7 @@ RESEARCH_REPORT_BYTES = 16 * 1024
 ITEMS_WITH_BRIEFS = """(SELECT i.*, h.id AS handin_id, h.body FROM items i
                        LEFT JOIN handins h ON h.item_id = i.id)"""
 PENDING_REVISITS = "FROM items WHERE revisit_due_seq IS NULL AND revisit_at <= ?"
+EXPLICIT_SHAPE_REQUEST = "kind = 'shape_requested' AND subject NOT GLOB 'ten_*'"
 VISIBLE_TO_SHAPER = """NOT EXISTS (SELECT 1 FROM items i WHERE i.id = e.subject
                                     AND (i.state = 'dropped' OR i.revisit_at > ?))"""
 PACKET_SIZES = ("S", "M", "L")
@@ -171,6 +172,10 @@ BLOCKED_WITHOUT_TENSION = """
 def blocked_without_tension(store: Store) -> list[dict[str, Any]]:
     return _rows(store.query(f"SELECT p.id, p.handle, p.title, p.question, p.item_ids"
                              f" {BLOCKED_WITHOUT_TENSION} ORDER BY p.blocked_seq"))
+
+
+def intake_created_cutoff(now: datetime, policy: dict[str, Any]) -> str:
+    return utc_iso(now - timedelta(minutes=policy["shaper_quiet_minutes"]))
 
 
 def _require(cond: bool, message: str) -> None:
@@ -422,7 +427,7 @@ class Core:
         ts = self._event_ts(seq)
         if ts is None:
             return None
-        then = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+        then = datetime.fromisoformat(ts)
         return round((self.clock() - then).total_seconds() / 3600, 2)
 
     def _route_settings(self) -> dict[str, dict[str, str]]:
@@ -1161,22 +1166,35 @@ class Core:
 
     @handle("shaper")
     def shaper_context(self, caller: Caller) -> dict[str, Any]:
-        with self.store.transaction():
-            now = utc_iso(self.clock())
+        with self.store.transaction() as conn:
+            as_of = self.clock()
+            now = utc_iso(as_of)
             self._observe_due_holds(now)
             cursor = self.store.get_cursor("shaper")
             through = self.store.max_seq()
-            items = _rows(self.store.query(f"SELECT * FROM {ITEMS_WITH_BRIEFS} WHERE state IN ('open', 'held')"
+            explicit = self.store.query_one(f"SELECT 1 FROM events WHERE {EXPLICIT_SHAPE_REQUEST} AND seq > ? LIMIT 1",
+                                            (cursor,))
+            items = _rows(self.store.query(f"SELECT i.*, e.ts AS created_at FROM {ITEMS_WITH_BRIEFS} i"
+                                           " JOIN events e ON e.seq = i.created_seq WHERE state IN ('open', 'held')"
                                            " AND (revisit_at IS NULL OR revisit_at <= ?) ORDER BY created_seq", (now,)))
+            if explicit:
+                cutoff = max((item["created_at"] for item in items), default=now)
+            else:
+                cutoff = intake_created_cutoff(as_of, self.policy)
+            conn.execute("INSERT OR IGNORE INTO shaper_intake_reads (actor, through_seq, created_cutoff)"
+                         " VALUES (?, ?, ?)", (caller.actor, through, cutoff))
             held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at > ?", (now,))[0]
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
                 AND e.ledger NOT IN ('inbox', 'research') AND e.actor NOT GLOB 'research:*'
                 AND e.kind != 'shaper_input_measured' AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
         for item in items:
             item.pop("revisit_due_seq")
+            created_at = item.pop("created_at")
             if item["state"] == "held":
                 item["due"] = True
-            item["age_hours"] = self._age_hours(item["created_seq"])
+            else:
+                item["eligible"] = created_at <= cutoff
+            item["age_hours"] = round((as_of - datetime.fromisoformat(created_at)).total_seconds() / 3600, 2)
             item["idle_hours"] = self._age_hours(item["updated_seq"])
         awaiting = self._awaiting_count()
         events = []
@@ -1522,9 +1540,12 @@ class Core:
         _require(role == caller.role, f"a {caller.role} run can only complete its own cursor, not {role!r}")
         _require(isinstance(through_seq, int) and through_seq >= 0, "through_seq must be a non-negative int")
         _require(through_seq <= self.store.max_seq(), f"through_seq {through_seq} is past the end of the log")
-        current = self.store.get_cursor(role)
-        _require(through_seq >= current, f"cursor is already at {current}; cursors only move forward")
-        self.store.set_cursor(role, through_seq)
+        with self.store.transaction():
+            current = self.store.get_cursor(role)
+            _require(through_seq >= current, f"cursor is already at {current}; cursors only move forward")
+            self.store.set_cursor(role, through_seq)
+            if role == "shaper":
+                self.store.complete_intake_read(caller.actor, through_seq)
         return {"role": role, "last_seq": through_seq}
 
     # -- fast lane (experimental) -----------------------------------------------

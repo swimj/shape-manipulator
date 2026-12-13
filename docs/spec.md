@@ -108,7 +108,9 @@ The projector applies each event to the index tables in the same transaction as 
 - **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Chief runs also carry a code-read count.
 - **chief_usage_receipts** stores the token counts already recorded for each Claude response ID and the IDs of code-reading tool calls. Replay rebuilds these from chief run events.
 
-Two cursor tables keep read positions outside the projection. `cursors` holds the last event sequence processed by each role. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. The recorder commits its cursor and any run event in one SQLite transaction.
+Read positions live outside the projection. `cursors` holds the last event sequence processed by each role.
+`shaper_intake_reads` pairs a shaping snapshot's event sequence with its intake creation-time cutoff.
+`run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. The recorder commits its cursor and any run event in one SQLite transaction.
 
 ### Intake labels
 
@@ -515,7 +517,7 @@ For a weekly sync, the chief reviews your chosen period, the time since the last
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
 | `followup_list(limit?)` | chief, research | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | new shaping-relevant events since its cursor, open items and due holds with labels and accepted outside briefs, count of future holds, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, all active lessons, policy settings |
+| `shaper_context()` | shaper | new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted outside briefs, count of future holds, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?)` | shaper | packet_proposed moves the items to in_packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?)` | shaper | Supply the full brief and rationale. Open or held items can join the packet. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
@@ -543,7 +545,7 @@ Each role has a defined trigger, input and output.
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
 | Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests |
-| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, a quiet intake period, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
+| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
@@ -581,11 +583,18 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 | --- | --- |
 | Explicit `shape_requested` after the shaper cursor, or a fast-track packet still awaiting review | Immediately, including during the spacing interval |
 | New `packet_discuss`, `tension_resolved` or `run_blocked` after the cursor, or a blocked hand-off still awaiting its first tension | Once `shaper_min_spacing_minutes` have elapsed since the last recorded shaper run finished (default 15) |
-| Ordinary intake after the cursor | After `shaper_quiet_minutes` without another eligible intake item (default 60), subject to the same run spacing. Future holds and dropped items are excluded |
+| An ordinary open item reaches its shaping age | At `shaper_quiet_minutes` after its creation (default 60), subject to the same run spacing, until a completed pass has seen it as eligible |
 | A current hold reaches its revisit time | At or after its deadline, subject to the same run spacing, until a completed pass covers it |
 | Daily custodial pass | A new external event outside the inbox and background research since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on future holds and dropped items are excluded |
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
+
+The shaper sees every open item and shapes ordinary intake around those marked `eligible`.
+It can include a younger item when its text or refs clearly relate it to an eligible item
+being shaped. Other young items stay open. An explicit `request_shape` makes every open
+item eligible for that pass. Completing the pass acknowledges the ages seen in its initial
+context. An item that matures later can wake another pass even after the cursor covers its
+`item_added` event. An eligible item deliberately left open waits for another shaping signal.
 
 For a shaper with a run ID, each `shaper_context` call appends a `shaper_input_measured`
 event with that run as its subject. It counts entries in `open_items`, `packets`,

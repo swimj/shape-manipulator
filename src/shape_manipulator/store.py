@@ -80,6 +80,17 @@ CREATE TABLE IF NOT EXISTS cursors (
     role     TEXT PRIMARY KEY,
     last_seq INTEGER NOT NULL
 );
+-- The event cursor and the creation-time cutoff describe the same shaping snapshot.
+CREATE TABLE IF NOT EXISTS shaper_intake_reads (
+    actor          TEXT NOT NULL,
+    through_seq    INTEGER NOT NULL,
+    created_cutoff TEXT NOT NULL,
+    completed      INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS shaper_intake_pending ON shaper_intake_reads(actor, through_seq)
+    WHERE completed = 0;
+CREATE INDEX IF NOT EXISTS shaper_intake_completed ON shaper_intake_reads(through_seq, created_cutoff)
+    WHERE completed = 1;
 CREATE TABLE IF NOT EXISTS chief_transcript_cursors (
     path        TEXT PRIMARY KEY,
     launch_cwd  TEXT,
@@ -291,6 +302,17 @@ class Store:
                 " ON CONFLICT (role) DO UPDATE SET last_seq = excluded.last_seq",
                 (role, last_seq),
             )
+
+    def complete_intake_read(self, actor: str, through_seq: int) -> None:
+        """Acknowledge the initial snapshot. Keep wider windows from earlier explicit requests."""
+        with self.transaction() as conn:
+            read = conn.execute("UPDATE shaper_intake_reads SET completed = 1"
+                                " WHERE actor = ? AND through_seq = ? AND completed = 0"
+                                " RETURNING rowid, created_cutoff", (actor, through_seq)).fetchone()
+            if read:
+                conn.execute("DELETE FROM shaper_intake_reads WHERE completed = 1 AND rowid != ?"
+                             " AND through_seq <= ? AND created_cutoff <= ?", (read[0], through_seq, read[1]))
+            conn.execute("DELETE FROM shaper_intake_reads WHERE completed = 0 AND through_seq < ?", (through_seq,))
 
     # -- maintenance ----------------------------------------------------------
 

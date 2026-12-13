@@ -44,7 +44,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
     "shaper_custodial_interval_hours": 24,
-    "shaper_quiet_minutes": 60,
+    "shaper_quiet_minutes": 60,  # Minimum age of each ordinary intake item for automatic shaping.
     "shaper_min_spacing_minutes": 15,
     "hold_revisit_days": 10,
     "harvest_interval_seconds": 60,

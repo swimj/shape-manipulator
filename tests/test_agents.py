@@ -10,7 +10,7 @@ from shape_manipulator import agents
 from shape_manipulator.activity import recent_activity
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core
-from shape_manipulator.store import Store
+from shape_manipulator.store import Store, utc_iso
 
 
 REVIEW_INSTRUCTION = "Open your PR against `main` and leave it for a human to review and merge.\n"
@@ -113,23 +113,78 @@ def test_timed_hold_wakes_once_at_spacing_even_if_it_matures_during_a_pass():
     assert len(store.events(kinds=["item_revisit_due"])) == 1
 
 
-def test_intake_quiet_period_restarts_on_new_intake():
+def test_intake_wakes_by_item_age_and_keeps_younger_intake_visible():
     store = Store(":memory:")
-    policy = Config().policy
-    start = datetime(2026, 11, 27, tzinfo=UTC)
-    def due(minutes):
-        return agents.should_shape(store, policy, now=start + timedelta(minutes=minutes))
+    now = datetime(2026, 11, 27, tzinfo=UTC)
+    core = Core(store, clock=lambda: now)
+    shaper = Caller.for_role("shaper")
+    for name, minutes in (("old", 70), ("young", 10)):
+        store.append("item_added", actor="human:chief", subject=name, ts=utc_iso(now - timedelta(minutes=minutes)))
+    assert agents.should_shape(store, core.policy, now=now)
+    context = core.shaper_context(shaper)
+    assert [(i["id"], i["eligible"]) for i in context["open_items"]] == [("old", True), ("young", False)]
+    core.run_complete(shaper, "shaper", context["through_seq"])
+    store.append("item_added", actor="human:chief", subject="new arrival", ts=utc_iso(now))
+    assert not agents.should_shape(store, core.policy, now=now)
 
-    assert not due(0)
-    store.append("item_added", actor="human:chief", subject="one", ts=start.isoformat())
-    assert not due(10) and due(61)
-    later = start + timedelta(minutes=51)
-    store.append("item_added", actor="human:chief", subject="two", ts=later.isoformat())
-    store.append("gap_reported", actor="human:chief", subject="", ts=(later + timedelta(minutes=35)).isoformat())
-    assert not due(61) and due(111)
-    assert agents.should_shape(store, {**policy, "shaper_quiet_minutes": 10}, now=later + timedelta(minutes=10))
+
+def test_young_item_behind_cursor_wakes_once_even_if_it_matures_during_the_pass(tmp_path):
+    store = Store(tmp_path / "state.db")
+    now = datetime(2026, 11, 27, tzinfo=UTC)
+    core = Core(store, clock=lambda: now, policy={"shaper_quiet_minutes": 10})
+    shaper = Caller.for_role("shaper")
+    item = store.append("item_added", actor="human:chief", subject="idea", ts=utc_iso(now))
+    now += timedelta(minutes=10) - timedelta(microseconds=1)
+    assert not agents.should_shape(store, core.policy, now=now)
+    before = core.shaper_context(shaper)
+    assert before["open_items"][0]["eligible"] is False
+    now += timedelta(microseconds=1)
+    store.close()
+    store = Store(tmp_path / "state.db")
+    core = Core(store, clock=lambda: now, policy={"shaper_quiet_minutes": 10})
+    core.run_complete(shaper, "shaper", before["through_seq"])
+    assert store.get_cursor("shaper") >= item.seq
+    assert agents.should_shape(store, core.policy, now=now)
+    ready = core.shaper_context(shaper)
+    assert ready["open_items"][0]["eligible"] is True
+    assert agents.should_shape(store, core.policy, now=now)  # An interrupted read leaves the wake pending.
+    core.run_complete(shaper, "shaper", ready["through_seq"])
+    assert not agents.should_shape(store, core.policy, now=now + timedelta(days=1))
+
+
+def test_explicit_request_admits_young_intake_for_that_pass():
+    store = Store(":memory:")
+    now = datetime(2026, 11, 27, tzinfo=UTC)
+    core = Core(store, clock=lambda: now)
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    store.append("item_added", actor=chief.actor, subject="young", ts=utc_iso(now))
+    store.append("shape_requested", actor=chief.actor, subject="ten_legacy")
+    assert not core.shaper_context(shaper)["open_items"][0]["eligible"]
+    core.request_shape(chief)
+    context = core.shaper_context(shaper)
+    assert context["open_items"][0]["eligible"]
+    core.run_complete(shaper, "shaper", context["through_seq"])
+    store.append("item_added", actor=chief.actor, subject="later", ts=utc_iso(now + timedelta(minutes=5)))
+    now += timedelta(minutes=20)
+    ordinary = core.shaper_context(shaper)
+    assert [i["eligible"] for i in ordinary["open_items"]] == [False, False]
+    core.run_complete(shaper, "shaper", ordinary["through_seq"])
+    now += timedelta(minutes=40)
+    assert not agents.should_shape(store, core.policy, now=now)
+    assert [i["eligible"] for i in core.shaper_context(shaper)["open_items"]] == [True, False]
+    assert agents.should_shape(store, core.policy, now=now + timedelta(minutes=5))
+
+
+def test_existing_shaper_cursor_uses_recorded_start_for_intake_age():
+    store = Store(":memory:")
+    start = datetime(2026, 11, 27, tzinfo=UTC)
+    for item, minutes in (("already old", 60), ("young at start", 30)):
+        store.append("item_added", actor="human:chief", subject=item, ts=utc_iso(start - timedelta(minutes=minutes)))
     store.set_cursor("shaper", store.max_seq())
-    assert not due(200)
+    store.append("run_recorded", actor="shaper:r", subject="", ts=utc_iso(start + timedelta(minutes=10)),
+                 payload={"role": "shaper", "duration_s": 600, "exit_code": 0})
+    assert not agents.should_shape(store, Config().policy, now=start + timedelta(minutes=29))
+    assert agents.should_shape(store, Config().policy, now=start + timedelta(minutes=30))
 
 
 @pytest.mark.parametrize("already_seen", [False, True])
@@ -143,7 +198,7 @@ def test_fast_track_review_ignores_cursor_and_spacing(already_seen):
     assert agents.should_shape(store, core.policy)
     core.packet_review(Caller.for_role("shaper"), packet["packet_id"], "flag", "Wrong spelling")
     assert not agents.should_shape(store, core.policy)
-    # A fast-track capture on its own never becomes a second, quiet-intake signal.
+    # The fast-track capture has its own review signal.
     assert not agents.should_shape(store, {**core.policy, "shaper_quiet_minutes": 0, "shaper_min_spacing_minutes": 0})
 
 
