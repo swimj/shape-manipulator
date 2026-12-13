@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import tomlkit
 
-from . import command_log, config, lessons, upgrade_pending
+from . import chief_config, command_log, config, lessons, upgrade_pending
 from .core import (
     APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError,
     observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
@@ -417,7 +417,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | None = None,
                   snapshot: dict[str, str] | None = None, *, session: Session | None = None,
-                  launch_id: int | None = None, prepare_uploads: bool = False) -> tuple[Path, list[str], Path]:
+                  launch_id: int | None = None, prepare_uploads: bool = False,
+                  config_socket: str | None = None) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
     from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, chief_shell, research
 
@@ -476,7 +477,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | Non
     if allow_bash:
         # Monitor can execute a shell command and uses Bash's permission checks.
         tools.extend(["Bash", "Monitor"])
-        chief_shell.configure(settings, cfg, instance_dir, read_guard)
+        chief_shell.configure(settings, cfg, instance_dir, read_guard, config_socket)
     chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
@@ -568,22 +569,24 @@ def cmd_chief(args: argparse.Namespace) -> int:
             return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
         if snapshot:
             print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
-    try:
-        cwd, argv, mcp_path = chief_command(cfg, instance_dir, allow_bash, snapshot, session=session,
-                                           launch_id=launch_id, prepare_uploads=not args.dry_run)
-    except (OSError, RuntimeError) as exc:
-        return _failure(args, 1, exc, "Could not prepare chief session: ")
-    if args.dry_run:
-        print(f"cd {shlex.quote(str(cwd))}")
-        prompt_index = argv.index("--append-system-prompt") + 1
-        stamp = argv[prompt_index].splitlines()[-1]
-        print(shlex.join([*argv[:prompt_index], f"<chief prompt> {stamp}", *argv[prompt_index + 1:]]))
-        return 0
-    fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
-    os.chdir(cwd)
-    return _interactive(argv)
+    with ExitStack() as stack:
+        try:
+            endpoint = stack.enter_context(chief_config.listen(instance_dir)) if allow_bash and not args.dry_run else None
+            cwd, argv, mcp_path = chief_command(cfg, instance_dir, allow_bash, snapshot, session=session,
+                                               launch_id=launch_id, prepare_uploads=not args.dry_run, config_socket=endpoint)
+        except (OSError, RuntimeError) as exc:
+            return _failure(args, 1, exc, "Could not prepare chief session: ")
+        if args.dry_run:
+            print(f"cd {shlex.quote(str(cwd))}")
+            prompt_index = argv.index("--append-system-prompt") + 1
+            stamp = argv[prompt_index].splitlines()[-1]
+            print(shlex.join([*argv[:prompt_index], f"<chief prompt> {stamp}", *argv[prompt_index + 1:]]))
+            return 0
+        fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
+        os.chdir(cwd)
+        return _interactive(argv)
 
 
 def cmd_check_shaper(args: argparse.Namespace) -> int:
@@ -1000,9 +1003,11 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
-    chief = bool(os.environ.get(config.CHIEF_CONFIG_ENV))
-    if chief and (args.value is not None or args.clear or args.clear_override or args.restart or args.all_instances):
-        return _failure(args, 2, "The chief shell can only view this instance's launch settings")
+    chief = command_log.from_chief()
+    if chief and args.all_instances:
+        return _failure(args, 2, "The chief shell can only use its own instance")
+    if os.environ.get(config.CHIEF_CONFIG_ENV) and args.key:
+        return _failure(args, 2, "Named settings require a fresh chief shell. Relaunch with sm chief --continue")
     implementer_key = args.key and args.key.startswith("implementer.")
     route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
     if args.restart and args.key is None:
@@ -1037,7 +1042,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         cfg = config.load(home / "config.toml")
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
-        if chief:
+        if chief and not edit_key:
             # Normal catalog discovery may write missing pins to the private TOML.
             settings, choices, routes = config.ImplementerSettings(cfg.implementer), {}, cfg.route_settings
         else:
@@ -1513,7 +1518,8 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _log_homes(args: argparse.Namespace) -> list[Path]:
-    if args.command == "config" and getattr(args, "all_instances", False) and args.instance is None:
+    if (args.command == "config" and getattr(args, "all_instances", False) and args.instance is None
+            and not command_log.from_chief()):
         return list(dict.fromkeys((config.root() / name).resolve() for name in config.instances()))
     if args.command == "upgrade":
         from . import upgrade
@@ -1551,6 +1557,12 @@ def main(argv: list[str] | None = None) -> int:
         if (args.command == "mcp-config" or getattr(args, "role", "chief") != "chief"
                 or getattr(args, "handle", None) == "pr_read"):
             return _failure(args, 2, "Role credentials and other roles are unavailable in the chief shell")
+
+        if args.command == "config" and (endpoint := os.environ.get(chief_config.SOCKET_ENV)):
+            # The launcher fixes the instance and subcommand and logs the result once.
+            words = sys.argv[1:] if argv is None else argv
+            start = words.index("config", 2 if words[0] in ("-i", "--instance") else 0)
+            return chief_config.request(endpoint, words[start + 1:])
 
     config.select(args.project if args.command == "init" else args.instance)
     if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):

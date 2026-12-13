@@ -20,6 +20,7 @@ from .store import now_iso
 FILENAME = "commands.jsonl"
 MAX_BYTES = 256 * 1024
 MAX_RECORDS = 50
+CALLER_ENV = "_SM_CALLER"
 UPGRADE_START_ENV = "_SM_UPGRADE_START_NS"
 UNLOGGED_COMMANDS = {"instances", "serve", "check-shaper", "tick", "record-chief", "dispatch", "harvest", "heartbeat", "snapshot"}
 REDACTED = "[redacted]"
@@ -33,6 +34,10 @@ PUBLIC_SETTINGS = {
     "implementer.reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
     "implementer.service_tier": ("default", "priority", "fast", "flex"),
 }
+
+
+def from_chief() -> bool:
+    return bool(os.environ.get(CHIEF_CONFIG_ENV)) or os.environ.get(CALLER_ENV) == "chief"
 
 
 def _arguments(args: argparse.Namespace, code: int) -> dict:
@@ -113,6 +118,8 @@ def record(args: argparse.Namespace, homes: list[Path], started_ns: int, code: i
     row = {"ts": now_iso(), "command": args.command, "args": arguments, "exit_code": code,
            "duration_s": round((time.monotonic_ns() - started_ns) / 1e9, 6),
            "error": (error or f"Command exited with status {code}") if code else None}
+    if from_chief():
+        row["caller"] = "chief"
     line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
     for home in homes:
         try:

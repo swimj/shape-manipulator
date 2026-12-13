@@ -26,6 +26,12 @@ the published checkout, uploads and private credentials. Use `sm -i <project> ch
 for one session or `sm -i <project> config policy.chief_shell false` for future launches.
 Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
 
+You can ask the chief to change this instance's routes, default implementer,
+merge policy or hand-off lane count. On your explicit word it runs `sm config`,
+reads the setting back and reports `old -> new`. Run
+`sm -i <project> call command_history command=config` to review the commands.
+Chief shell entries include `"caller": "chief"`.
+
 Ask the chief “How were you launched?” to see its versions, binaries, session, terminal,
 flags and code access at startup. It can compare boots of a resumed conversation.
 To inspect the most recent attempt from a terminal, including a failed code publish,

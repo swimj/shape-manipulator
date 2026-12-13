@@ -53,7 +53,8 @@ project codebases ("codelines") and manages the work that flows into them:
   discuss packet with its brief and items intact and frees its proposal slot. On Justin's
   word the chief can decide it directly or use `undefer` to restore it to proposed even
   when the cap is full. The shaper sees deferred packets to avoid duplicating their work.
-  The chief reads effective settings with `config_view`,
+  The chief reads effective settings with `config_view`, changes named settings with
+  `sm config` on Justin's explicit word,
   looks up control events by kind, subject or start time with `event_query`, checks recent CLI commands with
   `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It records his ideas, answers
@@ -188,6 +189,7 @@ src/shape_manipulator/
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
   chief_shell.py         # chief shell permissions, command checks and sandbox
+  chief_config.py        # private socket for sm config during a chief launch
   investigator_files.py  # investigator-only worktree reads and searches
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge
@@ -269,6 +271,7 @@ anything from an instance folder; `.gitignore` blocks `config.toml`, `*.db*` and
 backstop.
 
 Completed CLI commands append a redacted record to `commands.jsonl` outside the event store.
+Chief shell entries carry `"caller": "chief"`. Plain terminal commands omit that field.
 The log keeps one rotated copy. The chief can filter the newest records by subcommand with
 `command_history`. Scheduled jobs and Mac status polling skip this log.
 
@@ -443,6 +446,16 @@ Tried first, written into `docs/spec.md` once they hold up:
   about other commands, including chains, redirects and recursive link following.
   The sandbox protects uploads, published checkouts and role credentials. Shell `sm` uses
   public settings from launch and live instance data. Use `config_view` for current settings.
+- **Chief settings.** On Justin's explicit word, the chief uses `sm config KEY` to read
+  the value, makes his requested edit, reads it back and reports `old -> new`. Use
+  `sync_set_interval` for sync frequency. The chief never reads, prints or edits
+  `config.toml`. The launcher accepts only `sm config` arguments on a private Unix socket
+  for this session. It runs the CLI for this instance even when `sm serve` is down.
+  Routes, implementer defaults, merge policy and lane counts take effect without
+  a restart. When a restart is needed, use `sm config KEY [VALUE] --restart`.
+  HTTP tools and the live notice stream recover automatically. Read `status` to
+  catch up on missed events. If the connection stays down after the server is back,
+  ask Justin to exit and run `sm -i <project> chief --continue`.
 - **Chief web access.** The chief pre-allows WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and
   fetched URLs and tells Justin what it looked up and which source it used.
@@ -664,6 +677,11 @@ Claude Code `2.1.346` (chief shell):
   or command list. A wildcard on `git diff`, `log` or `show` also accepted `--output`,
   so use exact Git rules. Keep `sandbox.enabled` on and `autoAllowBashIfSandboxed` off.
   [Claude Code permissions](https://code.claude.com/docs/en/permissions)
+- The launcher lists the session's config socket in
+  [`sandbox.network.allowUnixSockets`](https://code.claude.com/docs/en/settings-reference#sandbox-network-allowunixsockets).
+  In a scratch session a replacement `sm serve` received a new chief SSE GET before
+  the next tool call. It streamed new sync notices and `config_view` returned the
+  saved lane count in the same session.
 
 Codex app-server (the default implementer):
 

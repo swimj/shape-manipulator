@@ -36,8 +36,8 @@ ALLOW = [
 ]
 
 
-def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
-    from . import chief_copy, chief_reads, command_log, inspection
+def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str | None) -> None:
+    from . import chief_config, chief_copy, chief_reads, command_log, inspection
 
     # Interactive Claude otherwise starts in Auto and may approve unmatched commands.
     settings["permissions"].update(defaultMode="default", allow=ALLOW)
@@ -83,9 +83,13 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     private = [str((home / "config.toml").resolve()), str(home / "mcp-chief.json"),
                str(home.parent / "*/config.toml"), str(home.parent / "*/mcp-*.json"),
                str(home.parent / "*/runs/*.mcp.json")]
+    if endpoint:
+        settings["env"][chief_config.SOCKET_ENV] = endpoint
+        readable.append(endpoint)
     settings["sandbox"] = {
         "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
         "autoAllowBashIfSandboxed": False,
+        "network": {"allowUnixSockets": [endpoint] if endpoint else []},
         "filesystem": {"allowRead": readable, "allowWrite": writable, "denyWrite": [*protected, *checkouts, *private],
                        "denyRead": private if repo else [*private, *checkouts]},
     }
