@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 PACKET_NOTICE_LABELS = {
     "packet_merged": "Packet merged",
     "run_blocked": "Hand-off blocked on a question",
+    "attached_plan_ready": "Attached plan ready for you",
     "pr_feedback_finished": "PR feedback needs you",
 }
 
@@ -48,10 +49,12 @@ def pulse(path: Path) -> None:
 
 def notices(store: Store, after: int, through: int) -> list[str]:
     rows = store.query("""
-        SELECT e.kind, e.actor, p.handle, e.subject FROM events e
+        SELECT e.kind, e.actor, p.handle, p.execution, e.subject FROM events e
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
-            e.kind='packet_merged' OR (e.kind='run_blocked' AND p.execution='handoff') OR
+            e.kind='packet_merged' OR
+            (e.kind='run_blocked' AND (p.execution='handoff' OR
+             (p.execution='attached' AND json_extract(e.payload,'$.stop_reason')='plan_ready'))) OR
             (e.kind='pr_feedback_finished' AND p.execution='handoff'
              AND json_type(e.payload,'$.reason')='text' AND json_extract(e.payload,'$.reason')<>'') OR
             (e.kind='research_finished' AND json_extract(e.payload,'$.state')='answered') OR
@@ -71,6 +74,8 @@ def notices(store: Store, after: int, through: int) -> list[str]:
             if re.fullmatch(r"q-[1-9][0-9]{0,18}", row["subject"]):
                 groups["Research answered"].append(row["subject"])
         elif row["handle"] and is_handle(row["handle"]):
+            if kind == "run_blocked" and row["execution"] == "attached":
+                kind = "attached_plan_ready"
             groups[PACKET_NOTICE_LABELS[kind]].append(row["handle"])
 
     messages = []
