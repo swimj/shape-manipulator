@@ -46,6 +46,13 @@ def test_shell_approval_and_read_scope(instance, repo):
     (cwd / "memory/link").symlink_to(home / "config.toml")
     (cwd / "memory/hard").hardlink_to(home / "config.toml")
     (home / "mcp-chief.json").write_text("private")
+    handins = home / "handins"
+    assert str(handins) in permissions["additionalDirectories"]
+    assert f"Edit(/{handins}/**)" in permissions["deny"]
+    assert str(handins) in settings["sandbox"]["filesystem"]["denyWrite"]
+    (handins / "hin_example").mkdir()
+    attachment = handins / "hin_example/data.json"
+    attachment.write_text("{}")
     (uploads / "attachment").write_text("attached")
     (uploads / "link").symlink_to(other)
     (rex / "photo").touch()
@@ -72,6 +79,8 @@ def test_shell_approval_and_read_scope(instance, repo):
             return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
         return "normal checks"
 
+    for tool in ("Edit", "Write"):
+        assert check(tool, "", tool_input={"file_path": str(attachment)}) == "deny"
     for path in (home / "config.toml", cwd / "memory/link", cwd / "memory/hard"):
         for tool in ("Read", "Edit", "Write"):
             assert check(tool, "", tool_input={"file_path": str(path)}) == "deny"
@@ -83,7 +92,7 @@ def test_shell_approval_and_read_scope(instance, repo):
         # Claude allow rule, or pass Claude's built-in read-only analysis.
         for command in ("sm status", "sm -i demo work", "sm config policy.handoff_lanes 2", "ls -la memory", "cat memory/note",
                         "grep -n private memory/note", "tail -n 10 memory/note",
-                        f"head {uploads}/attachment", f"wc -c {shlex.quote(str(rex / 'photo'))}"):
+                        f"cat {attachment}", f"head {uploads}/attachment", f"wc -c {shlex.quote(str(rex / 'photo'))}"):
             assert check(tool, command) == "normal checks", command
             assert f"Bash({command.split()[0]} *)" in permissions["allow"]
         for command in ("ls", "cat current/README", "git status", "git -C current log", "git diff", "git show"):

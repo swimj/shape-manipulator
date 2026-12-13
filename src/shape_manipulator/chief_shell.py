@@ -37,7 +37,7 @@ ALLOW = [
 
 
 def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str | None) -> None:
-    from . import chief_config, chief_copy, chief_reads, command_log, inspection
+    from . import chief_config, chief_copy, chief_reads, command_log, handin_files, inspection
 
     # Interactive Claude otherwise starts in Auto and may approve unmatched commands.
     settings["permissions"].update(defaultMode="default", allow=ALLOW)
@@ -70,8 +70,8 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
                 str(home / "runs/*.log"), str(home / "runs/*.activity.jsonl"), *writable]
     if sm := shutil.which("sm"):
         readable.append(sm)
-    # Keep both upload trees write-protected even if a read grant was skipped.
-    protected = ["~/.claude/uploads", str(chief_reads.REX_UPLOADS)]
+    # Keep attachment trees write-protected even if a read grant was skipped.
+    protected = ["~/.claude/uploads", str(chief_reads.REX_UPLOADS), str(handin_files.root(home))]
     if repo := cfg.project.get("repo_path"):
         # The published clone borrows its objects from the codeline.
         checkout = Path(repo).expanduser().resolve()
@@ -112,7 +112,7 @@ def permission_decision(event: dict, scope: ReadScope) -> str | None:
         return "ask"
     name, *args = words
     if name == "sm":
-        # handoff takes an arbitrary --body-file. Its contents become intake.
+        # handoff takes arbitrary --body-file and --attach paths.
         return "ask" if "handoff" in args else None
     if tuple(words) in GIT_READS:
         if scope.published_root() is None:

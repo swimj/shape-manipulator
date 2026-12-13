@@ -1,0 +1,134 @@
+"""Private file storage for outside hand-ins. Only metadata goes in the receipt."""
+
+import mimetypes
+import os
+import re
+import shutil
+import stat
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from .store import Store, utc_iso
+
+RETENTION = timedelta(days=30)
+MAX_FILES = 10
+MAX_FILE_BYTES = 10 * 1024 * 1024
+MAX_TOTAL_BYTES = 32 * 1024 * 1024
+
+
+def root(home: Path) -> Path:
+    return home.resolve() / "handins"
+
+
+def _filename(index: int, name: str) -> str:
+    # Keep the extension for image readers. Producer names can collide or have
+    # special meaning to tools that search a directory (e.g. .rgignore).
+    suffix = Path(name).suffix
+    return str(index) + (suffix if re.fullmatch(r"\.[a-zA-Z0-9]{1,16}", suffix) else "")
+
+
+def describe(home: Path, handin_id: str, metadata: list[dict]) -> list[dict]:
+    folder = root(home) / handin_id
+    files = []
+    for index, entry in enumerate(metadata, 1):
+        path = folder / _filename(index, entry["name"])
+        try:
+            info = path.lstat()
+            available = stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and path.resolve(strict=True) == path
+        except (OSError, RuntimeError):
+            available = False
+        files.append({**entry, "removed": not available, "path": str(path) if available else None})
+    return files
+
+
+def _copy(source: Path, target: Path, remaining: int) -> dict:
+    try:
+        info = source.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"attachment cannot be a symlink: {source}")
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"attachment must be a regular file: {source}")
+        # Recheck the opened file and bound the read even if it grows during submission.
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW_ANY", os.O_NOFOLLOW)
+        with os.fdopen(os.open(source, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+                raise ValueError(f"attachment changed while opening: {source}")
+            size = opened.st_size
+            if size > MAX_FILE_BYTES:
+                raise ValueError(f"attachment exceeds {MAX_FILE_BYTES} bytes: {source}")
+            if size > remaining:
+                raise ValueError(f"attachments exceed {MAX_TOTAL_BYTES} bytes in total")
+            data = stream.read(size + 1)
+            if len(data) != size:
+                raise ValueError(f"attachment changed size while copying: {source}")
+    except OSError as exc:
+        raise ValueError(f"cannot read attachment {source}: {exc.strerror}") from exc
+    target.write_bytes(data)
+    return {"name": source.name, "size": size, "type": mimetypes.guess_type(target.name)[0] or "application/octet-stream"}
+
+
+@contextmanager
+def _directory(home: Path) -> Iterator[int]:
+    directory = root(home)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    # Pin the directory for both the rename and any rollback. Never follow a
+    # replacement link to a different instance or to another part of this one.
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def publish(home: Path, handin_id: str, sources: list[Path]) -> Iterator[list[dict]]:
+    """Stage outside the readable tree, then expose the complete set for the event append."""
+    if len(sources) > MAX_FILES:
+        raise ValueError(f"at most {MAX_FILES} attachments per hand-in")
+    with tempfile.TemporaryDirectory(dir=home, prefix=".handoff-") as tmp:
+        metadata = []
+        remaining = MAX_TOTAL_BYTES
+        for index, source in enumerate(sources, 1):
+            entry = _copy(source, Path(tmp) / _filename(index, source.name), remaining)
+            remaining -= entry["size"]
+            metadata.append(entry)
+        with _directory(home) as fd:
+            os.rename(tmp, handin_id, dst_dir_fd=fd)
+            try:
+                yield metadata
+            except BaseException:
+                os.rename(handin_id, tmp, src_dir_fd=fd)
+                raise
+
+
+def cleanup(store: Store, home: Path, now: datetime) -> None:
+    """Retire a bounded batch in dismissal order, outside any database write lock."""
+    cursor = "handin-file-cleanup"
+    after = store.get_cursor(cursor)
+    cutoff = utc_iso(now)
+    rows = store.query("""
+        SELECT d.seq, h.id, json_extract(d.payload, '$.attachment_cleanup_at') AS deadline
+        FROM events d JOIN handins h ON h.id = d.subject
+        WHERE d.kind = 'handin_dismissed' AND d.seq > ? AND h.state = 'dismissed'
+        ORDER BY d.seq LIMIT 100
+    """, (after,))
+    through = after
+    for row in rows:
+        if row["deadline"]:
+            if row["deadline"] > cutoff:
+                break
+            # Never pass an arbitrary event subject to a recursive delete.
+            if not re.fullmatch(r"hin_[0-9A-HJKMNP-TV-Z]{26}", row["id"]):
+                raise ValueError("invalid hand-in id for attachment cleanup")
+            with _directory(home) as fd:
+                try:
+                    shutil.rmtree(row["id"], dir_fd=fd)
+                except FileNotFoundError:
+                    pass  # A retry after deletion or a restored database without files.
+        through = row["seq"]
+    if through > after:
+        store.set_cursor(cursor, through)

@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import tomlkit
 
-from . import chief_config, command_log, config, lessons, upgrade_pending
+from . import chief_config, command_log, config, handin_files, lessons, upgrade_pending
 from .core import (
     APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError,
     observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
@@ -115,6 +115,9 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 
 def cmd_handoff(args: argparse.Namespace) -> int:
+    endpoint = os.environ.get("SM_HANDOFF_SOCKET")
+    if endpoint and args.attach:
+        return _failure(args, 2, "--attach is unavailable over the research-thread socket (SM_HANDOFF_SOCKET)")
     try:
         if args.body_file == "-":
             body = sys.stdin.buffer.read(HANDIN_BODY_BYTES + 1)
@@ -124,14 +127,16 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     except OSError as exc:
         return _failure(args, 2, exc, "error reading hand-in body: ")
     try:
-        if endpoint := os.environ.get("SM_HANDOFF_SOCKET"):
+        if endpoint:
             from .handoff_socket import submit
 
             handin_id = submit(endpoint, args.instance or os.environ.get("SM_INSTANCE"),
                                args.summary, args.source, body, args.ref, args.label)
         else:
-            with closing(_store(config.load())) as store:
-                handin_id = receive_handin(store, args.summary, args.source, body, args.ref, args.label)
+            cfg = config.load()
+            with closing(_store(cfg)) as store:
+                handin_id = receive_handin(store, args.summary, args.source, body, args.ref, args.label,
+                                           attachments=args.attach, instance_dir=cfg.instance_dir)
     except (sqlite3.OperationalError, OSError) as exc:
         return _failure(args, 1, exc, "cannot write the selected instance: ", "Instance write failed")
     print(handin_id)
@@ -213,7 +218,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("Handed in from outside")
         for handin in inbox:
             new = " · new since chief's last look" if handin["new_since_last_look"] else ""
-            out.append(f"  {handin['id']}  {handin['summary']}  ({handin['source']}, {handin['age_hours']:g}h ago{new})")
+            count = handin["attachment_count"]
+            files = f" · {count} attachment{'s' if count != 1 else ''}" if count else ""
+            out.append(f"  {handin['id']}  {handin['summary']}  ({handin['source']}, {handin['age_hours']:g}h ago{files}{new})")
         out.append("")
     research = research_status(store, store.get_cursor("chief:research"), all_answers=True)
     for group, heading in (("open", "Open research"), ("answered", "Answered research"), ("stopped", "Stopped research")):
@@ -428,6 +435,10 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | Non
     session = session or chief_launch.Session.select(instance_dir)
     uploads = chief_reads.session_uploads(session.id, prepare=prepare_uploads)
     rex_granted = chief_reads.rex_uploads_available()
+    handins = handin_files.root(instance_dir)
+    handins_granted = not handins.is_symlink() and (not handins.exists() or handins.is_dir())
+    if handins_granted and prepare_uploads:
+        handins.mkdir(mode=0o700, exist_ok=True)
     repo = cfg.project.get("repo_path")
     code = chief_copy.current(instance_dir) if repo else None
     db = str(cfg.db_path.resolve())
@@ -436,7 +447,8 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | Non
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
                              "workspace" if code else "memory", str(code) if code else "", db,
                              str(Path(repo).expanduser().absolute()) if repo else "",
-                             "--rex-uploads" if rex_granted else "", instance])
+                             "--rex-uploads" if rex_granted else "", instance,
+                             "--handins" if handins_granted else ""])
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
@@ -465,6 +477,10 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | Non
         directories.append(str(rex.expanduser()))
         write_denials.append(str(rex))
         facts.append(f"The Rex uploads directory is {rex.expanduser()}.")
+    if handins_granted:
+        directories.append(str(handins))
+        write_denials.append(f"/{handins}")  # Claude permission rules use // for absolute paths.
+        facts.append(f"The read-only hand-in attachment directory is {handins}.")
     if directories:
         settings["permissions"]["additionalDirectories"] = directories
         settings["permissions"]["deny"] = [f"Edit({root}/**)" for root in write_denials]
@@ -594,8 +610,13 @@ def cmd_check_shaper(args: argparse.Namespace) -> int:
 
     cfg = config.load()
     with closing(_store(cfg)) as store:
-        observe_due_sync(store, datetime.now(UTC))
+        now = datetime.now(UTC)
+        observe_due_sync(store, now)
         agents.wake_shaper(store, cfg, config.home())
+        try:
+            handin_files.cleanup(store, cfg.instance_dir or config.home(), now)
+        except OSError as exc:
+            return _failure(args, 1, exc, "cannot clean up expired hand-in attachments: ")
     return 0
 
 
@@ -1323,6 +1344,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--summary", required=True, help="one-line summary, up to 280 characters")
     p.add_argument("--body-file", required=True, metavar="PATH", help="UTF-8 write-up, up to 32 KiB (use - for stdin)")
     p.add_argument("--source", required=True, help="source thread or agent, up to 160 characters")
+    p.add_argument("--attach", action="append", type=Path, default=[], metavar="FILE",
+                   help="copy a regular file (repeatable, up to 10 files, 10 MiB each, 32 MiB total, local only)")
     p.add_argument("--ref", action="append", default=[], help="supporting reference (repeatable)")
     p.add_argument("--label", action="append", default=[], help="intake label (repeatable)")
     p.set_defaults(func=cmd_handoff)
@@ -1463,7 +1486,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--by", choices=("day", "week"), default="day", help="group by day (default) or Monday-start week")
     p.set_defaults(func=cmd_spend)
 
-    command("check-shaper", "one instance", "wake the shaper if a pass is due").set_defaults(func=cmd_check_shaper)
+    command("check-shaper", "one instance", "wake the shaper if due and clean up expired hand-in attachments"
+            ).set_defaults(func=cmd_check_shaper)
 
     tick_help = "Run a shaper, wiki compactor, research or weekly lesson reviewer pass when work is due."
     p = command("tick", "one instance", tick_help)

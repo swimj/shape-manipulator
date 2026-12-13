@@ -107,13 +107,17 @@ brief and returns its inbox ID. Scripts can submit the same way.
 ```sh
 sm -i my-project handoff --summary "Explain the delayed feed refresh" \
   --body-file findings.md --source "Codex feed investigation" \
-  --ref src/feed.py --label research
+  --ref src/feed.py --label research --attach screenshot.png --attach timings.json
 ```
 
 Use `--body-file -` to read stdin. The write-up must be nonblank UTF-8 and fit in
-32 KiB. `sm -i my-project status` shows pending briefs with their source and age.
-The chief reviews them with you. Accepting creates an intake item with the full brief
-attached. Dismissing records your reason.
+32 KiB. Local submissions can include up to 10 regular files with `--attach` (10 MiB
+each, 32 MiB total). sm copies them into the instance. The research-thread socket
+doesn't accept attachments. `sm -i my-project status` shows pending briefs with their
+source, age and attachment count. The chief reviews them with you. Accepting creates
+an intake item with the full brief and keeps the files. Dismissing records your
+reason and keeps the copies readable through the original hand-in for 30 days
+before automatic cleanup.
 
 **Codex sandbox check (Mac mini, December 7, 2026).** Codex CLI 0.173.0 discovered
 the installed skill in a scratch Codex home. A workspace-write Codex thread ran

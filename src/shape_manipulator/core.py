@@ -11,12 +11,13 @@ import functools
 import json
 import re
 import sqlite3
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import command_log, inspection, lessons
+from . import command_log, handin_files, inspection, lessons
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
@@ -241,7 +242,8 @@ SM_ID = re.compile(r"\b(?:" + "|".join(PREFIXES) + r")_[0-9A-HJKMNP-TV-Z]{26}\b"
 
 
 def receive_handin(store: Store, summary: str, source: str, body: bytes,
-                   refs: list[str], labels: list[str]) -> str:
+                   refs: list[str], labels: list[str], *, attachments: list[Path] | None = None,
+                   instance_dir: Path | None = None) -> str:
     """Local CLI entry point. The source is the submitter's description."""
     for value, field, limit in ((summary, "summary", 280), (source, "source", 160)):
         _nonempty(value, field)
@@ -254,16 +256,21 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
         raise HandleError("body must be UTF-8 text") from exc
     _nonempty(brief, "body")
     handin_id = new_id("hin")
-    store.append("handin_received", actor="outside:handoff", subject=handin_id,
-                 payload={"summary": summary, "source": source, "body": brief,
-                          "refs": refs, "labels": sorted(_labels(labels))})
+    payload = {"summary": summary, "source": source, "body": brief, "refs": refs, "labels": sorted(_labels(labels))}
+    with ExitStack() as files:
+        if attachments:
+            home = instance_dir or Path(store.path).resolve().parent
+            payload["attachments"] = files.enter_context(handin_files.publish(home, handin_id, attachments))
+        store.append("handin_received", actor="outside:handoff", subject=handin_id, payload=payload)
     return handin_id
 
 
 def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[str, Any]]:
-    rows = store.query("SELECT h.id, h.summary, h.source, e.ts, h.created_seq FROM handins h"
+    rows = store.query("SELECT h.id, h.summary, h.source, e.ts, h.created_seq,"
+                       " json_array_length(e.payload, '$.attachments') AS attachment_count FROM handins h"
                        " JOIN events e ON e.seq = h.created_seq WHERE h.state = 'pending' ORDER BY h.created_seq")
     return [{"id": r["id"], "summary": r["summary"], "source": r["source"],
+             "attachment_count": r["attachment_count"] or 0,
              "age_hours": round((now - datetime.fromisoformat(r["ts"])).total_seconds() / 3600, 2),
              "new_since_last_look": r["created_seq"] > last_look} for r in rows]
 
@@ -697,9 +704,19 @@ class Core:
 
     @handle("chief", "research")
     def handin_get(self, caller: Caller, id: str) -> dict[str, Any]:
-        row = _row(self.store.query_one("SELECT * FROM handins WHERE id = ?", (id,)))
+        return self._handin(id)
+
+    def _handin(self, id: str) -> dict[str, Any]:
+        row = _row(self.store.query_one(
+            "SELECT h.*, json_extract(e.payload, '$.attachments') AS attachments FROM handins h"
+            " JOIN events e ON e.seq = h.created_seq WHERE h.id = ?", (id,)))
         if row is None:
             raise HandleError(f"no hand-in {id!r}")
+        row["attachments"] = handin_files.describe(self.instance_dir, id, json.loads(row["attachments"] or "[]"))
+        if row["attachments"] and row["state"] == "dismissed":
+            row["attachment_cleanup_at"] = self.store.query_one(
+                "SELECT json_extract(payload, '$.attachment_cleanup_at') FROM events"
+                " WHERE kind = 'handin_dismissed' AND subject = ?", (id,))[0]
         return row
 
     def _pending_handin(self, caller: Caller, id: str) -> dict[str, Any]:
@@ -718,9 +735,14 @@ class Core:
     def handin_dismiss(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
         _nonempty(reason, "reason")
         with self.store.transaction():
-            self._pending_handin(caller, id)
-            ev = self.store.append("handin_dismissed", actor=caller.actor, subject=id, payload={"reason": reason})
-        return {"id": id, "seq": ev.seq, "state": "dismissed"}
+            row = self._pending_handin(caller, id)
+            now = self.clock()
+            retention = {}
+            if row["attachments"]:
+                retention["attachment_cleanup_at"] = utc_iso(now + handin_files.RETENTION)
+            ev = self.store.append("handin_dismissed", actor=caller.actor, subject=id, ts=utc_iso(now),
+                                   payload={"reason": reason, **retention})
+        return {"id": id, "seq": ev.seq, "state": "dismissed", **retention}
 
     @handle("chief", writes=True)
     def item_label(self, caller: Caller, id: str, add: list[str] | None = None,
@@ -1049,7 +1071,8 @@ class Core:
         row = self._item(id)
         item = self._item_view(row)
         if row["handin_id"]:
-            item.update(handin_id=row["handin_id"], body=row["body"])
+            item.update(handin_id=row["handin_id"], body=row["body"],
+                        attachments=self._handin(row["handin_id"])["attachments"])
         if item["packet_id"]:
             item["packet"] = self._summary(self._packet(item["packet_id"]))
         if item["subsumed_by"]:
