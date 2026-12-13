@@ -20,20 +20,20 @@ def cfg(**project) -> Config:
     return Config(tokens={"shaper": "t"}, project={"name": "demo", **project})
 
 
-def test_plan_wiki_only_allows_only_sm_tools(tmp_path):
+def test_shaper_without_repo_has_only_sm_tools(tmp_path):
     plan = agents.plan_shaper(cfg(), tmp_path)
     assert plan.cwd == tmp_path
     assert plan.argv[plan.argv.index("--tools") + 1] == ""
     assert plan.argv[plan.argv.index("--allowedTools") + 1 : plan.argv.index("--output-format")] == ["mcp__sm"]
     assert "--restricted" in plan.argv and "--strict-mcp-config" in plan.argv
     prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
-    assert "**demo**" in prompt and "no access to the codebase" in prompt and "{" not in prompt.split("```")[0]
+    assert "**demo**" in prompt and "Without a checkout" in prompt and "{" not in prompt.split("```")[0]
     assert plan.run_id in str(plan.log_path) and plan.task == agents.SHAPER_TASK
     assert not (tmp_path / "chief-code").exists() and not (tmp_path / "shaper-code").exists()
 
 
-def test_transition_dry_run_previews_checkout_and_read_tools_without_fetching(tmp_path):
-    plan = agents.plan_shaper(cfg(transition=True, repo_path=str(tmp_path / "repo")), tmp_path, dry_run=True)
+def test_shaper_dry_run_previews_checkout_and_read_tools_without_fetching(tmp_path):
+    plan = agents.plan_shaper(cfg(repo_path=str(tmp_path / "repo")), tmp_path, dry_run=True)
     assert plan.cwd == tmp_path / "shaper-code" and not plan.cwd.exists()
     assert plan.argv[plan.argv.index("--tools") + 1] == "Read,Grep,Glob"
     allowed = plan.argv[plan.argv.index("--allowedTools") + 1 : plan.argv.index("--output-format")]

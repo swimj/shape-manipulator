@@ -11,7 +11,8 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
-- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. In transition mode the chief and shaper can read the published base directly. Both chief modes delegate worktree and open-PR questions.
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief delegates worktree and open-PR questions to the investigator.
+- **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's intent in `direction.md`. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools. The server limits which tools each role may call. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
@@ -553,7 +554,8 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
 | `wiki_read(path?)` | all MCP roles | the index page with no path, else that page |
 | `direction_write(content)` | chief | page_written for direction.md in Justin's words on his request. Adds its index link in the same transaction if needed. |
-| `wiki_pending()` | compactor | completion records and deltas not yet ingested |
+| `wiki_gap(missing, found_at, page?)` | chief, shaper | Record a missing fact, where it was found and the suggested page in `gap_reported`. |
+| `wiki_pending()` | compactor | completion deltas and reported gaps awaiting ingestion |
 | `wiki_write(path, content, source_seqs)` | compactor | page_written for a compactor-maintained page |
 | `wiki_publish(through_seq, pages, seqs, summary, delete_paths=[])` | compactor | atomically writes changed pages, deletes obsolete paths and acknowledges sources with a summary and review diff |
 | `wiki_mark_ingested(seqs)` | compactor | deltas_ingested |
@@ -565,8 +567,8 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests |
-| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context` | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests |
+| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
@@ -590,13 +592,15 @@ Rules that keep runs safe:
 
 The shaper turns new and open intake into a few concrete outcomes per run, guided by readiness signals and a bias to build.
 
-In transition mode, each pass refreshes the chief's publication of the configured
+With a project repo, each pass refreshes the chief's publication of the configured
 `origin/<base_branch>`. If a refresh already holds the lock, the pass takes the detached commit
 currently published at `<instance>/chief-code/current`. A fetch or checkout error, including a
 busy first publication with no readable commit, stops the pass and reports the cause. sm checks out
 that commit at `<instance>/shaper-code/` under the shaper role lock. The task names the commit so
 the shaper can cite it alongside file paths. Chief refreshes can rotate through both publication
-slots while the shaper continues to read the same files.
+slots while the shaper continues to read the same files. The shaper has Read, Grep and Glob
+for this checkout. Without a repo it uses the wiki and control state and can open a tension
+for a fact it cannot establish.
 
 Every pass reads the full shaping context. The server evaluates a deterministic SQLite check after each successful write handle, and launchd evaluates it every minute. Setting `shape_on_request = false` disables the server-side wakes. The minute check, manual ticks and custodial job still run.
 
@@ -628,7 +632,7 @@ Per item or group of items, one outcome:
 
 - **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. A concrete proposal helps you decide.
 - **Revise a packet before its run starts** when late intake bears on its brief. The shaper judges fit from the items' text and refs. A proposed or discuss packet returns for a decision. After go, the approved goal and acceptance determine whether the revision keeps that go. During an active Codex hand-off the shaper can steer within the approved brief.
-- **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a complete shaping outcome. The shaper has no web access in either mode. When it needs an outside fact, it opens a research tension with the exact question for the chief to look up with Justin.
+- **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a complete shaping outcome. The shaper has no web access. When it needs an outside fact, it opens a research tension with the exact question for the chief to look up with Justin.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
 - **Hold** ideas parked for later, including brainstorms and records. Give the reason and use the default revisit interval unless there is a better date.
 - **Leave an item open** while it awaits the answer to a tension or fresh intake.
@@ -881,7 +885,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 | --- | --- |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
-| Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access, base branch and transition mode at startup. |
+| Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
 | Refresh LaunchAgents | launchd reads `harvest_interval_seconds` and `shaper_custodial_interval_hours` from installed plists. Run `sm -i <project> install-launchd` or `sm upgrade --finish` to refresh them. Upgrading to a new release with `sm upgrade` also refreshes them. Restarting the server alone leaves the schedule unchanged. |
 
 - `[server]`: host `127.0.0.1`, port, database path
@@ -925,7 +929,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - On hand-off thread start and resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. At kickoff it also records the requested model or effort and the applied route for `sm routes`. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. Attached planning uses the harness settings. For interactive joins, see “Joining implementation work”.
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` using a private MCP config file. Research receives a per-run credential. For configured roles, `sm mcp-config <role>` prints the client configuration.
 - The chief and the shaper run with `--model opus --effort medium`; the compactor, researcher and reviewer use the CLI's default model.
-- The wiki-only shaper, weekly reviewer and incremental compactor run with only the instance’s MCP tools: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
+- The shaper without a repo, weekly reviewer and incremental compactor run with only the instance’s MCP tools: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - For the default Codex app-server implementer, the dispatcher creates a detached worktree at the selected target (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. The first message carries the brief and either the hand-off merge instruction or the attached planning instruction. Attached execution requires the resumable app-server harness. A hand-off can use a configured harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); a hand-off with a dependency or auto policy launches that harness from a detached checkout of its fetched target. The dispatcher identifies the harness's new checkout by its packet-specific name or the worktree paths in that harness's Git setup trace. With concurrent hand-offs, an ambiguous checkout needs Justin. sm finds PRs on the worktree’s current branch and on earlier branches in its stack. It excludes branches checked out in other worktrees. The codeline's own agent guidance governs how the agent sets up, verifies, commits and performs a merge. The agent names its branch unless dispatch supplied a managed stack branch.
 - When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry, which remains after cleanup. Repeated preparation reuses the entry.
 - For dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
@@ -934,15 +938,17 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/` workspace under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces one `run_recorded` event with role `chief`. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
-- `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the transition working directory includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
-- `sm chief` connects to one instance with its chief token. Both modes launch in
-  `<instance>/chief-code/`. In transition mode the chief reads `current/`. sm fetches the
-  configured `origin/<base_branch>` on launch. A SessionStart hook gives the chief the commit and UTC check time.
-  `sm upgrade`, the first harvest and each newly harvested merge also refresh the copy. A failed fetch leaves the published
-  revision available. Harvest retries on its next pass. Startup reports a refresh failure and exits.
+- `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the chief workspace includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
+- `sm chief` connects to one instance with its chief token. It launches in
+  `<instance>/chief-code/`. When `project.repo_path` is set, sm fetches
+  `origin/<base_branch>` at launch and publishes it at `current/`. A SessionStart hook gives the chief the commit and UTC check time.
+  `sm upgrade`, the first harvest and each newly harvested merge also refresh the copy.
+  Upgrade prepares `shaper-code/` at the same commit under the shaper lock.
+  A failed fetch leaves the published revision available. Harvest retries on its next
+  pass. Startup reports a refresh failure and exits.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
-  session UUID, launch kind, resume selection, mode, Bash and channel flags.
+  session UUID, launch kind, resume selection, Bash and channel flags.
   `running_session_check` records `running`, `not_running`, `unknown` or `not_checked`
   and the source of a conclusive result. A version probe
   has a one-second timeout and reports `unknown` on failure. The code-copy fields describe
@@ -976,10 +982,8 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - If the tools version is missing or stale, both `status` and `chief_reload` ask Justin to
   exit the chief and run `sm -i <project> chief --continue` to reopen with current tools.
   For `--continue`, sm selects the most recently updated interactive transcript for the
-  instance's chief workspace and resumes that path. Wiki-only selection also includes
-  conversations started in the instance's `chief-memory/` directory.
-  Use `sm chief --resume <session-id>` to choose a specific conversation, including wiki-only
-  sessions started from `chief-memory/`. sm adds
+  instance across `chief-code/` and `chief-memory/` and resumes that path.
+  Use `sm chief --resume <session-id>` to choose a specific conversation. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
   prompt guidance for its tools. `--dry-run` shows the guidance version and agent definitions.
 - Before either resume launches Claude, sm checks the selected conversation UUID against
@@ -1002,14 +1006,14 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   or broken copy. The chief calls `chief_refresh` when a judgment needs the latest base.
   Justin can run `sm -i <project> call chief_refresh` from a terminal.
 - Each instance supplies `<instance>/chief-code/memory/` as Claude Code's `autoMemoryDirectory`.
-  The launch directory's persistent trust covers memory in both modes. Checkout refreshes
+  The launch directory's persistent trust covers memory. Checkout refreshes
   operate on sibling paths. On launch, sm moves an existing `<instance>/chief-memory/` tree
   into place. If both directories contain files, the destination keeps its index and sm
   prints the unique `memory/imported-chief-memory-*/` folder containing the entire imported tree.
-  An explicit built-in tool list permits code reading in transition mode, memory edits and
+  An explicit built-in tool list permits code reading, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
-  the memory directory. The transition chief can use Bash when Justin passes `--allow-bash` at launch.
-- In both modes the main chief can Read, Grep and Glob Justin's Claude Code and Rex attachments without prompting.
+  the memory directory. The chief can use Bash when Justin passes `--allow-bash` at launch.
+- The main chief can Read, Grep and Glob Justin's Claude Code and Rex attachments without prompting.
   sm pins a fresh session's UUID or uses the resumed conversation's UUID. It prepares
   `~/.claude/uploads/<session-id>/` at launch and lists that directory in Claude Code's
   `permissions.additionalDirectories`. It also grants `~/Library/Application Support/rex/uploads/`
@@ -1018,7 +1022,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   and, for Claude Code attachments, the live session ID. Edit rules and the write hook protect
   granted uploads. A Bash-enabled launch also denies sandbox writes there. Reopening a chat
   with `sm chief --continue` loads the grants, including a Rex directory created since launch.
-- In either mode the chief can delegate a focused code, public web or sm state question to
+- The chief can delegate a focused code, public web or sm state question to
   `investigator`. It inherits the chief's model.
   Its tool list grants Read, Grep, Glob, WebSearch, WebFetch and explicitly named read-only
   chief MCP handles. The investigator finds a packet's worktree with `packet_get`.
@@ -1027,13 +1031,11 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   Each call checks the instance's packet index. For a hand-off or attached PR, the
   investigator uses `pr_read` to inspect the description, changed paths, diff or a named
   file at the head commit. The main agent's tool list and read hook reserve this handle
-  for the investigator. The chief delegates worktree and open-PR questions in both modes.
-  The launch directory stays at `chief-code/`. The read hook confines wiki-only chief
-  file reads to memory and the granted attachments. A refusal explains the requesting
-  agent's scope and the reason. For code reads it directs the chief to the investigator
-  when the requested code is available in the published copy or a recorded in-flight worktree.
-  A wiki-only chief with a configured
-  codeline calls `chief_refresh` before delegating a question about the merged base.
+  for the investigator. The chief delegates worktree and open-PR questions.
+  The read hook confines the chief to its `chief-code/` workspace and granted attachments.
+  Without a configured repo, only memory and granted attachments are readable by the chief.
+  A refusal explains the requesting agent's scope and the reason. It directs the chief
+  to the published copy for base code or to the investigator for recorded in-flight worktrees.
   Instances without a codeline can still research sm state and public sources.
   The chief tells Justin what was researched, cites the evidence and records missing
   wiki-worthy facts with `wiki_gap`.
@@ -1057,9 +1059,9 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   after a nonblocking wake on the store's private FIFO. Each connected stream starts at
   the current event sequence. Status remains the way to catch up after a disconnect.
 - For a timed check the chief can use `ScheduleWakeup`, then read the run through sm
-  when Claude Code wakes the open session. Only a transition chief launched with `--allow-bash` also has `Monitor`,
+  when Claude Code wakes the open session. Only a chief launched with `--allow-bash` also has `Monitor`,
   which can run shell commands and follows Bash permission rules.
-- Both chief modes enable and pre-allow `WebSearch` and `WebFetch` for outside facts the code
+- The chief enables and pre-allows `WebSearch` and `WebFetch` for outside facts the code
   and wiki cannot answer. The chief keeps project names, private repository names, file paths,
   IDs and personal details out of search queries and fetched URLs. When using a result, it
   tells Justin what it looked up and cites the source.
@@ -1107,7 +1109,7 @@ Build in this order; each milestone ends with its check passing.
 4. **Manual shaping.** Run the shaper prompt by hand on real intake. Check: you approve at least one proposed packet through the chief. Tune `prompts/shaper.md` here.
 5. **Dispatch and harvest.** `sm dispatch --once` runs the implementer in a worktree, which opens the PR; `sm harvest --once` records the merge and writes the completion record. Check: one real packet goes from go to merged, and its follow-ups appear as intake.
 6. **Timers.** launchd plists for the server and all ticks. Check: a day of unattended operation with no duplicate proposals and no overlapping runs.
-7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper's runs read it instead of the repo.
+7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper uses it for orientation before checking code for details.
 8. **Native Mac status view.** The SwiftUI app shows proposals, tensions, in-flight work and recent events and submits confirmed packet decisions over SSH.
 
 ## Open questions

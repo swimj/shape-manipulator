@@ -875,7 +875,6 @@ class Core:
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
             "runs": self._run_stats(),
-            "transition": self._transition(),
             "through_seq": through,
         }
         if sync is not None:
@@ -1332,7 +1331,6 @@ class Core:
             "urgent_to_review": [
                 self._summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
-            "transition": self._transition(),
             "policy": {
                 "build_bias_hours": policy["build_bias_hours"],
                 "hold_revisit_days": policy["hold_revisit_days"],
@@ -1729,22 +1727,6 @@ class Core:
             "deltas": _rows(self.store.query("SELECT * FROM pending_deltas WHERE seq <= ? ORDER BY seq", (cutoff,))),
             "gaps": _rows(self.store.query("SELECT * FROM wiki_gaps WHERE seq <= ? ORDER BY seq", (cutoff,))),
         }
-
-    # -- transition mode (experimental) -----------------------------------------
-    # While the wiki is young, the chief and shaper may read the codeline.
-    # Every fact they needed that the wiki lacked is reported as a gap, the
-    # compactor folds gaps into pages, and a falling gap count says when to stop.
-
-    def _transition(self) -> dict[str, Any]:
-        on = bool(self.project.get("transition"))
-        out: dict[str, Any] = {"on": on}
-        if on:
-            out["repo_path"] = self.project.get("repo_path")
-            out["instructions"] = (
-                "You may read the codeline (read-only) to ground your work. Whenever you needed a "
-                "fact the wiki did not have, report it with wiki_gap."
-            )
-        return out
 
     def _gap_stats(self) -> dict[str, Any]:
         open_count = int(self.store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0])  # type: ignore[index]

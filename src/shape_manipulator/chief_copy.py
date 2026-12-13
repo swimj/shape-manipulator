@@ -130,7 +130,20 @@ def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
                 "commit": revision, "checked_at": checked_at}
 
 
-def prepare_shaper(cfg: Config, home: Path, *, dry_run: bool = False) -> tuple[Path, str | None]:
+def _published_revision(cfg: Config, home: Path) -> str:
+    try:
+        return refresh(cfg, home, wait=False)["commit"]
+    except LockBusy:
+        link = current(home)
+        slot = link.readlink() if link.is_symlink() else None
+        if link.parent.is_symlink() or slot not in CHECKOUT_SLOTS or not _clean_checkout(link.parent / slot):
+            raise CommandError(f"Refresh in progress with no usable published checkout at {link}") from None
+        # Capture HEAD through the atomic publication. Both slots may be reused during the pass.
+        return run_cmd([*_git(link), "rev-parse", "--verify", "HEAD^{commit}"], cwd=link).strip()
+
+
+def prepare_shaper(cfg: Config, home: Path, *, dry_run: bool = False,
+                   revision: str | None = None) -> tuple[Path, str | None]:
     """Pin the published commit for one pass. The caller holds the shaper lock."""
     checkout = home.resolve() / "shaper-code"
     repo = Project.from_config(cfg, home).repo.resolve()
@@ -138,14 +151,6 @@ def prepare_shaper(cfg: Config, home: Path, *, dry_run: bool = False) -> tuple[P
         raise ValueError(f"The shaper copy and repo_path must be separate directories: {checkout}, {repo}")
     if dry_run:
         return checkout, None
-    try:
-        revision = refresh(cfg, home, wait=False)["commit"]
-    except LockBusy:
-        link = current(home)
-        slot = link.readlink() if link.is_symlink() else None
-        if link.parent.is_symlink() or slot not in CHECKOUT_SLOTS or not _clean_checkout(link.parent / slot):
-            raise CommandError(f"Refresh in progress with no usable published checkout at {link}") from None
-        # Capture HEAD through the atomic publication. Both slots may be reused during the pass.
-        revision = run_cmd([*_git(link), "rev-parse", "--verify", "HEAD^{commit}"], cwd=link).strip()
+    revision = revision or _published_revision(cfg, home)
     _prepare(checkout, repo, revision)
     return checkout, revision

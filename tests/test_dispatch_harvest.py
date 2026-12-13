@@ -68,6 +68,12 @@ def world(tmp_path, monkeypatch, archive_codex):
     return cfg, core, instance, repo
 
 
+def publication_notes(instance: Path) -> list[str]:
+    """A first harvest publishes the base even when there is no packet update."""
+    commit = git("rev-parse", "HEAD", cwd=instance / "chief-code/current").strip()
+    return [f"Chief copy at {commit}"]
+
+
 def propose(core: Core, execution: str = "handoff", *, builds_on: str | None = None) -> str:
     item = core.intake_add(CHIEF, "idea")["id"]
     return core.packet_propose(SHAPER, "T", "S", "## Goal\nx", [item], "r", execution=execution, builds_on=builds_on)["id"]
@@ -201,7 +207,8 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
     assert p["worktree"] == str(plan_worktrees[-1])
     assert core.status(CHIEF)["runs"]["recent"][0]["cost_usd"] == 0.5
 
-    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer) == []  # already recorded
+    notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+    assert notes == publication_notes(instance)
     gh.prs[0]["state"] = "MERGED"
     notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
     assert "merged 1 PR(s) (1 follow-ups banked)" in notes[0]
@@ -229,7 +236,7 @@ def test_finds_its_worktree_among_others(world):
 def test_harvest_publishes_remote_base_for_a_running_chief(world, offline_at_merge):
     cfg, core, instance, repo = world
     origin = repo.parent / "origin.git"
-    cfg.project.update(transition=True, base_branch="release")
+    cfg.project["base_branch"] = "release"
     git("push", "-q", "origin", "HEAD:refs/heads/release", cwd=repo)
     gh, writer = FakeGh(), Writer()
 
@@ -282,10 +289,7 @@ def test_harvest_publishes_remote_base_for_a_running_chief(world, offline_at_mer
 
 @pytest.mark.parametrize("session_args", [[], ["--continue"], ["--resume", "abc"]])
 def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, session_args):
-    from shape_manipulator import upgrade
-
     cfg, _, instance, repo = world
-    cfg.project["transition"] = True
     (instance / "config.toml").write_text(config.render(cfg))
     revision = git("rev-parse", "HEAD", cwd=repo).strip()
     worktrees = git("worktree", "list", cwd=repo)
@@ -295,6 +299,7 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     legacy.mkdir()
     (legacy / "MEMORY.md").write_text("preferences")
     assert upgrade.prepare_instances() == 0
+    assert git("rev-parse", "HEAD", cwd=instance / "shaper-code").strip() == revision
     assert (copy / "README.md").read_text() == "hi\n"
     stable = copy.readlink()
     assert cli.main(["call", "chief_refresh"]) == 0 and revision in capsys.readouterr().out
@@ -328,26 +333,48 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     assert memory.read_text() == "preferences"
 
 
-def test_wiki_only_chief_can_publish_first_copy_for_investigator(world, monkeypatch):
-    cfg, _, instance, repo = world
-    cfg.project["transition"] = False
-    (instance / "config.toml").write_text(config.render(cfg))
+def test_upgrade_respects_a_pinned_shaper_pass(world):
+    _, _, home, repo = world
+    with config.edit_config(home / "config.toml") as doc:
+        doc["project"]["transition"] = False
+    with agents.locked(home, "shaper"):
+        plan = agents.plan_shaper(config.load(), home)
+        initial = git("rev-parse", "HEAD", cwd=plan.cwd)
+        git("commit", "--allow-empty", "-qm", "next", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        with pytest.raises(agents.LockBusy):
+            upgrade._prepare(home, wait=False)
+        assert git("rev-parse", "HEAD", cwd=plan.cwd) == initial
+    assert upgrade.prepare_instances() == 0
+    updated = git("rev-parse", "HEAD", cwd=repo)
+    assert updated != initial
+    assert git("rev-parse", "HEAD", cwd=home / "chief-code/current") == updated
+    assert git("rev-parse", "HEAD", cwd=plan.cwd) == updated
+
+
+@pytest.mark.parametrize("legacy", ["", "transition = false", "transition = true"])
+def test_chief_publishes_first_copy_on_launch(world, monkeypatch, legacy):
+    cfg, core, instance, repo = world
+    (instance / "config.toml").write_text(config.render(cfg) + legacy + "\n")
+    assert "transition" not in config.load().project
+    assert "transition" not in core.config_view(CHIEF)["project"]
+    assert "transition" not in core.status(CHIEF)
+    assert "transition" not in core.shaper_context(SHAPER)
     copy = instance / "chief-code/current"
     monkeypatch.chdir(repo)
     monkeypatch.setenv("HOME", str(instance))
-    monkeypatch.setattr(cli, "_interactive", lambda argv: 0)
+    commands = []
+    monkeypatch.setattr(cli, "_interactive", lambda argv: commands.append(argv) or 0)
     assert cli.main(["chief"]) == 0
-    assert Path.cwd() == copy.parent and not copy.exists()
-    memory = copy.parent / "memory/MEMORY.md"
-    memory.write_text("preferences")
-    assert cli.main(["call", "chief_refresh"]) == 0
-    assert (copy / "README.md").read_text() == "hi\n"
-    assert memory.read_text() == "preferences"
+    assert Path.cwd() == copy.parent and (copy / "README.md").read_text() == "hi\n"
+    argv, = commands
+    prompt = argv[argv.index("--append-system-prompt") + 1]
+    assert "current/" in prompt and "chief_refresh" in prompt and "wiki_gap" in prompt
+    assert "Use code for precision" in prompt and "direction.md" in prompt
 
 
 def test_chief_launch_keeps_publish_evidence_across_refresh_and_failure(world, monkeypatch):
     cfg, core, instance, repo = world
-    cfg.project["transition"] = True
     (instance / "config.toml").write_text(config.render(cfg))
     monkeypatch.chdir(repo)
     monkeypatch.setenv("HOME", str(instance))
@@ -356,7 +383,7 @@ def test_chief_launch_keeps_publish_evidence_across_refresh_and_failure(world, m
     assert cli.main(["chief", "--allow-bash"]) == 0
     first = core.chief_launch(CHIEF)
     copy = instance / "chief-code/current"
-    assert first["mode"] == "transition" and first["allow_bash"]
+    assert "mode" not in first and first["allow_bash"]
     assert first["publish"] == {"status": "succeeded", "error": None}
     assert first["code_copy_at_launch"] == {"path": str(copy), "exists": True, "target": str(copy.resolve()),
                                             "commit": git("rev-parse", "HEAD", cwd=copy).strip()}
@@ -374,19 +401,18 @@ def test_chief_launch_keeps_publish_evidence_across_refresh_and_failure(world, m
     assert failed["publish"] == {"status": "failed", "error": "Remote ref not found"}
     assert failed["code_copy_at_launch"]["commit"] == refreshed["commit"]
 
-    cfg.project["transition"] = False
+    del cfg.project["repo_path"]
     (instance / "config.toml").write_text(config.render(cfg))
     assert cli.main(["chief"]) == 0
-    wiki = core.chief_launch(CHIEF)
-    assert wiki["mode"] == "wiki-only" and wiki["publish"] == {"status": "not_attempted", "error": None}
-    assert wiki["code_copy_at_launch"] == failed["code_copy_at_launch"]
+    skipped = core.chief_launch(CHIEF)
+    assert skipped["publish"] == {"status": "not_attempted", "error": None}
+    assert skipped["code_copy_at_launch"] == failed["code_copy_at_launch"]
 
 
 def test_failed_chief_checkout_keeps_published_files_readable(world, monkeypatch):
     from shape_manipulator import chief_copy
 
     cfg, _, instance, repo = world
-    cfg.project["transition"] = True
     first = chief_copy.refresh(cfg, instance)
     copy = Path(first["path"])
     (copy / "local-only").touch()  # request a replacement at the same commit
@@ -411,7 +437,6 @@ def test_chief_refresh_reuses_clean_standby_checkout(world):
     from shape_manipulator import chief_copy
 
     cfg, _, instance, repo = world
-    cfg.project["transition"] = True
     copy = Path(chief_copy.refresh(cfg, instance)["path"])
     first_slot = copy.readlink()
     original_file = (copy / "README.md").stat()
@@ -423,11 +448,11 @@ def test_chief_refresh_reuses_clean_standby_checkout(world):
     assert (copy / "README.md").stat().st_mtime_ns == original_file.st_mtime_ns
 
 
-def test_transition_shaper_reads_fetched_commit_through_two_publications(world, tmp_path, monkeypatch):
+def test_shaper_reads_fetched_commit_through_two_publications(world, tmp_path, monkeypatch):
     from shape_manipulator import chief_copy
 
     cfg, _, instance, repo = world
-    cfg.project.update(transition=True, base_branch="release")
+    cfg.project["base_branch"] = "release"
     (instance / "config.toml").write_text(config.render(cfg))
     upstream = tmp_path / "contributor"
     git("clone", str(tmp_path / "origin.git"), str(upstream), cwd=tmp_path)
@@ -437,6 +462,10 @@ def test_transition_shaper_reads_fetched_commit_through_two_publications(world, 
     (repo / "local-only").touch()
 
     def read_during_refresh(cfg, plan, **kwargs):
+        prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
+        assert "read-only checkout" in prompt and "wiki_gap" in prompt and "Use code for precision" in prompt
+        assert "direction.md" in prompt and "Cite the path and commit" in prompt
+        assert plan.argv[plan.argv.index("--tools") + 1] == "Read,Grep,Glob"
         published = chief_copy.current(instance)
         assert revision in plan.task and git("rev-parse", "HEAD", cwd=published).strip() == revision
         assert plan.cwd == instance / "shaper-code" and (plan.cwd / "on-base").is_file()
@@ -456,11 +485,10 @@ def test_transition_shaper_reads_fetched_commit_through_two_publications(world, 
     assert (chief_copy.current(instance) / "latest").is_file()
 
 
-def test_transition_shaper_uses_published_head_when_refresh_is_busy(world):
+def test_shaper_uses_published_head_when_refresh_is_busy(world):
     from shape_manipulator import chief_copy
 
     cfg, _, instance, repo = world
-    cfg.project["transition"] = True
     revision = chief_copy.refresh(cfg, instance)["commit"]
     work_on(repo, "newer", "local-only")
     git("push", "origin", "HEAD:main", cwd=repo)
@@ -470,9 +498,8 @@ def test_transition_shaper_uses_published_head_when_refresh_is_busy(world):
     assert not (plan.cwd / "local-only").exists()
 
 
-def test_transition_shaper_stops_before_launch_on_checkout_errors(world, monkeypatch, capsys):
+def test_shaper_stops_before_launch_on_checkout_errors(world, monkeypatch, capsys):
     cfg, _, instance, repo = world
-    cfg.project["transition"] = True
     (instance / "config.toml").write_text(config.render(cfg))
     monkeypatch.setattr(agents, "execute", lambda *a, **kw: pytest.fail("launched without a published base"))
     with agents.locked(instance, "chief-copy"):
@@ -1398,7 +1425,8 @@ def test_auto_merge_failure_needs_justin_until_resolved(world, monkeypatch, gh_s
     view = next(p for p in snapshot(cfg)["packets"] if p["id"] == first)
     assert view["state"] == "merge_blocked" and reason in view["failure"]
     assert heartbeat(cfg)["needs_you"] != empty
-    assert not harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    notes = harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert notes == publication_notes(instance)
     assert len(notifications) == 1 and not kicks
     assert dispatch_once(cfg, store, instance, cmd=gh) == "nothing to dispatch"
 
@@ -1451,7 +1479,8 @@ def test_harvest_recovers_auto_merge_block_after_dispatcher_exits(world, monkeyp
     notifications = []
     monkeypatch.setattr(agents, "notify", lambda cfg, title, message: notifications.append(message))
     with agents.locked(instance, "dispatcher"):
-        assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
+        notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        assert notes == publication_notes(instance)
     with agents.locked(instance, f"implementer-{pid}"):
         assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
         assert core._packet(pid)["state"] == "running" and not (archive_codex / "calls").read_text()
@@ -2132,7 +2161,8 @@ def test_pr_lookup_cannot_revive_concurrently_closed_packet(world, operation, ou
         with pytest.raises(ValueError, match="changed state"):
             link_pr(cfg, core.store, instance, pid, "1", cmd=close_during_lookup)
     else:
-        assert harvest_once(cfg, core.store, instance, cmd=close_during_lookup, write_completion=Writer()) == []
+        notes = harvest_once(cfg, core.store, instance, cmd=close_during_lookup, write_completion=Writer())
+        assert notes == publication_notes(instance)
     assert core._packet(pid)["state"] == outcome
     assert not core.store.events(kinds=["pr_opened"])
 
@@ -2251,7 +2281,8 @@ def test_harvest_during_dispatch_cannot_reopen_or_duplicate_merge(world):
     def early_merge(c, plan):
         result = inner(c, plan)
         gh.prs[0]["state"] = "MERGED"
-        assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer) == []
+        notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=writer)
+        assert notes == publication_notes(instance)
         return result
 
     with agents.locked(instance, "dispatcher"):
@@ -2705,7 +2736,8 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     monkeypatch.setattr(dispatch.implementer, "kickoff_settings", fail)
     assert child in dispatch_once(cfg, core.store, instance, cmd=gh)
     assert core._packet(child)["state"] == "failed"
-    assert harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer()) == []
+    notes = harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert notes == publication_notes(instance)
     assert core._packet(child)["state"] == "failed"
 
 

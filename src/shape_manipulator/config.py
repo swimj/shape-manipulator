@@ -299,7 +299,7 @@ class Config:
     port: int = DEFAULT_PORT
     db_path: Path = Path("state.db")  # set from the instance folder by init/load
     tokens: dict[str, str] = field(default_factory=dict)
-    # The one codeline this instance manages: name, repo_path, github, base_branch, transition.
+    # The one codeline this instance manages: name, repo_path, github, base_branch.
     project: dict[str, Any] = field(default_factory=dict)
     policy: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_POLICY))
     agents: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_AGENTS.items()})
@@ -418,6 +418,7 @@ def load(path: Path | None = None) -> Config:
         )
     server = data.get("server", {})
     project = dict(data.get("project", {}))
+    project.pop("transition", None)
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     hold_days = policy.get("hold_revisit_days", DEFAULT_POLICY["hold_revisit_days"])
@@ -498,7 +499,7 @@ def render(cfg: Config) -> str:
         lines += [tomlkit.dumps({"implementer": cfg.implementer}).rstrip(), ""]
     if cfg.project:
         lines.append("[project]")
-        lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items())
+        lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items() if k != "transition")
         if "merge_policy" not in cfg.project:
             lines.append('# merge_policy = "review"  # auto lets the hand-off agent merge after checks pass')
         lines.append("")

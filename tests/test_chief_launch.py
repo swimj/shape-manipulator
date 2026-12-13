@@ -39,7 +39,7 @@ def test_boot_environment_and_binaries(tmp_path, monkeypatch):
         return probe(argv, **kwargs)
 
     monkeypatch.setattr(chief_launch, "_probe", with_parents)
-    session = chief_launch.Session.select(cfg, home)
+    session = chief_launch.Session.select(home)
     boot = chief_launch.build(cfg, home, session, False, None, None)
     assert boot["sm"] == {"version": version("shape-manipulator"), "executable": sys.argv[0],
                           "package": str(Path(chief_launch.__file__).parent)}
@@ -67,7 +67,7 @@ def test_secrets_and_failed_probes(tmp_path, monkeypatch):
     monkeypatch.setenv("TERM_PROGRAM", api_key)
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "A" * 43)
     monkeypatch.setenv("TMUX", token)
-    session = chief_launch.Session.select(cfg, home, resume=token)
+    session = chief_launch.Session.select(home, resume=token)
 
     def unavailable(argv, **kwargs):
         assert 0 < kwargs["timeout"] <= 1

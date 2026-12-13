@@ -48,7 +48,7 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
     mcp_path = runs / f"{run_id}.mcp.json"
     code = chief_copy.current(home) if cfg.project.get("repo_path") else None
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(chief_copy.memory_dir(home)),
-                             "wiki", str(code) if code else ""])
+                             "memory", str(code) if code else ""])
     settings = {
         "autoMemoryEnabled": False,
         "permissions": {"blockReadsOutsideWorkingDirectories": True,

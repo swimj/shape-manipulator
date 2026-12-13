@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime
 from functools import partial
 from importlib.metadata import version
@@ -73,7 +73,7 @@ def _date_undated_holds(cfg: config.Config) -> int:
         return len(items)
 
 
-def _prepare(home: Path, *, wait: bool) -> int:
+def _prepare(home: Path, *, wait: bool, shaper_locked: bool = False) -> int:
     try:
         cfg = config.load(home / "config.toml")
         config.ensure_reviewer_token(cfg, home, wait=wait)
@@ -91,14 +91,18 @@ def _prepare(home: Path, *, wait: bool) -> int:
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f"{home.name}: could not schedule undated holds: {exc}", file=sys.stderr)
         failed = True
-    if cfg.project.get("transition"):
+    if cfg.project.get("repo_path"):
         try:
-            result = chief_copy.refresh(cfg, home, wait=wait)
-            print(f"{home.name}: chief copy at {result['commit']}")
+            # A managed restart already holds the shaper lock. Standalone upgrades
+            # must also leave the checkout untouched throughout a running pass.
+            with nullcontext() if shaper_locked else agents.locked(home, "shaper", wait=wait):
+                result = chief_copy.refresh(cfg, home, wait=wait)
+                chief_copy.prepare_shaper(cfg, home, revision=result["commit"])
+            print(f"{home.name}: chief and shaper copies at {result['commit']}")
         except agents.LockBusy:
             raise
         except (OSError, ValueError, RuntimeError) as exc:
-            print(f"{home.name}: could not refresh chief copy: {exc}", file=sys.stderr)
+            print(f"{home.name}: could not refresh project copies: {exc}", file=sys.stderr)
             failed = True
     if agents.is_app_server(cfg):
         try:
@@ -119,5 +123,7 @@ def prepare_instances() -> int:
 
 
 def finish(poll: float = 10.0) -> int:
-    preparations = {home: partial(_prepare, home, wait=False) for home in configured_homes()}
-    return server_restart.restart_servers(managed_instances(), refresh_jobs=True, preparations=preparations, poll=poll)
+    managed = managed_instances()
+    preparations = {home: partial(_prepare, home, wait=False, shaper_locked=home in managed)
+                    for home in configured_homes()}
+    return server_restart.restart_servers(managed, refresh_jobs=True, preparations=preparations, poll=poll)

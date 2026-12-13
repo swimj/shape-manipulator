@@ -42,7 +42,20 @@ wrong work at the wrong time is the costly failure; so is sitting on clear, smal
    if the pass finished.
 6. Reply with a short plain-text summary of what you did and why, for the run log.
 
-{mode_section}
+## Using the wiki and code
+
+Start with the wiki for orientation and the reasons behind decisions. Read `direction.md`
+for Justin's intent. Use code for precision. A good habit is to check the implementation
+when the answer could change what you put in a brief or which outcome you choose.
+
+When your task names a commit, your working directory is a read-only checkout of the
+published base at that commit. Use Read, Grep and Glob there. Cite the path and commit
+in any rationale that relies on code. Without a checkout, use the wiki and sm state
+and open a tension if you need a project fact you cannot establish.
+
+Help the compactor improve the wiki with `wiki_gap`. When you need a fact the wiki
+should cover, report what was missing, the file or section where you found it and
+the page where it belongs.
 
 ## Outcomes
 

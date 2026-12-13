@@ -131,9 +131,15 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   the data plane. They meet only through two pipes: dispatch (approved packet out) and harvest
   (merged PR back). The investigator reads a published copy of the fetched base and the
   recorded worktrees of running, blocked, pr_open and merge_blocked packets. Its PR reads
-  are scoped to PRs recorded on the instance's packets in the project repository. Both chief
-  modes delegate worktree and open-PR questions. In transition mode the chief reads the published
-  base directly and the shaper reads a detached checkout of its commit for the duration of a pass.
+  are scoped to PRs recorded on the instance's packets in the project repository. The chief delegates
+  worktree and open-PR questions. With `project.repo_path` configured, the chief reads the
+  published base directly and the shaper reads a detached checkout of its commit for the
+  duration of a pass. Both have read-only access.
+- **Wiki and code.** Start with the wiki for orientation, the reasons behind decisions and
+  Justin's intent in `direction.md`. Check code for precision when it could change what
+  you capture or decide. The chief and shaper report missing facts with `wiki_gap` so the
+  compactor can improve the wiki. `wiki_pending` returns gaps and deltas. `status` shows
+  open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
@@ -298,7 +304,7 @@ startup policy if the file cannot be read. Existing deadlines and approved issue
 targets stay fixed.
 
 Restart `sm serve` after changing the listen address, port, database path, role
-tokens or the server's project identity, checkout, base branch or transition mode.
+tokens or the server's project identity, checkout or base branch.
 Add `--restart` to any `sm config` key to restart managed servers after active
 work finishes. With `--all-instances`, this restarts changed instances, or all
 selected instances when nothing changed. For `policy.harvest_interval_seconds` and
@@ -383,17 +389,16 @@ Tried first, written into `docs/spec.md` once they hold up:
 
 - **Wiki bootstrap** (`prompts/bootstrap.md`): a one-time, by-hand ingest of an existing
   codeline's docs into an empty wiki. First run: `csa` (chinese-study-app), Nov 25, 2026.
-- **Transition mode** (`[project] transition = true`): while the wiki is young, the
-  chief and shaper may read the published base. Every fact they needed that the wiki lacked is
-  reported with `wiki_gap` (roles chief, shaper); `wiki_pending` returns deltas and gaps for the
-  compactor; `status` shows gap counts per day. Turn it off when gaps dry up.
+
+## Chief and shaper sessions
+
 - **`sm -i <project> chief`** launches the interactive chief on Opus at medium effort with
-  `prompts/chief.md` and the instance's chief MCP token. A transition chief reads
+  `prompts/chief.md` and the instance's chief MCP token. With a repo, the chief reads
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
-  refresh it from `origin/<base_branch>`. The chief can call `chief_refresh` for the latest commit
-  and check time. A wiki-only chief calls `chief_refresh` before asking the investigator
-  a question about the merged base. After an `sm upgrade`, `status` compares the guidance
-  version the chief received with the current one. The chief calls `chief_reload` on a mismatch,
+  refresh it from `origin/<base_branch>`. Upgrade also prepares the shaper checkout at that commit.
+  The chief can call `chief_refresh` for the latest commit and check time. After an
+  `sm upgrade`, `status` compares the guidance version the chief received with the current
+  one. The chief calls `chief_reload` on a mismatch,
   tells Justin briefly and uses the returned version. Startup and reload share one
   builder for the prompt and server instructions. The server instructions carry only
   the server text version. On each `status` or `chief_reload` call, the chief copies the
@@ -409,27 +414,27 @@ Tried first, written into `docs/spec.md` once they hold up:
   The stop command uses Claude's short background job ID. Attaching or forking can
   bypass the chief arguments, hooks and tools. An inconclusive check lets the launch proceed.
 - **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
-  Each record fixes the versions, paths, flags, mode, environment, running-session check
+  Each record fixes the versions, paths, flags, environment, running-session check
   and published copy at boot. SessionStart and main-agent read refusals give recovery
   commands when the session lacks sm's chief arguments.
   The chief can follow the preceding launch ID for the same conversation. With no ID,
   the tool reads the instance's latest attempt, including a failed launch publish.
   Use `chief_refresh` for the current base and `config_view` for current settings.
-- **Chief memory** lives in `<instance>/chief-code/memory/`. Both modes launch in
+- **Chief memory** lives in `<instance>/chief-code/memory/`. The chief launches in
   `<instance>/chief-code/`, so workspace trust covers memory. Refresh rotates the checkout
   slots beside it. On launch, sm moves `<instance>/chief-memory/` into place. If both
   directories contain files, sm imports that tree into a unique subdirectory of `memory/`
   and prints the path. Claude Code receives `memory/`'s absolute path as `autoMemoryDirectory`.
   A PreToolUse hook confines Edit and Write to memory. The built-in tool list includes
-  Read, Grep, Glob and AskUserQuestion. In either mode the chief can open Justin's
+  Read, Grep, Glob and AskUserQuestion. The chief can open Justin's
   Claude Code attachments under `~/.claude/uploads/<session-id>/` and Rex attachments under
   `~/Library/Application Support/rex/uploads/` without a prompt. sm prepares the conversation's
   directory and grants Rex uploads when its directory exists with no symlink components.
   Relaunch with `sm chief --continue` to pick up a new Rex folder. The hook reserves uploads
   for the main chief and checks the live session ID for Claude Code attachments. Read refusals
   explain the agent's scope and identify a readable code copy or in-flight worktree when relevant.
-  `--allow-bash` adds Bash and Monitor with Bash's usual permission checks in transition mode.
-- **Chief web access.** Both modes pre-allow WebSearch and WebFetch for outside facts the code
+  `--allow-bash` adds Bash and Monitor with Bash's usual permission checks.
+- **Chief web access.** The chief pre-allows WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and
   fetched URLs and tells Justin what it looked up and which source it used.
 
@@ -437,15 +442,15 @@ Tried first, written into `docs/spec.md` once they hold up:
   `fast_track`: an urgent packet with his go conditional on review. The server immediately starts
   a shaper run (`shape_on_request` policy); the shaper reviews it with `packet_review` (`clear` ->
   approved, `flag` -> discuss), and `sm tick shaper` dispatches a cleared packet right away.
-- **`sm -i <project> tick shaper`** (`agents.py`, `prompts/shaper*.md`): one headless shaper pass
+- **`sm -i <project> tick shaper`** (`agents.py`, `prompts/shaper.md`): one headless shaper pass
   when the signal check is due. The server checks on writes and launchd checks every minute. A daily
   `--custodial` pass picks up other activity (`--force` to run anyway, `--dry-run` to print the command). Takes the
-  role lock, logs to `runs/<run id>.log`, and deletes its token-bearing MCP config afterwards. In
-  transition mode it refreshes `origin/<base_branch>` through the chief's publisher. If another
+  role lock, logs to `runs/<run id>.log`, and deletes its token-bearing MCP config afterwards.
+  With a repo, it refreshes `origin/<base_branch>` through the chief's publisher. If another
   refresh holds the lock, it uses the commit already published at `chief-code/current`. A failed
   refresh or unavailable checkout stops the pass. The shaper reads `<instance>/shaper-code/`
   with Read/Grep/Glob and receives the checkout's commit in its task. The shaper lock keeps this
-  checkout at one revision throughout the pass. Wiki-only runs have no file tools.
+  checkout at one revision throughout the pass. Without a repo the shaper has no file tools.
   `policy.shaper_quiet_minutes` sets the minimum age of each ordinary open item (default 60).
   An item can wake the shaper when it reaches that age even if newer ideas keep arriving or
   a pass saw it while it was young. The shaper sees all open intake and includes a younger
@@ -601,7 +606,7 @@ Claude Code `2.1.333` (chief research):
   The investigator read the published copy and
   called a fixture `mcp__sm__status`. Its `mcp__sm__intake_add` call was unavailable.
   PreToolUse received `agent_type` for both chief and investigator. The hook blocked
-  a wiki-only chief read of code and an investigator read of chief memory.
+  an investigator read of chief memory.
 - The investigator's `<session>/subagents/agent-<id>.meta.json` recorded
   `agentType: investigator` and `requestShape: foreground`. Its sibling JSONL held the
   model responses and tool calls. `sm record-chief` recorded separate chief and
@@ -611,9 +616,9 @@ Claude Code `2.1.337` (packet worktrees):
 
 - The investigator looks up the worktree with `packet_get`. Its private stdio tools
   check live packet state on each read or search, including for attached and joined work.
-  With a local model fixture, it read a running packet's note in wiki-only mode and a
-  PR-open packet's note in transition mode. Merge and abandonment each closed access on
-  the next read. The chief's Read and optional Bash kept their workspace boundary.
+  With a local model fixture, it read a running packet's note and a PR-open packet's
+  note. Merge and abandonment each closed access on the next read. The chief's Read
+  and optional Bash kept their workspace boundary.
   [Claude Code subagent MCP servers](https://code.claude.com/docs/en/sub-agents#scope-mcp-servers-to-a-subagent)
 
 Claude Code `2.1.339` (background research):
@@ -627,14 +632,14 @@ Claude Code `2.1.341` (interactive chief background tasks):
 
 - In a scratch interactive session with a local model fixture, the chief finished its
   turn while its investigator ran. The completion notification included the report and
-  started a new chief turn without keyboard input. In both chief modes the background
+  started a new chief turn without keyboard input. The background
   investigator read a published file and the PreToolUse read hook refused a chief-memory file.
-  A wiki-only background investigator also retrieved a packet through `mcp__sm__packet_get`.
+  The investigator also retrieved a packet through `mcp__sm__packet_get`.
   [Claude Code background subagents](https://code.claude.com/docs/en/sub-agents#run-subagents-in-foreground-or-background)
 - The chief has `TaskStop` for cancellation and `ScheduleWakeup` for a timed status
   check. The latter delivered the requested prompt to the idle terminal session.
   The chief reads sm on waking.
-  The shell-capable `Monitor` tool shares the transition chief's `--allow-bash` gate.
+  The shell-capable `Monitor` tool shares the chief's `--allow-bash` gate.
 - `sm chief` passes `--dangerously-load-development-channels server:sm`. Accept
   Claude Code's local development channel confirmation in the terminal at launch.
   The chief's HTTP client requests the channel with its role token and `X-SM-Channel`.

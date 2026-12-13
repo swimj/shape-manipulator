@@ -424,18 +424,16 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     instance = instance_dir.name
     instance_dir = instance_dir.resolve()
     memory = chief_copy.memory_dir(instance_dir)
-    transition = bool(cfg.project.get("transition"))
-    session = session or chief_launch.Session.select(cfg, instance_dir)
+    session = session or chief_launch.Session.select(instance_dir)
     uploads = chief_reads.session_uploads(session.id, prepare=prepare_uploads)
     rex_granted = chief_reads.rex_uploads_available()
     repo = cfg.project.get("repo_path")
-    code = chief_copy.current(instance_dir) if transition or repo else None
-    allow_bash = allow_bash and transition
+    code = chief_copy.current(instance_dir) if repo else None
     db = str(cfg.db_path.resolve())
     mcp_path = instance_dir / "mcp-chief.json"
     guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
-                             "transition" if transition else "wiki", str(code) if code else "", db,
+                             "workspace" if code else "memory", str(code) if code else "", db,
                              str(Path(repo).expanduser().absolute()) if repo else "",
                              "--rex-uploads" if rex_granted else "", instance])
     settings = {
@@ -533,9 +531,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
 
     cfg = config.load()
     instance_dir = config.config_path().parent.absolute()
-    if args.allow_bash and not cfg.project.get("transition"):
-        return _failure(args, 2, "--allow-bash requires transition mode. Wiki-only code questions go to the investigator.")
-    session = chief_launch.Session.select(cfg, instance_dir, continue_session=args.continue_session, resume=args.resume)
+    session = chief_launch.Session.select(instance_dir, continue_session=args.continue_session, resume=args.resume)
     snapshot = None
     launch_id = None
     if not args.dry_run:
@@ -560,7 +556,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
             if imported:
                 print(f"Both chief memory directories contained files. Imported chief-memory/ into {imported}.",
                       file=sys.stderr, flush=True)
-            if cfg.project.get("transition"):
+            if cfg.project.get("repo_path"):
                 publishing = True
                 snapshot = chief_copy.refresh(cfg, instance_dir)
         except (CommandError, OSError, ValueError) as exc:
@@ -1466,7 +1462,7 @@ def build_parser() -> argparse.ArgumentParser:
     session.add_argument("--resume", metavar="SESSION_ID", help="resume a chief conversation by session ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--allow-bash", action="store_true",
-                   help="allow Bash and Monitor for the transition chief with Bash's usual permission checks")
+                   help="allow Bash and Monitor for the chief with Bash's usual permission checks")
     p.set_defaults(func=cmd_chief)
 
     p = command("mcp-config", "one instance", "print an MCP client config for a role (contains its token)")

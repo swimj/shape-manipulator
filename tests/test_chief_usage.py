@@ -172,7 +172,7 @@ def test_only_chief_sessions_in_either_mode(instance):
     assert wiki["input_tokens"] == 100 and wiki["code_reads"] == 0
 
 
-def test_wiki_continue_across_memory_migration(instance):
+def test_continue_across_memory_migration(instance):
     _, home, projects = instance
     legacy, workspace = home / "chief-memory", home / "chief-code"
     cfg = config.load()
@@ -187,7 +187,7 @@ def test_wiki_continue_across_memory_migration(instance):
     def launch(**kwargs):
         from shape_manipulator.chief_launch import Session
 
-        _, argv, _ = cli.chief_command(cfg, home, session=Session.select(cfg, home, **kwargs))
+        _, argv, _ = cli.chief_command(cfg, home, session=Session.select(home, **kwargs))
         settings = json.loads(argv[argv.index("--settings") + 1])
         target = Path(argv[argv.index("--resume") + 1])
         uploads = Path.home() / ".claude/uploads" / target.stem
@@ -200,9 +200,6 @@ def test_wiki_continue_across_memory_migration(instance):
     current = session(workspace, str(uuid4()), 10)
     assert launch(continue_session=True) == ["--resume", str(old), "--system-prompt-snapshot", "off"]
     assert launch(resume=current.stem) == ["--resume", current.stem, "--system-prompt-snapshot", "off"]
-    cfg.project["transition"] = True
-    assert launch(continue_session=True) == ["--resume", str(current), "--system-prompt-snapshot", "off"]
-    cfg.project["transition"] = False
     os.utime(current, (50, 50))
     assert launch(continue_session=True) == ["--resume", str(current), "--system-prompt-snapshot", "off"]
 
