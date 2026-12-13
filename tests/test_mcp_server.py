@@ -207,7 +207,7 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
             with producer.transaction():
                 append("packet_merged", "pkt_cc", completion={"summary": secret})
                 append("run_blocked", "pkt_dd", question=secret)
-                append("run_blocked", "pkt_ee", question=secret, stop_reason="plan_ready")
+                plan_ready = append("run_blocked", "pkt_ee", question=secret, stop_reason="plan_ready")
                 append("run_recorded", "", role="shaper", run_id="run_1")
                 for q in ("q-10", "q-11"):
                     append("research_asked", q, question=secret)
@@ -215,8 +215,12 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
                 append("research_reported", "q-11", findings=secret)
                 append("research_finished", "q-10", state="capped", reason=secret)
                 append("research_finished", "q-11", state="answered")
-            assert [message(notifications) for _ in range(4)] == [
+            assert chief_events.notices(core.store, plan_ready.seq - 1, plan_ready.seq) == [
+                "sm event. Attached plan ready for you: ee.",
+            ]
+            assert [message(notifications) for _ in range(5)] == [
                 "sm event. Packet merged: cc.", "sm event. Hand-off blocked on a question: dd.",
+                "sm event. Attached plan ready for you: ee.",
                 "sm event. Awaiting decision: aa, bb.", "sm event. Research answered: q-11.",
             ]
             append("packet_proposed", "pkt_ff", handle="ff", execution="handoff")
@@ -236,6 +240,18 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
             assert message(notifications) == "sm event. Packet merged: aa."
     producer.close()
     core.store.close()
+
+
+@pytest.mark.parametrize("stop_payload", [{}, {"stop_reason": "parent_closed"}])
+def test_attached_stop_without_plan_does_not_notify_chief(stop_payload):
+    store = Store(":memory:")
+    try:
+        store.append("packet_proposed", actor="shaper:run_1", subject="pkt_ee",
+                     payload={"handle": "ee", "execution": "attached"})
+        event = store.append("run_blocked", actor="dispatcher", subject="pkt_ee", payload=stop_payload)
+        assert chief_events.notices(store, event.seq - 1, event.seq) == []
+    finally:
+        store.close()
 
 
 @pytest.mark.parametrize("reason_payload", [{}, {"reason": ""}, {"reason": None}])
