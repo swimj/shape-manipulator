@@ -78,7 +78,7 @@ def _upload_refusal(path: Path, root: Path, pattern: str | None) -> str | None:
 @dataclass
 class ReadScope:
     memory: Path
-    transition: bool
+    chief_root: Path
     code: Path | None
     db: Path | None
     repo: Path | None
@@ -86,10 +86,7 @@ class ReadScope:
 
     def describe(self, agent: str) -> str:
         if agent == "chief":
-            if self.transition:
-                workspace = f"The transition chief can read its workspace at {self.memory.parent}"
-            else:
-                workspace = f"Transition mode is off, so the chief has no direct code access. It can read memory at {self.memory}"
+            workspace = f"The chief can read files under {self.chief_root}"
             attachments = "this session's Claude Code attachment folder"
             if self.rex_granted:
                 attachments += " and the Rex uploads folder"
@@ -148,7 +145,7 @@ class ReadScope:
             return _upload_refusal(path, uploads, pattern)
 
         if agent == "chief":
-            root = self.memory.parent if self.transition else self.memory
+            root = self.chief_root
             if path.is_relative_to(root):
                 if root.resolve(strict=True) == root and path.resolve().is_relative_to(root):
                     return None
@@ -183,12 +180,12 @@ class ReadScope:
 
         if agent == "investigator" and path.is_relative_to(self.memory):
             return "Chief memory is private to the main chief."
-        if agent == "chief" and not self.transition and not published:
+        if agent == "chief" and self.chief_root == self.memory and not published:
             return "This path is outside memory and attachments. This instance has no published code copy."
         return "The requested path falls outside the readable directories."
 
     def checkout_refusal(self, relative: Path, published: Path | None, agent: str) -> str:
-        if self.transition and agent == "chief":
+        if self.chief_root == self.memory.parent and agent == "chief":
             return f"The repo checkout is outside scope. Read project code through the published copy at {self.code}."
         if not published:
             return "The repo checkout is outside scope. This instance has no published code copy for the investigator."
@@ -214,11 +211,12 @@ def _missing_chief(event: dict, instance: str, workspace: Path) -> str:
             + check.recovery(session_id or "<session-id>", instance))
 
 
-def main(memory: str, mode: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "",
+def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "",
          instance: str = "") -> int:
-    # Already running sessions keep their original arguments. Only a new interactive
-    # launch with a matching Claude directory grant opts into Rex.
-    scope = ReadScope(Path(memory), mode == "transition", Path(code) if code else None,
+    # Running sessions retain their launch arguments. Only an explicit workspace
+    # grant (including its legacy spelling) permits chief reads beyond memory.
+    root = Path(memory).parent if grant in ("workspace", "transition") else Path(memory)
+    scope = ReadScope(Path(memory), root, Path(code) if code else None,
                       Path(db) if db else None, Path(repo) if repo else None, rex_flag == "--rex-uploads")
     instance_name = instance or scope.memory.parent.parent.name
     agent = "unrecognized agent"

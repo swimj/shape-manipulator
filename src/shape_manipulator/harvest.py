@@ -115,7 +115,7 @@ def harvest_once(cfg: Config, store: Store, instance_dir: Path, *, cmd: Cmd = ru
                  write_completion: completion_mod.Write | None = None) -> list[str]:
     with locked(instance_dir, "harvester"):
         notes, wake_dispatcher, finished = _harvest_locked(cfg, store, instance_dir, cmd, write_completion)
-        if cfg.project.get("transition"):
+        if cfg.project.get("repo_path"):
             # Retry on the next tick even if the merge was recorded before a crash or a failed fetch.
             merged_seq = store.query_one("SELECT COALESCE(MAX(seq), 0) FROM events WHERE kind = 'packet_merged'")[0]
             if merged_seq > store.get_cursor("chief-copy") or not chief_copy.current(instance_dir).is_dir():

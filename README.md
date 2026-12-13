@@ -12,11 +12,11 @@ To install a release on the mini, pin its tag explicitly. For example, `uv tool 
 
 The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-`sm -i <project> chief` starts in `<instance>/chief-code/` in both modes. Trust this folder
+`sm -i <project> chief` starts in `<instance>/chief-code/`. Trust this folder
 once. It contains the chief's durable `memory/` and, when sm publishes a code checkout,
 the `current/` link to that checkout. On launch, sm moves an existing `chief-memory/` into `chief-code/memory/`.
 If both contain files, sm keeps the active memory index and prints the path to the imported
-tree beneath `memory/`. In wiki-only mode, `chief --continue` also finds conversations
+tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.
 
 Ask the chief “How were you launched?” to see its versions, binaries, session, terminal,
@@ -39,10 +39,11 @@ A session whose chief tool descriptions lack a version stamp also needs this com
 
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
-conversation. In both modes it delegates questions about notes and code in active packet
-worktrees. In wiki-only mode it refreshes the configured base for questions about merged
-code. The chief records missing project facts for the wiki. Investigator usage appears
-under `chief` with subject `investigator` in `sm runs`. Use
+conversation. It delegates questions about open PRs and active packet worktrees.
+With `project.repo_path` set, the chief and shaper use the wiki for orientation and intent
+and read the published base for precise details. The chief reads `current/` and the shaper
+gets a checkout pinned for each pass. Both report missing project facts for the wiki.
+Investigator usage appears under `chief` with subject `investigator` in `sm runs`. Use
 `sm -i <project> chief --dry-run` to inspect the agent definitions and tool lists.
 
 Ask the chief to record your standing principles, attitudes and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.

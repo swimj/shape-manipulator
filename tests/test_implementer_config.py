@@ -27,7 +27,8 @@ def catalog(tmp_path, monkeypatch):
 
     def request(method, params):
         if method == "thread/start":
-            assert params["ephemeral"] and params["cwd"] == str(tmp_path)
+            expected = config.load(path).project.get("repo_path", str(path.parent))
+            assert params["ephemeral"] and params["cwd"] == expected
             return {"model": params.get("model", "first"), "modelProvider": "demo-provider", "reasoningEffort": None}
         assert method == "model/list" and params["includeHidden"]
         if "cursor" not in params:
@@ -282,6 +283,7 @@ def test_single_legacy_light_entry_migrates_at_bootstrap(catalog, legacy):
 
     path, _, _ = catalog
     cfg = config.load(path)
+    del cfg.project["repo_path"]  # This upgrade only needs a catalog, with no Git checkout.
     cfg.policy["light_implementers"] = [legacy]
     path.write_text(config.render(cfg))
     before = path.read_bytes()

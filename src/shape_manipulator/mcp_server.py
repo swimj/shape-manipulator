@@ -620,8 +620,8 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def wiki_gap(ctx: Context, missing: str, found_at: str, page: str | None = None) -> dict[str, Any]:
-        """Report a fact you needed that the wiki lacked: what was missing, where you found it
-        (file path or doc section), and the page that should hold it. [chief, shaper]"""
+        """Help the compactor improve the wiki. Report a missing fact, where you found it
+        (file path or doc section) and the page that should cover it. [chief, shaper]"""
         return await call(ctx, "wiki_gap", missing=missing, found_at=found_at, page=page)
 
     @registry.add_tool

@@ -1060,7 +1060,7 @@ def test_index_still_matches_replay_after_handles(core):
     assert core.store.verify() == []
 
 
-# -- transition mode (experimental) ---------------------------------------------
+# -- wiki gaps ---------------------------------------------
 
 
 def test_wiki_gap_flow(core):
@@ -1078,15 +1078,6 @@ def test_wiki_gap_flow(core):
     with pytest.raises(HandleError):
         core.wiki_gap(CHIEF, "", "x")
     assert core.store.verify() == []
-
-
-def test_transition_context():
-    off = Core(Store(":memory:"))
-    assert off.shaper_context(SHAPER)["transition"] == {"on": False}
-    on = Core(Store(":memory:"), project={"name": "csa", "transition": True, "repo_path": "~/dev/csa"})
-    t = on.shaper_context(SHAPER)["transition"]
-    assert t["on"] and t["repo_path"] == "~/dev/csa" and "wiki_gap" in t["instructions"]
-    assert on.status(CHIEF)["transition"]["on"] is True
 
 
 # -- execution, fast lane, runs ---------------------------------------------------

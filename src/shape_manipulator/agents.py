@@ -209,14 +209,12 @@ def _fill(cfg: Config, role: str, values: dict[str, str]) -> list[str]:
 
 def plan_shaper(cfg: Config, instance_dir: Path, *, dry_run: bool = False) -> RunPlan:
     run_id = new_id("run")
-    transition = bool(cfg.project.get("transition"))
-    mode = prompt("shaper-transition.md" if transition else "shaper-wiki-only.md")
-    prompt_text = prompt("shaper.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
+    prompt_text = prompt("shaper.md").replace("{project}", cfg.name)
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"
     argv = _fill(cfg, "shaper", {"mcp_config": str(mcp_path), "prompt_text": prompt_text, "mcp_url": cfg.mcp_url})
     cwd = instance_dir
     task = SHAPER_TASK
-    if transition:
+    if cfg.project.get("repo_path"):
         from . import chief_copy
 
         cwd, revision = chief_copy.prepare_shaper(cfg, instance_dir, dry_run=dry_run)

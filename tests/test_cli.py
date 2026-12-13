@@ -578,13 +578,12 @@ def test_mcp_config_name(capsys):
     assert list(json.loads(out)["mcpServers"]) == ["sm-demo"]
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys, transition):
+def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     from shape_manipulator import config
     from shape_manipulator.core import HANDLES
 
     cfg = config.load()
-    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
+    cfg.project.update(repo_path=str(tmp_path / "main checkout"))
     (sm_home / "config.toml").write_text(config.render(cfg))
     code, out, _ = run(capsys, "chief", "--dry-run")
     assert code == 0
@@ -687,8 +686,8 @@ def test_chief_refuses_linked_memory_paths(sm_home, tmp_path, capsys, linked):
 
 
 @pytest.mark.parametrize("resume", [False, True])
-@pytest.mark.parametrize(("transition", "bash_args"), [(False, []), (True, []), (True, ["--allow-bash"])])
-def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, transition, bash_args):
+@pytest.mark.parametrize("bash_args", [[], ["--allow-bash"]])
+def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bash_args):
     from shape_manipulator import config
 
     cfg = config.load()
@@ -700,7 +699,7 @@ def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, tra
     transcript = projects / slug / f"{sid}.jsonl"
     transcript.parent.mkdir(parents=True)
     transcript.write_text(json.dumps({"type": "user", "cwd": str(workspace)}) + "\n")
-    cfg.project.update(transition=transition, repo_path="/tmp/code")
+    cfg.project.update(repo_path="/tmp/code")
     (sm_home / "config.toml").write_text(config.render(cfg))
     code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
     assert code == 0
@@ -772,14 +771,7 @@ def test_chief_identity_warnings_and_legacy_hooks(sm_home, monkeypatch, tmp_path
     assert payload["systemMessage"] == payload["hookSpecificOutput"]["additionalContext"] == result.stderr.strip()
 
 
-def test_chief_bash_requires_transition_and_never_reaches_investigator(sm_home, tmp_path, capsys):
-    from shape_manipulator import config
-
-    code, _, err = run(capsys, "chief", "--dry-run", "--allow-bash")
-    assert code == 2 and "requires transition" in err
-    cfg = config.load(sm_home / "config.toml")
-    cfg.project = {"name": "demo", "transition": True, "repo_path": str(tmp_path)}
-    (sm_home / "config.toml").write_text(config.render(cfg))
+def test_chief_bash_is_opt_in_and_never_reaches_investigator(sm_home, capsys):
     code, out, _ = run(capsys, "chief", "--dry-run", "--allow-bash")
     assert code == 0 and out.splitlines()[0] == f"cd {sm_home / 'chief-code'}"
     argv = shlex.split(out.splitlines()[1])
@@ -795,12 +787,11 @@ def test_chief_bash_requires_transition_and_never_reaches_investigator(sm_home, 
     assert not (sm_home / "chief-code").exists()
 
 
-@pytest.mark.parametrize("transition", [True, False])
-def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path, transition):
+def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path):
     from shape_manipulator import config
 
     cfg = config.load()
-    cfg.project.update(transition=transition, repo_path=str(tmp_path / "ordinary repo"))
+    cfg.project.update(repo_path=str(tmp_path / "ordinary repo"))
     for home in (sm_home, tmp_path / "second chief's instance"):
         cwd, argv, _ = cli.chief_command(cfg, home)
         settings = json.loads(argv[argv.index("--settings") + 1])
@@ -840,12 +831,10 @@ def chief_read_check(cfg, home):
     return check
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_chief_session_uploads(sm_home, transition):
+def test_chief_session_uploads(sm_home):
     from shape_manipulator import config
 
     cfg = config.load()
-    cfg.project.update(transition=transition)
     (sm_home / "chief-code/memory").mkdir(parents=True)
     check = chief_read_check(cfg, sm_home)
     sid = str(uuid4())
@@ -892,17 +881,16 @@ def test_chief_launch_skips_linked_upload_directories(sm_home, tmp_path, linked)
     from shape_manipulator.chief_launch import Session
 
     cfg = config.load()
-    _, argv, _ = cli.chief_command(cfg, sm_home, session=Session.select(cfg, sm_home, resume=sid), prepare_uploads=True)
+    _, argv, _ = cli.chief_command(cfg, sm_home, session=Session.select(sm_home, resume=sid), prepare_uploads=True)
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert "additionalDirectories" not in settings["permissions"] and not list(outside.iterdir())
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_chief_rex_uploads(sm_home, capsys, transition):
+@pytest.mark.parametrize("allow_bash", [False, True])
+def test_chief_rex_uploads(sm_home, capsys, allow_bash):
     from shape_manipulator import config
 
     cfg = config.load()
-    cfg.project.update(transition=transition)
     (sm_home / "config.toml").write_text(config.render(cfg))
     rex = Path.home() / "Library/Application Support/rex/uploads"
     image = rex / "phone" / "screenshot.png"
@@ -911,13 +899,13 @@ def test_chief_rex_uploads(sm_home, capsys, transition):
     image.touch()
     assert "relaunch with sm chief --continue" in check_before_upload("chief", "Read", False, file_path=str(image))
 
-    code, out, _ = run(capsys, "chief", "--dry-run", *(["--allow-bash"] if transition else []))
+    code, out, _ = run(capsys, "chief", "--dry-run", *(["--allow-bash"] if allow_bash else []))
     assert code == 0
     argv = shlex.split(out.splitlines()[1])
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert str(rex) in settings["permissions"]["additionalDirectories"]
     assert "Edit(~/Library/Application Support/rex/uploads/**)" in settings["permissions"]["deny"]
-    if transition:
+    if allow_bash:
         assert "~/Library/Application Support/rex/uploads" in settings["sandbox"]["filesystem"]["denyWrite"]
     write_rule, = [r for r in settings["hooks"]["PreToolUse"] if re.fullmatch(r["matcher"], "Write")]
     (sm_home / "chief-code/memory").mkdir(parents=True)
@@ -966,15 +954,14 @@ def test_chief_skips_rex_grant_with_symlink_component(sm_home, component):
     assert "--rex-uploads" not in str(settings["hooks"])
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_checkout_refusal_identifies_mode_and_available_copy(sm_home, tmp_path, transition):
+def test_checkout_refusal_points_to_published_copy(sm_home, tmp_path):
     from shape_manipulator import config
 
     cfg = config.load()
     repo = tmp_path / "main checkout"
     alias = tmp_path / "configured checkout"
     alias.symlink_to(repo, target_is_directory=True)
-    cfg.project.update(transition=transition, repo_path=str(alias))
+    cfg.project.update(repo_path=str(alias))
     check = chief_read_check(cfg, sm_home)
     current = sm_home / "chief-code/current"
     path = repo / "notes.md"
@@ -982,23 +969,34 @@ def test_checkout_refusal_identifies_mode_and_available_copy(sm_home, tmp_path, 
     path.touch()
     message = check("chief", "Read", False, file_path=str(path))
     assert message == check("chief", "Read", False, file_path=str(alias / path.name))
-    if transition:
-        assert "transition chief" in message and f"published copy at {current}" in message
-    else:
-        assert "Transition mode is off" in message and "no published code copy" in message
+    assert "chief can read files under" in message and f"published copy at {current}" in message
     assert "Ask the investigator" not in message
     current.mkdir(parents=True)
     (current / path.name).touch()
     message = check("chief", "Read", False, file_path=str(path))
     assert "repo checkout" in message and str(current) in message
-    assert ("Ask the investigator" in message) == (not transition)
+    assert "Ask the investigator" not in message
     (current / path.name).unlink()
     (current / path.name).symlink_to(sm_home / "config.toml")
     assert "Ask the investigator" not in check("chief", "Read", False, file_path=str(path))
     assert "Ask the investigator" not in check("chief", "Read", False, file_path=str(sm_home / "config.toml"))
 
 
-def test_chief_read_hook_accepts_older_launch_arguments(sm_home):
+def test_unconfigured_chief_cannot_read_a_leftover_checkout(sm_home):
+    from shape_manipulator import config
+
+    copy = sm_home / "chief-code/current"
+    copy.mkdir(parents=True)
+    (copy.parent / "memory").mkdir()
+    check = chief_read_check(config.load(), sm_home)
+    check("chief", "Grep", True, path="memory")
+    check("chief", "Grep", False)
+    for agent in ("chief", "investigator"):
+        check(agent, "Read", False, file_path=str(copy / "source"))
+
+
+@pytest.mark.parametrize("grant", ["wiki", "transition"])
+def test_chief_read_hook_accepts_older_launch_arguments(sm_home, grant):
     from shape_manipulator import chief_reads, config
 
     memory = sm_home / "chief-code/memory"
@@ -1008,21 +1006,22 @@ def test_chief_read_hook_accepts_older_launch_arguments(sm_home):
     rex = Path.home() / "Library/Application Support/rex/uploads"
     rex.mkdir(parents=True)
     for paths in ([], [str(code)], [str(code), str(config.load().db_path)]):
-        guard = [sys.executable, "-I", chief_reads.__file__, str(memory), "wiki", *paths]
+        guard = [sys.executable, "-I", chief_reads.__file__, str(memory), grant, *paths]
         for agent, path, status in (("chief", memory, 0), ("investigator", code, 0 if paths else 2),
-                                    ("chief", rex, 2)):
+                                    ("chief", code, 0 if grant == "transition" else 2), ("chief", rex, 2)):
             event = {"agent_type": agent, "cwd": str(memory.parent), "tool_name": "Grep",
                      "tool_input": {"path": str(path), "pattern": "test"}}
             result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
             assert result.returncode == status, result.stderr
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
+@pytest.mark.parametrize("project", [{}, {"transition": False}, {"transition": True}])
+def test_chief_and_investigator_read_scopes(sm_home, tmp_path, project):
     from shape_manipulator import config
 
     cfg = config.load()
-    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
+    cfg.project.update(**project, repo_path=str(tmp_path / "main checkout"))
+    assert "transition" not in config.render(cfg)
     check = chief_read_check(cfg, sm_home)
     assert "Only the investigator can call pr_read" in check("chief", "mcp__sm__pr_read", False, id="k7")
     check("investigator", "mcp__sm__pr_read", True, id="k7")
@@ -1035,11 +1034,15 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     for name, args in [("Read", {"file_path": str(copy / "source")}), ("Grep", {"path": str(copy)}),
                        ("Glob", {"path": str(copy), "pattern": "**/*.md"})]:
         check("investigator", name, True, agent_id="child", **args)
-        check("chief", name, transition, **args)
+        check("chief", name, True, **args)
     check("chief", "Read", True, file_path=str(memory / "prefs"))
     check("chief", "Grep", True, path="memory")
     check("chief", "Glob", True, path="memory", pattern="*.md")
-    check("chief", "Grep", transition)
+    check("chief", "Grep", True)
+    (slot / "escape").symlink_to(sm_home)
+    check("chief", "Read", False, file_path=str(copy / "escape/config.toml"))
+    check("chief", "Read", False, file_path=str(copy / "../memory/prefs"))
+    check("chief", "Glob", False, path=str(copy), pattern="../*")
     check("investigator", "Read", False, agent_id="child", file_path=str(memory / "prefs"))
     check("investigator", "Read", False, file_path=str(copy / "outside/prefs"))
     check("investigator", "Read", False, file_path=str(sm_home / "config.toml"))
@@ -1058,13 +1061,13 @@ def test_chief_and_investigator_read_scopes(sm_home, tmp_path, transition):
     check("investigator", "Read", False, file_path=str(copy / "prefs"))
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_worktree_read_hook_follows_live_packets(sm_home, tmp_path, transition):
+@pytest.mark.parametrize("terminal", ["packet_merged", "packet_abandoned"])
+def test_worktree_read_hook_follows_live_packets(sm_home, tmp_path, terminal):
     from shape_manipulator import config
     from shape_manipulator.store import Store
 
     cfg = config.load()
-    cfg.project.update(transition=transition, repo_path=str(tmp_path / "main checkout"))
+    cfg.project.update(repo_path=str(tmp_path / "main checkout"))
     cfg.db_path = tmp_path / "project state.sqlite"
     check = chief_read_check(cfg, sm_home)
     memory = sm_home / "chief-code/memory"
@@ -1092,18 +1095,17 @@ def test_worktree_read_hook_follows_live_packets(sm_home, tmp_path, transition):
     for kind in ("run_blocked", "run_joined", "pr_opened", "pr_merge_blocked"):
         db.append(kind, subject="pkt_example", actor="test")
         check("investigator", "Read", True, file_path=str(note))
-    db.append("packet_merged" if transition else "packet_abandoned", subject="pkt_example", actor="test")
+    db.append(terminal, subject="pkt_example", actor="test")
     check("investigator", "Read", False, file_path=str(note))
     assert "Ask the investigator" not in check("chief", "Read", False, file_path=str(note))
     db.close()
 
 
-@pytest.mark.parametrize("transition", [False, True])
-def test_chief_prompt_renders(sm_home, transition):
+def test_chief_prompt_renders(sm_home):
     from shape_manipulator import cli, config
 
     cfg = config.load(sm_home / "config.toml")
-    cfg.project = {"name": "demo", "transition": transition, "repo_path": "/tmp"}
+    cfg.project = {"name": "demo", "repo_path": "/tmp"}
     _, argv, _ = cli.chief_command(cfg, sm_home)
     prompt = argv[-1]
     stamp = prompt.splitlines()[-1]

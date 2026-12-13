@@ -45,13 +45,9 @@ def build(project: dict[str, Any]) -> Guidance:
     from .mcp_server import INSTRUCTIONS
 
     cfg = Config(project=project)
-    if project.get("transition"):
-        mode = agents.prompt("chief-transition.md")
-    else:
-        mode = agents.prompt("chief-wiki-only.md")
-        if not project.get("repo_path"):
-            mode += "\nNo codeline is configured. Use the wiki, sm state and public sources.\n"
-    body = agents.prompt("chief.md").replace("{project}", cfg.name).replace("{mode_section}", mode)
+    body = agents.prompt("chief.md").replace("{project}", cfg.name)
+    if not project.get("repo_path"):
+        body += "\nNo codeline is configured. Use the wiki, sm state and public sources.\n"
     # Hash the two instruction bodies before attaching their version stamps.
     version = _digest([body, INSTRUCTIONS])
     server_text_stamp = f"sm server text version: {_digest(INSTRUCTIONS)}"

@@ -128,7 +128,7 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         first = launch()
         sid = first["session_id"]
         assert sid == commands[-1][commands[-1].index("--session-id") + 1]
-        assert first["mode"] == "wiki-only" and first["launch_kind"] == "fresh"
+        assert first["launch_kind"] == "fresh" and first["publish"]["status"] == "not_attempted"
         assert first["channel_notices"] and not first["allow_bash"] and not first["resume_selected"]
         assert first["previous_session_launch_id"] is None
         assert first["code_copy_at_launch"]["exists"] is False
@@ -427,7 +427,7 @@ def test_running_chief_across_server_upgrade(tmp_path, monkeypatch, change):
     def launch_prompt(*, continue_session=False):
         from shape_manipulator.chief_launch import Session
 
-        session = Session.select(cfg, home, continue_session=continue_session)
+        session = Session.select(home, continue_session=continue_session)
         _, argv, _ = cli.chief_command(cfg, home, session=session)
         return argv[argv.index("--append-system-prompt") + 1]
 

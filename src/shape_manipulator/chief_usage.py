@@ -69,7 +69,7 @@ def _code_read(block: dict, cwd: Path, code: Path) -> bool:
         target = (cwd / Path(path).expanduser()).resolve()
     except (ValueError, RuntimeError, OSError):
         return False
-    # The transition cwd contains the published link and its rotating checkout slots.
+    # The chief workspace contains the published link and its rotating checkout slots.
     if target == code.parent:
         return name in ("Grep", "Glob")
     return target.is_relative_to(code) or any(
@@ -208,11 +208,9 @@ def _transcripts(cwd: Path, pattern: str) -> Iterator[Path]:
     return projects.glob(f"{directory}/{pattern}")
 
 
-def latest_conversation(home: Path, *, include_legacy: bool) -> Path | None:
+def latest_conversation(home: Path) -> Path | None:
     """Select one interactive transcript for both --resume and its directory grant."""
-    directories = [chief_copy.current(home).parent]
-    if include_legacy:
-        directories.append(home.resolve() / "chief-memory")
+    directories = (chief_copy.current(home).parent, home.resolve() / "chief-memory")
     candidates = []
     for cwd in directories:
         for path in _transcripts(cwd, "*.jsonl"):
@@ -236,7 +234,7 @@ def latest_conversation(home: Path, *, include_legacy: bool) -> Path | None:
 
 
 def record(store: Store, home: Path) -> int:
-    """Include sessions launched from the legacy wiki-only working directory."""
+    """Include sessions launched from the legacy chief-memory directory."""
     code = chief_copy.current(home)
     runs = 0
     with agents.locked(home, "chief-usage"):

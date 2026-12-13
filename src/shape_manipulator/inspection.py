@@ -72,7 +72,7 @@ def public_config(home: Path) -> dict:
         "server": {"host": public_text(cfg.host, r"[\w.:\[\]-]+"), "port": cfg.port,
                    "db_path": public_text(str(cfg.db_path), local_path)},
         "project": {"name": public_text(cfg.name, local_path), "merge_policy": cfg.merge_policy,
-                    "base_branch": public_text(cfg.base_branch), "transition": bool(cfg.project.get("transition")),
+                    "base_branch": public_text(cfg.base_branch),
                     "github": public_text(cfg.project.get("github"), repo_slug),
                     "repo_path": public_text(cfg.project.get("repo_path"), local_path),
                     "worktree_root": public_text(cfg.project.get("worktree_root") or str(home / "worktrees"), local_path)},

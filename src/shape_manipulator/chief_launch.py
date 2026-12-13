@@ -29,9 +29,9 @@ class Session:
     resume_arg: str | None
 
     @classmethod
-    def select(cls, cfg: Config, home: Path, *, continue_session: bool = False, resume: str | None = None) -> Session:
+    def select(cls, home: Path, *, continue_session: bool = False, resume: str | None = None) -> Session:
         if continue_session:
-            transcript = chief_usage.latest_conversation(home, include_legacy=not cfg.project.get("transition"))
+            transcript = chief_usage.latest_conversation(home)
             if transcript:
                 return cls("continue", transcript.stem, str(transcript))
             return cls("continue", str(uuid4()), None)
@@ -165,7 +165,7 @@ def _code_copy(home: Path, publication: dict[str, str] | None) -> dict:
     link = chief_copy.current(home)
     if publication:
         return {"path": str(link), "exists": True, "target": publication["target"], "commit": publication["commit"]}
-    # Wiki-only launches and failed publishes can both have an earlier checkout.
+    # A skipped or failed publish can leave an earlier checkout.
     target = None
     commit = None
     try:
@@ -237,7 +237,6 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
                "package": public(str(Path(__file__).resolve().parent))},
         "claude": {"executable": public(claude) if claude else None, "version": match[1] if match else "unknown"},
         "instance": public(cfg.name), "instance_dir": public(str(home)), "working_directory": public(str(cwd)),
-        "mode": "transition" if cfg.project.get("transition") else "wiki-only",
         "allow_bash": allow_bash, "channel_notices": True,
         "publish": {"status": "failed" if publish_error else "succeeded" if publication else "not_attempted",
                     "error": _publish_error(publish_error) if publish_error else None},
