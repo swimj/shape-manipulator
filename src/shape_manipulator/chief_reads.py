@@ -238,6 +238,19 @@ def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", 
         else:
             print(_missing_chief(event, instance_name, scope.memory.parent), file=sys.stderr)
             return 2
+        if event["tool_name"] in ("Bash", "Monitor"):
+            from shape_manipulator.chief_shell import permission_decision
+
+            if agent != "chief":
+                print("Only the main chief can use the shell.", file=sys.stderr)
+                return 2
+            if decision := permission_decision(event, scope):
+                reason = ("The chief cannot read role credentials." if decision == "deny" else
+                          "This command is outside the chief's automatic shell permissions.")
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,
+                }}))
+            return 0
         reason = scope.refusal(event, agent)
         if reason is None:
             return 0

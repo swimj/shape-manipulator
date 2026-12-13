@@ -17,6 +17,7 @@ must never be copied into the repo.
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import re
 import secrets
@@ -33,6 +34,7 @@ from typing import Any
 import tomlkit
 
 ROLES = ("chief", "shaper", "compactor", "reviewer")
+CHIEF_CONFIG_ENV = "_SM_CHIEF_CONFIG"
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
 
@@ -41,6 +43,7 @@ DEFAULT_MERGE_POLICY = "review"
 DEFAULT_PORT = 8737
 
 DEFAULT_POLICY: dict[str, Any] = {
+    "chief_shell": True,
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
     "shaper_custodial_interval_hours": 24,
@@ -408,9 +411,15 @@ def validate_sync_interval(days: int) -> None:
 
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
-    if not path.exists():
-        raise FileNotFoundError(f"{path} not found; run `sm init` first")
-    data = tomllib.loads(path.read_text())
+    if public := os.environ.get(CHIEF_CONFIG_ENV):
+        # The chief shell has no filesystem access to the role-bearing TOML.
+        if path != config_path():
+            raise InstanceError("The chief shell can only use its own instance")
+        data = json.loads(public)
+    else:
+        if not path.exists():
+            raise FileNotFoundError(f"{path} not found; run `sm init` first")
+        data = tomllib.loads(path.read_text())
     if "front" in data.get("roles", {}):
         raise SystemExit(
             f"{path}: the front role is now called chief. Under [roles], rename `front =` to "
@@ -421,6 +430,8 @@ def load(path: Path | None = None) -> Config:
     project.pop("transition", None)
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
+    if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
+        raise ValueError("policy.chief_shell must be true or false")
     hold_days = policy.get("hold_revisit_days", DEFAULT_POLICY["hold_revisit_days"])
     if type(hold_days) is not int or hold_days <= 0:
         raise ValueError("policy.hold_revisit_days must be a positive whole number")

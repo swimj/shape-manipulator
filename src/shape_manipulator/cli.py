@@ -415,11 +415,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = False,
+def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | None = None,
                   snapshot: dict[str, str] | None = None, *, session: Session | None = None,
                   launch_id: int | None = None, prepare_uploads: bool = False) -> tuple[Path, list[str], Path]:
     """(working directory, argv, mcp config path) for an interactive chief session."""
-    from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, research
+    from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, chief_shell, research
 
     instance = instance_dir.name
     instance_dir = instance_dir.resolve()
@@ -467,15 +467,16 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
     if directories:
         settings["permissions"]["additionalDirectories"] = directories
         settings["permissions"]["deny"] = [f"Edit({root}/**)" for root in write_denials]
-        if allow_bash:
-            settings["sandbox"] = {"filesystem": {"denyWrite": write_denials}}
     start_hooks = [{"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])}] if facts else []
     start_hooks.append({"type": "command", "command": read_guard})
     settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": start_hooks}]
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", "TaskStop", "ScheduleWakeup", *research.WEB_TOOLS]
+    if allow_bash is None:
+        allow_bash = cfg.policy["chief_shell"]
     if allow_bash:
         # Monitor can execute a shell command and uses Bash's permission checks.
         tools.extend(["Bash", "Monitor"])
+        chief_shell.configure(settings, cfg, instance_dir, read_guard)
     chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
@@ -492,7 +493,6 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool = Fal
         *(["--session-id", session.id] if session.resume_arg is None else []),
         "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
         "--dangerously-load-development-channels", "server:sm",
-        *(["--permission-mode", "manual"] if allow_bash else []),
         "--settings", json.dumps(settings),
         "--agents", json.dumps(definitions), "--agent", "chief",
         "--tools", ",".join(["Agent", *tools]),
@@ -530,6 +530,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
     from .dispatch import CommandError
 
     cfg = config.load()
+    allow_bash = cfg.policy["chief_shell"] if args.allow_bash is None else args.allow_bash
     instance_dir = config.config_path().parent.absolute()
     session = chief_launch.Session.select(instance_dir, continue_session=args.continue_session, resume=args.resume)
     snapshot = None
@@ -541,7 +542,7 @@ def cmd_chief(args: argparse.Namespace) -> int:
             cwd = workspace if workspace.is_dir() and not workspace.is_symlink() else instance_dir
             check = chief_launch.session_check(session.id, cwd, session.resume_arg)
             if check.status == "running":
-                chief_launch.record(cfg, instance_dir, session, args.allow_bash, None, None, check)
+                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check)
                 where = "in another terminal" if check.interactive else "in the background"
                 print(f"The {instance_dir.name} chief conversation {session.id} is still running {where}.",
                       check.recovery(session.id, instance_dir.name),
@@ -561,16 +562,15 @@ def cmd_chief(args: argparse.Namespace) -> int:
                 snapshot = chief_copy.refresh(cfg, instance_dir)
         except (CommandError, OSError, ValueError) as exc:
             preparation_error = exc
-        launch_id = chief_launch.record(cfg, instance_dir, session, args.allow_bash, snapshot,
+        launch_id = chief_launch.record(cfg, instance_dir, session, allow_bash, snapshot,
                                        preparation_error if publishing else None, check)
         if preparation_error:
             return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
         if snapshot:
             print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
     try:
-        cwd, argv, mcp_path = chief_command(cfg, instance_dir, args.allow_bash, snapshot,
-                                            session=session, launch_id=launch_id,
-                                            prepare_uploads=not args.dry_run)
+        cwd, argv, mcp_path = chief_command(cfg, instance_dir, allow_bash, snapshot, session=session,
+                                           launch_id=launch_id, prepare_uploads=not args.dry_run)
     except (OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "Could not prepare chief session: ")
     if args.dry_run:
@@ -832,7 +832,8 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 
 def _config_key(key: str) -> str:
-    if key in ("project.merge_policy", "merge_policy", "policy.handoff_lanes", "routes", "routes.default"):
+    if key in ("project.merge_policy", "merge_policy", "policy.handoff_lanes", "policy.chief_shell",
+               "routes", "routes.default"):
         return key
     if key.startswith("implementer.") and key.removeprefix("implementer.") in config.IMPLEMENTER_KEYS:
         return key
@@ -883,6 +884,14 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     if key == "routes" or key.startswith("routes."):
         return _route_config(home, args, doc)
     path = home / "config.toml"
+    if key == "policy.chief_shell":
+        old = str(config.load(path).policy["chief_shell"]).lower()
+        if doc is None:
+            return old, old
+        if value not in ("true", "false"):
+            raise ValueError("policy.chief_shell must be true or false")
+        doc.setdefault("policy", {})["chief_shell"] = value == "true"
+        return old, value
     merge_policy = key in ("project.merge_policy", "merge_policy")
     if key.startswith("implementer."):
         cfg = config.load(path)
@@ -991,6 +1000,9 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
+    chief = bool(os.environ.get(config.CHIEF_CONFIG_ENV))
+    if chief and (args.value is not None or args.clear or args.clear_override or args.restart or args.all_instances):
+        return _failure(args, 2, "The chief shell can only view this instance's launch settings")
     implementer_key = args.key and args.key.startswith("implementer.")
     route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
     if args.restart and args.key is None:
@@ -1025,10 +1037,15 @@ def cmd_config(args: argparse.Namespace) -> int:
         cfg = config.load(home / "config.toml")
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
-        settings, choices, routes = implementer.configure(cfg, home, key=edit_key, value=args.value,
-                                                          until=until, show_choices=key is None, offline=args.offline)
+        if chief:
+            # Normal catalog discovery may write missing pins to the private TOML.
+            settings, choices, routes = config.ImplementerSettings(cfg.implementer), {}, cfg.route_settings
+        else:
+            settings, choices, routes = implementer.configure(cfg, home, key=edit_key, value=args.value,
+                                                              until=until, show_choices=key is None, offline=args.offline)
         if key is None:
             print(f"project.merge_policy = {cfg.merge_policy}")
+            print(f"policy.chief_shell = {str(cfg.policy['chief_shell']).lower()}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             print(f"routes = {json.dumps(routes)}")
     except (ValueError, OSError, RuntimeError) as exc:
@@ -1305,12 +1322,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", action="append", default=[], help="intake label (repeatable)")
     p.set_defaults(func=cmd_handoff)
 
-    p = command("config", "one instance", "show or set hand-off settings (all instances with --all-instances)",
+    p = command("config", "one instance", "show or set instance settings (all instances with --all-instances)",
                 description="Show effective settings and Codex catalog choices. A model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.add_argument("key", nargs="?", type=_config_key,
-                   help="project.merge_policy, policy.handoff_lanes, implementer.KEY, routes or routes.NAME")
+                   help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
+                        "implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
@@ -1461,8 +1479,10 @@ def build_parser() -> argparse.ArgumentParser:
                          help="continue this instance's most recent chief conversation")
     session.add_argument("--resume", metavar="SESSION_ID", help="resume a chief conversation by session ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
-    p.add_argument("--allow-bash", action="store_true",
-                   help="allow Bash and Monitor for the chief with Bash's usual permission checks")
+    shell = p.add_mutually_exclusive_group()
+    shell.add_argument("--no-bash", dest="allow_bash", action="store_false", default=None,
+                       help="disable Bash and Monitor for this launch (default from policy.chief_shell)")
+    shell.add_argument("--allow-bash", action="store_true", help="enable Bash and Monitor for this launch")
     p.set_defaults(func=cmd_chief)
 
     p = command("mcp-config", "one instance", "print an MCP client config for a role (contains its token)")
@@ -1524,6 +1544,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.command != "handoff":
             return _failure(args, 2, "Only sm handoff is available in this research session")
         return _run(args)
+
+    if os.environ.get(config.CHIEF_CONFIG_ENV):
+        if args.command == "init" or (args.instance and args.instance != config.home().name):
+            return _failure(args, 2, "The chief shell can only use its own instance")
+        if (args.command == "mcp-config" or getattr(args, "role", "chief") != "chief"
+                or getattr(args, "handle", None) == "pr_read"):
+            return _failure(args, 2, "Role credentials and other roles are unavailable in the chief shell")
 
     config.select(args.project if args.command == "init" else args.instance)
     if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):

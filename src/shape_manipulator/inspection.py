@@ -24,9 +24,11 @@ TOKEN_PATTERN = r"(?<!\w)(?:gh[pousr]_|github_pat_|sk[-_]|xox[baprs]-|AKIA)[A-Za
 
 
 def public_config(home: Path) -> dict:
-    from .launchd import job_templates
+    return public_settings(config.load(home / "config.toml"), home)
 
-    cfg = config.load(home / "config.toml")
+
+def public_settings(cfg: config.Config, home: Path) -> dict:
+    from .launchd import job_templates
 
     def public_text(value: Any, pattern: str = r"[\w./+~-]+") -> str | None:
         if value is None:
