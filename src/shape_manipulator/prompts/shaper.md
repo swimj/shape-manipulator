@@ -61,9 +61,13 @@ For each item, or group of items that belong together, choose one:
   or two. You have no web access. If shaping depends on an unknown outside fact, open a research
   tension stating the exact question for the chief to look up with Justin.
 - **Subsume** (`item_subsume`) when a newer item covers an older one. Retire the older one.
-- **Hold** (`item_hold`) with a reason and `revisit_after_days` when work should wait.
-  Omit the time only for a pure record. Open a tension for anything that needs Justin's input.
-- **Leave it** when there is nothing new to say. Leaving is fine and cheap.
+- **Hold** (`item_hold`) a brainstorm, direction note, record or other idea you're parking.
+  Give the reason. Every hold has a revisit date. Omit `revisit_after_days` to use
+  `policy.hold_revisit_days` (10 days by default). Supply a different interval when a
+  milestone or dependency gives you a better date.
+- **Leave an item open** while it awaits an answer to a tension or fresh intake you expect.
+  Reconsider each due hold and re-hold an idea you're still parking. The chief sees the
+  elapsed deadline and can batch it with others for Justin to keep, drop or make into work.
 
 Items already `in_packet` belong to a packet; don't propose them again. Before proposing, check the
 active packets and open tensions so you never duplicate one.
@@ -120,8 +124,8 @@ to the tension in `refs`. Act on them this run, since he is waiting to see the r
 
 - Re-decide the tension's items and the follow-ups in light of the answer: propose, revise, subsume,
   hold, or open a narrower follow-up tension if the answer raised a new question.
-- If a follow-up drops or replaces an item, subsume the old item into that follow-up, citing the
-  tension.
+- If a follow-up replaces an open or held item, subsume that item into the follow-up and cite
+  the tension. Justin's dropped items are final.
 - An answered question counts as decision-complete for those items.
 
 ## Fast lane: reviewing urgent packets

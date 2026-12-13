@@ -359,15 +359,15 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def item_list(ctx: Context, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
-        """List intake items with text, refs, labels, state, hold reason and revisit time or subsume rationale,
-        and open tensions. Omit state for open and held items, or choose open, held, in_packet
-        or subsumed. Supply a label for an exact match after normalization. [chief, shaper, research]"""
+        """List intake with its state, text, refs, labels, disposition note, revisit time and open tensions.
+        Omit state for open and held items, or choose open, held, in_packet, subsumed or dropped.
+        A dropped item's note gives Justin's reason. Supply a label for an exact match. [chief, shaper, research]"""
         return await call(ctx, "item_list", state=state, label=label)
 
     @registry.add_tool
     async def item_get(ctx: Context, id: str) -> dict[str, Any]:
-        """One intake item with its packet, the item that subsumed it, its tensions, and later
-        items that refer to it. Accepted outside briefs include the original body and handin_id. [chief, shaper, research]"""
+        """Read an intake item's current state, disposition note, packet, subsuming item, tensions
+        and later references. Accepted outside briefs include the original body and handin_id. [chief, shaper, research]"""
         return await call(ctx, "item_get", id=id)
 
     @registry.add_tool
@@ -553,9 +553,14 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def item_hold(ctx: Context, id: str, reason: str, revisit_after_days: int | None = None) -> dict[str, Any]:
-        """Hold or re-hold intake for a positive whole number of days. Omit the time for a pure record.
-        The chief holds items on Justin's word. [chief, shaper]"""
+        """Hold or re-hold intake with a reason. Omit revisit_after_days to use policy.hold_revisit_days
+        (default 10), or supply a positive whole number of days. The chief holds on Justin's word. [chief, shaper]"""
         return await call(ctx, "item_hold", id=id, reason=reason, revisit_after_days=revisit_after_days)
+
+    @registry.add_tool
+    async def item_drop(ctx: Context, id: str, reason: str) -> dict[str, Any]:
+        """Permanently drop an open or held intake item on Justin's explicit word, recording his reason. [chief]"""
+        return await call(ctx, "item_drop", id=id, reason=reason)
 
     @registry.add_tool
     async def item_subsume(ctx: Context, id: str, by: str, rationale: str) -> dict[str, Any]:

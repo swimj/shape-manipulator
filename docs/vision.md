@@ -61,7 +61,7 @@ Intake is the write path and shaping is compaction; the reader is the agentic co
 | Memtable (cheap appends) | Intake: ideas captured as they come, unordered |
 | Compaction | Shaping: grouping related intake, resolving conflicts, sizing units |
 | Compacted file | A shaped work packet for go/no-go, or a surfaced tension (open question, contradiction, research to do) |
-| Tombstone | No direct equivalent: intents are rarely retracted. Newer thoughts subsume older ones, and reconciliation retires the old items |
+| Tombstone | On the human's word, a drop retires an intake item from shaping and records the reason |
 | Two writes to the same key | Two intents touching the same part of the project: newer wins, or the human decides |
 | Write amplification | Re-shaping the same intake over and over |
 | Compaction policy | When to shape and delegate: small packets often, or larger strategic merges |

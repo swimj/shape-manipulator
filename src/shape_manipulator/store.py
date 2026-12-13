@@ -23,7 +23,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
     "research": frozenset({"research_thread_opened", "research_thread_closed", "research_asked",
                            "research_started", "research_reported", "research_finished"}),
     "inbox": frozenset({"handin_received", "handin_dismissed"}),
-    "intake": frozenset({"item_added", "item_labels_changed"}),
+    "intake": frozenset({"item_added", "item_labels_changed", "item_dropped"}),
     "shaping": frozenset(
         {
             "packet_proposed",

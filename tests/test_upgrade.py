@@ -4,12 +4,14 @@ import os
 import plistlib
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
 
 from shape_manipulator import agents, cli, codex_app, command_log, config, launchd, upgrade, upgrade_pending
+from shape_manipulator.store import Store
 
 
 @pytest.fixture(autouse=True)
@@ -38,6 +40,44 @@ def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_
     assert cli.main(["config", "implementer.model"]) == 0
     assert capsys.readouterr().out.strip() == "implementer.model = scratch-model"
     assert config.load(path).tokens == cfg.tokens
+
+
+def test_upgrade_dates_legacy_holds_once_per_instance(monkeypatch):
+    monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
+    instances = {"demo": 10, "other": 3}
+    for name, days in instances.items():
+        path = config.root() / name / "config.toml"
+        cfg, _ = config.init(path, project_name=name)
+        with config.edit_config(path) as doc:
+            if name == "demo":
+                del doc["policy"]["hold_revisit_days"]  # Config from before revisit defaults.
+            else:
+                doc["policy"]["hold_revisit_days"] = days
+        with closing(Store(cfg.db_path)) as store:
+            for item in ("old", "newer", "timed", "open"):
+                store.append("item_added", subject=item, actor="human:chief", payload={"text": item})
+            store.append("item_held", subject="old", actor="shaper:old", payload={"reason": "Record"})
+            store.append("item_held", subject="newer", actor="human:chief", payload={"reason": "Park", "revisit_at": None})
+            store.append("item_held", subject="timed", actor="human:chief",
+                         payload={"reason": "Scheduled", "revisit_at": "2030-01-01T12:00:00.000000Z"})
+
+    start = datetime.now(UTC)
+    assert cli.main(["upgrade", "--finish"]) == 0
+    finish = datetime.now(UTC)
+    assert cli.main(["upgrade", "--finish"]) == 0
+    for name, days in instances.items():
+        assert cli.main(["-i", name, "rebuild-index"]) == 0
+        assert cli.main(["-i", name, "verify"]) == 0
+        with closing(Store(config.root() / name / "state.db")) as store:
+            events = [e for e in store.events(kinds=["item_held"]) if e.actor == "system:upgrade"]
+            assert [(e.subject, e.payload["reason"]) for e in events] == [("old", "Record"), ("newer", "Park")]
+            for event in events:
+                held_at = datetime.fromisoformat(event.ts)
+                assert start <= held_at <= finish
+                assert datetime.fromisoformat(event.payload["revisit_at"]) == held_at + timedelta(days=days)
+            deadlines = dict(store.query("SELECT id, revisit_at FROM items WHERE state = 'held'"))
+            assert deadlines == {"old": events[0].payload["revisit_at"], "newer": events[1].payload["revisit_at"],
+                                 "timed": "2030-01-01T12:00:00.000000Z"}
 
 
 def test_merge_policy_default_and_sm_dev_upgrade(monkeypatch, capsys):

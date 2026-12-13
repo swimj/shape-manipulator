@@ -26,7 +26,7 @@ from typing import Any, Callable
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config, LockBusy
-from .core import BLOCKED_WITHOUT_TENSION, HANDLES, PENDING_REVISITS, Caller, Core
+from .core import BLOCKED_WITHOUT_TENSION, HANDLES, PENDING_REVISITS, VISIBLE_TO_SHAPER, Caller, Core
 from .ids import new_id
 from .steering import Steering
 from .store import Store, utc_iso
@@ -80,10 +80,6 @@ class RunResult:
     thread_id: str | None = None
     asked: list[str] = field(default_factory=list)
     turn_id: str | None = None
-
-
-# Item events omitted from shaping context should not wake a pass by themselves.
-VISIBLE_TO_SHAPER = "NOT EXISTS (SELECT 1 FROM items i WHERE i.id = e.subject AND i.revisit_at > ?)"
 
 
 def has_work(store: Store, role: str, *, now: datetime | None = None) -> bool:
