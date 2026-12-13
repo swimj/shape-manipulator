@@ -67,9 +67,9 @@ project codebases ("codelines") and manages the work that flows into them:
   the background while Justin and the chief continue their conversation.
   The open chief also receives sm channel notices for new proposals at the end of
   a shaper pass, merges, blocked hand-offs, attached plans ready to join, PR feedback
-  that leaves a question, answered research and a due sync. It reads the referenced records and tells
-  Justin in the terminal or through Remote Control. For an attached plan it gives him
-  `sm -i <project> attach <handle>` to run in a terminal on the mini.
+  that produces a verified fix or leaves a question, answered research and a due sync.
+  It reads the referenced records and tells Justin in the terminal or through Remote Control.
+  For an attached plan it gives him `sm -i <project> attach <handle>` to run in a terminal on the mini.
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. The minute `sm tick research` job claims the oldest question under a separate
   lock and runs Claude once, with a 20-turn and ten-minute cap. It shares the investigator's

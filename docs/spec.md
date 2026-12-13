@@ -1025,8 +1025,10 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - The interactive chief receives live notices over its authenticated `/mcp` connection.
   A completed shaper pass reports the handles it left awaiting a decision together.
   Merges, hand-offs blocked on a question, attached stops with `stop_reason = "plan_ready"`,
-  PR feedback finishes that record a `feedback_question`, answered research questions and due syncs
-  also send notices. The chief looks up the handles and tells Justin in the conversation,
+  answered research questions and due syncs also send notices. For an unjoined hand-off,
+  PR feedback that leaves a question sends “PR feedback needs you”. A verified new PR head
+  sends “PR feedback addressed” unless the same batch reports the packet's merge.
+  The chief looks up the handles and tells Justin in the conversation,
   including through Remote Control. For an attached plan it gives him
   `sm -i <project> attach <handle>` to run in a terminal on the mini. Only Justin's explicit
   word authorizes a decision or reply.

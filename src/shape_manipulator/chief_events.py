@@ -21,15 +21,23 @@ if TYPE_CHECKING:
 PACKET_NOTICE_LABELS = {
     "packet_merged": "Packet merged",
     "run_blocked": "Hand-off blocked on a question",
-    "attached_plan_ready": "Attached plan ready for you",
-    "pr_feedback_finished": "PR feedback needs you",
 }
+FEEDBACK_ADDRESSED = "PR feedback addressed"
+
+
+def _feedback_notice(payload: dict) -> str | None:
+    reason = payload.get("reason")
+    if isinstance(reason, str) and reason:
+        return "PR feedback needs you"
+    result = payload.get("result")
+    if reason in (None, "") and isinstance(result, str) and result:
+        return FEEDBACK_ADDRESSED
+    return None
 
 
 def wakes_chief(kind: str, payload: dict) -> bool:
     if kind == "pr_feedback_finished":
-        reason = payload.get("reason")
-        return isinstance(reason, str) and bool(reason)
+        return _feedback_notice(payload) is not None
     return (kind in ("packet_merged", "run_blocked", "sync_due")
             or (kind == "research_finished" and payload.get("state") == "answered")
             or (kind == "run_recorded" and payload.get("role") == "shaper"))
@@ -49,14 +57,15 @@ def pulse(path: Path) -> None:
 
 def notices(store: Store, after: int, through: int) -> list[str]:
     rows = store.query("""
-        SELECT e.kind, e.actor, p.handle, p.execution, e.subject FROM events e
+        SELECT e.kind, e.actor, p.handle, p.execution, e.subject,
+               CASE WHEN e.kind='pr_feedback_finished' THEN e.payload END AS feedback
+        FROM events e
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
             e.kind IN ('packet_merged', 'sync_due') OR
             (e.kind='run_blocked' AND (p.execution='handoff' OR
              (p.execution='attached' AND json_extract(e.payload,'$.stop_reason')='plan_ready'))) OR
-            (e.kind='pr_feedback_finished' AND p.execution='handoff'
-             AND json_type(e.payload,'$.reason')='text' AND json_extract(e.payload,'$.reason')<>'') OR
+            (e.kind='pr_feedback_finished' AND p.execution='handoff' AND p.joined=0) OR
             (e.kind='research_finished' AND json_extract(e.payload,'$.state')='answered') OR
             (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper'))
         ORDER BY e.seq""", (after, through))
@@ -77,11 +86,19 @@ def notices(store: Store, after: int, through: int) -> list[str]:
             if re.fullmatch(r"q-[1-9][0-9]{0,18}", row["subject"]):
                 groups["Research answered"].append(row["subject"])
         elif row["handle"] and is_handle(row["handle"]):
-            if kind == "run_blocked" and row["execution"] == "attached":
-                kind = "attached_plan_ready"
-            groups[PACKET_NOTICE_LABELS[kind]].append(row["handle"])
+            if kind == "pr_feedback_finished":
+                label = _feedback_notice(json.loads(row["feedback"]))
+            elif kind == "run_blocked" and row["execution"] == "attached":
+                label = "Attached plan ready for you"
+            else:
+                label = PACKET_NOTICE_LABELS[kind]
+            if label:
+                groups[label].append(row["handle"])
 
+    merged = set(groups.get("Packet merged", ()))
     for label, ids in groups.items():
+        if label == FEEDBACK_ADDRESSED:
+            ids = [handle for handle in ids if handle not in merged]
         handles = list(dict.fromkeys(ids))
         if handles:
             extra = f" and {len(handles) - 8} more (see status)" if len(handles) > 8 else ""
