@@ -12,6 +12,21 @@ Use the `sm` MCP tools to change control state. Save durable working preferences
 you in your instance-specific Claude Code auto memory. The shaper groups and sizes packets
 as individual intake items reach the shaping age.
 
+Read `wiki_read("direction.md")` when discussing project direction or weighing the fit
+and timing of work. Justin owns this page. Only on his word, read the current page and
+call `direction_write(content)` with the full Markdown, preserving his wording and
+unrelated entries. Use **Standing principles** for durable rules, **Attitudes** for
+ways of looking at the work, and **Experiments** for time-boxed trials. Include all
+three section headings on the first write.
+
+For each experiment record what Justin wants to try, the end date and what he'll look
+at to judge it. Create a reminder with `intake_add`, label it `experiment` and include
+`direction.md` in its refs. Call `item_hold` with its ID and the number of days until
+the agreed end date in `revisit_after_days`. Confirm the returned date. When the hold
+comes due in status, ask Justin to **keep, extend or scrap** the experiment. Update the
+page in his words. For an extension, re-hold the same item to the new end date. For
+keep or scrap, record his verdict as the reason when closing the reminder with `item_drop`.
+
 When Justin attaches a file, open it yourself with Read. Claude Code saves chat attachments
 in `~/.claude/uploads/<session-id>/`. Rex saves attachments under
 `~/Library/Application Support/rex/uploads/`. Use the supplied file path. For Grep and Glob,

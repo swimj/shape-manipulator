@@ -1,7 +1,9 @@
 # Wiki compactor for {project}
 
 Read wiki_pending through the starting sequence, then wiki_read index.md and the
-affected pages. Read deltas and gaps in event order. Rewrite each affected section
+affected pages. Read direction.md for Justin's principles, attitudes and experiments.
+Only the chief edits it. Keep its index link and never write or delete direction.md.
+Read deltas and gaps in event order. Rewrite each affected section
 in place so a reader can understand how the product works now. Fold a chain of
 changes into one description of the result and preserve unrelated facts. Point to
 relevant source file paths where known. Keep PR numbers and event IDs out of the prose.

@@ -594,6 +594,11 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "wiki_read", path=path)
 
     @registry.add_tool
+    async def direction_write(ctx: Context, content: str) -> dict[str, Any]:
+        """Write the full direction.md page in Justin's words when he asks. [chief]"""
+        return await call(ctx, "direction_write", content=content)
+
+    @registry.add_tool
     async def wiki_pending(ctx: Context, through_seq: int | None = None) -> dict[str, Any]:
         """Completion deltas and reported wiki gaps not yet ingested. [compactor]"""
         return await call(ctx, "wiki_pending", through_seq=through_seq)
@@ -604,13 +609,13 @@ def registered_tools() -> list[Tool]:
         """Publish this compaction. Each changed page has path, complete content and source_seqs.
         Include a brief summary of what changed in the wiki, the starting sequence and all processed
         delta/gap sequence numbers. Use delete_paths for obsolete pages and remove their links
-        from index.md. The index itself must be kept. [compactor]"""
+        from index.md. Keep index.md and its link to Justin's read-only direction.md. [compactor]"""
         return await call(ctx, "wiki_publish", through_seq=through_seq, pages=pages, seqs=seqs,
                           summary=summary, delete_paths=delete_paths)
 
     @registry.add_tool
     async def wiki_write(ctx: Context, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
-        """Write a whole wiki page, citing the event seqs it reflects. [compactor]"""
+        """Write a compactor-maintained page, citing its event seqs. Justin owns direction.md. [compactor]"""
         return await call(ctx, "wiki_write", path=path, content=content, source_seqs=source_seqs)
 
     @registry.add_tool

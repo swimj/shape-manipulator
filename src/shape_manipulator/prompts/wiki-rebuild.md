@@ -14,6 +14,9 @@ directly so the comparison highlights any such prose for removal. Omit obsolete
 pages, including in-flight.md and log.md, and their index links even if present
 in the outline.
 
+Justin owns direction.md. Omit it from the pages you generate. Keep its index link
+when it appears in the outline. sm preserves the stored page.
+
 Return only a JSON object with a `pages` array, for example
 `{"pages":[{"path":"index.md","content":"# Contents\n"},{"path":"decisions.md","content":"# Decisions\n"}]}`.
 Give each page its own entry with its relative `.md` path and full Markdown

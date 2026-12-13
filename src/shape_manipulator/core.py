@@ -25,6 +25,8 @@ from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
 ALL_ROLES = (*ROLES, "research")  # Research credentials exist only for the assigned run.
+DIRECTION_PAGE = "direction.md"
+DIRECTION_INDEX_LINE = f"- [Direction]({DIRECTION_PAGE})\n"
 ACTIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
@@ -321,6 +323,10 @@ def validate_wiki_path(path: str) -> None:
              "path must be a relative .md path with no '..'")
 
 
+def _check_compactor_paths(paths: set[str]) -> None:
+    _require(DIRECTION_PAGE not in paths, "only the chief can change direction.md")
+
+
 def _validate_page(path: str, content: str, source_seqs: list[int]) -> None:
     validate_wiki_path(path)
     _require(isinstance(content, str), "content must be a string")
@@ -328,14 +334,29 @@ def _validate_page(path: str, content: str, source_seqs: list[int]) -> None:
              "source_seqs must be a list of event seqs")
 
 
+def index_with_direction(content: str) -> str:
+    if re.search(r"\[[^\]\n]+\]\((?:\./)?direction\.md\)", content):
+        return content
+    separator = "\n\n" if content and not content.endswith("\n") else ""
+    return content + separator + DIRECTION_INDEX_LINE
+
+
+def _check_index_link(store: Store, path: str, content: str) -> None:
+    if path == "index.md" and store.query_one("SELECT 1 FROM wiki_pages WHERE path = ?", (DIRECTION_PAGE,)):
+        _require(content == index_with_direction(content), "keep the link to direction.md in index.md")
+
+
 def publish_wiki_batch(store: Store, caller: Caller, through_seq: int, pages: list[dict],
                        delete_paths: list[str], seqs: list[int], summary: str, *, advance_cursor: bool = True) -> int:
     """Commit validated page operations and acknowledgements against their original snapshot."""
     with store.transaction():
+        _check_compactor_paths({p["path"] for p in pages}.union(delete_paths))
         mutations = ["page_written", "page_deleted", "wiki_compacted", "deltas_ingested"]
         _require(not store.events(after=through_seq, kinds=mutations, limit=1),
                  "wiki changed during compaction; retry in a new run")
         _require(store.get_cursor("compactor") <= through_seq, "compactor cursor already passed this batch")
+        for page in pages:
+            _check_index_link(store, page["path"], page["content"])
         ev = store.append("wiki_compacted", actor=caller.actor, subject=caller.actor.removeprefix("compactor:"),
                           payload={"through_seq": through_seq, "pages": pages, "seqs": seqs,
                                    "summary": summary, "delete_paths": delete_paths})
@@ -1747,13 +1768,30 @@ class Core:
 
     @handle("compactor", writes=True)
     def wiki_write(self, caller: Caller, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
-        self._manual_wiki_call(caller)
-        _validate_page(path, content, source_seqs)
+        with self.store.transaction():
+            self._manual_wiki_call(caller)
+            _validate_page(path, content, source_seqs)
+            _check_compactor_paths({path})
+            _check_index_link(self.store, path, content)
+            return self._write_page(caller, path, content, source_seqs)
+
+    def _write_page(self, caller: Caller, path: str, content: str, source_seqs: list[int]) -> dict[str, Any]:
         ev = self.store.append(
             "page_written", actor=caller.actor, subject=path,
             payload={"content": content, "source_seqs": source_seqs},
         )
         return {"path": path, "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def direction_write(self, caller: Caller, content: str) -> dict[str, Any]:
+        _require(isinstance(content, str), "content must be a string")
+        with self.store.transaction():
+            index = self._wiki_page("index.md")
+            existing = index["content"] if index else ""
+            linked = index_with_direction(existing)
+            if linked != existing:
+                self._write_page(caller, "index.md", linked, index["source_seqs"] if index else [])
+            return self._write_page(caller, DIRECTION_PAGE, content, [])
 
     @handle("compactor", writes=True)
     def wiki_mark_ingested(self, caller: Caller, seqs: list[int]) -> dict[str, Any]:
@@ -1779,15 +1817,6 @@ class Core:
         with self.store.transaction():
             start = self._compaction_start(caller)
             _require(start is not None and start[0] == through_seq, "use this run's starting sequence")
-            prior = self.store.query_one("SELECT seq FROM events WHERE kind = 'wiki_compacted' AND actor = ?",
-                                         (caller.actor,))
-            if prior:
-                return {"seq": prior[0]}
-            _nonempty(summary, "summary")
-            pending = self.wiki_pending(caller, through_seq)
-            expected = {r["seq"] for rows in pending.values() for r in rows}
-            _require(isinstance(seqs, list) and all(type(s) is int for s in seqs) and set(seqs) == expected,
-                     "acknowledge exactly the pending source sequences for this batch")
             paths = set()
             for page in pages:
                 _require(isinstance(page, dict), "each page must contain path, content and source_seqs")
@@ -1803,5 +1832,15 @@ class Core:
                 _require(path != "index.md", "index.md cannot be deleted")
                 _require(path not in paths, "supply each path only once across writes and deletions")
                 paths.add(path)
+            prior = self.store.query_one("SELECT seq FROM events WHERE kind = 'wiki_compacted' AND actor = ?",
+                                         (caller.actor,))
+            if prior:
+                _check_compactor_paths(paths)
+                return {"seq": prior[0]}
+            _nonempty(summary, "summary")
+            pending = self.wiki_pending(caller, through_seq)
+            expected = {r["seq"] for rows in pending.values() for r in rows}
+            _require(isinstance(seqs, list) and all(type(s) is int for s in seqs) and set(seqs) == expected,
+                     "acknowledge exactly the pending source sequences for this batch")
             seq = publish_wiki_batch(self.store, caller, through_seq, pages, delete_paths, seqs, summary.strip())
             return {"seq": seq}
