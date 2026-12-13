@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 
 from . import agents
 from .config import Config
-from .core import Caller, Core, publish_wiki_batch, validate_wiki_path
+from .core import (
+    DIRECTION_INDEX_LINE, DIRECTION_PAGE, Caller, Core, index_with_direction, publish_wiki_batch, validate_wiki_path,
+)
 from .harvest import export_merged_source
 from .ids import new_id
 from .projector import wiki_changes
@@ -93,7 +95,8 @@ def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bo
         context = {
             "open_tensions": open_tensions(store),
             "recent_note_pages": [r[0] for r in store.query(
-                "SELECT path FROM wiki_pages WHERE content LIKE '%# Recently changed%' ORDER BY path"
+                "SELECT path FROM wiki_pages WHERE path != ? AND content LIKE '%# Recently changed%' ORDER BY path",
+                (DIRECTION_PAGE,),
             )],
         }
     run.task = f"Compact the wiki through starting sequence {start.seq}.\n" + json.dumps(context, ensure_ascii=False)
@@ -168,6 +171,12 @@ def _sourced_pages(pages: dict[str, str], source_seq: int) -> list[dict]:
     return [{"path": path, "content": content, "source_seqs": [source_seq]} for path, content in pages.items()]
 
 
+def _keep_stored_direction(candidate: dict[str, str], stored: dict[str, str]) -> None:
+    candidate.pop(DIRECTION_PAGE, None)
+    if DIRECTION_PAGE in stored:
+        candidate["index.md"] = index_with_direction(candidate["index.md"])
+
+
 def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool = False, yes: bool = False,
             allow_removals: bool = False) -> int:
     run = plan(cfg, home, rebuild=True)
@@ -205,6 +214,9 @@ def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool 
         agents.record(store, run, result)
         return result.exit_code
 
+    _keep_stored_direction(candidate, pages)
+    existing_count = len(pages)
+    pages.pop(DIRECTION_PAGE, None)
     changes = wiki_changes(pages, candidate)
     audit = store.append("rebuild_diffed", actor=caller.actor, subject=revision,
                          payload={"through_seq": through, "revision": revision, "changes": changes})
@@ -214,16 +226,16 @@ def rebuild(cfg: Config, store: Store, home: Path, timeout: int, *, apply: bool 
         return 0
     print("".join(changes.values()), end="", flush=True)
     removed = sorted(pages.keys() - candidate.keys())
-    if len(removed) * 2 > len(pages):
-        print(f"Warning: this rebuild would remove {len(removed)} of {len(pages)} existing wiki pages:")
+    if len(removed) * 2 > existing_count:
+        print(f"Warning: this rebuild would remove {len(removed)} of {existing_count} existing wiki pages:")
         for path in removed:
             print(f"  {path}")
         if yes and not allow_removals:
             print("Wiki not applied. Removing more than half the pages with --yes requires --allow-removals.",
                   file=sys.stderr)
             return 1
-    if not yes and not _confirm(f"Replace the wiki for {cfg.name} ({len(pages)} existing pages, "
-                                f"{len(candidate)} proposed)?", "--apply --yes"):
+    if not yes and not _confirm(f"Apply the wiki rebuild for {cfg.name} ({len(candidate)} pages to write, "
+                                f"{len(removed)} to remove)?", "--apply --yes"):
         return 0
     publish_wiki_batch(store, caller, through, _sourced_pages(candidate, audit.seq), removed, seqs,
                        f"Applied the independent wiki rebuild at {revision}.")
@@ -236,12 +248,17 @@ def unwrap(cfg: Config, store: Store, *, yes: bool = False) -> int:
     with store.transaction():
         through = store.max_seq()
         index = Core(store).wiki_read(caller)
+        pages = dict(store.query("SELECT path,content FROM wiki_pages"))
+        content = index["content"] or ""
+        if DIRECTION_PAGE in pages:
+            # The chief may have linked direction while the index was still wrapped.
+            content = content.removesuffix(DIRECTION_INDEX_LINE)
         try:
-            unpacked = _validate_page_map(json.loads(index["content"] or ""))
+            unpacked = _validate_page_map(json.loads(content))
         except ValueError:
             print("Nothing to unwrap. index.md must contain a JSON page map including index.md.")
             return 0
-        pages = dict(store.query("SELECT path,content FROM wiki_pages"))
+    _keep_stored_direction(unpacked, pages)
     changes = wiki_changes(pages, pages | unpacked)
     print("".join(changes.values()), end="", flush=True)
     if not yes and not _confirm(f"Publish the wiki pages unpacked from index.md for {cfg.name}?", "--yes"):

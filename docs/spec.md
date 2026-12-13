@@ -84,7 +84,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
-| wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief and shaper for gaps |
+| wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results and harvester for merged project integrations |
 | request | shape_requested, compact_requested | chief, on explicit request |
 | run | run_recorded, shaper_input_measured | headless runners at exit, the hourly chief usage recorder, and the server on a shaper run's context and wiki reads |
@@ -552,8 +552,9 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
 | `wiki_read(path?)` | all MCP roles | the index page with no path, else that page |
+| `direction_write(content)` | chief | page_written for direction.md in Justin's words on his request. Adds its index link in the same transaction if needed. |
 | `wiki_pending()` | compactor | completion records and deltas not yet ingested |
-| `wiki_write(path, content, source_seqs)` | compactor | page_written |
+| `wiki_write(path, content, source_seqs)` | compactor | page_written for a compactor-maintained page |
 | `wiki_publish(through_seq, pages, seqs, summary, delete_paths=[])` | compactor | atomically writes changed pages, deletes obsolete paths and acknowledges sources with a summary and review diff |
 | `wiki_mark_ingested(seqs)` | compactor | deltas_ingested |
 
@@ -629,7 +630,7 @@ Per item or group of items, one outcome:
 - **Revise a packet before its run starts** when late intake bears on its brief. The shaper judges fit from the items' text and refs. A proposed or discuss packet returns for a decision. After go, the approved goal and acceptance determine whether the revision keeps that go. During an active Codex hand-off the shaper can steer within the approved brief.
 - **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a complete shaping outcome. The shaper has no web access in either mode. When it needs an outside fact, it opens a research tension with the exact question for the chief to look up with Justin.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.
-- **Hold** ideas parked for later, including brainstorms, direction notes and records. Give the reason and use the default revisit interval unless there is a better date.
+- **Hold** ideas parked for later, including brainstorms and records. Give the reason and use the default revisit interval unless there is a better date.
 - **Leave an item open** while it awaits the answer to a tension or fresh intake.
 
 Readiness signals weigh on proposals; none is a hard gate:
@@ -693,11 +694,18 @@ Follow-ups are banked in the record, not added to intake, so they never reach th
 ### Wiki layout
 
 - `index.md` describes the project and its current priority, with one line per maintained page. Every role reads it. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
+- `direction.md` holds Justin's project philosophy in three Markdown sections. **Standing principles** guide choices, **Attitudes** describe how he wants to approach the work, and **Experiments** record what to try, for how long and what to look at to judge it. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
 - `architecture/<area>.md`: how each area works now.
 - `decisions.md` explains current choices and why alternatives were rejected.
 - `open-questions.md` describes open tensions and known unverified points.
 
-Each page describes the current product, with file paths for readers who need detail.
+For each experiment the chief creates an intake reminder labelled `experiment` with a
+`direction.md` reference and uses `item_hold` with the agreed number of days. The
+shaper leaves that reminder for Justin. At its deadline the chief asks him to keep,
+extend or scrap the experiment and records his verdict on the page. An extension
+reuses the same hold. Keeping or scrapping the experiment retires the reminder.
+
+Compactor-maintained pages describe the current product, with file paths for readers who need detail.
 Historical context belongs with decision rationale, open questions and unverified points.
 An optional short “Recently changed” note can cover the last one or two PRs. The next
 compaction folds it into the description or drops it. Agents read live packet state
@@ -711,9 +719,11 @@ The per-page unified diff covers all writes and deletions in a publication. The 
 
 A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. The compactor rebuilds a candidate from those sources, the decision log, open tensions and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. The diff shows PR-by-PR prose replaced by current behavior and any stored `in-flight.md` or `log.md` pages as proposed removals. The comparison leaves the stored pages intact.
 
+The compactor reads Justin's direction for context. Both manual and batch writes refuse edits to `direction.md`, its deletion or removal of its index link. Rebuild comparison and application use only compactor-maintained pages. sm discards generated direction content and includes the link to the stored page in the candidate index.
+
 Claude returns a JSON object with a `pages` array. Each entry contains a unique relative `.md` path in `path` and the full Markdown text in `content`. The candidate must include `index.md`. Harnesses can also return a plain path-to-content map. A page whose content is itself a JSON map of Markdown paths to strings invalidates the entire candidate before comparison or publication.
 
-`sm wiki-rebuild` runs the weekly comparison on demand. With `--apply`, the candidate also receives the pending deltas and gaps from the starting snapshot. The command prints the unified diff. If the rebuild would remove more than half of the existing pages, it warns and lists every removed path before asking for confirmation. Declining keeps the comparison and run record. Noninteractive application requires `--apply --yes`, plus `--allow-removals` when more than half would be removed. A confirmed rebuild publishes every candidate page and deletes all omitted paths in one transaction. Each page cites the rebuild comparison sequence, which identifies its source revision. The batch acknowledges the supplied sources and advances the compactor cursor through the starting snapshot. Later arrivals remain pending. The rebuild holds the compactor lock through confirmation and checks for intervening manual wiki edits before committing.
+`sm wiki-rebuild` runs the weekly comparison on demand. With `--apply`, the candidate also receives the pending deltas and gaps from the starting snapshot. The command prints the unified diff. If the rebuild would remove more than half of the existing pages, it warns and lists every removed path before asking for confirmation. Declining keeps the comparison and run record. Noninteractive application requires `--apply --yes`, plus `--allow-removals` when more than half would be removed. A confirmed rebuild replaces the compactor-maintained pages in one transaction. Each published page cites the rebuild comparison sequence, which identifies its source revision. The batch acknowledges the supplied sources and advances the compactor cursor through the starting snapshot. Later arrivals remain pending. The rebuild holds the compactor lock through confirmation and checks for intervening manual wiki edits before committing.
 
 `sm wiki-unwrap` repairs an index whose entire content is a valid path-to-content map including `index.md`. It shows the diff and publishes the unpacked pages in a single compactor batch after confirmation or with `--yes`. Each unpacked page cites the stored index revision. Other paths, pending sources and the compactor cursor are preserved. The repair uses the same compactor lock and snapshot check as rebuild apply. An ordinary index or invalid map produces a message and no publication.
 

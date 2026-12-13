@@ -104,6 +104,7 @@ This is the pattern Karpathy calls an LLM Wiki: raw sources the agent reads but 
 | --- | --- |
 | Raw sources | Merged PRs, completion packets, the repo |
 | Maintained wiki | Current architecture and behavior, decision rationale, open questions |
+| Project direction | Justin's standing principles, attitudes and experiments, recorded in his words by the chief |
 | Schema | The packet and completion-packet formats, plus the wiki's own structure |
 
 How it stays cheap and correct:

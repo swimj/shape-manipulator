@@ -16,8 +16,8 @@ project codebases ("codelines") and manages the work that flows into them:
   include free-form labels such as `long-term` at capture or add and remove them in
   any state with `item_label`. `item_list` can filter by label. The chief on Justin's word
   or the shaper can hold an item with a reason. Omit `revisit_after_days` to use
-  `policy.hold_revisit_days` (default 10). The shaper dates parked brainstorms, direction
-  notes and records. It sees open items and due holds with labels and a count of future
+  `policy.hold_revisit_days` (default 10). The shaper dates parked brainstorms and
+  records. It sees open items and due holds with labels and a count of future
   holds. A deadline wakes it once run spacing permits. Chief status lists holds that came
   due since its last look for Justin to review together. He can keep an idea by re-holding
   it, drop it, or move it into shaping. Only the chief on his word can call `item_drop`
@@ -103,7 +103,13 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Wiki** (compaction 2): the compactor rewrites affected sections in place so the chief and
   shaper can read how the product works now. Pages point to source files and keep event
   provenance in `source_seqs`. A publish can delete an obsolete page along with its index
-  line. The index page is permanent. sm supplies live packet state and merge history.
+  line. The index page is permanent. It links to `direction.md` once Justin records
+  his first entry with the chief. Only the chief, on his word, uses `direction_write`
+  to record his standing principles, attitudes and experiments in his words. The chief
+  and shaper read it when judging work. The compactor reads it for context, and wiki
+  rebuilds preserve its stored revision. Each experiment has an `experiment`-labelled
+  intake reminder held until its end date for Justin to keep, extend or scrap it.
+  sm supplies live packet state and merge history.
 
 It is modeled on an LSM tree; see `docs/vision.md`.
 
@@ -519,7 +525,7 @@ sm -i <project> call research_ask 'question=Which options are supported?'  # ask
 sm -i <project> call research_get id=q-37  # read the question and sourced report
 sm -i <project> tick reviewer    # review lessons eligible for a proposal
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
-sm -i <project> wiki-rebuild --apply  # review the diff and confirm replacing the entire wiki
+sm -i <project> wiki-rebuild --apply  # review and apply the diff to compactor-maintained pages
 sm -i <project> wiki-rebuild --apply --yes  # add --allow-removals if removing more than half the pages
 sm -i <project> wiki-unwrap      # review and unpack a page map stored in index.md (--yes skips the prompt)
 sm init <project> [--port N]     # create an instance; ports auto-increment from 8737

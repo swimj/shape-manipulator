@@ -45,11 +45,13 @@ code. The chief records missing project facts for the wiki. Investigator usage a
 under `chief` with subject `investigator` in `sm runs`. Use
 `sm -i <project> chief --dry-run` to inspect the agent definitions and tool lists.
 
-`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent.
+Ask the chief to record your standing principles, attitudes and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.
+
+`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. Only the chief can edit `direction.md` on your word.
 
 `sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. The rebuild returns one entry per page, including `index.md`. A page containing an entire JSON page map invalidates the candidate.
 
-To replace the wiki, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes writes every candidate page, deletes every omitted page, and acknowledges the pending sources included in the rebuild. If more than half of the existing pages would be removed, a warning lists their paths before the prompt. For noninteractive use, pass `--apply --yes` and add `--allow-removals` to authorize a removal of that size.
+To apply the comparison, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes replaces the compactor-maintained pages and acknowledges the pending sources included in the rebuild. Comparison and application preserve your stored direction page. If more than half of the existing pages would be removed, a warning lists their paths before the prompt. For noninteractive use, pass `--apply --yes` and add `--allow-removals` to authorize a removal of that size.
 
 If `index.md` contains the whole wiki as a JSON page map, run `sm -i <project> wiki-unwrap`. Review the diff and confirm to publish the unpacked pages in one batch, or use `--yes` for noninteractive repair. Running it on an ordinary wiki reports that there is nothing to unwrap.
 
