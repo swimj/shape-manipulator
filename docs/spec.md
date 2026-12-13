@@ -33,6 +33,7 @@ flowchart TB
     Decide["Mini CLI · sm decide"] -->|human:app| Store
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
     Chief["Chief<br/>interactive Claude · project thought partner"] --> MCP
+    Chief -->|shell enabled| CLI["Sandboxed sm CLI"] --> Store
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
     Research["Researcher<br/>claude -p, one question"] --> MCP
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
@@ -49,7 +50,10 @@ flowchart TB
   Harvester -->|"harvest pipe: completion record"| Store
 ```
 
-Claude roles reach the store only through the MCP server. The two pipes cross between the planes: the dispatcher sends approved packets out to the implementer as plain briefs, and the harvester brings merged PRs back as completion records, which sm writes. (The dispatcher and harvester call the core library directly, not through MCP.)
+Claude roles use the MCP server for control operations. The chief can also inspect live
+state through the sandboxed `sm` CLI. The dispatcher sends approved packets out to the
+implementer as plain briefs, and the harvester brings merged PRs back as completion
+records, which sm writes. Both call the core library directly.
 
 ## Data model
 
@@ -883,6 +887,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 
 | When edits take effect | Settings |
 | --- | --- |
+| Next fresh or resumed chief launch | `policy.chief_shell` controls Bash and Monitor together. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
@@ -899,6 +904,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - For a requested restart, sm releases the config locks, marks each targeted managed instance pending and polls its server role locks, reporting the busy role while active work finishes. The dispatcher leaves new work queued. As each instance becomes idle, sm holds all six locks through `launchctl kickstart -k` on its serve job, clears its mark and kicks its dispatcher. If the serve LaunchAgent is missing, sm asks Justin to restart `sm serve` himself. A requested restart that cannot run gives the command a nonzero exit status. An error or interrupt cleans up the command's pending marks.
 - `[policy].lesson_issue_repo` selects the upstream GitHub repository for approved sm lessons. It defaults to `swimj/shape-manipulator`.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
+- `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, first set the count to 1. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer, so switching Claude and Codex is a config change
@@ -908,7 +914,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` returns effective values in `implementer` and the active keys' `until` and `pinned` fields in `implementer_overrides`.
 - A plain set replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the merge policy, hand-off lane count, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell setting, merge policy, hand-off lane count, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Processes (launchd, in `ops/launchd/`)
@@ -948,7 +954,8 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   pass. Startup reports a refresh failure and exits.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
-  session UUID, launch kind, resume selection, Bash and channel flags.
+  session UUID, launch kind, resume selection, channel flag and effective `allow_bash`
+  value after any launch override.
   `running_session_check` records `running`, `not_running`, `unknown` or `not_checked`
   and the source of a conclusive result. A version probe
   has a one-second timeout and reports `unknown` on failure. The code-copy fields describe
@@ -1012,7 +1019,28 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   prints the unique `memory/imported-chief-memory-*/` folder containing the entire imported tree.
   An explicit built-in tool list permits code reading, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
-  the memory directory. The chief can use Bash when Justin passes `--allow-bash` at launch.
+  the memory directory.
+- With the shell on, only the main chief has Bash and Monitor. It uses them to run
+  `sm` commands, inspect local state and logs and perform read-only checks. Control
+  decisions still need Justin's word. Code changes reach the project through approved packets.
+  The chief uses the MCP handles for control writes and leaves config changes to Justin.
+- Claude Code starts in the regular permission flow with `permissions.defaultMode` set
+  to `default`. Bash rules cover both tools. Simple `sm` commands, listing and reading
+  files, searches and exact `git status`, `log`, `diff` and `show` calls, including
+  `git -C current` forms, can run without prompting. A PreToolUse hook checks literal
+  paths against the same scope as Read, including session uploads and symlink targets.
+  Direct reads of the instance's `config.toml` and `mcp-chief.json` are refused,
+  including links to those files. Other reads outside that scope, unrecognized
+  commands and flags, shell expansions, redirects, pipelines, command lists,
+  subshells and `sm handoff` (which takes a body file) ask Justin first. The hook
+  never grants permission on its own.
+- The Bash sandbox is required, with blanket sandbox approval and unsandboxed retries
+  disabled. It denies writes to the project, worktrees, published checkout slots
+  and uploads and denies reads of instance config and MCP credentials. Shell `sm` receives a token-free
+  selection of the instance's public settings at launch, scoped by `SM_HOME`. It can
+  open the live SQLite store, use its WAL and record CLI history. It cannot print
+  role credentials with `sm mcp-config`. The chief uses `config_view` on the server
+  for current settings.
 - The main chief can Read, Grep and Glob Justin's Claude Code and Rex attachments without prompting.
   sm pins a fresh session's UUID or uses the resumed conversation's UUID. It prepares
   `~/.claude/uploads/<session-id>/` at launch and lists that directory in Claude Code's
@@ -1059,8 +1087,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
   after a nonblocking wake on the store's private FIFO. Each connected stream starts at
   the current event sequence. Status remains the way to catch up after a disconnect.
 - For a timed check the chief can use `ScheduleWakeup`, then read the run through sm
-  when Claude Code wakes the open session. Only a chief launched with `--allow-bash` also has `Monitor`,
-  which can run shell commands and follows Bash permission rules.
+  when Claude Code wakes the open session.
 - The chief enables and pre-allows `WebSearch` and `WebFetch` for outside facts the code
   and wiki cannot answer. The chief keeps project names, private repository names, file paths,
   IDs and personal details out of search queries and fetched URLs. When using a result, it

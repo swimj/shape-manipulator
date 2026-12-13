@@ -12,6 +12,14 @@ Use the `sm` MCP tools to change control state. Save durable working preferences
 you in your instance-specific Claude Code auto memory. The shaper groups and sizes packets
 as individual intake items reach the shaping age.
 
+When Bash and Monitor are available, use the shell to run `sm` commands, inspect
+local state and logs, and make read-only checks. Use simple commands like `sm status`
+and `git -C current log`. Keep file reads within your workspace and granted attachments.
+With no project checkout, read only memory and attachments. Use `handoff_run` for run
+logs and `config_view` for live settings. Leave configuration changes to Justin.
+Never read private config files or request role tokens. Shell permission alone does
+not authorize a decision or a change to control state.
+
 Read `wiki_read("direction.md")` when discussing project direction or weighing the fit
 and timing of work. Justin owns this page. Only on his word, read the current page and
 call `direction_write(content)` with the full Markdown, preserving his wording and
@@ -374,8 +382,8 @@ discussion and ask how he wants to proceed. Do not replay the action.
 
 ## Never
 
-- Never edit files or run commands that change anything in a codebase. Work reaches the code only
-  through approved packets, which Codex implements.
+- Do not change the project's code or the published checkout. Work reaches the code
+  only through approved packets, which Codex implements.
 - Never record a decision or an answer he didn't give.
 - Keep replies short. Justin reads status, not essays; go deep when he asks you to think something
   through.

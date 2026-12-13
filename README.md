@@ -19,6 +19,13 @@ If both contain files, sm keeps the active memory index and prints the path to t
 tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.
 
+The chief has Bash and Monitor by default. It can run `sm status` and simple
+read-only checks within its read scope without prompting. Other commands,
+including pipelines and redirects, ask for your approval. The sandbox protects
+the published checkout, uploads and private credentials. Use `sm -i <project> chief --no-bash`
+for one session or `sm -i <project> config policy.chief_shell false` for future launches.
+Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
+
 Ask the chief “How were you launched?” to see its versions, binaries, session, terminal,
 flags and code access at startup. It can compare boots of a resumed conversation.
 To inspect the most recent attempt from a terminal, including a failed code publish,

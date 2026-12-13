@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from .config import CHIEF_CONFIG_ENV
 from .ids import is_handle
 from .store import now_iso
 
@@ -28,6 +29,7 @@ CHOICE_FIELDS = {
 }
 PUBLIC_SETTINGS = {
     "merge_policy": ("review", "auto"), "project.merge_policy": ("review", "auto"),
+    "policy.chief_shell": ("true", "false"),
     "implementer.reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
     "implementer.service_tier": ("default", "priority", "fast", "flex"),
 }
@@ -79,7 +81,7 @@ def _open(path: Path, flags: int) -> int:
 
 
 def _append(home: Path, line: bytes) -> None:
-    if not (home / "config.toml").is_file():
+    if not os.environ.get(CHIEF_CONFIG_ENV) and not (home / "config.toml").is_file():
         return
     (home / "locks").mkdir(exist_ok=True)
     path = home / FILENAME

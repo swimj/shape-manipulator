@@ -187,6 +187,7 @@ src/shape_manipulator/
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
+  chief_shell.py         # chief shell permissions, command checks and sandbox
   investigator_files.py  # investigator-only worktree reads and searches
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge
@@ -280,7 +281,7 @@ sync or Justin's decision to skip schedules the next one that many days from now
 `sm check-shaper` job records each due sync once. Both forms of `sm status` show the schedule.
 
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the merge policy, hand-off lane count, named routes and public implementer keys. Each instance validates an edit
+It accepts the chief shell setting, merge policy, hand-off lane count, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 For an implementer key, add `--until 23:59` for local time today or supply a future ISO
@@ -433,7 +434,15 @@ Tried first, written into `docs/spec.md` once they hold up:
   Relaunch with `sm chief --continue` to pick up a new Rex folder. The hook reserves uploads
   for the main chief and checks the live session ID for Claude Code attachments. Read refusals
   explain the agent's scope and identify a readable code copy or in-flight worktree when relevant.
-  `--allow-bash` adds Bash and Monitor with Bash's usual permission checks.
+- **Chief shell.** Bash and Monitor are on by default. Set `sm -i <project> config policy.chief_shell false`
+  to turn both off from the next launch. `--no-bash` and `--allow-bash` override the setting for
+  one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.
+  The chief uses the shell for `sm`, local state, logs and read-only checks. Code changes go
+  through approved packets. Claude Code allows simple `sm` calls and a narrow set of reads.
+  A PreToolUse hook checks file arguments against the chief's read scope and asks Justin
+  about other commands, including chains, redirects and recursive link following.
+  The sandbox protects uploads, published checkouts and role credentials. Shell `sm` uses
+  public settings from launch and live instance data. Use `config_view` for current settings.
 - **Chief web access.** The chief pre-allows WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and
   fetched URLs and tells Justin what it looked up and which source it used.
@@ -618,7 +627,7 @@ Claude Code `2.1.337` (packet worktrees):
   check live packet state on each read or search, including for attached and joined work.
   With a local model fixture, it read a running packet's note and a PR-open packet's
   note. Merge and abandonment each closed access on the next read. The chief's Read
-  and optional Bash kept their workspace boundary.
+  tool kept its workspace boundary.
   [Claude Code subagent MCP servers](https://code.claude.com/docs/en/sub-agents#scope-mcp-servers-to-a-subagent)
 
 Claude Code `2.1.339` (background research):
@@ -639,7 +648,6 @@ Claude Code `2.1.341` (interactive chief background tasks):
 - The chief has `TaskStop` for cancellation and `ScheduleWakeup` for a timed status
   check. The latter delivered the requested prompt to the idle terminal session.
   The chief reads sm on waking.
-  The shell-capable `Monitor` tool shares the chief's `--allow-bash` gate.
 - `sm chief` passes `--dangerously-load-development-channels server:sm`. Accept
   Claude Code's local development channel confirmation in the terminal at launch.
   The chief's HTTP client requests the channel with its role token and `X-SM-Channel`.
@@ -647,6 +655,15 @@ Claude Code `2.1.341` (interactive chief background tasks):
   carry generated handles only. The chief reads the titles and details through its
   existing tools. Disconnected sessions catch up through status.
   [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
+
+Claude Code `2.1.346` (chief shell):
+
+- Use `permissions.defaultMode = "default"` in the launch settings. An interactive session
+  without it starts in Auto and can approve an unmatched command. `Bash(sm *)` covers
+  both Bash and Monitor. In a local model fixture, Claude checked each part of a pipe
+  or command list. A wildcard on `git diff`, `log` or `show` also accepted `--output`,
+  so use exact Git rules. Keep `sandbox.enabled` on and `autoAllowBashIfSandboxed` off.
+  [Claude Code permissions](https://code.claude.com/docs/en/permissions)
 
 Codex app-server (the default implementer):
 

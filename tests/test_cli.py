@@ -594,7 +594,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     assert argv[argv.index("--dangerously-load-development-channels") + 1] == "server:sm"
     builtins = {
         "Agent", "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
-        "TaskStop", "ScheduleWakeup",
+        "TaskStop", "ScheduleWakeup", "Bash", "Monitor",
     }
     assert set(argv[argv.index("--tools") + 1].split(",")) == builtins
     assert argv[argv.index("--agent") + 1] == "chief"
@@ -620,10 +620,10 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     assert settings["env"]["CLAUDE_CODE_FORK_SUBAGENT"] == "0"
     session_id = argv[argv.index("--session-id") + 1]
     assert str(UUID(session_id)) == session_id
-    assert settings["permissions"] == {"blockReadsOutsideWorkingDirectories": True,
-                                       "blockWritesOutsideWorkingDirectories": True,
-                                       "deny": ["Edit(~/.claude/uploads/**)"],
-                                       "additionalDirectories": [str(Path.home() / ".claude/uploads" / session_id)]}
+    permissions = settings["permissions"]
+    assert permissions["blockReadsOutsideWorkingDirectories"] and permissions["blockWritesOutsideWorkingDirectories"]
+    assert "Edit(~/.claude/uploads/**)" in permissions["deny"]
+    assert permissions["additionalDirectories"] == [str(Path.home() / ".claude/uploads" / session_id)]
     assert not copy.exists()
 
 
@@ -686,7 +686,7 @@ def test_chief_refuses_linked_memory_paths(sm_home, tmp_path, capsys, linked):
 
 
 @pytest.mark.parametrize("resume", [False, True])
-@pytest.mark.parametrize("bash_args", [[], ["--allow-bash"]])
+@pytest.mark.parametrize("bash_args", [[], ["--no-bash"]])
 def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bash_args):
     from shape_manipulator import config
 
@@ -771,20 +771,76 @@ def test_chief_identity_warnings_and_legacy_hooks(sm_home, monkeypatch, tmp_path
     assert payload["systemMessage"] == payload["hookSpecificOutput"]["additionalContext"] == result.stderr.strip()
 
 
-def test_chief_bash_is_opt_in_and_never_reaches_investigator(sm_home, capsys):
-    code, out, _ = run(capsys, "chief", "--dry-run", "--allow-bash")
+@pytest.mark.parametrize(("configured", "flags", "enabled"), [
+    (None, [], True), ("true", ["--no-bash"], False), ("false", [], False),
+    ("false", ["--allow-bash"], True), (None, ["--allow-bash"], True),
+])
+def test_chief_shell_permissions(sm_home, capsys, configured, flags, enabled):
+    from shape_manipulator import config
+
+    if configured:
+        assert run(capsys, "config", "policy.chief_shell", configured) == (0, f"policy.chief_shell = {configured}\n", "")
+    before = (sm_home / "config.toml").read_bytes()
+    code, out, _ = run(capsys, "chief", "--dry-run", *flags)
     assert code == 0 and out.splitlines()[0] == f"cd {sm_home / 'chief-code'}"
+    assert (sm_home / "config.toml").read_bytes() == before
     argv = shlex.split(out.splitlines()[1])
-    assert {"Bash", "Monitor", "WebSearch", "WebFetch"} <= set(argv[argv.index("--tools") + 1].split(","))
     definitions = json.loads(argv[argv.index("--agents") + 1])
-    assert {"Bash", "Monitor"} <= set(definitions["chief"]["tools"])
-    assert {"Bash", "Monitor"}.isdisjoint(definitions["investigator"]["tools"])
+    shell = {"Bash", "Monitor"}
+    for tools in (argv[argv.index("--tools") + 1].split(","), definitions["chief"]["tools"]):
+        assert shell.intersection(tools) == (shell if enabled else set())
+    assert shell.isdisjoint(definitions["investigator"]["tools"])
     allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
-    assert {"Bash", "Monitor"}.isdisjoint(allowed)
-    assert argv[argv.index("--permission-mode") + 1] == "manual"
+    assert shell.isdisjoint(allowed)
+    assert "--permission-mode" not in argv
     settings = json.loads(argv[argv.index("--settings") + 1])
-    assert settings["sandbox"]["filesystem"]["denyWrite"] == ["~/.claude/uploads"]
+    permissions = settings["permissions"]
+    assert not any(token in out for token in config.load().tokens.values())
     assert not (sm_home / "chief-code").exists()
+    if not enabled:
+        assert "sandbox" not in settings and "allow" not in permissions
+        assert config.CHIEF_CONFIG_ENV not in settings["env"]
+        return
+    assert permissions["defaultMode"] == "default"
+    assert {"Bash(sm *)", "Bash(ls *)", "Bash(cat *)", "Bash(grep *)", "Bash(tail *)",
+            "Bash(git status)", "Bash(git log)", "Bash(git diff)", "Bash(git show)"} <= set(permissions["allow"])
+    assert shell.union({"Bash(*)", "Bash(git *)", "Bash(git diff *)", "Bash(rg *)"}).isdisjoint(permissions["allow"])
+    sandbox = settings["sandbox"]
+    assert sandbox["enabled"] and sandbox["failIfUnavailable"]
+    assert not sandbox["autoAllowBashIfSandboxed"] and not sandbox["allowUnsandboxedCommands"]
+    files = sandbox["filesystem"]
+    assert {"~/.claude/uploads", "~/Library/Application Support/rex/uploads"} <= set(files["denyWrite"])
+    assert {str(sm_home / x) for x in ("config.toml", "mcp-chief.json")} <= set(files["denyRead"])
+    assert str(sm_home / "config.toml") not in files["allowRead"]
+
+
+def test_chief_shell_per_instance_and_bulk_config(monkeypatch, capsys):
+    monkeypatch.delenv("SM_HOME")
+    for name in ("first", "second"):
+        assert run(capsys, "init", name)[0] == 0
+    key = "policy.chief_shell"
+    assert run(capsys, "-i", "first", "config", key, "false")[0] == 0
+    assert run(capsys, "config", "--all-instances", key) == (
+        0, f"first: {key} = false\nsecond: {key} = true\n", "")
+    assert run(capsys, "config", "--all-instances", key, "true")[0] == 0
+    assert run(capsys, "-i", "first", "config", key) == (0, f"{key} = true\n", "")
+
+
+def test_chief_shell_existing_instance_and_invalid_settings(sm_home, capsys):
+    from shape_manipulator import config
+
+    path = sm_home / "config.toml"
+    with config.edit_config(path) as doc:
+        del doc["policy"]["chief_shell"]
+    assert run(capsys, "config", "policy.chief_shell") == (0, "policy.chief_shell = true\n", "")
+    assert "Bash" in run(capsys, "chief", "--dry-run")[1]
+    before = path.read_bytes()
+    assert run(capsys, "config", "policy.chief_shell", "no")[0] == 1
+    assert path.read_bytes() == before
+    with config.edit_config(path) as doc:
+        doc["policy"]["chief_shell"] = "false"
+    code, out, err = run(capsys, "chief", "--dry-run")
+    assert code and not out and "policy.chief_shell must be true or false" in err
 
 
 def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path):
@@ -899,7 +955,7 @@ def test_chief_rex_uploads(sm_home, capsys, allow_bash):
     image.touch()
     assert "relaunch with sm chief --continue" in check_before_upload("chief", "Read", False, file_path=str(image))
 
-    code, out, _ = run(capsys, "chief", "--dry-run", *(["--allow-bash"] if allow_bash else []))
+    code, out, _ = run(capsys, "chief", "--dry-run", *([] if allow_bash else ["--no-bash"]))
     assert code == 0
     argv = shlex.split(out.splitlines()[1])
     settings = json.loads(argv[argv.index("--settings") + 1])
@@ -1112,6 +1168,8 @@ def test_chief_prompt_renders(sm_home):
     assert re.fullmatch(r"sm chief guidance version: [0-9a-f]{64}", stamp)
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
+    assert "Bash and Monitor" in prompt and "read-only checks" in prompt
+    assert "Do not change the project's code" in prompt and "only through approved packets" in prompt
     assert "app_actions_since_last_look" in prompt and "conflicts with your" in prompt
     assert "~/.claude/uploads/<session-id>/" in prompt
     assert "~/Library/Application Support/rex/uploads/" in prompt
