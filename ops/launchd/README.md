@@ -15,6 +15,9 @@ A go wakes dispatch immediately, with a five-minute timer as fallback. Harvest r
 
 The shaper checks for signals every minute and after server writes. Its custodial pass runs daily. Upgrading an instance with the old three-hour default installs the daily job. A custom legacy interval carries over. Set `policy.shaper_custodial_interval_hours` to override it.
 
+The same minute job checks the chief's next sync time. An elapsed appointment sends one
+“Sync due” notice to the connected chief, even when the project has no shaping work.
+
 The compactor checks every ten minutes for a request, the batch threshold, or pending work due for the daily pass. A separate job runs the independent wiki comparison weekly. The instance's `runs/launchd-*.log` files hold job output.
 
 The `research` job checks the chief’s question queue every minute. It runs one question

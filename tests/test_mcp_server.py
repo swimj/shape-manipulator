@@ -24,7 +24,7 @@ from shape_manipulator import agents, chief_events, cli, config, launchd, mcp_se
 from shape_manipulator.config import Config
 from shape_manipulator.core import HANDLES, Caller, Core
 from shape_manipulator.mcp_server import http_app
-from shape_manipulator.store import Store
+from shape_manipulator.store import Store, utc_iso
 
 TOKENS = {"chief": "tok-chief", "shaper": "tok-shaper", "compactor": "tok-compactor"}
 
@@ -172,23 +172,24 @@ def test_only_the_interactive_chief_negotiates_a_channel(server):
         assert httpx.get(cfg.mcp_url, headers=headers).status_code == status
 
 
+@contextmanager
+def connected_chief(cfg):
+    headers = cli.mcp_client_config(cfg, "chief", chief_channel=True)["mcpServers"]["sm"]["headers"]
+    with httpx.stream("GET", cfg.mcp_url, headers=headers, timeout=3) as stream:
+        stream.raise_for_status()
+        lines = stream.iter_lines()
+        assert next(lines) == ": sm chief connected"
+        yield (json.loads(line[6:]) for line in lines if line.startswith("data: "))
+
+
 def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
     cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
     core = cli._core(cfg)
     producer = Store(cfg.db_path)  # a dispatcher, harvester or role worker owns its own connection
-    headers = cli.mcp_client_config(cfg, "chief", chief_channel=True)["mcpServers"]["sm"]["headers"]
     secret = "private token or free-form instructions"
 
     def append(kind, subject, actor="shaper:run_1", **payload):
         return producer.append(kind, actor=actor, subject=subject, payload=payload)
-
-    @contextmanager
-    def connected():
-        with httpx.stream("GET", cfg.mcp_url, headers=headers, timeout=3) as stream:
-            stream.raise_for_status()
-            lines = stream.iter_lines()
-            assert next(lines) == ": sm chief connected"
-            yield (json.loads(line[6:]) for line in lines if line.startswith("data: "))
 
     def message(notifications):
         notice = next(notifications)
@@ -200,7 +201,7 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
     append("packet_merged", "pkt_old")
     assert not (tmp_path / "state.db.chief-wake").exists()
     with serving(cfg, core):
-        with connected() as notifications:
+        with connected_chief(cfg) as notifications:
             for handle in ("aa", "bb", "cc", "dd", "ee"):
                 append("packet_proposed", "pkt_" + handle, handle=handle, title=secret,
                        execution="attached" if handle == "ee" else "handoff")
@@ -232,13 +233,85 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
             ]
             assert message(notifications) == "sm event. PR feedback needs you: ff."
         append("packet_merged", "pkt_dd")
-        with connected() as notifications:
+        with connected_chief(cfg) as notifications:
             with pytest.raises(ValueError), producer.transaction():
                 append("packet_merged", "pkt_bb")
                 raise ValueError("rollback")
             append("packet_merged", "pkt_aa")
             assert message(notifications) == "sm event. Packet merged: aa."
     producer.close()
+    core.store.close()
+
+
+def test_idle_clock_notifies_connected_chief_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SM_HOME", str(tmp_path))
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+    past = utc_iso(datetime.now(UTC) - timedelta(days=1))
+    with serving(cfg, core), connected_chief(cfg) as notices:
+        assert cli.main(["call", "sync_schedule", f"at={past}"]) == 0
+        assert cli.main(["check-shaper"]) == 0
+        notice = next(notices)
+        assert notice["method"] == "notifications/claude/channel"
+        assert notice["params"]["content"] == "sm event. Sync due."
+
+        due, = core.store.events(kinds=["sync_due"])
+        assert due.actor == "system:clock" and due.payload["next_at"] == past
+        assert not agents.has_work(core.store, "shaper")
+        assert cli.main(["check-shaper"]) == 0
+        assert cli.main(["call", "sync_schedule", f"at={past}"]) == 0
+        assert cli.main(["check-shaper"]) == 0
+        assert core.store.max_seq() == due.seq
+        assert cli.main(["status"]) == 0
+        assert f"Next sync: {past} (due)" in capsys.readouterr().out
+        assert cli.main(["status", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["sync"] == {"next_at": past, "due": True, "last_held_at": None}
+        core.store.rebuild_index()
+        assert cli.main(["check-shaper"]) == 0 and core.store.max_seq() == due.seq
+        core.store.append("packet_proposed", actor="shaper:test", subject="pkt_aa", payload={"handle": "aa"})
+        core.store.append("packet_merged", actor="harvester", subject="pkt_aa")
+        assert next(notices)["params"]["content"] == "sm event. Packet merged: aa."
+    core.store.close()
+
+
+def test_chief_schedules_holds_skips_and_moves_syncs(tmp_path):
+    path = tmp_path / "config.toml"
+    cfg, _ = config.init(path, project_name="demo", port=free_port())
+    with config.edit_config(path) as doc:
+        del doc["policy"]["sync_interval_days"]  # An existing instance.
+    assert config.load(path).policy["sync_interval_days"] == 7
+    core = cli._core(cfg)
+    now = datetime(2026, 12, 10, 18, tzinfo=UTC)
+    core.clock = lambda: now
+    with serving(cfg, core):
+        def chief(tool, **kwargs):
+            return payload(call(cfg, "chief", tool, kwargs))
+
+        assert chief("status")["sync"] == {"next_at": None, "due": False, "last_held_at": None}
+        first = utc_iso(now)
+        assert chief("sync_schedule", outcome="held") == {
+            "next_at": utc_iso(now + timedelta(days=7)), "last_held_at": first, "due": False,
+        }
+        assert chief("sync_set_interval", days=14) == {"interval_days": 14}
+        assert config.load(path).policy["sync_interval_days"] == 14
+        now += timedelta(days=9)
+        assert chief("status")["sync"]["due"] is True
+        skipped = chief("sync_schedule", outcome="skipped")
+        assert skipped == {"next_at": utc_iso(now + timedelta(days=14)), "last_held_at": first, "due": False}
+        assert [event.kind for event in core.store.events()] == ["sync_held", "sync_due", "sync_skipped"]
+        moved = chief("sync_schedule", at="2027-01-05T09:30:00-05:00")
+        assert moved == {**skipped, "next_at": "2027-01-05T14:30:00.000000Z"}
+        assert chief("status")["sync"] == moved
+        for args in ({}, {"outcome": "later"}, {"at": "2027-01-01"}, {"at": moved["next_at"], "outcome": "held"}):
+            assert call(cfg, "chief", "sync_schedule", args).is_error
+        assert call(cfg, "chief", "sync_set_interval", {"days": 0}).is_error
+        assert core.store.verify() == []
+        core.store.rebuild_index()
+        assert chief("status")["sync"] == moved
+        with config.edit_config(path) as doc:
+            doc["policy"]["sync_interval_days"] = False
+        assert call(cfg, "chief", "sync_schedule", {"outcome": "held"}).is_error
+        assert chief("status")["sync"] == moved
     core.store.close()
 
 

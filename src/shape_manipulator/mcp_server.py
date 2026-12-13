@@ -277,12 +277,26 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "item_label", id=id, add=add, remove=remove)
 
     @registry.add_tool
+    async def sync_schedule(ctx: Context, at: str | None = None, outcome: str | None = None) -> dict[str, Any]:
+        """Set or move the next sync to the ISO 8601 time agreed with Justin (include a UTC offset or Z).
+        Alternatively, pass outcome='held' after a sync or 'skipped' when Justin skips one.
+        Either outcome schedules the next sync one configured interval from now. [chief]"""
+        return await call(ctx, "sync_schedule", at=at, outcome=outcome)
+
+    @registry.add_tool
+    async def sync_set_interval(ctx: Context, days: int) -> dict[str, int]:
+        """On Justin's word, set policy.sync_interval_days for future held or skipped syncs.
+        Use sync_schedule(at) to move an existing appointment. [chief]"""
+        return await call(ctx, "sync_set_interval", days=days)
+
+    @registry.add_tool
     async def status(ctx: Context, guidance_version: str = "", tools_version: str = "",
                      peek: bool = False) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
         active lessons, lesson proposals, and completions since this role last looked. Chiefs also see pending
-        outside hand-ins, holds that came due and Mac app decisions since their last look, open or stopped
-        research and newly answered questions. Set peek=true to include older answers and preserve the
+        outside hand-ins, the next sync and whether it is due, holds that came due and Mac app decisions
+        since their last look, open or stopped research and newly answered questions. Set peek=true to
+        include older answers and preserve the
         last-look cursor. Chiefs pass their current guidance_version and
         tools_version={tools_version}. [chief, shaper, research]"""
         return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version, peek=peek)

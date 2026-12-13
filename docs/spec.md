@@ -62,7 +62,7 @@ Every state change is one row. Rows are never updated or deleted.
 | --- | --- | --- |
 | seq | integer, autoincrement | global order; cursors point at it |
 | ts | text (ISO 8601 UTC) | when it was written |
-| ledger | text | inbox, research, intake, shaping, decision, dispatch, completion, wiki, intervention, request, run |
+| ledger | text | sync, inbox, research, intake, shaping, decision, dispatch, completion, wiki, intervention, request, run |
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
 | subject | text | id of the research question, hand-in, item, packet, tension or page it's about |
@@ -76,6 +76,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
+| sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
 | inbox | handin_received, handin_dismissed | outside:handoff on submission, chief on dismissal |
 | research | research_thread_opened, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
@@ -92,6 +93,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
+- **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
 - **research_questions** holds the question, refs, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. A pending row becomes accepted with its item ID or dismissed with its reason.
@@ -466,19 +468,37 @@ deadline. Justin can read the reason later or file the idea as new intake.
 
 ## Handles
 
-The MCP server exposes these tools, and each client's role token decides which ones it can call. Every write tool appends events; none edits the index directly.
+The MCP server exposes these tools, and each client's role token decides which ones it can call. Tools record control state by appending events. The projector writes the index. Configuration lives in the instance's private TOML file.
 
 Roles: **chief** (the interactive Claude session you talk to), **shaper**, **research**, **reviewer** and **compactor** (headless Claude). The implementer (Codex by default; headless Claude by config) is not an MCP role: it has no token and no tools here. The dispatcher and harvester, and the completion writer the harvester runs, call the same core library directly, not through MCP.
 
 Role checks apply to reads and writes. The chief is your right hand for the project. It reads all control state, brings recent work into discussions about direction and uses your direction and taste to help coordinate the agents. You can move between asking for a fix and thinking through the underlying problem in the same conversation. The chief captures intake when you ask or when concrete work clearly emerges. While you're exploring, it can offer to capture a thought. It records decisions, tension answers and lesson closures only on your explicit word.
 
-For a weekly sync, the chief reviews your chosen period, the time since the last known sync or the past seven days. It uses dated events independently of the status cursor to connect decisions with completions, banked follow-ups, interventions and lessons, including merges you've already seen. It discusses what those choices mean for the project and captures only what you want kept from the review.
+Justin can ask for a sync at any time. When no appointment is set, the chief agrees on a time
+with him and records it with `sync_schedule(at=...)`. The minute `sm check-shaper` job checks
+the deadline even on an idle instance. In one transaction it records `sync_due` for an elapsed,
+unannounced appointment. Replacing an appointment also checks its deadline in the write
+transaction. A connected chief receives one “Sync due” notice, checks the appointment is
+still due and briefly asks Justin whether he wants to sync. It stays due until he holds,
+skips or moves it.
+Chief status and both CLI status formats show the next time and whether it is due.
+
+During a sync, the chief batches all currently due holds for Justin to keep, drop or turn into
+work and brings up anything else waiting on him. It reviews his chosen period, the time since
+the last known sync or the past seven days. It uses dated events independently of the status
+cursor to connect decisions with completions, banked follow-ups, interventions and lessons,
+including merges he has already seen. It discusses what those choices mean for the project and
+captures what he wants to keep. After the review, the chief records `sync_held`. If Justin
+chooses to skip, it records `sync_skipped`. Each schedules the next appointment one configured
+interval from the time of the action. Moving the appointment stores the agreed time directly.
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
 | `chief_reload(tools_version?)` | chief | Return the current chief prompt, MCP instructions and guidance version with a supersession notice. A missing or stale tools version prompts Justin to reopen the session. |
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
 | `chief_launch(launch_id?)` | chief | Read the boot identified by SessionStart. Omit the ID for the instance's latest attempt. The result links to the previous boot of the same Claude conversation. |
+| `sync_schedule(at?, outcome?)` | chief | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"`. Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. |
+| `sync_set_interval(days)` | chief | Set Justin's chosen recurrence in the instance config. The next held or skipped sync uses it. |
 | `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
@@ -841,6 +861,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - Config reads recognize a single `policy.light_implementers` entry as `light`. Upgrade or the next locked config edit saves it under `[routes.light]` and removes the list. A partial legacy entry inherits its missing key from the effective instance settings. On an unpinned instance the first implementer bootstrap supplies that key before migration is saved.
 - After releasing the config locks, sm marks each targeted managed instance pending and polls its server role locks, reporting the busy role while active work finishes. The dispatcher leaves new work queued. As each instance becomes idle, sm holds all six locks through `launchctl kickstart -k` on its serve job, clears its mark and kicks its dispatcher. If the serve LaunchAgent is missing, sm asks Justin to restart `sm serve` himself. A requested restart that cannot run gives the command a nonzero exit status. An error or interrupt cleans up the command's pending marks.
 - `[policy].lesson_issue_repo` selects the upstream GitHub repository for approved sm lessons. It defaults to `swimj/shape-manipulator`.
+- `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, first set the count to 1. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer, so switching Claude and Codex is a config change
@@ -992,7 +1013,7 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 - The interactive chief receives live notices over its authenticated `/mcp` connection.
   A completed shaper pass reports the handles it left awaiting a decision together.
   Merges, hand-offs blocked on a question, attached stops with `stop_reason = "plan_ready"`,
-  PR feedback finishes that record a `feedback_question` and answered research questions
+  PR feedback finishes that record a `feedback_question`, answered research questions and due syncs
   also send notices. The chief looks up the handles and tells Justin in the conversation,
   including through Remote Control. For an attached plan it gives him
   `sm -i <project> attach <handle>` to run in a terminal on the mini. Only Justin's explicit

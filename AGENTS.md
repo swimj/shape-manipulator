@@ -39,8 +39,10 @@ project codebases ("codelines") and manages the work that flows into them:
   merge work use the default. Doubt or an unconfigured light route also calls for the default.
 - **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
   all control state, connects recent work with his thinking about direction and captures intake
-  when he asks or concrete work clearly emerges. In a weekly sync it reviews decisions, merges,
-  follow-ups, interventions and lessons over the period with him. It works through the shaper's
+  when he asks or concrete work clearly emerges. Justin can ask for a sync anytime. He and
+  the chief agree on the first time. When it comes due the chief nudges him once. In a
+  sync they review due holds together, outstanding decisions, merges, follow-ups,
+  interventions and lessons. It works through the shaper's
   questions with him and records his go, no-go, discuss or defer on shaped packets. Defer parks a proposed or
   discuss packet with its brief and items intact and frees its proposal slot. On Justin's
   word the chief can decide it directly or use `undefer` to restore it to proposed even
@@ -65,7 +67,7 @@ project codebases ("codelines") and manages the work that flows into them:
   the background while Justin and the chief continue their conversation.
   The open chief also receives sm channel notices for new proposals at the end of
   a shaper pass, merges, blocked hand-offs, attached plans ready to join, PR feedback
-  that leaves a question and answered research. It reads the referenced records and tells
+  that leaves a question, answered research and a due sync. It reads the referenced records and tells
   Justin in the terminal or through Remote Control. For an attached plan it gives him
   `sm -i <project> attach <handle>` to run in a terminal on the mini.
 - **Background research**: on Justin's request, the chief records his question and refs with
@@ -252,6 +254,12 @@ The log keeps one rotated copy. The chief can filter the newest records by subco
 
 Single-instance commands use `SM_HOME` (an explicit folder), else `sm -i <project>` or
 `SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
+
+The chief uses `sync_schedule(at=...)` for an agreed appointment and `sync_set_interval(days=...)`
+for its recurrence. The latter sets `policy.sync_interval_days` (default 7). Recording a held
+sync or Justin's decision to skip schedules the next one that many days from now. The minute
+`sm check-shaper` job records each due sync once. Both forms of `sm status` show the schedule.
+
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
 It accepts the merge policy, hand-off lane count, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
@@ -497,6 +505,8 @@ sm -i <project> feedback <handle> "<message>"  # revise the open PR in its origi
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
+sm -i <project> call sync_schedule at=2027-01-08T10:00:00-05:00  # set or move the next sync
+sm -i <project> call sync_set_interval days=14  # agree on a two-week interval
 sm -i <project> work             # board of open work
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads

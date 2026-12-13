@@ -88,7 +88,7 @@ class RunResult:
 def has_work(store: Store, role: str, *, now: datetime | None = None) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    if store.query_one("SELECT 1 FROM events e WHERE seq > ? AND ledger NOT IN ('inbox','research')"
+    if store.query_one("SELECT 1 FROM events e WHERE seq > ? AND ledger NOT IN ('inbox','research','sync')"
                        " AND actor NOT GLOB 'research:*' AND actor NOT GLOB ?"
                        f" AND (? != 'shaper' OR (e.kind != 'item_revisit_due' AND {VISIBLE_TO_SHAPER})) LIMIT 1",
                        (cursor, f"{role}:*", role, utc_iso(now or datetime.now(UTC)))):
@@ -164,7 +164,10 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
 
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     result = core.call(caller, name, **kwargs)
-    if not HANDLES[name].writes or name in ("open_research_thread", "close_research_thread", "research_ask", "research_report"):
+    if not HANDLES[name].writes or name in (
+        "open_research_thread", "close_research_thread", "research_ask", "research_report",
+        "sync_schedule", "sync_set_interval",
+    ):
         return result
     try:
         changes_parent = name == "packet_revise" and kwargs.get("builds_on") is not None
