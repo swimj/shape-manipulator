@@ -25,7 +25,7 @@ from typing import Any, Callable
 
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
-from .config import DEFAULT_AGENTS, Config, LockBusy
+from .config import DEFAULT_AGENTS, Config, LockBusy, load_for_server
 from .core import (
     BLOCKED_WITHOUT_TENSION, EXPLICIT_SHAPE_REQUEST, HANDLES, PENDING_REVISITS, VISIBLE_TO_SHAPER,
     Caller, Core, intake_created_cutoff,
@@ -176,8 +176,9 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
             launchd.kick_dispatcher(instance_dir)
         if name == "request_compact":
             trigger_tick(instance_dir, "compactor")
-        if cfg.policy["shape_on_request"]:
-            wake_shaper(core.store, cfg, instance_dir)
+        current = load_for_server(instance_dir) or cfg
+        if current.policy["shape_on_request"]:
+            wake_shaper(core.store, current, instance_dir)
     except Exception:
         # The handle has already committed. Let the timers retry the wake.
         logging.getLogger(__name__).exception("wake after %s failed", name)

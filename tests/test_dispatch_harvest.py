@@ -1811,7 +1811,8 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     current = {**old, "reasoning_effort": "high"}
     defaults = {"model": "standard", "reasoning_effort": "medium"}
     cfg.implementer = {**defaults, "service_tier": "default"}
-    cfg.routes = {"light": old, "batch": {"model": "batch-model", "reasoning_effort": "low"}}
+    cfg.routes = {"light": old}
+    batch_settings = {"model": "batch-model", "reasoning_effort": "low"}
     path.write_text(config.render(cfg))
     core = cli._core(cfg)
     server = Mock(spec=codex_app.AppServer)
@@ -1830,6 +1831,7 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     batch = waiting("default")
     with config.edit_config(path) as doc:
         doc["routes"]["light"] = current
+        doc["routes"]["batch"] = batch_settings
     assert core.shaper_context(SHAPER)["routes"]["light"] == current
     for pid in (light, pinned, default):
         core.packet_decide(CHIEF, pid, "go")
@@ -1841,11 +1843,11 @@ def test_kickoff_resolves_waiting_routes_and_preserves_chief_pin(world, monkeypa
     core.store.rebuild_index()
     assert core.packet_get(CHIEF, legacy)["route"] == "light"
     snap = snapshot(config.load(path), view="live")
-    assert snap["implementer_routes"] == {"light": current, "batch": cfg.routes["batch"], "default": defaults}
+    assert snap["implementer_routes"] == {"light": current, "batch": batch_settings, "default": defaults}
     assert {p["id"]: p["route"] for p in snap["packets"]} == {
         light: "light", default: "default", pinned: "pinned", legacy: "light", batch: "batch"}
 
-    expected = {light: current, pinned: old, default: defaults, legacy: current, batch: cfg.routes["batch"]}
+    expected = {light: current, pinned: old, default: defaults, legacy: current, batch: batch_settings}
 
     def execute(plan, *, settings, on_thread_started, **kwargs):
         assert settings == {**expected[plan.subject], "service_tier": "default"}
@@ -2709,7 +2711,9 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
 @pytest.mark.parametrize("outcome, title", [("integrate-into-project", None), ("integrate-into-sm", "Release gates")])
 def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, monkeypatch, outcome, title):
     cfg, core, instance, _ = world
-    core.policy["lesson_issue_repo"] = cfg.policy["lesson_issue_repo"] = "O/Demo"
+    path = instance / "config.toml"
+    with config.edit_config(path) as doc:
+        doc["policy"]["lesson_issue_repo"] = "O/Demo"
     reviewer = Caller.for_role("reviewer")
     source = propose(core)
     lesson = core.intervention_log(CHIEF, source, "Had to redo packaging", "The project workflow was unclear")["id"]
@@ -2718,11 +2722,12 @@ def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, mo
     assert core.lesson_proposal_list(CHIEF)[0]["issue_repo"] is None
     assert core.status(CHIEF)["lesson_proposals"][0]["issue_repo"] is None
     if title:
-        assert "integrate-into-sm (local intake)" in cli.board(cfg, core.store, instance)
+        assert "integrate-into-sm (local intake)" in cli.board(config.load(path), core.store, instance)
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "run", Mock(side_effect=AssertionError("local approval invoked a subprocess")))
         item = core.lesson_decide(CHIEF, proposed, "approve")["item_id"]
-        core.policy["lesson_issue_repo"] = "elsewhere/other"
+        with config.edit_config(path) as doc:
+            doc["policy"]["lesson_issue_repo"] = "elsewhere/other"
         assert core.lesson_decide(CHIEF, proposed, "approve")["item_id"] == item
     assert core.item_get(CHIEF, item)["text"] == (f"{title}\n\n{draft}" if title else draft)
     assert core.item_get(CHIEF, item)["refs"] == [f"lesson:{lesson}"]

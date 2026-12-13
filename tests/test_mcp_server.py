@@ -830,6 +830,63 @@ def test_chief_steer_by_handle_uses_the_authenticated_role(server):
         queued["seq"], "human:chief", "pending", args["message"])
 
 
+def test_running_server_reads_policy_on_each_use(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    cfg, _ = config.init(path, project_name="demo", port=free_port())
+    core = cli._core(cfg)
+    wakes = []
+    monkeypatch.setattr(agents, "trigger_tick", lambda home, role: wakes.append(role))
+    with serving(cfg, core):
+        def context():
+            return payload(call(cfg, "shaper", "shaper_context"))
+
+        def propose(item):
+            return call(cfg, "shaper", "packet_propose", {
+                "title": "Label", "size": "S", "body_md": "Change the label", "item_ids": [item],
+                "rationale": "One literal",
+            })
+
+        first = payload(call(cfg, "chief", "intake_add", {"text": "First"}))["id"]
+        payload(propose(first))
+        assert context()["policy"]["may_propose"]
+        with config.edit_config(path) as doc:
+            doc["policy"].update(max_pending_proposals=1, hold_revisit_days=3, build_bias_hours=8,
+                                 shape_on_request=False, shaper_quiet_minutes=0)
+        second = payload(call(cfg, "chief", "intake_add", {"text": "Second"}))["id"]
+        ctx = context()
+        assert ctx["policy"] == {"max_pending_proposals": 1, "pending_proposals": 1, "may_propose": False,
+                                 "hold_revisit_days": 3, "build_bias_hours": 8}
+        assert ctx["open_items"][0]["eligible"]
+        assert propose(second).is_error
+        assert wakes == []
+        with config.edit_config(path) as doc:
+            del doc["policy"]["max_pending_proposals"]
+            doc["policy"]["shape_on_request"] = True
+        held = payload(call(cfg, "chief", "item_hold", {"id": second, "reason": "Later"}))
+        event, = core.store.events(kinds=["item_held"])
+        assert held["revisit_at"] == utc_iso(datetime.fromisoformat(event.ts) + timedelta(days=3))
+        third = payload(call(cfg, "chief", "intake_add", {"text": "Third"}))["id"]
+        assert wakes == ["shaper"]
+        payload(propose(third))
+    core.store.close()
+
+
+def test_policy_falls_back_to_startup_values_when_config_is_unavailable(tmp_path):
+    path = tmp_path / "config.toml"
+    config.init(path)
+    with config.edit_config(path) as doc:
+        doc["policy"]["hold_revisit_days"] = 12
+    core = cli._core(config.load(path))
+    with config.edit_config(path) as doc:
+        doc["policy"]["hold_revisit_days"] = 2
+    shaper = Caller.for_role("shaper")
+    assert core.shaper_context(shaper)["policy"]["hold_revisit_days"] == 2
+    path.write_text("[policy")
+    assert core.shaper_context(shaper)["policy"]["hold_revisit_days"] == 12
+    path.unlink()
+    assert core.shaper_context(shaper)["policy"]["hold_revisit_days"] == 12
+
+
 def test_shaper_wake_on_writes_obeys_server_policy(server, monkeypatch):
     cfg, _ = server
     checks = []

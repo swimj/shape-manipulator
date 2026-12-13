@@ -444,6 +444,16 @@ def load(path: Path | None = None) -> Config:
     )
 
 
+def load_for_server(instance_dir: Path) -> Config | None:
+    """Read live settings without replacing the running server's startup configuration."""
+    try:
+        return load(instance_dir / "config.toml")
+    except (OSError, TypeError, ValueError, SystemExit):
+        # A missing or partially written file must not break policy checks.
+        # load() also raises SystemExit for an obsolete role name.
+        return None
+
+
 def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"

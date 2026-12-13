@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import command_log, inspection, lessons
-from .config import DEFAULT_POLICY, ROLES, LockBusy, packet_route_name
+from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS, PACKET_ORDER
@@ -477,14 +477,11 @@ class Core:
         then = datetime.fromisoformat(ts)
         return round((self.clock() - then).total_seconds() / 3600, 2)
 
-    def _route_settings(self) -> dict[str, dict[str, str]]:
-        from . import config
-
-        path = self.instance_dir / "config.toml"
-        return config.load(path).route_settings if path.is_file() else {"default": {}}
+    def _settings(self) -> Config:
+        return load_for_server(self.instance_dir) or Config(policy=self.policy)
 
     def _route(self, packet: dict) -> str:
-        return packet["route"] or packet_route_name(packet, self._route_settings())
+        return packet["route"] or packet_route_name(packet, self._settings().route_settings)
 
     def _summary(self, p: dict[str, Any]) -> dict[str, Any]:
         keys = (
@@ -873,7 +870,7 @@ class Core:
             "awaiting_resume": [self._summary(p) for p in blocked if p["reply_queued"]],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
-            "lesson_proposals": lessons.proposals(self.store, self.policy["lesson_issue_repo"], self.project),
+            "lesson_proposals": lessons.proposals(self.store, self._settings().policy["lesson_issue_repo"], self.project),
             "recent_steers": _rows(self.store.query(RECENT_STEERS)),
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -1221,7 +1218,7 @@ class Core:
 
     @handle("chief", "research")
     def lesson_proposal_list(self, caller: Caller) -> list[dict[str, Any]]:
-        return lessons.proposals(self.store, self.policy["lesson_issue_repo"], self.project, drafts=True)
+        return lessons.proposals(self.store, self._settings().policy["lesson_issue_repo"], self.project, drafts=True)
 
     @handle("chief", writes=True)
     def lesson_decide(self, caller: Caller, proposal_id: int, decision: str, note: str | None = None) -> dict[str, Any]:
@@ -1231,7 +1228,7 @@ class Core:
             _nonempty(note, "note")
         try:
             return lessons.decide(self.store, caller.actor, proposal_id, decision, note,
-                                  self.policy["lesson_issue_repo"], self.project, self.instance_dir)
+                                  self._settings().policy["lesson_issue_repo"], self.project, self.instance_dir)
         except (ValueError, LockBusy) as exc:
             raise HandleError(str(exc)) from exc
 
@@ -1256,6 +1253,8 @@ class Core:
 
     @handle("shaper")
     def shaper_context(self, caller: Caller) -> dict[str, Any]:
+        settings = self._settings()
+        policy = settings.policy
         with self.store.transaction() as conn:
             as_of = self.clock()
             now = utc_iso(as_of)
@@ -1270,7 +1269,7 @@ class Core:
             if explicit:
                 cutoff = max((item["created_at"] for item in items), default=now)
             else:
-                cutoff = intake_created_cutoff(as_of, self.policy)
+                cutoff = intake_created_cutoff(as_of, policy)
             conn.execute("INSERT OR IGNORE INTO shaper_intake_reads (actor, through_seq, created_cutoff)"
                          " VALUES (?, ?, ?)", (caller.actor, through, cutoff))
             held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at > ?", (now,))[0]
@@ -1302,7 +1301,7 @@ class Core:
             elif event.kind == "run_recorded":
                 entry["payload"] = {k: v for k, v in event.payload.items() if k != "receipts"}
             events.append(entry)
-        routes = self._route_settings()
+        routes = settings.route_settings
         context = {
             "routes": routes,
             "cursor": cursor,
@@ -1335,11 +1334,11 @@ class Core:
             ],
             "transition": self._transition(),
             "policy": {
-                "build_bias_hours": self.policy["build_bias_hours"],
-                "hold_revisit_days": self.policy["hold_revisit_days"],
-                "max_pending_proposals": self.policy["max_pending_proposals"],
+                "build_bias_hours": policy["build_bias_hours"],
+                "hold_revisit_days": policy["hold_revisit_days"],
+                "max_pending_proposals": policy["max_pending_proposals"],
                 "pending_proposals": awaiting,
-                "may_propose": awaiting < self.policy["max_pending_proposals"],
+                "may_propose": awaiting < policy["max_pending_proposals"],
             },
         }
         self._measure_shaper_input(caller, context["wiki_index"], items=len(items), events=len(events),
@@ -1354,20 +1353,21 @@ class Core:
         self._check_implementer(implementer)
         return {"implementer": implementer}
 
-    def _check_route(self, route: str) -> None:
+    def _check_route(self, route: str, cfg: Config | None = None) -> None:
         if route == "default":
             return
-        routes = self._route_settings()
+        cfg = cfg or self._settings()
+        routes = cfg.route_settings
         _require(isinstance(route, str) and route in routes, f"route must be one of {', '.join(routes)}")
-        self._check_implementer(routes[route])
+        self._check_implementer(routes[route], cfg)
 
-    def _check_implementer(self, choice: dict[str, str]) -> None:
+    def _check_implementer(self, choice: dict[str, str], cfg: Config | None = None) -> None:
         from . import config, implementer
 
         if choice == {}:
             return
         try:
-            cfg = config.load(self.instance_dir / "config.toml")
+            cfg = cfg or config.load(self.instance_dir / "config.toml")
             cwd = Path(cfg.project.get("repo_path") or self.instance_dir).expanduser()
             implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values, choice)
         except (OSError, ValueError) as exc:
@@ -1394,13 +1394,14 @@ class Core:
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
         _require(execution == "handoff" or route == "default", "named routes apply only to hand-offs")
-        self._check_route(route)
+        cfg = self._settings()
+        self._check_route(route, cfg)
         packet_id = new_id("pkt")
         with self.store.transaction():
             self._check_items(item_ids, states=("open", "held"))
             self._observe_due_holds(utc_iso(self.clock()))
             awaiting = self._awaiting_count()
-            limit = self.policy["max_pending_proposals"]
+            limit = cfg.policy["max_pending_proposals"]
             _require(
                 awaiting < limit,
                 f"{awaiting} packets already await a decision (max_pending_proposals={limit}); "
@@ -1592,12 +1593,12 @@ class Core:
     @handle("chief", "shaper", writes=True)
     def item_hold(self, caller: Caller, id: str, reason: str, revisit_after_days: int | None = None) -> dict[str, Any]:
         _nonempty(reason, "reason")
+        days = self._settings().policy["hold_revisit_days"] if revisit_after_days is None else revisit_after_days
         with self.store.transaction():
             item = self._item(id)
             _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be held")
             now = self.clock()
             self._observe_due_holds(utc_iso(now))
-            days = self.policy["hold_revisit_days"] if revisit_after_days is None else revisit_after_days
             ev = record_hold(self.store, caller.actor, id, reason, now, days)
         return {"id": id, "state": "held", "revisit_at": ev.payload["revisit_at"], "seq": ev.seq}
 

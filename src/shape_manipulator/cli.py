@@ -919,20 +919,11 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     return old_policy, policy
 
 
-def _restart_route_servers(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
-    from . import launchd, server_restart
-
+def _restart_config_servers(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
     if not args.restart:
-        if changed:
-            if args.all_instances:
-                command = "sm config --all-instances"
-            elif os.environ.get("SM_HOME"):
-                command = f"SM_HOME={shlex.quote(str(homes[0].absolute()))} sm config"
-            else:
-                instance = args.instance or os.environ.get("SM_INSTANCE") or homes[0].name
-                command = f"sm -i {shlex.quote(instance)} config"
-            print(f"To restart with these settings, run {command} {args.key} --restart")
         return 0
+
+    from . import launchd, server_restart
 
     if not changed:
         print("Nothing changed. Restarting to apply the saved settings.", flush=True)
@@ -997,10 +988,8 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
             print(f"{home.name}: {args.key} {old} (unchanged)")
         else:
             print(f"{home.name}: {args.key} {old} -> {new}")
-    if args.key == "routes" or args.key.startswith("routes."):
-        changed = [home for home, path in paths.items() if reports[path][0] != reports[path][1]]
-        return _restart_route_servers(args, homes, changed)
-    return 0
+    changed = [home for home, path in paths.items() if reports[path][0] != reports[path][1]]
+    return _restart_config_servers(args, homes, changed)
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -1008,8 +997,8 @@ def cmd_config(args: argparse.Namespace) -> int:
 
     implementer_key = args.key and args.key.startswith("implementer.")
     route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
-    if args.restart and not route_key:
-        return _failure(args, 2, "--restart requires routes or routes.NAME", "error: ")
+    if args.restart and args.key is None:
+        return _failure(args, 2, "--restart requires a config key", "error: ")
     if args.clear and (not route_key or args.value is not None):
         return _failure(args, 2, "--clear requires routes.NAME without a model", "error: ")
     if args.key in ("routes", "routes.default") and (args.value is not None or args.clear):
@@ -1036,9 +1025,7 @@ def cmd_config(args: argparse.Namespace) -> int:
                 old, new = _config_value(home, args, None)
             label = "project.merge_policy" if args.key == "merge_policy" else args.key
             print(f"{label} = {new}")
-            if route_key:
-                return _restart_route_servers(args, [home], [home] if old != new else [])
-            return 0
+            return _restart_config_servers(args, [home], [home] if old != new else [])
         cfg = config.load(home / "config.toml")
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
@@ -1060,7 +1047,8 @@ def cmd_config(args: argparse.Namespace) -> int:
             else:
                 line += "  (Codex omits tier choices, so only identifier syntax is checked)"
         print(line)
-    return 0
+    changed = args.restart and config.ImplementerSettings(cfg.implementer, settings.now).label(key) != settings.label(key)
+    return _restart_config_servers(args, [home], [home] if changed else [])
 
 
 def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
@@ -1341,7 +1329,7 @@ def build_parser() -> argparse.ArgumentParser:
     override.add_argument("--clear", action="store_true", help="remove the named route")
     p.add_argument("--effort", metavar="EFFORT", help="effort for routes.NAME MODEL (catalog default if omitted, required offline)")
     p.add_argument("--restart", action="store_true",
-                   help="restart managed servers after active work finishes")
+                   help="with any key, restart managed servers after active work finishes")
     p.set_defaults(func=cmd_config)
 
     status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "

@@ -34,8 +34,10 @@ Reinstall after changing a schedule, executable location, or tool PATH. A schedu
 
 macOS can announce new LaunchAgents at first install. Older plists with Python in `ProgramArguments` stay registered while they still match the installation. Each switches to the launcher the next time it needs reloading, which macOS may announce. Subsequent interpreter or PATH changes only update the instance script.
 
-To restart after saving named routes, run `sm -i <project> config routes --restart`.
-It restarts the server once active work finishes and wakes the dispatcher.
+Route edits take effect on next use. To restart the managed server after a change
+to a startup setting such as a role token, add `--restart` to any `sm config` key.
+For example, `sm -i <project> config routes --restart` waits for active work to
+finish, restarts the server and wakes the dispatcher.
 To inspect a job or restart an idle timer, substitute its printed label.
 
 ```sh
