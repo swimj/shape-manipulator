@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from math import inf
 from typing import Literal
 
 from .activity import recent_activity
@@ -14,6 +15,32 @@ from .projector import NEEDS_YOU, OPEN_PACKET, PACKET_ORDER
 from .restack import rebase_refusal
 from .steering import RECENT_STEERS
 from .store import open_reader
+
+
+RUN_LABELS = {
+    "chief": "Chief usage",
+    "shaper": "Shaper run",
+    "implementer": "Implementer run",
+    "completion": "Completion run",
+    "compactor": "Compactor run",
+    "reviewer": "Reviewer run",
+    "research": "Research run",
+}
+
+
+def _run_detail(payload: dict) -> str:
+    role = payload.get("role")
+    label = RUN_LABELS.get(role) if isinstance(role, str) else None
+    if label is None:
+        return "Run recorded"
+
+    duration = payload.get("duration_s")
+    if type(duration) not in (int, float) or not 0 <= duration < inf:
+        return label
+    seconds = round(duration)
+    if seconds < 60:
+        return f"{label} · {seconds} s"
+    return f"{label} · {round(duration / 60)} min"
 
 
 def _packet_source(index_version: int) -> str:
@@ -213,6 +240,19 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
         for packet in completed:
             packet["completion"] = _completion(json.loads(packet.pop("payload")), packet.pop("harvested_at"),
                                                packet.pop("pending_seq") is not None)
+        events = rows("""
+            SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle,
+                   CASE WHEN e.kind='pr_feedback_requested' THEN 'Justin via chief · PR feedback requested'
+                        WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail,
+                   CASE WHEN e.kind='run_recorded' THEN e.payload END AS run_payload
+            FROM events e LEFT JOIN packets p ON p.id=e.subject
+            WHERE e.kind NOT IN ('run_steering_opened','run_steering_closed')
+            ORDER BY e.seq DESC LIMIT 40
+        """)
+        for event in events:
+            payload = event.pop("run_payload")
+            if payload is not None:
+                event["detail"] = _run_detail(json.loads(payload))
         result = {
             "version": 1, "project": cfg.name, "through_seq": db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0],
             "implementer_routes": routes,
@@ -220,12 +260,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             "backlog": backlog, "tensions": tensions,
             "active_lessons": active_lessons,
             "recent_steers": rows(RECENT_STEERS) if index_version >= 13 else [],
-            "events": rows("SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle,"
-                           " CASE WHEN e.kind='pr_feedback_requested' THEN 'Justin via chief · PR feedback requested'"
-                           " WHEN e.kind='pr_restacked' THEN json_extract(e.payload,'$.note') END AS detail FROM events e"
-                           " LEFT JOIN packets p ON p.id=e.subject"
-                           " WHERE e.kind NOT IN ('run_steering_opened','run_steering_closed')"
-                           " ORDER BY e.seq DESC LIMIT 40"),
+            "events": events,
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s,"
                          + ("code_reads" if index_version >= 18 else "NULL AS code_reads")
                          + " FROM runs ORDER BY recorded_seq DESC LIMIT 25"),
