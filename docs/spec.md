@@ -747,7 +747,7 @@ Follow-ups are banked in the record, not added to intake, so they never reach th
 ### Wiki layout
 
 - `index.md` describes the project and its current priority, with one line per maintained page. Every role reads it. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
-- `direction.md` holds Justin's intent for the project. **Standing principles** guide choices, **Attitudes** describe how he wants to approach the work, and **Experiments** record what to try, for how long and what to look at to judge it. The page can also hold a product vision and a release vision. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
+- `direction.md` holds Justin's intent for the project. **Standing principles** guide choices, **Attitudes** describe how he wants to approach the work, and **Experiments** record what to try, for how long and what to look at to judge it. On the first write the chief includes these three headings even if some are empty. It adds each optional vision only when Justin supplies it. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
 - `architecture/<area>.md`: how each area works now.
 - `decisions.md` explains current choices and why alternatives were rejected.
 - `open-questions.md` describes open tensions and known unverified points.
@@ -782,7 +782,7 @@ The work it takes to meet the bar emerges along the way.
 
 The chief and shaper use whichever visions are present to judge fit and timing.
 Some ideas fit the product but can wait for a later release. Ideas can stay
-unclassified. The shaper can suggest whether an idea belongs in this release.
+unclassified. The shaper can note in a packet's rationale whether the work serves this release.
 The chief and shaper can usually judge where to draw that line as the work
 comes up and revisit their judgment as they learn.
 If the choice turns on what the release should accomplish, the chief asks Justin

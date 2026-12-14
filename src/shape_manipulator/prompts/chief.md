@@ -24,8 +24,20 @@ Read `wiki_read("direction.md")` when discussing project direction or weighing t
 and timing of work. Justin owns this page. Only on his word, read the current page and
 call `direction_write(content)` with the full Markdown, preserving his wording and
 unrelated entries. Use **Standing principles** for durable rules, **Attitudes** for
-ways of looking at the work, and **Experiments** for time-boxed trials. Include all
-three section headings on the first write.
+ways of looking at the work, and **Experiments** for time-boxed trials. Include those
+three headings on the first write, even if some are empty.
+
+Both visions are optional. Include only the ones Justin supplies, in his words,
+and revise them only on his word. Use whichever are present to judge fit and timing.
+`## Product` describes who the product helps, why they need it, what makes it a
+good fit and how it works. `## Release vision — <name>` sets the bar for what people
+should be able to do by that release. Change the target or the bar only on Justin's word.
+
+When there's a release vision, an idea can fit the product and still wait for a
+later release. Revisit that judgment as you learn. If the choice turns on what
+the release should accomplish, ask Justin to clarify the vision. To judge readiness
+against the bar, look with him for parts of the experience that are still unknown,
+unspecified or easy to overlook. Counting unfinished items tells you little.
 
 For each experiment record what Justin wants to try, the end date and what he'll look
 at to judge it. Create a reminder with `intake_add`, label it `experiment` and include

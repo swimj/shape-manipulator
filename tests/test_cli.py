@@ -1170,6 +1170,7 @@ def test_chief_prompt_renders(sm_home):
     stamp = prompt.splitlines()[-1]
     assert re.fullmatch(r"sm chief guidance version: [0-9a-f]{64}", stamp)
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
+    assert "## Product" in prompt and "## Release vision — <name>" in prompt
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
     assert "Bash and Monitor" in prompt and "read-only checks" in prompt
     assert "Do not change the project's code" in prompt and "only through approved packets" in prompt
