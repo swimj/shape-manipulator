@@ -274,6 +274,9 @@ manual `iconutil` workarounds.
 
 ## Instances
 
+To bring an existing project under sm, follow the [onboarding checklist](docs/onboarding.md).
+It includes the one-time wiki bootstrap from the project's own docs.
+
 Each instance manages exactly **one project** (codeline) and is fully independent: its own folder
 `~/.shape-manipulator/<project>/` (`config.toml` with role tokens: secret; `state.db`; `locks/`;
 `runs/`), its own MCP server and its own port. Nothing in the code is multi-project. Never commit
@@ -399,13 +402,6 @@ thread, checks its receipt across restarts and sends Justin’s exact feedback w
 merge instruction. Work and `sm status` show the revision and its run activity. Harvest
 verifies the pushed head. If the agent leaves the head unchanged, Needs you shows its last
 message. Justin can give further feedback on the open PR.
-
-## Experiments (not in the spec yet)
-
-Tried first, written into `docs/spec.md` once they hold up:
-
-- **Wiki bootstrap** (`prompts/bootstrap.md`): a one-time, by-hand ingest of an existing
-  codeline's docs into an empty wiki. First run: `csa` (chinese-study-app), Nov 25, 2026.
 
 ## Chief and shaper sessions
 

@@ -10,7 +10,9 @@ Every `vX.Y.Z` release includes a Python wheel. Releases that update the Mac app
 
 To install a release on the mini, pin its tag explicitly. For example, `uv tool install git+https://github.com/swimj/shape-manipulator@v0.8.0` installs 0.8.0. To upgrade, run `sm upgrade`. It installs the newest release tag only if it is newer than the installed one. Then it refreshes every instance's LaunchAgents and restarts each server once its role runs are idle.
 
-The pinned `sm` installation runs one instance per project. Install the server and timers with `sm -i <project> install-launchd`. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
+The pinned `sm` installation runs one instance per project. [Onboard an existing project](docs/onboarding.md) to configure its checkout, start the server and timers, seed the wiki and verify the instance.
+
+`sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
 `sm -i <project> chief` starts in `<instance>/chief-code/`. Trust this folder
 once. It contains the chief's durable `memory/` and, when sm publishes a code checkout,

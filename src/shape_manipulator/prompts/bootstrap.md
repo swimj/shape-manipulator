@@ -1,4 +1,4 @@
-# Wiki bootstrap (experimental)
+# Wiki bootstrap
 
 Use this once, by hand, when an instance's wiki is empty and its codeline already exists.
 
