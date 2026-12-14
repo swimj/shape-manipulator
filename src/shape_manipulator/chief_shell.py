@@ -6,9 +6,12 @@ import json
 import re
 import shlex
 import shutil
+import string
 import sys
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from .config import CHIEF_CONFIG_ENV, Config
 
@@ -17,7 +20,7 @@ if TYPE_CHECKING:
 
 # No file-taking options, recursive symlink following, preprocessors or output files.
 # rg can still use Claude's built-in read-only check. Never allow a blanket rg
-# or git prefix: --pre runs a program and --output writes a file.
+# or git prefix. --pre runs a program and --output writes a file.
 READ_FLAGS = {
     "ls": r"-[1AaCdfFghiklmnopqrsStux]+",
     "cat": r"-[benstuv]+",
@@ -27,12 +30,38 @@ READ_FLAGS = {
     "grep": r"-[EFGHhilnoqsvwx]+",
     "rg": r"-[Finsvw]+",
 }
-GIT_READS = {("git", *prefix, command) for prefix in ((), ("-C", "current"))
-             for command in ("status", "log", "diff", "show")}
+DIFF_FLAGS = ("--stat", "--name-only", "--name-status")
+HISTORY_FLAGS = ("--oneline", *DIFF_FLAGS)
+GIT_FLAGS = {"status": ("--short", "-s"), "log": HISTORY_FLAGS, "show": HISTORY_FLAGS, "diff": DIFF_FLAGS}
+HISTORY = ("log", "show")
+
+
+def _git_rules() -> Iterator[str]:
+    # Claude's trailing " *" also matches the exact flag. Anchor each rule
+    # to a vetted first argument. The hook must check the entire suffix.
+    for git in ("git", "git -C current"):
+        for command, flags in GIT_FLAGS.items():
+            prefix = f"{git} {command}"
+            yield f"Bash({prefix})"
+            for flag in (*flags, "--"):
+                yield f"Bash({prefix} {flag} *)"
+            if command in HISTORY:
+                yield f"Bash({prefix} -n *)"
+                for digit in string.digits:
+                    yield f"Bash({prefix} -{digit}*)"
+            if command != "status":
+                yield f"Bash({prefix} HEAD*)"
+                # Claude recognizes plain Git reads with commit IDs on its
+                # own, but requires explicit rules with -C current.
+                if git == "git -C current":
+                    for digit in string.digits + "abcdef":
+                        yield f"Bash({prefix} {digit}*)"
+
+
 ALLOW = [
     "Bash(sm *)", "Bash(pwd)",
     *(f"Bash({name} *)" for name in READ_FLAGS if name != "rg"),
-    *(f"Bash({' '.join(args)})" for args in sorted(GIT_READS)),
+    *_git_rules(),
 ]
 
 
@@ -95,31 +124,135 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
     }
 
 
-def permission_decision(event: dict, scope: ReadScope) -> str | None:
-    """Only defer simple literal commands to Claude's own permission checks.
+@dataclass(frozen=True)
+class Decision:
+    action: Literal["ask", "deny"]
+    reason: str
+    outside_workspace: bool = False
 
-    This hook can request approval, never grant it. Don't try to interpret
-    expansions, redirections or compound shell syntax as file names.
-    """
-    command = event["tool_input"].get("command")
-    if not isinstance(command, str) or re.search(r"[\x00-\x1f$&;|<>()`\\!*?\[\]{}#]", command):
-        return "ask"
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return "ask"
-    if not words:
-        return "ask"
+
+def _unknown_flag(command: str, arg: str) -> Decision:
+    flag = arg.partition("=")[0]
+    return Decision("ask", f"The flag {flag!r} isn't on the chief's allow list for {command}.")
+
+
+def _expansion(word: str) -> Decision | None:
+    # shlex removes quotes. Avoid ambiguity over tilde expansion and
+    # zsh's expansion of a leading '=' to an executable path.
+    if word.startswith(("=", "~")):
+        return Decision("ask", f"The shell can expand the leading {word[0]!r} in {word!r}.")
+    return None
+
+
+def _paths(event: dict, scope: ReadScope, paths: list[str], *, search: bool = False) -> Decision | None:
+    home = scope.memory.parent.parent
+    decision = None
+    for path in paths or ["."]:
+        if expansion := _expansion(path):
+            decision = expansion
+            continue
+        target = Path(event["cwd"]) / path
+        is_file = target.is_file()
+        if is_file:
+            for private in (home / "config.toml", home / "mcp-chief.json"):
+                if private.exists() and target.samefile(private):
+                    return Decision("deny", "The chief cannot read role credentials.")
+            if target.stat().st_nlink > 1:
+                decision = Decision("ask", f"The file {path!r} has hard links.")
+                continue
+        read = {**event, "tool_name": "Read", "tool_input": {"file_path": path}}
+        if refusal := scope.refusal(read, "chief"):
+            decision = Decision("ask", f"Cannot automatically read {path!r}. {refusal} {scope.describe('chief')}",
+                                outside_workspace=not target.resolve().is_relative_to(scope.memory.parent))
+        elif search and not is_file:
+            # Directory traversal could open other hard links we didn't check.
+            decision = Decision("ask", f"rg could follow unchecked hard links while searching {path!r}.")
+    return decision
+
+
+def _git(args: list[str], event: dict, scope: ReadScope) -> Decision | None:
+    directory = "."
+    if args[:2] == ["-C", "current"]:
+        directory = "current"
+        args = args[2:]
+    if not args or args[0] not in GIT_FLAGS:
+        if args and args[0] == "-C":
+            return Decision("ask", "The chief can use -C only once, as git -C current.")
+        if args and args[0].startswith("-"):
+            return _unknown_flag("git", args[0])
+        name = " ".join(["git", *args[:1]])
+        return Decision("ask", f"The command {name!r} isn't on the chief's allow list.")
+
+    command, *args = args
+    paths = []
+    paths_only = False
+    words = iter(args)
+    for arg in words:
+        if not arg.startswith("-"):
+            if not arg or ":" in arg:
+                return Decision("ask", f"{arg!r} isn't a plain Git revision or path.")
+            paths.append(arg)
+            continue
+        if paths_only:
+            return Decision("ask", f"The Git path {arg!r} looks like an option.")
+        if arg == "--":
+            paths_only = True
+        elif arg in GIT_FLAGS[command]:
+            continue
+        elif command in HISTORY and arg == "-n":
+            count = next(words, "")
+            if not re.fullmatch(r"[0-9]+", count):
+                return Decision("ask", f"Expected a decimal count after git {command} -n, got {count!r}.")
+        elif command in HISTORY and re.fullmatch(r"-[0-9]+", arg):
+            continue
+        else:
+            return _unknown_flag(f"git {command}", arg)
+
+    published = scope.published_root()
+    if published is None:
+        return Decision("ask", "The chief has no readable published checkout for Git.")
+    if decision := _paths(event, scope, [directory]):
+        return decision
+    if not paths:
+        return None
+    # Git can interpret a revision as a path. Check both against the
+    # command's actual working directory.
+    cwd = Path(event["cwd"]) / directory
+    if decision := _paths({**event, "cwd": str(cwd)}, scope, paths):
+        return decision
+    # Outside a worktree or with an outside operand, Git can perform a
+    # recursive --no-index comparison even without that option.
+    if command == "diff" and len(paths) > 1:
+        if any(not (cwd / path).resolve().is_relative_to(published) for path in [".", *paths]):
+            return Decision("ask", "Git can compare directories recursively outside the published checkout.")
+    if directory == "current" and not args[0].startswith("-"):
+        if command == "status" or not re.fullmatch(r"HEAD(?:[~^][0-9]*)*|[0-9a-f]{4,64}", args[0]):
+            return Decision("ask", f"git -C current {command} needs approval with {args[0]!r} first. "
+                            "Use -- before a path.")
+    return None
+
+
+def _simple(words: list[str], event: dict, scope: ReadScope) -> Decision | None:
     name, *args = words
+    if expansion := _expansion(name):
+        return expansion
     if name == "sm":
-        # handoff takes arbitrary --body-file and --attach paths.
-        return "ask" if "handoff" in args else None
-    if tuple(words) in GIT_READS:
-        if scope.published_root() is None:
-            return "ask"
-        args = ["current" if "-C" in args else "."]
-    elif name not in READ_FLAGS and words != ["pwd"]:
-        return "ask"
+        if "handoff" in args:
+            return Decision("ask", "sm handoff can read a body file and attachments.")
+        for arg in args:
+            if expansion := _expansion(arg):
+                return expansion
+        return None
+    if name == "git":
+        return _git(args, event, scope)
+    if name == "pwd":
+        if args and args[0].startswith("-"):
+            return _unknown_flag(name, args[0])
+        if args:
+            return Decision("ask", "Only pwd without arguments is allowed automatically.")
+        return _paths(event, scope, ["."])
+    if name not in READ_FLAGS:
+        return Decision("ask", f"The command {name!r} isn't on the chief's allow list.")
 
     if name in ("head", "tail") and len(args) >= 2 and args[0] == "-n" and args[1].isdigit():
         args = args[2:]
@@ -127,30 +260,37 @@ def permission_decision(event: dict, scope: ReadScope) -> str | None:
     for arg in args:
         if arg.startswith("-"):
             if not re.fullmatch(READ_FLAGS[name], arg):
-                return "ask"
+                return _unknown_flag(name, arg)
         else:
             paths.append(arg)
-    if name in ("grep", "rg"):
-        paths = paths[1:]  # literal search pattern
-    home = scope.memory.parent.parent
+    if name in ("grep", "rg") and paths:
+        pattern, *paths = paths
+        return _paths(event, scope, paths, search=name == "rg") or _expansion(pattern)
+    return _paths(event, scope, paths, search=name == "rg")
+
+
+def permission_decision(event: dict, scope: ReadScope) -> Decision | None:
+    """Only ask or deny. Claude Code checks each part of an && chain independently."""
+    command = event["tool_input"].get("command")
+    if not isinstance(command, str) or not command.strip():
+        return Decision("ask", "The shell command is missing or empty.")
+
     decision = None
-    for path in paths or ["."]:
-        # shlex removes quotes. Avoid ambiguity over tilde expansion and
-        # zsh's expansion of a leading '=' to an executable path.
-        if path.startswith(("=", "~")):
-            decision = "ask"
-            continue
-        target = Path(event["cwd"]) / path
-        if target.is_file():
-            for private in (home / "config.toml", home / "mcp-chief.json"):
-                if private.exists() and target.samefile(private):
-                    return "deny"
-            if target.stat().st_nlink > 1:
-                decision = "ask"
-        elif name == "rg":
-            # Directory traversal could open other hard links we didn't check.
-            decision = "ask"
-        read = {**event, "tool_name": "Read", "tool_input": {"file_path": path}}
-        if scope.refusal(read, "chief"):
-            decision = "ask"
+    # Backslashes and other operators always ask. Splitting inside a quoted
+    # string leaves an unmatched quote, which also asks.
+    for part in command.split("&&"):
+        if special := re.search(r"\|\||>>|<<|\$\(|[\x00-\x1f$&;|<>()`\\!*?\[\]{}#]", part):
+            return Decision("ask", f"The shell syntax {special[0]!r} requires approval.")
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            if "&&" in command:
+                return Decision("ask", "The chief can only use && between complete commands, outside quotes.")
+            return Decision("ask", "The shell command contains an unmatched quote.")
+        if not words:
+            return Decision("ask", "The && chain contains an empty command.")
+        if issue := _simple(words, event, scope):
+            if issue.action == "deny":
+                return issue
+            decision = decision or issue
     return decision

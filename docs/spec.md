@@ -1067,16 +1067,26 @@ the chief checks which value was saved and reports the failure separately.
   `sm` commands, inspect local state and logs and perform read-only checks. Control
   decisions still need Justin's word. Code changes reach the project through approved packets.
   The chief uses the MCP handles for control writes and `sm config` for named settings.
-- Claude Code starts in the regular permission flow with `permissions.defaultMode` set
-  to `default`. Bash rules cover both tools. Simple `sm` commands, listing and reading
-  files, searches and exact `git status`, `log`, `diff` and `show` calls, including
-  `git -C current` forms, can run without prompting. A PreToolUse hook checks literal
-  paths against the same scope as Read, including session uploads, hand-in files and symlink targets.
-  Direct reads of the instance's `config.toml` and `mcp-chief.json` are refused,
-  including links to those files. Other reads outside that scope, unrecognized
-  commands and flags, shell expansions, redirects, pipelines, command lists,
-  subshells and `sm handoff` (which takes a body file and optional attachments) ask Justin first. The hook
-  never grants permission on its own.
+- Claude Code starts with `permissions.defaultMode` set to `default`. Bash rules cover both
+  Bash and Monitor. Simple `sm` calls, `pwd`, file listings, reads and searches with vetted
+  flags can run without a prompt. In a simple `&&` chain both the PreToolUse hook and
+  Claude Code check every command separately. The hook can ask or deny, never grant.
+- With a published checkout the chief can run `git` or `git -C current` with `status`
+  (`--short` or `-s`), `log`, `show` and `diff`. The last three accept `--stat`,
+  `--name-only` and `--name-status`. Log and show also accept `--oneline`, `-n N` and
+  `-N` with a decimal count. For example, `ls current/ && git -C current log --oneline -3`
+  needs no prompt. With `-C current`, start the arguments with a vetted flag, `HEAD`
+  or an ancestor such as `HEAD~1`, a hexadecimal commit ID, or `--` before paths.
+  The hook checks every argument, including options after a revision. It asks about
+  unlisted options, including file output, external helpers, pagers and configuration
+  overrides. It also asks when a multi-path diff could compare directories outside the checkout.
+- The hook checks literal paths and potential Git paths relative to the command's directory
+  against the same scope as Read, including session uploads, hand-in files and symlink targets.
+  Direct reads of the instance's `config.toml` and `mcp-chief.json` are refused, including
+  links to those files. An out-of-scope prompt names the path and lists readable folders.
+  Other prompts identify the command, flag, hard link, expansion or shell syntax that needs
+  approval. Redirects, pipelines, subshells and separators other than a simple `&&` ask
+  first. So does `sm handoff`, which can read a body file and attachments.
 - The Bash sandbox is required, with blanket sandbox approval and unsandboxed retries
   disabled. It denies writes to the project, worktrees, published checkout slots
   and attachment directories and denies reads and writes of instance config and MCP credentials. Shell `sm` receives a token-free
