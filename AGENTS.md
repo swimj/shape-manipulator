@@ -121,10 +121,13 @@ project codebases ("codelines") and manages the work that flows into them:
   provenance in `source_seqs`. A publish can delete an obsolete page along with its index
   line. The index page is permanent. It links to `direction.md` once Justin records
   his first entry with the chief. Only the chief, on his word, uses `direction_write`
-  to record his standing principles, attitudes and experiments in his words. The page
-  can also hold a product vision and a separate vision for a named release. Either
-  can stand alone. The chief and shaper use Justin's direction to judge fit and timing.
-  The compactor reads it for context, and wiki rebuilds preserve its stored revision.
+  to record his standing principles, attitudes and experiments in his words. The first
+  write includes those three headings. The chief adds `## Product` and `## Release vision — <name>`
+  only as Justin supplies each one. The chief and shaper use whichever visions are
+  present to judge fit and timing. The shaper can note release fit in a packet's
+  rationale. The chief asks Justin when placement depends on what the release should
+  accomplish and weighs gaps in the experience against his bar for readiness.
+  The compactor reads `direction.md` for context, and wiki rebuilds preserve its stored revision.
   Each experiment has an `experiment`-labelled intake reminder held until its end
   date for Justin to keep, extend or scrap it.
   sm supplies live packet state and merge history.

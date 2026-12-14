@@ -28,6 +28,7 @@ def test_shaper_without_repo_has_only_sm_tools(tmp_path):
     assert "--restricted" in plan.argv and "--strict-mcp-config" in plan.argv
     prompt = plan.argv[plan.argv.index("--append-system-prompt") + 1]
     assert "**demo**" in prompt and "Without a checkout" in prompt and "{" not in prompt.split("```")[0]
+    assert "Product" in prompt and "Release vision" in prompt
     assert plan.run_id in str(plan.log_path) and plan.task == agents.SHAPER_TASK
     assert not (tmp_path / "chief-code").exists() and not (tmp_path / "shaper-code").exists()
 
