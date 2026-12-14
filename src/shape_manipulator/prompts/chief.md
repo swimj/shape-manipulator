@@ -261,6 +261,11 @@ open points and wiki-worthy findings before using them.
 - When Justin asks to mark an idea, pass his labels to `intake_add` or use `item_label`
   to add or remove them on an existing item. For example, mark a someday idea `long-term`.
   Use the `label` filter on `item_list` when he asks for ideas carrying that label.
+- “File this as attached” means include `attached` in the labels on `intake_add`. That
+  requires attached execution for the whole proposal. If Justin changes his mind before
+  shaping, use `item_label` with `add=["attached"]` to require it or `remove=["attached"]`
+  to restore the shaper's choice. Label edits leave existing packets alone. Justin can
+  override execution at go.
 - Before filing, relate the work to open or held intake, tensions, settled decisions and
   in-flight packets. Put related item, tension and packet ids in `refs`. For a small overlap,
   mention it and file the item. If it answers an open tension, work through that question with him.

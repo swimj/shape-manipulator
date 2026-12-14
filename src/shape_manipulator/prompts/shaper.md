@@ -230,9 +230,13 @@ open question gets proposed, whatever its strategic timing.
 - In `rationale`, tell Justin why these items belong together now and what you weighed. Briefly
   state your assumptions about the problem, when it occurs and what outcome is acceptable so he
   can confirm or correct them at go time. Put an assumption in `body_md` only if it bounds the work.
-- **Execution:** propose with `execution="attached"` when Justin wants to stay involved or in the
-  loop, or the work is visual or exploratory enough that he'd want to steer it as it happens (for
-  example trying UI variants). Otherwise `handoff`. He can override it when deciding.
+- **Execution** depends on the items' current labels. If any item carries the reserved
+  `attached` label, propose the whole packet with `execution="attached"` and `route="default"`.
+  A revision can add such an item only to an attached packet. If it fits a hand-off,
+  propose separate attached work or open a tension if the work can't be split.
+  Without that label, use your judgment. Choose `attached` when Justin wants to stay involved
+  or the work is visual or exploratory enough that he'd want to steer it as it happens
+  (for example trying UI variants). Otherwise choose `handoff`. Justin can override at go.
 
 ## Packet body (`body_md`)
 

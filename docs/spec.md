@@ -122,13 +122,23 @@ Read positions live outside the projection. `cursors` holds the last event seque
 
 ### Intake labels
 
-An item starts with the labels supplied at capture, or an empty list. Each free-form label is
+An item starts with the labels supplied at capture, or an empty list. Each label is
 trimmed and lowercased and must contain 1 to 64 characters after normalization. Item reads
 return unique labels in sorted order. A label edit can add and remove different labels together.
 Repeating the edit returns the current labels without appending an event.
 
-Labels such as `long-term` are metadata. The shaper sees labels with each item it receives.
-Editing labels preserves the item's state, hold reason, revisit time and idle time.
+`attached` is the only reserved label. All others, such as `long-term`, are free-form metadata.
+The shaper sees each item's labels. When Justin says “file this as attached”, the chief
+includes `attached` in `intake_add`. Before shaping, the chief can use `item_label` to add
+or remove it on Justin's word. Editing labels preserves the item's state, hold reason,
+revisit time and idle time.
+
+The server checks current labels in the transaction that adds items to a packet. If any
+item carries `attached`, `packet_propose` requires `execution="attached"` and the default
+route for the whole packet. A hand-off refusal names the labelled items. Without that
+label the shaper chooses execution. `packet_revise` can add an item labelled `attached`
+only to an attached packet, before or after go. Label edits on existing packet members
+leave the packet unchanged. Justin can override execution on go with `packet_decide`.
 
 ### Background research
 
@@ -540,7 +550,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `research_ask(question, refs?)` | chief | Record a background question in Justin’s words and return its ID |
 | `research_get(id)` | chief | Read the full question and report, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | research | Submit the bounded report for the active assignment |
-| `intake_add(text, refs?, labels?)` | chief | Records the idea and optional free-form labels in item_added and returns the item id |
+| `intake_add(text, refs?, labels?)` | chief | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
 | `handin_get(id)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
 | `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain its files for 30 days |

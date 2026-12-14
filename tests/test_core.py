@@ -1083,6 +1083,56 @@ def test_wiki_gap_flow(core):
 # -- execution, fast lane, runs ---------------------------------------------------
 
 
+def test_attached_label_requires_attached_proposal_but_allows_go_override(core):
+    item = core.intake_add(CHIEF, "Try layouts", labels=[" Attached "])["id"]
+    with pytest.raises(HandleError, match=item) as error:
+        propose(core, [item])
+    assert 'execution="attached"' in str(error.value)
+    assert 'route="default"' in str(error.value)
+    assert not core.store.events(kinds=["packet_proposed"])
+
+    pkt = propose(core, [item], execution="attached")
+    assert core.packet_get(CHIEF, pkt)["execution"] == "attached"
+    core.packet_decide(CHIEF, pkt, "go", execution="handoff")
+    assert core.packet_get(CHIEF, pkt)["execution"] == "handoff"
+
+
+def test_attached_label_can_be_toggled_before_shaping(core):
+    plain = core.intake_add(CHIEF, "Export")["id"]
+    preview = core.intake_add(CHIEF, "Preview", labels=["attached-files"])["id"]
+    core.item_label(CHIEF, preview, add=[" ATTACHED "])
+    with pytest.raises(HandleError, match=preview) as error:
+        propose(core, [plain, preview])
+    assert plain not in str(error.value)
+
+    core.item_label(CHIEF, preview, remove=["Attached"])
+    pkt = propose(core, [plain, preview])
+    assert core.packet_get(CHIEF, pkt)["execution"] == "handoff"
+
+
+@pytest.mark.parametrize("minor", [None, True, False])
+def test_revise_checks_attached_label_only_on_new_items(core, minor):
+    original = core.intake_add(CHIEF, "Export")["id"]
+    handoff = propose(core, [original])
+    core.item_label(CHIEF, original, add=["attached"])
+    core.packet_revise(SHAPER, handoff, "Export CSV", "Clarify format", [original])
+    assert core.packet_get(CHIEF, handoff)["execution"] == "handoff"
+
+    attached = propose(core, [core.intake_add(CHIEF, "Design")["id"]], execution="attached")
+    if minor is not None:
+        for pkt in (handoff, attached):
+            core.packet_decide(CHIEF, pkt, "go")
+    additions = [core.intake_add(CHIEF, text, labels=["attached"])["id"] for text in ("Preview", "Layout")]
+    before = core.store.max_seq()
+    with pytest.raises(HandleError) as error:
+        core.packet_revise(SHAPER, handoff, "Add preview", "Related", additions, minor=minor)
+    assert all(item in str(error.value) for item in additions)
+    assert core.store.max_seq() == before
+
+    core.packet_revise(SHAPER, attached, "Add preview", "Related", additions, minor=minor)
+    assert core.packet_get(CHIEF, attached)["item_ids"][1:] == additions
+
+
 def test_execution_suggested_then_overridden(core):
     a = core.intake_add(CHIEF, "a")["id"]
     pkt = propose(core, [a], execution="attached")

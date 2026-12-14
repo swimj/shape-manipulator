@@ -250,7 +250,8 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def intake_add(ctx: Context, text: str, refs: list[str] | None = None,
                          labels: list[str] | None = None) -> dict[str, Any]:
-        """Capture an idea as an intake item with optional refs and free-form labels. [chief]"""
+        """Capture an idea with optional refs and labels. Use the reserved label "attached" to
+        require attached execution when shaping this item. Other labels are free-form metadata. [chief]"""
         return await call(ctx, "intake_add", text=text, refs=refs, labels=labels)
 
     @registry.add_tool
@@ -274,7 +275,9 @@ def registered_tools() -> list[Tool]:
     async def item_label(ctx: Context, id: str, add: list[str] | None = None,
                          remove: list[str] | None = None) -> dict[str, Any]:
         """Add or remove labels on an intake item in any state. Each label is trimmed,
-        lowercased, and must be 1 to 64 characters. [chief]"""
+        lowercased, and must be 1 to 64 characters. Add or remove "attached" before shaping
+        to require attached execution or restore the shaper's choice. Existing packets keep
+        their execution mode. [chief]"""
         return await call(ctx, "item_label", id=id, add=add, remove=remove)
 
     @registry.add_tool
@@ -497,9 +500,10 @@ def registered_tools() -> list[Tool]:
         route: str = "default",
     ) -> dict[str, Any]:
         """Propose a work packet (size S, M or L) built from open or held items. Cite the wiki pages
-        relied on in wiki_refs. An L packet's rationale must say why it can't be split. Suggest
-        execution "attached" when Justin wants to work alongside it, else "handoff".
-        Choose a route name from shaper_context.routes. Dispatch resolves it at kickoff.
+        relied on in wiki_refs. An L packet's rationale must say why it can't be split.
+        If any item has the "attached" label, use execution="attached" and route="default".
+        Otherwise suggest "attached" when Justin wants to work alongside it, else "handoff".
+        For a hand-off choose a route from shaper_context.routes. Dispatch resolves it at kickoff.
         Omit route for instance defaults.
         Set builds_on to the handle or id of a packet whose code this one needs.
         For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""
@@ -527,6 +531,7 @@ def registered_tools() -> list[Tool]:
         minor: bool | None = None, builds_on: str | None = None, route: str | None = None,
     ) -> dict[str, Any]:
         """Supply the full revised body and rationale, optionally adding open or held items.
+        Items labelled "attached" can only join an attached packet. Revisions keep execution fixed.
         Set builds_on to a parent handle or id, omit to keep it, or pass an empty string to clear it.
         Omit route to keep the packet’s routing, or set it to a name from shaper_context.routes. A change after go requires minor=false.
         Omit minor on proposed/discuss packets. On approved/queued packets before run start,

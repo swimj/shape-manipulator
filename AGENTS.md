@@ -13,8 +13,10 @@ shape-manipulator is a personal **control plane** for agentic development. It si
 project codebases ("codelines") and manages the work that flows into them:
 
 - **Intake**: ideas captured cheaply, in any order. On Justin's request the chief can
-  include free-form labels such as `long-term` at capture or add and remove them in
-  any state with `item_label`. `item_list` can filter by label. The chief on Justin's word
+  include labels at capture or add and remove them in any state with `item_label`.
+  “File this as attached” means include the reserved label `attached`. The chief can
+  remove it before shaping to restore the shaper's choice. All other labels such as
+  `long-term` are free-form metadata. `item_list` can filter by label. The chief on Justin's word
   or the shaper can hold an item with a reason. Omit `revisit_after_days` to use
   `policy.hold_revisit_days` (default 10). The shaper dates parked brainstorms and
   records. It sees open items and due holds with labels and a count of future
@@ -326,8 +328,11 @@ leaves the timers unchanged.
 
 ## Execution modes
 
-Each packet runs as `handoff` or `attached`. The shaper suggests the mode and Justin can
-override it on go. Hand-off packets carry a route name from `shaper_context.routes`.
+The shaper chooses `handoff` or `attached` unless any item has the `attached` label.
+Then the server requires an attached proposal with the default route. Only attached
+packets can take new items with that label on revision. Editing labels leaves existing
+packets unchanged. Justin can always override execution on go.
+Hand-off packets carry a route name from `shaper_context.routes`.
 At dispatch each named route supplies one model and effort from its `[routes.NAME]` table.
 The built-in `default` uses the effective instance settings. On Justin's word the chief can
 select a route by name or pin model or effort with `packet_route` or the go decision.
