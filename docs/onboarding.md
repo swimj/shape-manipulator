@@ -1,0 +1,59 @@
+# Onboard an existing project
+
+Use the [pinned `sm` install](../README.md#on-the-mini) as the mini's desktop user.
+Start in a terminal with `SM_HOME` and `SM_ROOT` unset. Replace `my-project` throughout
+with the new instance name.
+
+1. **Create the instance.** Run `sm init my-project`. Check that it reports
+   `Created` and note the config path and MCP URL. If it reports `Already exists`,
+   check the instance name before continuing.
+
+2. **Point sm at the codeline.** In `~/.shape-manipulator/my-project/config.toml`,
+   add these keys under the existing `[project]` table. Use the checkout on the
+   mini, its GitHub `owner/repo` and the branch to fetch from `origin`. Keep the
+   file private because it contains role tokens.
+
+   ```toml
+   repo_path = "/Users/justin/dev/my-project"
+   github = "owner/my-project"
+   base_branch = "main"
+   ```
+
+3. **Start the server and timers.** Check `gh auth status`, `codex login status`
+   and `claude auth status`. Sign in to any missing CLI accounts as the same user
+   before running `sm -i my-project install-launchd`. Expect the installer to print
+   the [LaunchAgent](../ops/launchd/README.md) paths.
+
+4. **Seed the empty wiki once.** Run `sm -i my-project call wiki_read` and confirm
+   `"exists": false` and `"pages": []`. Follow the
+   [bootstrap prompt](../src/shape_manipulator/prompts/bootstrap.md) by hand.
+   Read the project's own docs first. Cite the file, section and commit on each
+   page. Draft pages outside the checkout and publish them one at a time as the
+   compactor. From the draft directory, start with `index.md`, then repeat with
+   each remaining page's relative path.
+
+   ```sh
+   page=index.md
+   content=$(cat "$page") && sm -i my-project call --role compactor wiki_write \
+     path="$page" content="$content" 'source_seqs=[]'
+   ```
+
+   Ask Justin which existing plans, if any, should become intake. For each plan
+   he selects, run `sm -i my-project add "Justin's wording"` with his text.
+
+5. **Optional first entries.** Run `sm -i my-project chief` in another terminal.
+   - Ask the chief to record Justin's own words in `direction.md` on his request.
+     The first `direction_write` adds the index link.
+   - Agree on a first sync time with Justin. The chief records it with
+     `sync_schedule(at=...)`, including the UTC offset.
+   - Ask the chief to capture Justin's first idea with `intake_add`.
+
+6. **Verify the instance.**
+   - [ ] `sm -i my-project verify` reports that the index matches event replay.
+   - [ ] `sm -i my-project status` names the right project and shows the expected
+     intake count and sync schedule.
+   - [ ] Run `sm -i my-project chief` if needed. Ask “How were you launched?”
+     Have the chief check `chief_launch` for this session and confirm read access
+     to `chief-code/current/` at the published commit for the configured base.
+   - [ ] Have Justin read `index.md` in the Mac app's **Wiki** tab or show him
+     the content from `sm -i my-project call wiki_read`.
