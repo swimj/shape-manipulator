@@ -747,7 +747,7 @@ Follow-ups are banked in the record, not added to intake, so they never reach th
 ### Wiki layout
 
 - `index.md` describes the project and its current priority, with one line per maintained page. Every role reads it. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
-- `direction.md` holds Justin's project philosophy in three Markdown sections. **Standing principles** guide choices, **Attitudes** describe how he wants to approach the work, and **Experiments** record what to try, for how long and what to look at to judge it. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
+- `direction.md` holds Justin's intent for the project. **Standing principles** guide choices, **Attitudes** describe how he wants to approach the work, and **Experiments** record what to try, for how long and what to look at to judge it. The page can also hold a product vision and a release vision. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
 - `architecture/<area>.md`: how each area works now.
 - `decisions.md` explains current choices and why alternatives were rejected.
 - `open-questions.md` describes open tensions and known unverified points.
@@ -763,6 +763,59 @@ Historical context belongs with decision rationale, open questions and unverifie
 An optional short “Recently changed” note can cover the last one or two PRs. The next
 compaction folds it into the description or drops it. Agents read live packet state
 from sm and merge history from the event log or git.
+
+#### Product vision and release vision
+
+Both visions are optional and absent by default. With neither, sm continues to
+help with a programming project exactly as it does today. A sense of the product
+often grows out of doing the work. Justin can record either vision in `direction.md`
+as it takes shape, with or without the other. Only the chief writes or revises
+them, on Justin's word and in his words.
+
+A **product vision** describes who the product helps, why they need it, what makes
+it a good fit for them and how it works. It lives in the **Product** section.
+
+A **release vision** describes what people should be able to do with the product
+by a named release. It lives in a separate section and sets the bar for calling
+that release done. The release target and its bar change only on Justin's word.
+The work it takes to meet the bar emerges along the way.
+
+The chief and shaper use whichever visions are present to judge fit and timing.
+Some ideas fit the product but can wait for a later release. Ideas can stay
+unclassified. The shaper can suggest whether an idea belongs in this release.
+The chief and shaper can usually judge where to draw that line as the work
+comes up and revisit their judgment as they learn.
+If the choice turns on what the release should accomplish, the chief asks Justin
+to clarify the vision.
+
+Release readiness is a judgment about whether the product meets the bar. To gauge
+how close it is, the chief and Justin look for parts of the experience that are
+still unknown, unspecified or easy to overlook. Counting unfinished items tells
+them little. Even when every known task is done, a gap no one has thought through
+can put the release in doubt. The product can also meet the bar with plenty of
+ideas left to explore.
+
+For example, `direction.md` might include these two sections.
+
+```markdown
+## Product
+
+Small community gardens run on volunteers who come at different times. Plans
+get buried in group chats, so one person ends up chasing everyone. A shared
+garden board lets members see what needs doing, take a job and leave a note
+for the next person who comes by.
+
+## Release vision — First public cut
+
+A garden can get through a hot week without the coordinator chasing people
+to water the beds. Volunteers can see which beds still need water today and
+who's covering them. If someone drops out, the others can arrange cover in time.
+```
+
+The chief might ask how volunteers find out about a last-minute cancellation.
+If they already arrange cover in the group chat, alerts can probably wait.
+If cancellations routinely go unnoticed, the shaper might suggest including
+alerts in this release. The bar stays the same.
 
 ### Wiki bootstrap
 
