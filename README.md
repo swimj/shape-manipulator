@@ -12,6 +12,10 @@ To install a release on the mini, pin its tag explicitly. For example, `uv tool 
 
 The pinned `sm` installation runs one instance per project. [Onboard an existing project](docs/onboarding.md) to configure its checkout, start the server and timers, seed the wiki and verify the instance.
 
+Use a full name or a unique prefix with `-i`, `--instance` or `SM_INSTANCE`. If `csa` is the
+only name starting with `c`, both `sm -i c status` and `SM_INSTANCE=c sm status` select it.
+An exact name wins. Run `sm instances` to see the full names.
+
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
 `sm -i <project> chief` starts in `<instance>/chief-code/`. Trust this folder

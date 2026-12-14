@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from .config import CHIEF_CONFIG_ENV, Config
+from .config import CHIEF_CONFIG_ENV, Config, chief_prefix_length
 
 if TYPE_CHECKING:
     from .chief_reads import ReadScope
@@ -81,6 +81,7 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
     db = str(cfg.db_path.resolve())
     public = inspection.public_settings(cfg, home)
     context = {key: public[key] for key in ("server", "project", "policy", "routes")}
+    context["instance_prefix_length"] = chief_prefix_length(home.name)
     # Use the same absolute path as the sandbox even if the public display
     # redacts punctuation in the file name.
     context["server"]["db_path"] = db

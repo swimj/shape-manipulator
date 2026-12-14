@@ -293,8 +293,12 @@ Chief shell entries carry `"caller": "chief"`. Plain terminal commands omit that
 The log keeps one rotated copy. The chief can filter the newest records by subcommand with
 `command_history`. Scheduled jobs and Mac status polling skip this log.
 
-Single-instance commands use `SM_HOME` (an explicit folder), else `sm -i <project>` or
-`SM_INSTANCE`, else the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
+Single-instance commands use `SM_HOME` (an explicit folder), then `-i`/`--instance`, then
+`SM_INSTANCE`, then the only instance under `~/.shape-manipulator` (root overridable with `SM_ROOT`).
+The flag and `SM_INSTANCE` accept an exact name or a unique prefix. Exact names win.
+An ambiguous prefix lists its matches and an unknown name fails. The chief shell accepts
+only its own name or a prefix unique at launch. Generated commands and stored artifacts
+use full names. `sm init <project>` takes the new name literally.
 
 The chief uses `sync_schedule(at=...)` for an agreed appointment and `sync_set_interval(days=...)`
 for its recurrence. The latter sets `policy.sync_interval_days` (default 7). Recording a held

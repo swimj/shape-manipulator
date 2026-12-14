@@ -5,7 +5,7 @@ folder, `~/.shape-manipulator/<project>/` (config.toml, state.db, locks/, runs/)
 runs its own MCP server on its own port. The instance folder is chosen by:
 
 1. SM_HOME: an explicit folder (tests and scratch use this), else
-2. `sm -i <project>` (config.select) or SM_INSTANCE: `<root>/<project>`, else
+2. `sm -i <project>` (config.select) or SM_INSTANCE: exact name or unique prefix, else
 3. the only instance under the root, if there is exactly one.
 
 The root is `~/.shape-manipulator`, overridable with SM_ROOT.
@@ -152,10 +152,12 @@ class InstanceError(RuntimeError):
 _selected: str | None = None
 
 
-def select(name: str | None) -> None:
-    """Pick an instance for this process (what `sm -i <project>` does)."""
+def select(name: str | None, *, creating: bool = False) -> None:
+    """Pin the full name for this command. Only init takes a literal new name."""
     global _selected
-    _selected = name
+    _selected = None
+    if name is not None and not os.environ.get("SM_HOME"):
+        _selected = name if creating else resolve_instance(name)
 
 
 def root() -> Path:
@@ -168,12 +170,49 @@ def instances() -> list[str]:
     return sorted(d.name for d in root().iterdir() if (d / "config.toml").is_file())
 
 
+def _instance_matches(name: str, known: list[str]) -> list[str]:
+    if name in known:
+        return [name]
+    return [candidate for candidate in known if candidate.startswith(name)] if name else []
+
+
+def resolve_instance(name: str) -> str:
+    matches = _instance_matches(name, instances())
+    if not matches:
+        raise InstanceError(f"unknown instance {name!r}. Run `sm instances` to list instances.")
+    if len(matches) > 1:
+        raise InstanceError(f"ambiguous instance prefix {name!r}: {', '.join(matches)}")
+    return matches[0]
+
+
+def chief_prefix_length(own: str) -> int:
+    """The sandbox cannot discover instances. Give it only the minimum length for its own name."""
+    known = instances()
+    if own not in known:  # An explicit SM_HOME can be outside the instance root.
+        known.append(own)
+    for size in range(1, len(own)):
+        if _instance_matches(own[:size], known) == [own]:
+            return size
+    return len(own)
+
+
+def chief_instance_matches(name: str) -> bool:
+    own = home().name
+    if name == own:
+        return True
+    minimum = json.loads(os.environ[CHIEF_CONFIG_ENV]).get("instance_prefix_length")
+    if minimum is None:
+        minimum = chief_prefix_length(own)
+    return len(name) >= minimum and own.startswith(name)
+
+
 def home() -> Path:
     if os.environ.get("SM_HOME"):
         return Path(os.environ["SM_HOME"]).expanduser()
-    name = _selected or os.environ.get("SM_INSTANCE")
-    if name:
-        return root() / name
+    if _selected is not None:
+        return root() / _selected
+    if name := os.environ.get("SM_INSTANCE"):
+        return root() / resolve_instance(name)
     found = instances()
     if len(found) == 1:
         return root() / found[0]

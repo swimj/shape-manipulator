@@ -909,6 +909,17 @@ On the first successful selected read for a host and instance, the app saves the
 
 Everything runs under your user account on the mini. Each instance keeps its state and settings in its own folder, `~/.shape-manipulator/<project>/`.
 
+For a single instance, `SM_HOME` selects a folder directly. Otherwise `-i` or `--instance`
+takes precedence over `SM_INSTANCE`. Both accept an exact name or a unique prefix from
+`sm instances`. An exact name always wins. An ambiguous prefix fails and lists its matches.
+An unknown name fails even when only one instance exists. With no selector, sm uses the
+sole instance under the root (`SM_ROOT` overrides the default). `sm init <project>` takes
+the new name literally. Generated commands, LaunchAgents and command history use the full name.
+
+The chief shell stays bound to its own folder. At launch sm computes the shortest prefix
+that selects that instance and passes its length to the shell. This lets the shell check
+an explicit `-i` without reading other instances' settings.
+
 Every `vX.Y.Z` release publishes a Python wheel. The release also publishes a Mac ZIP and updates the signed Sparkle feed for the first app, or when `macos/` or the snapshot and heartbeat producers (`overview.py` and the snapshot's activity reader in `activity.py`) differ from the tag currently offered by the feed. A wheel-only release leaves that app available. Set `SM_FORCE_APP=1` on the release command to publish an app for a change outside those paths. The mini serves the feed and ZIP over private HTTPS.
 
 The laptop app probes the signed feed at launch and every four hours while running. When Sparkle finds a newer eligible app, an **Update available** button appears beside the refresh controls. An up-to-date app or a failed probe leaves the button hidden. Background probes are silent and fetch only update information. The button and the **Shape Manipulator → Check for Updates…** menu item open Sparkle's standard flow, where Justin chooses whether to download and install the update.
