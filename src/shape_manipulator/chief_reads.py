@@ -284,11 +284,17 @@ def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", 
                 print("Only the main chief can use the shell.", file=sys.stderr)
                 return 2
             if decision := permission_decision(event, scope):
-                reason = ("The chief cannot read role credentials." if decision == "deny" else
-                          "This command is outside the chief's automatic shell permissions. " + scope.describe(agent))
-                print(json.dumps({"hookSpecificOutput": {
-                    "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,
-                }}))
+                output: dict = {
+                    "hookEventName": "PreToolUse", "permissionDecision": decision.action,
+                    "permissionDecisionReason": decision.reason,
+                }
+                if decision.outside_workspace:
+                    # Claude can replace the hook reason with its own working-directory
+                    # warning. Keep the path and readable folders visible in the prompt.
+                    args = event["tool_input"]
+                    description = args.get("description") or ""
+                    output["updatedInput"] = {**args, "description": f"{description}\n{decision.reason}".strip()}
+                print(json.dumps({"hookSpecificOutput": output}))
             return 0
         reason = scope.refusal(event, agent)
         if reason is None:

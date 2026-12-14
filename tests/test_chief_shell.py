@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 
-from shape_manipulator import chief_config, chief_copy, cli, command_log, config
+from shape_manipulator import chief_config, chief_copy, chief_reads, chief_shell, cli, command_log, config
 
 
 @pytest.fixture
@@ -21,6 +21,121 @@ def instance(tmp_path, isolated_root, monkeypatch):
     cfg, _ = config.init(home / "config.toml", project_name="demo")
     chief_copy.prepare_memory(home)
     return home, cfg
+
+
+@pytest.fixture
+def shell(tmp_path):
+    cwd = tmp_path / "chief-code"
+    checkout = cwd / ".checkout-a"
+    checkout.mkdir(parents=True)
+    (cwd / "current").symlink_to(checkout)
+    (cwd / "memory").mkdir()
+    (checkout / "README").touch()
+    (checkout / "link").symlink_to(tmp_path / "outside")
+    (tmp_path / "linked").touch()
+    (checkout / "hard").hardlink_to(tmp_path / "linked")
+    (tmp_path / "config.toml").touch()
+    (checkout / "private").symlink_to(tmp_path / "config.toml")
+    scope = chief_reads.ReadScope(cwd / "memory", cwd, cwd / "current", None, None, False)
+
+    def check(command):
+        event = {"cwd": str(cwd), "tool_input": {"command": command}}
+        return chief_shell.permission_decision(event, scope)
+
+    return check
+
+
+@pytest.mark.parametrize(("command", "reason"), [
+    ("ls | wc", "|"), ("ls || pwd", "||"), ("pwd; ls", ";"), ("pwd & ls", "&"),
+    ("ls >> file", ">>"), ("cat < file", "<"), ("pwd\nls", r"\n"),
+    ("cat $(pwd)", "$("), ("(pwd)", "("), ("ls $HOME", "$"), ("ls *", "*"),
+    ("ls &&", "&&"), ("&& ls", "&&"), ("ls && && pwd", "&&"),
+    ("ls 'x && y'", "&&"), ("ls 'x", "quote"), ("", "empty"),
+    ("touch marker", "touch"), ("git alias", "git alias"), ("grep -R abc current", "-R"),
+    ("ls ~", "~"), ("cat =ls", "="), ("grep =ls current/README", "expand"),
+    ("sm add ~user", "expand"), ("sm -i demo handoff --attach file", "sm handoff"),
+    ("cat current/hard", "hard link"), ("rg word current", "hard link"),
+    ("ls && git -C current diff -- hard", "hard link"),
+    ("git -C current diff README", "Use --"), ("git show HEAD:file", "HEAD:file"),
+    ("git diff -- memory current", "recursively"),
+    ("touch marker && pwd", "touch"), ("ls && touch marker && pwd", "touch"),
+    ("ls && git log --oneline -3 | head", "|"),
+])
+def test_shell_approval_reason(shell, command, reason):
+    decision = shell(command)
+    assert decision.action == "ask"
+    assert reason in decision.reason
+    assert "The chief can read" not in decision.reason
+
+
+@pytest.mark.parametrize(("command", "path"), [
+    ("cat ../outside", "../outside"),
+    ("ls && cat current/link", "current/link"),
+    ("git -C current diff -- link", "link"),
+    ("git -C current show HEAD -- ../../outside", "../../outside"),
+    ("git log --oneline -- /etc/passwd", "/etc/passwd"),
+])
+def test_shell_path_reason(shell, command, path, tmp_path):
+    decision = shell(command)
+    assert decision.action == "ask"
+    assert path in decision.reason
+    assert f"The chief can read files under {tmp_path / 'chief-code'}" in decision.reason
+
+
+def test_shell_checks_all_paths_and_commands_for_credentials(shell):
+    for command in ("cat current/hard current/private", "ls ../outside && cat current/private",
+                    "git -C current log -- private", "git -C current show HEAD -- ../../config.toml"):
+        assert shell(command) == chief_shell.Decision("deny", "The chief cannot read role credentials.")
+
+
+@pytest.mark.parametrize("git", ["git", "git -C current"])
+@pytest.mark.parametrize(("args", "rule"), [
+    ("log --oneline -3", "log --oneline *"), ("log -n 10 --stat", "log -n *"),
+    ("log -23 --name-status", "log -2*"), ("log --stat", "log --stat *"),
+    ("show --oneline HEAD", "show --oneline *"), ("show --stat HEAD", "show --stat *"),
+    ("show HEAD~1", "show HEAD*"), ("show --name-only abc1234", "show --name-only *"),
+    ("diff --name-only", "diff --name-only *"), ("diff --name-status", "diff --name-status *"),
+    ("diff --stat", "diff --stat *"), ("diff -- src/file.py", "diff -- *"),
+    ("status --short", "status --short *"), ("status --short -- 'two words'", "status --short *"),
+])
+def test_git_reads_defer_to_matching_claude_rule(shell, git, args, rule):
+    assert f"Bash({git} {rule})" in chief_shell.ALLOW
+    assert shell(f"{git} {args}") is None
+    assert shell(f"ls current/ && {git} {args} && pwd") is None
+
+
+def test_published_git_revisions_and_paths(shell):
+    for revision in ("abc1234", "01234567"):
+        assert f"Bash(git -C current show {revision[0]}*)" in chief_shell.ALLOW
+        assert shell(f"git -C current show {revision}") is None
+        assert shell(f"git -C current show {revision} --output=x").action == "ask"
+    assert shell("git -C current diff HEAD~1 HEAD -- README") is None
+    assert shell("git -C current status -- README") is None
+    for git in ("git", "git -C current"):
+        for command in ("status", "log", "show", "diff"):
+            assert f"Bash({git} {command} *)" not in chief_shell.ALLOW
+
+
+@pytest.mark.parametrize(("args", "flag"), [
+    ("log --output=x", "--output"), ("diff --ext-diff", "--ext-diff"), ("show --textconv", "--textconv"),
+    ("-c core.pager=cat log", "-c"), ("--exec-path=/tmp show", "--exec-path"),
+    ("--git-dir=other log", "--git-dir"), ("--work-tree other status", "--work-tree"),
+    ("-C elsewhere log", "-C"), ("-C current -C . log", "-C"), ("--paginate log", "--paginate"),
+    ("-p log", "-p"), ("--config-env=alias.x=CMD log", "--config-env"),
+    ("log -n --output=x", "--output"), ("log -n", "-n"), ("log -n 1x", "-n"),
+    ("log -3x", "-3x"), ("diff -3", "-3"), ("status --stat", "--stat"),
+    ("log --oneline -3 '--output=x'", "--output"), ("show HEAD --textconv", "--textconv"),
+    ("diff --stat --ext-diff", "--ext-diff"), ("diff --name-only --output x", "--output"),
+    ("diff --no-index a b", "--no-index"), ("show --stat -- --output=x", "--output"),
+    ("log --name-status --format=%G", "--format"), ("log --stat --pretty=custom", "--pretty"),
+    ("log -1 --show-signature", "--show-signature"), ("show --stat -Ofile", "-Ofile"),
+])
+def test_git_needs_approval_for_unlisted_options(shell, args, flag):
+    for prefix in ("git", "ls && git -C current"):
+        decision = shell(f"{prefix} {args}")
+        assert decision.action == "ask"
+        assert flag in decision.reason
+        assert "The chief can read" not in decision.reason
 
 
 @pytest.mark.parametrize("repo", [True, False])
@@ -66,18 +181,32 @@ def test_shell_approval_and_read_scope(instance, repo):
         assert str(home / "config.toml") in fs["deny" + action]
         assert str(home / "config.toml") not in fs["allow" + action]
 
-    def check(tool, command, **overrides):
+    def check(tool, command, *, reason=None, folders=False, **overrides):
         hook, = [entry for entry in settings["hooks"]["PreToolUse"] if re.fullmatch(entry["matcher"], tool)]
         event = {"agent_type": "chief", "session_id": sid, "cwd": str(cwd),
                  "tool_name": tool, "tool_input": {"command": command}, **overrides}
         result = subprocess.run(shlex.split(hook["hooks"][0]["command"]), text=True,
                                 capture_output=True, input=json.dumps(event))
         if result.returncode == 2:
+            assert reason is None, result.stderr
             return "deny"
         assert result.returncode == 0, result.stderr
-        if result.stdout:
-            return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
-        return "normal checks"
+        if not result.stdout:
+            assert reason is None, command
+            return "normal checks"
+        output = json.loads(result.stdout)["hookSpecificOutput"]
+        assert output["hookEventName"] == "PreToolUse"
+        if reason is not None:
+            message = output["permissionDecisionReason"]
+            assert reason in message, (command, message)
+            assert ("The chief can read files under" in message) == folders, (command, message)
+            if folders:
+                # Claude's own outside-read warning can hide permissionDecisionReason.
+                args = event["tool_input"]
+                assert output["updatedInput"] == {**args, "description": f"{args['description']}\n{message}"}
+            else:
+                assert "updatedInput" not in output
+        return output["permissionDecision"]
 
     for tool in ("Edit", "Write"):
         assert check(tool, "", tool_input={"file_path": str(attachment)}) == "deny"
@@ -95,7 +224,9 @@ def test_shell_approval_and_read_scope(instance, repo):
                         f"cat {attachment}", f"head {uploads}/attachment", f"wc -c {shlex.quote(str(rex / 'photo'))}"):
             assert check(tool, command) == "normal checks", command
             assert f"Bash({command.split()[0]} *)" in permissions["allow"]
-        for command in ("ls", "cat current/README", "git status", "git -C current log", "git diff", "git show"):
+        for command in ("ls", "cat current/README", "git status", "git -C current log", "git diff", "git show",
+                        "git -C current log --oneline -3", "git -C current show --stat HEAD", "git diff --name-only",
+                        "ls current/ && git -C current log --oneline -3"):
             assert check(tool, command) == ("normal checks" if repo else "ask"), command
         for command in (
             "touch marker", "sm status | tee marker", "sm status && touch marker", "sm status; touch marker",
@@ -107,8 +238,13 @@ def test_shell_approval_and_read_scope(instance, repo):
         ):
             assert check(tool, command) == "ask", command
         for command in ("cat ../config.toml", f"cat memory/note {home}/config.toml", "cat memory/link",
-                        "grep token memory/hard", "head ../mcp-chief.json"):
-            assert check(tool, command) == "deny", command
+                        "grep token memory/hard", "head ../mcp-chief.json", "sm status && cat memory/link",
+                        "touch marker && cat ../mcp-chief.json"):
+            assert check(tool, command, reason="The chief cannot read role credentials.") == "deny", command
+        assert check(tool, "ls memory/ && git -C current log --oneline --output=x", reason="--output") == "ask"
+        assert check(tool, "ls memory/ && touch marker", reason="touch") == "ask"
+        args = {"command": "cat /etc/hosts", "description": "Check hosts", "timeout": 1000}
+        assert check(tool, args["command"], reason="/etc/hosts", folders=True, tool_input=args) == "ask"
         assert check(tool, f"cat {uploads}/attachment", session_id=str(uuid4())) == "ask"
         assert check(tool, "sm status", agent_type="investigator", agent_id="child") == "deny"
 

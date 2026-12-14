@@ -457,9 +457,13 @@ Tried first, written into `docs/spec.md` once they hold up:
   to turn both off from the next launch. `--no-bash` and `--allow-bash` override the setting for
   one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.
   The chief uses the shell for `sm`, local state, logs and read-only checks. Code changes go
-  through approved packets. Claude Code allows simple `sm` calls and a narrow set of reads.
-  A PreToolUse hook checks file arguments against the chief's read scope and asks Justin
-  about other commands, including chains, redirects and recursive link following.
+  through approved packets. Claude Code allows simple `sm` calls, file reads and
+  `git [-C current] status|log|diff|show` with vetted options. Use `status --short`,
+  `log --oneline -3`, `show --stat HEAD` or `diff --name-only`. Put `--` before paths.
+  A PreToolUse hook checks read flags and paths, including those after a Git revision.
+  Simple `&&` chains can run when every part passes the hook and Claude Code's own
+  checks. Other shell syntax, recursive link following and `sm handoff` ask Justin.
+  Approval prompts name the reason. Only a path outside scope gets the readable folders.
   The sandbox protects uploads, published checkouts and role credentials. Shell `sm` uses
   public settings from launch and live instance data. Use `config_view` for current settings.
 - **Chief settings.** On Justin's explicit word, the chief uses `sm config KEY` to read
@@ -689,10 +693,14 @@ Claude Code `2.1.346` (chief shell):
 
 - Use `permissions.defaultMode = "default"` in the launch settings. An interactive session
   without it starts in Auto and can approve an unmatched command. `Bash(sm *)` covers
-  both Bash and Monitor. In a local model fixture, Claude checked each part of a pipe
-  or command list. A wildcard on `git diff`, `log` or `show` also accepted `--output`,
-  so use exact Git rules. Keep `sandbox.enabled` on and `autoAllowBashIfSandboxed` off.
-  [Claude Code permissions](https://code.claude.com/docs/en/permissions)
+  both Bash and Monitor. In a local model fixture both tools required a separate
+  permission for an unmatched command after `&&`. Anchor Git rules to the subcommand
+  and a vetted first argument. Wildcards can also match a later `--output`, so the
+  hook checks all arguments and only asks or denies. Claude can replace the hook's
+  reason with a working-directory warning. For reads outside the workspace the hook
+  also puts the reason in the tool description and preserves the command.
+  Keep `sandbox.enabled` on and `autoAllowBashIfSandboxed` off.
+  [Claude Code compound commands](https://code.claude.com/docs/en/permissions#compound-commands)
 - The launcher lists the session's config socket in
   [`sandbox.network.allowUnixSockets`](https://code.claude.com/docs/en/settings-reference#sandbox-network-allowunixsockets).
   In a scratch session a replacement `sm serve` received a new chief SSE GET before
