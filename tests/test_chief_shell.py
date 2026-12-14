@@ -251,6 +251,7 @@ def test_shell_approval_and_read_scope(instance, repo):
 
 def test_shell_sm_uses_live_state_without_role_credentials(instance):
     home, cfg = instance
+    config.init(home.parent / "delta" / "config.toml", project_name="delta")
     cfg.policy["notify_command"] = ["example", "secret-argument"]
     cfg.agents["shaper"] = ["example", "secret-argument"]
     cwd, argv, _ = cli.chief_command(cfg, home)
@@ -270,10 +271,12 @@ def test_shell_sm_uses_live_state_without_role_credentials(instance):
     assert "demo: 0 ideas" in sm("status").stdout
     assert sm("add", "an idea").returncode == 0
     assert "demo: 1 idea" in sm("-i", "demo", "status").stdout
+    assert "demo: 1 idea" in sm("-i", "dem", "status").stdout
     statuses = command_log.recent(home, "status", 10)
-    assert [row["caller"] for row in statuses] == ["chief", "chief"]
+    assert [row["caller"] for row in statuses] == ["chief"] * 3
     assert "policy.chief_shell = true" in sm("config").stdout
     for args in (("mcp-config", "chief"), ("call", "status", "--role", "shaper"), ("-i", "other", "status"),
+                 ("-i", "del", "status"), ("-i", "d", "status"),
                  ("config", "policy.chief_shell", "false"), ("init", "demo", "--force"), ("call", "pr_read")):
         result = sm(*args)
         assert result.returncode and not result.stdout and "chief shell" in result.stderr
@@ -305,7 +308,7 @@ def test_chief_config_live_edits_without_mcp(instance, tmp_path, monkeypatch):
         key = "policy.handoff_lanes"
         sm("-i", "demo", "config", key, "2", chief=False)
         assert sm("config", key) == f"{key} = 2\n"
-        assert sm("-i", "demo", "config", key, "3") == f"{key} = 3\n"
+        assert sm("-i", "d", "config", key, "3") == f"{key} = 3\n"
         assert sm("config", key) == f"{key} = 3\n"
         assert "review" in sm("config", "merge_policy", "auto", code=1)
         rows = command_log.recent(home, "config", 20)

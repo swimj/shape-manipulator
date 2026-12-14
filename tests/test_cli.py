@@ -43,7 +43,7 @@ def test_help_classifies_every_registered_command(monkeypatch):
     for name, subparser in commands.items():
         if expected[name] == "one instance":
             detail = " ".join(subparser.format_help().split())
-            for term in ("selected instance", "-i PROJECT", "SM_INSTANCE", "sole instance"):
+            for term in ("selected instance", "-i PROJECT", "SM_INSTANCE", "unique prefix", "sole instance"):
                 assert term in detail, name
 
 
@@ -55,6 +55,7 @@ def test_help_explains_selection_bulk_config_and_chief_sessions(capsys):
         return " ".join(capsys.readouterr().out.split())
 
     top = help_for()
+    assert "unique prefix" in top
     assert "If omitted, sm uses SM_INSTANCE or the sole instance" in top
     assert "all instances with --all-instances" in top
     assert "--all-instances read a key for every instance listed by 'sm instances'" in help_for("config")
@@ -564,6 +565,83 @@ def test_named_instances(isolated_root, monkeypatch, capsys):
     assert json.loads(out)["items"]["open"] == 0
     _, out, _ = run(capsys, "-i", "app-one", "status", "--json")
     assert json.loads(out)["items"]["open"] == 1
+
+
+def test_instance_prefix_and_literal_init(isolated_root, monkeypatch, capsys):
+    monkeypatch.delenv("SM_HOME")
+    for name in ("csa", "sm-dev"):
+        assert run(capsys, "init", name)[0] == 0
+    assert "csa: 0 ideas" in run(capsys, "-i", "c", "status")[1]
+    monkeypatch.setenv("SM_INSTANCE", "c")
+    assert "csa: 0 ideas" in run(capsys, "status")[1]
+    assert "sm-dev: 0 ideas" in run(capsys, "--instance", "s", "status")[1]
+
+    assert run(capsys, "init", "c")[0] == 0
+    assert (isolated_root / "c" / "config.toml").is_file()
+    assert "c: 0 ideas" in run(capsys, "-i", "c", "status")[1]
+    assert "csa: 0 ideas" in run(capsys, "-i", "cs", "status")[1]
+
+
+def test_invalid_instance_selection(isolated_root, monkeypatch, capsys):
+    from shape_manipulator import command_log
+
+    monkeypatch.delenv("SM_HOME")
+    for name in ("cx", "csa", "sm-dev"):
+        assert run(capsys, "init", name)[0] == 0
+    code, _, err = run(capsys, "-i", "c", "status")
+    assert code == 2 and "ambiguous" in err and "csa, cx" in err and "sm-dev" not in err
+    code, _, err = run(capsys, "-i", "zzz", "status")
+    assert code == 2 and "unknown instance" in err and "zzz" in err
+    assert not (isolated_root / "zzz").exists()
+    monkeypatch.setenv("SM_INSTANCE", "cx")
+    code, _, err = run(capsys, "-i", "cs", "config", "--all-instances", "merge_policy")
+    assert code == 2 and "cannot be combined with -i" in err
+    assert command_log.recent(isolated_root / "csa", "config", 1)[0]["exit_code"] == 2
+    assert not command_log.recent(isolated_root / "cx", "config", 1)
+
+
+def test_sm_home_overrides_both_selectors(monkeypatch, capsys):
+    monkeypatch.setenv("SM_INSTANCE", "unknown")
+    assert "demo: 0 ideas" in run(capsys, "status")[1]
+    assert "demo: 0 ideas" in run(capsys, "-i", "other", "status")[1]
+
+
+def test_home_resolves_environment_without_cli_selection(isolated_root, monkeypatch):
+    from shape_manipulator import config
+
+    monkeypatch.delenv("SM_HOME")
+    config.init(isolated_root / "csa" / "config.toml")
+    monkeypatch.setenv("SM_INSTANCE", "c")
+    assert config.home() == isolated_root / "csa"
+    monkeypatch.setenv("SM_INSTANCE", "zzz")
+    with pytest.raises(config.InstanceError, match="unknown instance"):
+        config.home()
+
+
+def test_prefix_keeps_full_name_in_output_and_history(isolated_root, tmp_path, monkeypatch, capsys):
+    import plistlib
+    from shape_manipulator import command_log
+    from shape_manipulator.store import Store
+
+    monkeypatch.delenv("SM_HOME")
+    assert run(capsys, "init", "csa")[0] == 0
+    home = isolated_root / "csa"
+    store = Store(home / "state.db")
+    store.append("packet_proposed", actor="shaper", subject="pkt_aa", payload={"title": "Example"})
+    store.append("run_started", actor="dispatcher", subject="pkt_aa",
+                 payload={"thread_id": "thread", "worktree": str(tmp_path)})
+    store.close()
+    code, out, _ = run(capsys, "-i", "c", "status")
+    assert code == 0 and "sm -i csa attach aa" in out
+    entry, = command_log.recent(home, "status", 1)
+    assert entry["exit_code"] == 0 and entry["args"] == {}
+    assert not (isolated_root / "c").exists()
+
+    preview = tmp_path / "plists"
+    assert run(capsys, "-i", "c", "install-launchd", "--render-only", str(preview))[0] == 0
+    serve, = preview.glob("*.serve.plist")
+    job = plistlib.loads(serve.read_bytes())
+    assert ".csa." in job["Label"] and job["EnvironmentVariables"]["SM_HOME"] == str(home.resolve())
 
 
 def test_single_instance_is_picked_automatically(isolated_root, monkeypatch, capsys):

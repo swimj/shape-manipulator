@@ -1283,14 +1283,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sm", description="shape-manipulator control plane")
     parser.add_argument("-i", "--instance", metavar="PROJECT",
-                        help="select one instance by project name. If omitted, sm uses SM_INSTANCE or the sole "
-                             "instance. SM_HOME, when set, takes precedence.")
+                        help="select one instance by project name or unique prefix. If omitted, sm uses SM_INSTANCE "
+                             "or the sole instance. SM_HOME, when set, takes precedence.")
     sub = parser.add_subparsers(title="commands (default scope in brackets)", metavar="COMMAND",
                                 dest="command", required=True)
 
     def command(name: str, scope: str, summary: str, *, description: str | None = None) -> argparse.ArgumentParser:
         selection = ("Uses the selected instance by default. Pass -i PROJECT before the command, set SM_INSTANCE, "
-                     "or let sm select the sole instance. SM_HOME, when set, takes precedence.")
+                     "or let sm select the sole instance. Both -i and SM_INSTANCE accept a full name or unique "
+                     "prefix. SM_HOME, when set, takes precedence.")
         return sub.add_parser(name, help=f"[{scope}] {summary}", description=description or summary,
                               epilog=selection if scope == "one instance" else None)
 
@@ -1555,6 +1556,15 @@ def _log_homes(args: argparse.Namespace) -> list[Path]:
     return [config.home().resolve()]
 
 
+def _select_instance(args: argparse.Namespace) -> None:
+    if args.command == "init":
+        config.select(args.project, creating=True)
+    elif args.command in {"instances", "upgrade"} or (getattr(args, "all_instances", False) and args.instance is None):
+        config.select(None)
+    else:
+        config.select(args.instance if args.instance is not None else os.environ.get("SM_INSTANCE") or None)
+
+
 def main(argv: list[str] | None = None) -> int:
     started = time.monotonic_ns()
     args = argparse.Namespace()
@@ -1566,7 +1576,7 @@ def main(argv: list[str] | None = None) -> int:
         if (exc.code == 2 and getattr(args, "command", None) and args.command not in command_log.UNLOGGED_COMMANDS
                 and not os.environ.get("SM_HANDOFF_SOCKET")):
             with suppress(Exception):
-                config.select(args.project if args.command == "init" else args.instance)
+                _select_instance(args)
                 command_log.record(args, _log_homes(args), started, 2, "Invalid command arguments")
         raise
 
@@ -1576,7 +1586,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args)
 
     if os.environ.get(config.CHIEF_CONFIG_ENV):
-        if args.command == "init" or (args.instance and args.instance != config.home().name):
+        if args.command == "init" or (args.instance is not None and not config.chief_instance_matches(args.instance)):
             return _failure(args, 2, "The chief shell can only use its own instance")
         if (args.command == "mcp-config" or getattr(args, "role", "chief") != "chief"
                 or getattr(args, "handle", None) == "pr_read"):
@@ -1588,7 +1598,10 @@ def main(argv: list[str] | None = None) -> int:
             start = words.index("config", 2 if words[0] in ("-i", "--instance") else 0)
             return chief_config.request(endpoint, words[start + 1:])
 
-    config.select(args.project if args.command == "init" else args.instance)
+    try:
+        _select_instance(args)
+    except config.InstanceError as exc:
+        return _failure(args, 2, exc, "error: ")
     if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):
         return _run(args)
 
