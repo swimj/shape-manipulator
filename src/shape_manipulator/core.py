@@ -454,13 +454,19 @@ class Core:
         _require(t is not None, f"no tension {tension_id!r}")
         return t  # type: ignore[return-value]
 
-    def _check_items(self, item_ids: list[str], *, states: tuple[str, ...] | None) -> None:
+    def _check_items(self, item_ids: list[str]) -> list[dict[str, Any]]:
         _require(isinstance(item_ids, list) and len(item_ids) > 0, "item_ids must be a non-empty list")
         _require(len(set(item_ids)) == len(item_ids), "item_ids has duplicates")
-        items = [self._item(i) for i in item_ids]
-        if states:
-            bad = [f"{i['id']} ({i['state']})" for i in items if i["state"] not in states]
-            _require(not bad, f"items must be {'/'.join(states)}; not: {', '.join(bad)}")
+        return [self._item(i) for i in item_ids]
+
+    def _check_packet_items(self, item_ids: list[str], execution: str) -> None:
+        items = self._check_items(item_ids)
+        bad = [f"{i['id']} ({i['state']})" for i in items if i["state"] not in ("open", "held")]
+        _require(not bad, f"items must be open/held; not: {', '.join(bad)}")
+        if execution == "handoff":
+            labelled = [i["id"] for i in items if "attached" in i["labels"]]
+            _require(not labelled, f'Items labelled "attached" cannot join a hand-off ({", ".join(labelled)}). '
+                     'Propose them with execution="attached" and route="default".')
 
     def _packets(self, states: tuple[str, ...]) -> list[dict[str, Any]]:
         return _rows(
@@ -1419,7 +1425,7 @@ class Core:
         self._check_route(route, cfg)
         packet_id = new_id("pkt")
         with self.store.transaction():
-            self._check_items(item_ids, states=("open", "held"))
+            self._check_packet_items(item_ids, execution)
             self._observe_due_holds(utc_iso(self.clock()))
             awaiting = self._awaiting_count()
             limit = cfg.policy["max_pending_proposals"]
@@ -1492,7 +1498,7 @@ class Core:
             held_lane = holds_handoff_lane(self.store, p["id"])
             added = [i for i in (item_ids or []) if i not in p["item_ids"]]
             if added:
-                self._check_items(added, states=("open", "held"))
+                self._check_packet_items(added, p["execution"])
                 self._observe_due_holds(utc_iso(self.clock()))
             payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
             if route is not None:
@@ -1511,7 +1517,7 @@ class Core:
                      packet_id: str | None = None, suggested_reply: str | None = None) -> dict[str, Any]:
         _nonempty(title, "title")
         if item_ids:
-            self._check_items(item_ids, states=None)
+            self._check_items(item_ids)
         with self.store.transaction():
             payload = {"title": title, "body": body, "item_ids": item_ids or []}
             if suggested_reply is not None:
