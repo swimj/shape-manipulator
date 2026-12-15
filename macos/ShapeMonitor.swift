@@ -172,7 +172,7 @@ private struct Overview: View {
     @ViewState private var discoveryError: String?
     @ViewState private var heartbeatError: String?
     @ViewState private var snapshots = LiveSnapshotCache()
-    @StateObject private var chief = ChiefChat()
+    @ViewState private var chiefs = ChiefChats()
     @StateObject private var wikiCache = WikiCache()
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
@@ -192,7 +192,7 @@ private struct Overview: View {
             if let snapshot {
                 Group {
                     if tab == "Chief" {
-                        ChiefView(chat: chief, connection: connection)
+                        ChiefView(chat: chiefs.chat(for: connection))
                     } else if tab == "Work" {
                         WorkView(snapshot: snapshot) { packet, action in
                             confirmation = PacketDecision(connection: connection, packet: packet, action: action,
@@ -262,9 +262,8 @@ private struct Overview: View {
             monitorProjectShortcuts()
             if !host.isEmpty { refresh() }
         }
-        .onChange(of: connection) { chief.select(connection) }
         .onDisappear {
-            chief.detach()
+            chiefs.existing(connection)?.detach()
             if let projectKeyMonitor { NSEvent.removeMonitor(projectKeyMonitor) }
             projectKeyMonitor = nil
         }
@@ -285,10 +284,10 @@ private struct Overview: View {
             }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
-            chief.sleep()
+            chiefs.existing(connection)?.sleep()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
-            chief.wake()
+            chiefs.existing(connection)?.wake()
             if !host.isEmpty { refresh() }
         }
         .task { await watchNetwork() }
@@ -303,7 +302,7 @@ private struct Overview: View {
         var previous: NWPath?
         for await path in paths {
             if let previous, path != previous, !host.isEmpty {
-                chief.wake()
+                chiefs.existing(connection)?.wake()
                 refresh()
             }
             previous = path
@@ -1225,92 +1224,6 @@ struct WikiView: View {
             toggled.insert("page:" + page.path)
             return .handled
         })
-    }
-}
-
-/// Renders agent-written markdown as native text: headings, lists, quotes, code and inline styles.
-struct Markdown: View {
-    private struct Block {
-        var text: AttributedString
-        var font: Font = .body
-        var marker = ""
-        var depth = 0
-        var code = false
-        var quote = false
-        var heading = false
-    }
-
-    private let blocks: [Block]
-
-    /// One line of inline markdown, for titles.
-    static func inline(_ source: String) -> Text {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return Text((try? AttributedString(markdown: source, options: options)) ?? AttributedString(source))
-    }
-
-    init(_ source: String) {
-        guard let document = try? AttributedString(markdown: source) else {
-            blocks = [Block(text: AttributedString(source))]
-            return
-        }
-        blocks = document.runs[\.presentationIntent].map { intent, range in
-            var block = Block(text: AttributedString(document[range]))
-            for component in intent?.components ?? [] {
-                switch component.kind {
-                case .header(let level):
-                    block.font = level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline
-                    block.heading = true
-                case .listItem(let ordinal) where block.marker.isEmpty:
-                    let ordered = intent?.components.first {
-                        $0.kind == .orderedList || $0.kind == .unorderedList
-                    }?.kind == .orderedList
-                    block.marker = ordered ? "\(ordinal)." : "•"
-                case .orderedList, .unorderedList:
-                    block.depth += 1
-                case .blockQuote:
-                    block.quote = true
-                case .codeBlock:
-                    block.font = .system(.callout, design: .monospaced)
-                    block.code = true
-                    if block.text.characters.last == "\n" { block.text.characters.removeLast() }
-                case .thematicBreak:
-                    block.text = AttributedString()
-                    block.marker = "—"
-                default: break
-                }
-            }
-            return block
-        }
-    }
-
-    private func gap(before index: Int) -> CGFloat {
-        guard index > 0 else { return 0 }
-        if blocks[index].heading { return 14 }
-        if !blocks[index].marker.isEmpty && !blocks[index - 1].marker.isEmpty { return 4 }
-        return 8
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(blocks.indices, id: \.self) { index in
-                let block = blocks[index]
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if !block.marker.isEmpty { Text(block.marker).foregroundStyle(.secondary) }
-                    Text(block.text).font(block.font)
-                        .foregroundStyle(block.quote ? .secondary : .primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(block.code ? 6 : 0)
-                        .frame(maxWidth: block.code ? .infinity : nil, alignment: .leading)
-                        .background(block.code ? Color.secondary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 4))
-                }
-                .padding(.leading, CGFloat(block.depth) * 12)
-                .overlay(alignment: .leading) {
-                    if block.quote { Rectangle().fill(.quaternary).frame(width: 2).offset(x: -8) }
-                }
-                .padding(.leading, block.quote ? 10 : 0)
-                .padding(.top, gap(before: index))
-            }
-        }.textSelection(.enabled)
     }
 }
 

@@ -1,3 +1,17 @@
+// Flatten only in tests to compare complete screens across resets and upgrades.
+extension ChiefChat {
+    var screen: String {
+        transcript.blocks.map { block in
+            switch block.kind {
+            case .notice: return block.text
+            case .user: return "You\n" + block.text
+            case .chief: return "Chief\n" + block.text
+            case .tools: return block.toolSummary
+            }
+        }.joined(separator: "\n\n")
+    }
+}
+
 // Exercise the real pipes and view model without a window, network or login.
 func fixture(_ script: String) -> Process {
     let process = Process()
@@ -85,19 +99,19 @@ var attempts: [([String], Process)] = [
     (["--reattach", "--after", "12", "--stream", "stream-one"], reset),
     (["--attach", "--resume", "session-one"], resume)
 ]
-let chat = ChiefChat { target, args in
+let chat = ChiefChat(connection) { target, args in
     let (expected, proc) = attempts.removeFirst()
     precondition(target == connection && args == expected + ["--keepalive"], "Unexpected relay \(args)")
     return proc
 }
-chat.reattach(connection)
+chat.reattach()
 try await eventually { !chat.running }
-chat.start(connection, resume: false)
+chat.start(resume: false)
 try await eventually { chat.ready }
 chat.draft = "first"
 chat.submit()
 try await eventually { chat.ready && chat.pending.first?.reason == "needs approval" }
-precondition(chat.busy && chat.transcript == "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nhello again")
+precondition(chat.busy && chat.screen == "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nhello again")
 chat.answer(chat.pending[0], allow: false)
 try await eventually { !chat.busy }
 chat.draft = "second"
@@ -111,25 +125,22 @@ precondition(chat.running && !chat.ready && chat.pending.isEmpty)
 chat.wake()
 try await eventually { chat.ready && chat.pending.count == 1 }
 chat.answer(chat.pending[0], allow: true)
-try await eventually { chat.transcript.contains("approved") }
+try await eventually { chat.screen.contains("approved") }
 chat.interrupt()
 try await eventually { !chat.busy }
 chat.detach()
 try await eventually { !wake.isRunning && !reconnect.isRunning }
 precondition(wake.terminationStatus == 0 && reconnect.terminationStatus == 0 && !chat.running)
-chat.reattach(connection)
+chat.reattach()
 try await eventually { chat.ready }
-precondition(chat.transcript.contains("fresh answer") && !chat.transcript.contains("approved"))
+precondition(chat.screen.contains("fresh answer") && !chat.screen.contains("approved"))
 chat.requestStop()
 try await eventually { !chat.running }
-precondition(chat.transcript.contains("Chief stopped.") && chat.session == "session-one")
-chat.start(connection, resume: true)
+precondition(chat.screen.contains("Chief stopped.") && chat.session == "session-one")
+chat.start(resume: true)
 try await eventually { chat.takenOver && !chat.running }
 chat.wake()
-precondition(chat.transcript.contains("took over") && attempts.isEmpty)
-chat.select(Connection(host: "mini", instance: "another"))
-precondition(chat.transcript.isEmpty && chat.session.isEmpty)
-
+precondition(chat.screen.contains("took over") && attempts.isEmpty)
 // A live handover and one discovered after sleep both start from this same screen.
 let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
 let old = "4846f0ef-a35a-4f6e-9755-1a73fbcc9b5f"
@@ -181,30 +192,30 @@ for asleep in [false, true] {
     echo "$request" | grep -q 'stop'
     echo '{"type":"ended","text":"Chief stopped.","stream":"\(next)","session":"\(sid)"}'
     """))
-    let upgraded = ChiefChat { _, args in
+    let upgraded = ChiefChat(connection) { _, args in
         let (expected, script) = steps.removeFirst()
         precondition(args == expected + ["--keepalive"], "Unexpected relay \(args)")
         return fixture(script)
     }
-    upgraded.reattach(connection)
+    upgraded.reattach()
     if asleep {
         try await eventually { upgraded.ready }
-        precondition(upgraded.transcript == before)
+        precondition(upgraded.screen == before)
         upgraded.sleep()
         upgraded.wake()
     }
     try await eventually { steps.count == 1 && upgraded.ready }
-    precondition(upgraded.transcript == before && upgraded.session == sid)
+    precondition(upgraded.screen == before && upgraded.session == sid)
     upgraded.draft = "second"
     upgraded.submit()
     try await eventually { !upgraded.busy }
-    precondition(upgraded.transcript == after)
+    precondition(upgraded.screen == after)
     upgraded.wake()
     try await eventually { upgraded.ready }
-    precondition(upgraded.transcript == after)
+    precondition(upgraded.screen == after)
     upgraded.requestStop()
     try await eventually { !upgraded.running }
-    precondition(steps.isEmpty && upgraded.transcript == after + "\n\nChief stopped.")
+    precondition(steps.isEmpty && upgraded.screen == after + "\n\nChief stopped.")
 }
 
 // Only the upgrade marker for this exact stream and conversation permits a resume.
@@ -215,17 +226,17 @@ for response in [
     #"{"type":"error","text":"Incompatible Chief tab protocol."}"#
 ] {
     var calls = 0
-    let stopped = ChiefChat { _, args in
+    let stopped = ChiefChat(connection) { _, args in
         calls += 1
         precondition(calls <= 2 && args.first == "--reattach")
         return fixture(calls == 1 ? oldChat + "read -r request || exit 0" : "echo '\(response)'")
     }
-    stopped.reattach(connection)
+    stopped.reattach()
     try await eventually { stopped.ready }
     stopped.wake()
     try await eventually { !stopped.running }
-    precondition(stopped.transcript.hasPrefix(before))
-    if response.contains("error") { precondition(stopped.transcript.contains("Incompatible")) }
+    precondition(stopped.screen.hasPrefix(before))
+    if response.contains("error") { precondition(stopped.screen.contains("Incompatible")) }
 }
 
 // An interrupted reset and an incompatible replacement must leave the complete chat visible.
@@ -239,16 +250,16 @@ var interrupted = [
     """),
     (autoResume, #"echo '{"type":"attached","protocol":2,"stream":"unknown"}'"#)
 ]
-let interruptedChat = ChiefChat { _, args in
+let interruptedChat = ChiefChat(connection) { _, args in
     let (expected, script) = interrupted.removeFirst()
     precondition(args == expected + ["--keepalive"])
     return fixture(script)
 }
-interruptedChat.reattach(connection)
+interruptedChat.reattach()
 try await eventually { interruptedChat.ready }
 interruptedChat.wake()
 try await eventually { !interruptedChat.running }
-precondition(interrupted.isEmpty && interruptedChat.transcript.hasPrefix(before + "\n\nIncompatible"))
+precondition(interrupted.isEmpty && interruptedChat.screen.hasPrefix(before + "\n\nIncompatible"))
 
 // When the upgrade wins a simultaneous send, the user can still edit the unsent draft.
 var race = [
@@ -265,17 +276,17 @@ var race = [
     echo '{"type":"ended","text":"Chief stopped."}'
     """)
 ]
-let raced = ChiefChat { _, args in
+let raced = ChiefChat(connection) { _, args in
     let (expected, script) = race.removeFirst()
     precondition(args == expected + ["--keepalive"])
     return fixture(script)
 }
-raced.reattach(connection)
+raced.reattach()
 try await eventually { raced.ready }
 raced.draft = "unsent"
 raced.submit()
 try await eventually { race.isEmpty && raced.ready }
-precondition(raced.draft == "unsent" && raced.transcript == before)
+precondition(raced.draft == "unsent" && raced.screen == before)
 raced.requestStop()
 try await eventually { !raced.running }
 
@@ -284,17 +295,101 @@ for script in [
     #"echo '{"type":"attached","protocol":1,"stream":"incomplete"}'"#,
     #"echo '{"type":"attached","protocol":2,"stream":"other"}'"#,
     oldChat + #"echo '{"seq":5,"type":"future_event"}'"#,
+    oldChat + #"echo '{"seq":5,"type":"text"}'"#,
+    oldChat + #"echo '{"seq":5,"type":"tool","tool":7}'"#,
+    oldChat + #"echo '{"seq":6,"type":"text","text":"gap"}'"#,
     oldChat + "echo 'malformed frame'"
 ] {
     var calls = 0
-    let incompatible = ChiefChat { _, _ in
+    let incompatible = ChiefChat(connection) { _, _ in
         calls += 1
         precondition(calls == 1)
         return fixture(script)
     }
-    incompatible.reattach(connection)
+    incompatible.reattach()
     try await eventually { !incompatible.running }
     incompatible.wake()
-    precondition(!incompatible.running && incompatible.transcript.contains("Incompatible Chief tab protocol"))
-    if script.hasPrefix(oldChat) { precondition(incompatible.transcript.hasPrefix(before)) }
+    precondition(!incompatible.running && incompatible.screen.contains("Incompatible Chief tab protocol"))
+    if script.hasPrefix(oldChat) { precondition(incompatible.screen.hasPrefix(before)) }
 }
+
+// A project change and a tab change both destroy the view, but keep the model and cursor.
+let other = Connection(host: connection.host, instance: "another")
+let elsewhere = Connection(host: "second-mini", instance: connection.instance)
+let tools = """
+echo '{"type":"attached","stream":"\(old)"}'
+echo '{"seq":5,"type":"tool","tool":"mcp__sm__packet_get"}'
+echo '{"seq":6,"type":"tool","tool":"mcp__sm__packet_get"}'
+echo '{"type":"caught_up","through":6,"session":"\(sid)","ready":true,"busy":true}'
+"""
+let more = """
+echo '{"type":"attached","stream":"\(old)"}'
+echo '{"seq":7,"type":"tool","tool":"mcp__sm__packet_get"}'
+echo '{"seq":8,"type":"end"}'
+echo '{"seq":9,"type":"tool","tool":"Read"}'
+echo '{"seq":10,"type":"text","text":"**bold"}'
+echo '{"seq":11,"type":"text","text":"** and `code`"}'
+echo '{"type":"caught_up","through":11,"session":"\(sid)","ready":true,"busy":true}'
+"""
+let another = """
+echo '{"type":"attached","stream":"\(next)"}'
+echo '{"seq":1,"type":"ready","session":"\(next)","plan":"Claude Pro"}'
+echo '{"type":"caught_up","through":1,"session":"\(next)","ready":true,"busy":false}'
+"""
+var switches = [
+    (connection, discoverArgs, oldChat),
+    (other, discoverArgs, another),
+    (connection, oldCursor, tools),
+    (connection, ["--reattach", "--after", "6", "--stream", old], more),
+    (connection, ["--reattach", "--after", "11", "--stream", old], #"echo '{"type":"absent","running":false}'"#),
+    (connection, discoverArgs, another)
+]
+let chats = ChiefChats { target, args in
+    let (expectedTarget, expectedArgs, script) = switches.removeFirst()
+    precondition(target == expectedTarget && args == expectedArgs + ["--keepalive"])
+    return fixture(script + "\nread -r request || exit 0")
+}
+let a = chats.chat(for: connection)
+a.reattach()
+try await eventually { a.ready }
+a.draft = "keep this"
+let original = a.transcript.blocks
+a.detach()
+let b = chats.chat(for: other)
+b.reattach()
+try await eventually { b.ready }
+precondition(b.session == next && b.draft.isEmpty && !a.running)
+precondition(chats.chat(for: elsewhere).transcript.blocks.isEmpty)
+b.detach()
+let returned = chats.chat(for: connection)
+precondition(returned === a && returned.screen == before && returned.session == sid && returned.draft == "keep this")
+returned.reattach()
+try await eventually { returned.ready }
+let group = returned.transcript.blocks.last!
+precondition(group.tools.count == 2)
+returned.detach()
+returned.reattach()
+precondition(returned.transcript.blocks.last === group)
+try await eventually { returned.ready }
+let blocks = returned.transcript.blocks
+precondition(blocks.count == 6 && zip(original, blocks).allSatisfy { $0 === $1 })
+precondition(blocks[3] === group && group.toolSummary == "3 tools · packet_get ×3")
+precondition(group.tools == Array(repeating: "mcp__sm__packet_get", count: 3))
+precondition(blocks[4].tools == ["Read"] && blocks[5].text == "**bold** and `code`")
+precondition(chats.chat(for: other).session == next && !b.running)
+// A live unrelated replacement rejects the stale cursor. Discover without starting a host.
+returned.detach()
+returned.reattach()
+try await eventually { returned.ready }
+precondition(switches.isEmpty && returned.session == next && returned.transcript.blocks.count == 1)
+returned.detach()
+
+let formatted = Markdown(blocks[5].text + "\n\n- one\n- [two](https://example.org)\n\n" +
+                         "```swift\nlet n = 1\n```")
+precondition(formatted.blocks.count == 4)
+let spans = formatted.blocks[0].text.runs
+precondition(spans.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+precondition(spans.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+precondition(formatted.blocks[1].marker == "•" && formatted.blocks[2].marker == "•")
+precondition(formatted.blocks[2].text.runs.first?.link?.host == "example.org")
+precondition(formatted.blocks[3].code && String(formatted.blocks[3].text.characters) == "let n = 1")
