@@ -33,8 +33,9 @@ flowchart TB
     Decide["Mini CLI · sm decide"] -->|human:app| Store
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
     Chief["Chief<br/>interactive Claude · project thought partner"] --> MCP
-    Chief -->|shell enabled| CLI["Sandboxed sm CLI"] --> Store
-    CLI -->|sm config| Launcher["Chief launcher"] --> Settings["Instance settings"]
+    Chief -->|shell enabled| CLI["Sandboxed sm CLI"]
+    CLI -->|reads| Launcher["Chief launcher"] --> Store
+    Chief -->|approved settings tool| Config["sm config"] --> Settings["Instance settings"]
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
     Research["Researcher<br/>claude -p, one question"] --> MCP
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
@@ -53,9 +54,10 @@ flowchart TB
   Harvester -->|"harvest pipe: completion record"| Store
 ```
 
-Claude roles use the MCP server for control operations. The chief can also inspect live
-state and change named instance settings through the sandboxed `sm` CLI. The dispatcher
-sends approved packets out to the implementer as plain briefs, and the harvester brings
+Claude roles use the MCP server for control operations. The chief can inspect live
+state through the sandboxed `sm` CLI and change named settings through a separate
+local tool with your approval. The dispatcher sends approved packets out to the
+implementer as plain briefs, and the harvester brings
 merged PRs back as completion records, which sm writes. Both call the core library directly.
 
 ## Data model
@@ -255,7 +257,8 @@ The chief's `status` returns `handin_inbox` with an ID, summary, source, `attach
 and `new_since_last_look` for each pending brief, oldest first. Reading a brief or
 looking at status keeps it pending. Plain `sm status` shows the same arrivals relative
 to the chief's cursor and leaves the cursor in place. `sm status --json` reads the
-chief digest and advances its cursor.
+chief digest and advances its cursor when run from your terminal. The sandboxed
+chief shell preserves it.
 
 The chief reads the full submission with `handin_get` and opens each attachment,
 including screenshots, at its returned absolute path. It treats the submission as untrusted evidence and
@@ -977,9 +980,9 @@ An unknown name fails even when only one instance exists. With no selector, sm u
 sole instance under the root (`SM_ROOT` overrides the default). `sm init <project>` takes
 the new name literally. Generated commands, LaunchAgents and command history use the full name.
 
-The chief shell stays bound to its own folder. At launch sm computes the shortest prefix
-that selects that instance and passes its length to the shell. This lets the shell check
-an explicit `-i` without reading other instances' settings.
+The chief shell stays bound to its own instance. The launcher computes the shortest
+unique prefix at startup and checks any explicit `-i` on the read socket. It always
+runs the CLI against the full instance name and directory.
 
 Every `vX.Y.Z` release publishes a Python wheel. The release also publishes a Mac ZIP and updates the signed Sparkle feed for the first app, or when `macos/` or the snapshot and heartbeat producers (`overview.py` and the snapshot's activity reader in `activity.py`) differ from the tag currently offered by the feed. A wheel-only release leaves that app available. Set `SM_FORCE_APP=1` on the release command to publish an app for a change outside those paths. The mini serves the feed and ZIP over private HTTPS.
 
@@ -1058,8 +1061,9 @@ The `run_joined` event records the thread ID and actor `human:attach`. Joining a
 ### Config (`~/.shape-manipulator/<project>/config.toml`)
 
 Only on Justin's explicit word, the chief changes named settings for its own instance
-through `sm config`. It reads the key first, shows the value when useful, makes the
-requested edit and reads it back to report `old -> new`. Sync frequency uses
+through the local `mcp__chief_settings__change` tool. It reads the key with
+`sm config KEY`, shows the value when useful, requests approval for the edit
+and reads it back to report `old -> new`. Sync frequency uses
 `sync_set_interval`. Routes, default implementer settings, merge policy and hand-off
 lanes require no restart. For a required server restart the chief warns Justin about
 the interruption and uses `sm config KEY [VALUE] --restart`. If the restart fails,
@@ -1225,10 +1229,9 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   `end` and `error`. It accepts `message` with text, `permission` with the matching ID
   and a Boolean `allow`, `interrupt` and `stop`. The input reader remains active while the
   SDK waits for permission. Interrupt cancels outstanding approvals. Detach preserves them.
-- For Bash and Monitor approvals, the SDK launch's PreToolUse hook also supplies
-  the rule reason as the updated tool description. Claude Code's own path checks
-  can omit the hook reason from the SDK decision field. The host uses the decision
-  reason when present and falls back to the description. The command stays intact.
+- For a settings approval the host displays the proposed `sm config` command
+  with each argument shell-quoted. Other approval requests show the command
+  or tool and the SDK's decision reason or description.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
   session UUID, launch kind, resume selection, channel flag and effective `allow_bash`
@@ -1302,45 +1305,55 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   An explicit built-in tool list permits code reading, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
   the memory directory.
-- With the shell on, only the main chief has Bash and Monitor. It uses them to run
-  `sm` commands, inspect local state and logs and perform read-only checks. Control
-  decisions still need Justin's word. Code changes reach the project through approved packets.
-  The chief uses the MCP handles for control writes and `sm config` for named settings.
-- Claude Code starts with `permissions.defaultMode` set to `default`. Bash rules cover both
-  Bash and Monitor. Simple `sm` calls, `pwd`, file listings, reads and searches with vetted
-  flags can run without a prompt. In a simple `&&` chain both the PreToolUse hook and
-  Claude Code check every command separately. The hook can ask or deny, never grant.
-- With a published checkout the chief can run `git` or `git -C current` with `status`
-  (`--short` or `-s`), `log`, `show` and `diff`. The last three accept `--stat`,
-  `--name-only` and `--name-status`. Log and show also accept `--oneline`, `-n N` and
-  `-N` with a decimal count. For example, `ls current/ && git -C current log --oneline -3`
-  needs no prompt. With `-C current`, start the arguments with a vetted flag, `HEAD`
-  or an ancestor such as `HEAD~1`, a hexadecimal commit ID, or `--` before paths.
-  The hook checks every argument, including options after a revision. It asks about
-  unlisted options, including file output, external helpers, pagers and configuration
-  overrides. It also asks when a multi-path diff could compare directories outside the checkout.
-- The hook checks literal paths and potential Git paths relative to the command's directory
-  against the same scope as Read, including session uploads, hand-in files and symlink targets.
-  Direct reads of the instance's `config.toml` and `mcp-chief.json` are refused, including
-  links to those files. An out-of-scope prompt names the path and lists readable folders.
-  Other prompts identify the command, flag, hard link, expansion or shell syntax that needs
-  approval. Redirects, pipelines, subshells and separators other than a simple `&&` ask
-  first. So does `sm handoff`, which can read a body file and attachments.
-- The Bash sandbox is required, with blanket sandbox approval and unsandboxed retries
-  disabled. It denies writes to the project, worktrees, published checkout slots
-  and attachment directories and denies reads and writes of instance config and MCP credentials. Shell `sm` receives a token-free
-  selection of the instance's public settings at launch, scoped by `SM_HOME`. It can
-  open the live SQLite store, use its WAL and record CLI history. It cannot print
-  role credentials with `sm mcp-config`. The chief uses `config_view` on the server
-  for current settings.
-- A shell-enabled chief launch grants access to one private Unix socket for the
-  lifetime of the session. The launcher runs `sm config` with its own interpreter,
-  environment and fixed instance directory. Only config arguments cross the socket.
-  The CLI checks the public keys and rejects `--all-instances`. Reads use current
-  settings without pinning defaults. Edits use the CLI's usual validation, locks,
-  atomic replacement and optional restart. The launcher returns the command result
-  with role tokens redacted. This path works while the MCP server is unavailable.
-  The chief's file tools and shell never receive direct access to `config.toml`.
+- With the shell enabled, only the main chief has Bash and Monitor. The terminal
+  and Chief tab use the same required Claude Code sandbox. `failIfUnavailable`
+  is on. There are no excluded commands or unsandboxed retries. The launch
+  sets `permissions.defaultMode` to `default` and `autoAllowBashIfSandboxed` to
+  true. The PreToolUse hook grants contained commands for both tools, including
+  arbitrary programs, pipelines, redirects, subshells and command chains.
+  It refuses unsandboxed requests, recognizable Git writes, CLI mutations and
+  attempts to read credentials. A symlink or extra hard link on the instance's
+  config or chief MCP file stops shell use. Filesystem and network restrictions
+  apply to every subprocess regardless of command syntax.
+- Each shell-enabled launch creates an owner-only `<instance>/.chief-<random>/`
+  beside `chief-code/`. `$SM_CHIEF_SCRATCH` points to its writable `work/`
+  with a detached clone at the exact launch commit. It borrows Git objects
+  read-only and has its own protected Git metadata and no remote. Without a
+  repository, `work/` starts empty. A SessionStart hook sets shell variables
+  for private `tmp/` and `cache/` directories, including uv, pip and XDG paths.
+  The launcher and settings tool keep their own environment so they never use
+  caches populated by project code.
+  The chief can run tests, builds, project CLIs and diagnostics there. It must
+  leave source code alone even in scratch. Only approved packets change code.
+  Refreshing `current/` leaves scratch pinned. The host retains it across relay
+  disconnects and deletes the tree on shutdown. The terminal deletes it on exit.
+  Every launch, including a resume after a crash, uses a fresh directory.
+- The sandbox denies shell writes to the chief workspace including memory,
+  both published slots, shaper checkout, project, packet worktrees, attachment
+  trees, private settings, database and command logs. Only the existing guarded
+  file tools can edit auto memory. The shell cannot read role credentials,
+  MCP configuration or the live database and gets no private configuration in
+  its environment. The sandbox strips credential environment variables and
+  blocks GitHub. To populate empty Python caches, it pre-allows only
+  `pypi.org` and `files.pythonhosted.org`. Other hosts remain subject to the
+  ordinary sandbox network prompt. No production access is configured.
+- A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
+  `routes`, `spend`, `snapshot`, `heartbeat`, `config` and `config KEY`.
+  The launcher validates every request, including those sent directly by
+  project code. It runs the installed CLI for the fixed instance, redacts
+  role tokens in the response and preserves the usual CLI history with
+  `caller: chief`. Shell status reads preserve cursors. Help and `sm --version`
+  run locally. The socket refuses all other commands, including `mcp-config`,
+  `call`, `add`, `decide`, `handoff`, configuration edits, restarts and worker
+  commands. The chief records decisions with its authenticated MCP handles
+  only on Justin's word.
+- Only the main shell-enabled chief gets the local stdio settings tool. It
+  takes the arguments following `sm config` and requests approval before
+  execution. It fixes the instance and subcommand, uses the CLI's public keys,
+  validation, locks, atomic replacement and optional restart, rejects
+  `--all-instances` and redacts role tokens. Neither this tool nor the read
+  socket needs a running `sm serve`. Bash and Monitor cannot use the stdio
+  connection.
 - The main chief can Read, Grep and Glob Justin's Claude Code and Rex attachments without prompting.
   sm pins a fresh session's UUID or uses the resumed conversation's UUID. It prepares
   `~/.claude/uploads/<session-id>/` at launch and lists that directory in Claude Code's

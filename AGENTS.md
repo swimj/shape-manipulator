@@ -62,8 +62,8 @@ project codebases ("codelines") and manages the work that flows into them:
   discuss packet with its brief and items intact and frees its proposal slot. On Justin's
   word the chief can decide it directly or use `undefer` to restore it to proposed even
   when the cap is full. The shaper sees deferred packets to avoid duplicating their work.
-  The chief reads effective settings with `config_view`, changes named settings with
-  `sm config` on Justin's explicit word,
+  The chief reads effective settings with `config_view`, requests approval for named
+  `sm config` changes on Justin's explicit word,
   looks up control events by kind, subject or start time with `event_query`, checks recent CLI commands with
   `command_history`, and reads a packet's
   original kickoff and current log tail with `handoff_run`. It records his ideas, answers
@@ -201,7 +201,7 @@ src/shape_manipulator/
   pr_feedback.py         # feedback requests, PR identity and verified revision outcomes
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
-  chief_copy.py          # publish the fetched base and pin its commit for shaper passes
+  chief_copy.py          # publish the fetched base and pin scratch and shaper checkouts
   chief_launch.py        # immutable diagnostics for each interactive chief boot
   chief_host.py          # Claude Agent SDK, authentication, redaction and permission decisions
   chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
@@ -210,7 +210,7 @@ src/shape_manipulator/
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
   chief_shell.py         # chief shell permissions, command checks and sandbox
-  chief_config.py        # private socket for sm config during a chief launch
+  chief_config.py        # shell read socket and separate chief settings tool
   investigator_files.py  # investigator-only worktree reads and searches
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge
@@ -514,21 +514,27 @@ message. Justin can give further feedback on the open PR.
 - **Chief shell.** Bash and Monitor are on by default. Set `sm -i <project> config policy.chief_shell false`
   to turn both off from the next launch. `--no-bash` and `--allow-bash` override the setting for
   one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.
-  The chief uses the shell for `sm`, local state, logs and read-only checks. Code changes go
-  through approved packets. Claude Code allows simple `sm` calls, file reads and
-  `git [-C current] status|log|diff|show` with vetted options. Use `status --short`,
-  `log --oneline -3`, `show --stat HEAD` or `diff --name-only`. Put `--` before paths.
-  A PreToolUse hook checks read flags and paths, including those after a Git revision.
-  Simple `&&` chains can run when every part passes the hook and Claude Code's own
-  checks. Other shell syntax, recursive link following and `sm handoff` ask Justin.
-  Approval prompts name the reason. Only a path outside scope gets the readable folders.
-  The sandbox protects uploads, published checkouts and role credentials. Shell `sm` uses
-  public settings from launch and live instance data. Use `config_view` for current settings.
-- **Chief settings.** On Justin's explicit word, the chief uses `sm config KEY` to read
-  the value, makes his requested edit, reads it back and reports `old -> new`. Use
-  `sync_set_interval` for sync frequency. The chief never reads, prints or edits
-  `config.toml`. The launcher accepts only `sm config` arguments on a private Unix socket
-  for this session. It runs the CLI for this instance even when `sm serve` is down.
+  The terminal and Chief tab run tests, builds, project CLIs, Git reads, diagnostics,
+  pipelines and command chains without approval in the required Claude Code sandbox.
+  Each launch gives the chief a private `$SM_CHIEF_SCRATCH` checkout of the published
+  commit, or an empty directory without a repo. Use `cd "$SM_CHIEF_SCRATCH" && uv run pytest`
+  for this project. Refreshing `current/` leaves scratch pinned. Scratch, temporary
+  files and caches last until terminal exit or host shutdown. Resume starts clean.
+  Never edit source in scratch, commit or push. Code changes go through approved packets.
+  The sandbox protects the codeline, packet worktrees, published checkouts, attachment
+  trees, memory, live state and role credentials. The shell pre-allows `pypi.org` and
+  `files.pythonhosted.org` for fresh Python installs and blocks GitHub.
+- **Chief CLI reads.** The launcher's private Unix socket accepts `sm status`, `work`,
+  `events`, `runs`, `routes`, `spend`, `snapshot`, `heartbeat` and `config [KEY]` for
+  this instance. Shell status preserves cursors. Help and `sm --version` run locally.
+  Use the chief's MCP tools for decisions. No shell command can request a state change
+  on the socket or write the live database.
+- **Chief settings.** On Justin's explicit word, the chief reads `sm config KEY`,
+  requests approval for `mcp__chief_settings__change` with the arguments following
+  `sm config`, reads the value back and reports `old -> new`. Use `sync_set_interval`
+  for sync frequency. The chief never reads, prints or edits `config.toml`. Only the
+  main shell-enabled chief gets the stdio tool. It runs the installed CLI for this
+  instance even when `sm serve` is down.
   Routes, implementer defaults, merge policy and lane counts take effect without
   a restart. When a restart is needed, use `sm config KEY [VALUE] --restart`.
   HTTP tools and the live notice stream recover automatically. Read `status` to
@@ -749,23 +755,19 @@ Claude Code `2.1.341` (interactive chief background tasks):
   existing tools. Disconnected sessions catch up through status.
   [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
 
-Claude Code `2.1.346` (chief shell):
+Claude Code `2.1.347` and Python Agent SDK `0.2.194` (chief shell)
 
-- Use `permissions.defaultMode = "default"` in the launch settings. An interactive session
-  without it starts in Auto and can approve an unmatched command. `Bash(sm *)` covers
-  both Bash and Monitor. In a local model fixture both tools required a separate
-  permission for an unmatched command after `&&`. Anchor Git rules to the subcommand
-  and a vetted first argument. Wildcards can also match a later `--output`, so the
-  hook checks all arguments and only asks or denies. Claude can replace the hook's
-  reason with a working-directory warning. For reads outside the workspace the hook
-  also puts the reason in the tool description and preserves the command.
-  Keep `sandbox.enabled` on and `autoAllowBashIfSandboxed` off.
-  [Claude Code compound commands](https://code.claude.com/docs/en/permissions#compound-commands)
-- The launcher lists the session's config socket in
-  [`sandbox.network.allowUnixSockets`](https://code.claude.com/docs/en/settings-reference#sandbox-network-allowunixsockets).
-  In a scratch session a replacement `sm serve` received a new chief SSE GET before
-  the next tool call. It streamed new sync notices and `config_view` returned the
-  saved lane count in the same session.
+- Set `permissions.defaultMode` to `"default"`. Enable `sandbox.enabled`,
+  `failIfUnavailable` and `autoAllowBashIfSandboxed`. Keep `allowUnsandboxedCommands` off.
+  [Sandbox auto-allow](https://code.claude.com/docs/en/sandbox-reference#commands-auto-allow-can-still-ask-about)
+  skips Monitor and some Bash syntax. The shared PreToolUse hook explicitly allows
+  both inside the sandbox. Its command checks give early refusals. Enforce file,
+  socket and network restrictions independently of how a command is spelled.
+- Both clients support [auto mode](https://code.claude.com/docs/en/agent-sdk/permissions#auto-mode-auto).
+  It can submit network requests to the classifier. Keep unapproved hosts and
+  settings edits subject to explicit approval. Only the launcher read socket
+  belongs in [`sandbox.network.allowUnixSockets`](https://code.claude.com/docs/en/settings-reference#sandbox-network-allowunixsockets).
+  The settings tool uses an [inline agent MCP server](https://code.claude.com/docs/en/sub-agents#scope-mcp-servers-to-a-subagent).
 
 Codex app-server (the default implementer):
 
