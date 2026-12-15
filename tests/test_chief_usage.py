@@ -200,6 +200,10 @@ def test_continue_across_memory_migration(instance):
     current = session(workspace, str(uuid4()), 10)
     assert launch(continue_session=True) == ["--resume", str(old), "--system-prompt-snapshot", "off"]
     assert launch(resume=current.stem) == ["--resume", current.stem, "--system-prompt-snapshot", "off"]
+    hosted = session(workspace, str(uuid4()), 45, entrypoint="sdk-py")
+    other = transcript(projects, workspace, str(uuid4()))
+    append(other, {"type": "user", "cwd": str(workspace), "entrypoint": "sdk-py"})
+    assert launch(continue_session=True) == ["--resume", str(hosted), "--system-prompt-snapshot", "off"]
     os.utime(current, (50, 50))
     assert launch(continue_session=True) == ["--resume", str(current), "--system-prompt-snapshot", "off"]
 

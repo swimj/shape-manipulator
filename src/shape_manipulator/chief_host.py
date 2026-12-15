@@ -1,0 +1,245 @@
+"""One chief conversation over stdin/stdout. Only selected SDK fields go on the wire."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+from contextlib import redirect_stderr
+from pathlib import Path
+from typing import TYPE_CHECKING
+from uuid import UUID, uuid4
+
+from claude_agent_sdk import (
+    AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, PermissionResultAllow,
+    PermissionResultDeny, ResultMessage, SystemMessage, TextBlock, ToolUseBlock,
+)
+from claude_agent_sdk.types import StreamEvent
+
+from . import config, inspection
+
+if TYPE_CHECKING:
+    from .cli import ChiefLaunch
+
+
+class HostError(Exception):
+    """Only fixed, public diagnostics belong here."""
+
+
+def emit(kind: str, **fields) -> None:
+    print(json.dumps({"type": kind, **fields}), flush=True)
+
+
+def start(args, launch) -> int:
+    # The SDK overlays options.env on os.environ. Remove overrides in this dedicated
+    # command before even the version and running-session probes spawn Claude.
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"):
+        if name in os.environ:
+            del os.environ[name]
+            print(f"Removed {name} from chief-host environment.", file=sys.stderr, flush=True)
+    # Noninteractive SSH shells may omit the mini's native Claude and sm installs.
+    paths = [path for path in os.get_exec_path() if os.path.isabs(path)]
+    local = str(Path.home() / ".local/bin")
+    if local not in paths:
+        paths.append(local)
+    os.environ["PATH"] = os.pathsep.join(paths)
+    if args.resume is not None:
+        try:
+            args.resume = str(UUID(args.resume))
+        except ValueError:
+            emit("error", text="Resume requires a conversation UUID.")
+            return 2
+    try:
+        # Terminal diagnostics may include raw Git/SDK stderr. Never relay them over SSH.
+        with open(os.devnull, "w") as sink, redirect_stderr(sink):
+            code = launch(args)
+        if code:
+            if getattr(args, "_error", None) == "Chief conversation is already running":
+                raise HostError("Chief conversation is already running. Close it before resuming.")
+            raise HostError("Could not prepare chief. Check the instance and chief launch diagnostics.")
+        return 0
+    except HostError as exc:
+        emit("error", text=str(exc))
+    except Exception as exc:
+        emit("error", text=f"Chief host failed ({type(exc).__name__}).")
+    return 1
+
+
+def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
+    binary = shutil.which("claude")
+    if not binary:
+        raise HostError("Claude Code is missing from PATH on the mini.")
+    prompt = {"type": "preset", "preset": "claude_code", "append": launch.prompt}
+    if launch.session.kind != "fresh":
+        prompt["snapshot"] = False
+    return ClaudeAgentOptions(
+        cli_path=binary, cwd=launch.cwd, system_prompt=prompt,
+        session_id=None if launch.session.resume_arg else launch.session.id, resume=launch.session.resume_arg,
+        setting_sources=[], strict_mcp_config=True, mcp_servers=launch.mcp_path,
+        settings=json.dumps(launch.settings), tools=launch.tools, allowed_tools=launch.allowed,
+        extra_args=launch.flags, **config.JUDGMENT, include_partial_messages=True, can_use_tool=permission,
+        stderr=lambda line: None,
+    )
+
+
+class Conversation:
+    def __init__(self, tokens):
+        self.tokens = tuple(t for t in tokens if t)
+        self.pending: dict[str, asyncio.Future] = {}
+        self.initialized = asyncio.Event()
+        self.busy = False
+        self.partial = False
+        self.tail = ""
+
+    def redact_roles(self, text: str) -> str:
+        for token in self.tokens:
+            text = text.replace(token, "[redacted]")
+        return text
+
+    def clean(self, text: str) -> str:
+        return re.sub(inspection.TOKEN_PATTERN, "[redacted]", self.redact_roles(text))
+
+    def text(self, delta: str, *, flush=False) -> None:
+        # Keep any partial bearer prefix off the wire across SDK chunks.
+        text = self.redact_roles(self.tail + delta)
+        self.tail = ""
+        if not flush:
+            # Keep a possible key together until its delimiter arrives so that
+            # redaction also covers a key split across several text deltas.
+            word = re.search(r"(?<![\w-])[\w-]+$", text)
+            if word and any(prefix.startswith(word[0]) or word[0].startswith(prefix)
+                            for prefix in ("gh", "github_pat_", "sk", "xo", "AK")):
+                self.tail = word[0]
+            for token in self.tokens:
+                for length in range(min(len(token) - 1, len(text)), len(self.tail), -1):
+                    if text.endswith(token[:length]):
+                        self.tail = text[-length:]
+                        break
+        if len(text) > len(self.tail):
+            emit("text", text=self.clean(text[:len(text) - len(self.tail)]))
+
+    async def permission(self, tool, inputs, context):
+        # SDK control requests run concurrently with the session event reader.
+        await self.initialized.wait()
+        key = str(uuid4())
+        answer = self.pending[key] = asyncio.get_running_loop().create_future()
+        try:
+            command = inputs.get("command") if tool in ("Bash", "Monitor") else None
+            summary = command or context.title or tool
+            reason = context.decision_reason or context.description or "Claude needs your permission."
+            emit("permission", id=key, tool=self.clean(tool), text=self.clean(summary), reason=self.clean(reason))
+            if await answer:
+                return PermissionResultAllow(updated_input=inputs)
+            return PermissionResultDeny(message="Permission denied by the user.")
+        finally:
+            self.pending.pop(key, None)
+            emit("resolved", id=key)
+
+    def deny_pending(self):
+        for answer in self.pending.values():
+            if not answer.done():
+                answer.set_result(False)
+
+    async def inputs(self, client, reader):
+        while line := await reader.readline():
+            try:
+                item = json.loads(line)
+            except (ValueError, RecursionError):
+                item = None
+            kind = item.get("type") if isinstance(item, dict) else None
+            if kind == "message" and isinstance(item.get("text"), str) and item["text"].strip():
+                if self.busy:
+                    emit("error", text="Wait for this turn to finish or interrupt it.")
+                    continue
+                self.busy = True
+                await client.query(item["text"])
+            elif kind == "permission" and isinstance(item.get("id"), str) and isinstance(item.get("allow"), bool):
+                answer = self.pending.get(item["id"])
+                if answer and not answer.done():
+                    answer.set_result(item["allow"])
+                else:
+                    emit("error", text="That permission request is no longer pending.")
+            elif kind == "interrupt":
+                self.deny_pending()
+                await client.interrupt()
+            else:
+                emit("error", text="Invalid chief-host request.")
+
+    async def receive(self, client, session_id):
+        async for msg in client.receive_messages():
+            if isinstance(msg, SystemMessage) and msg.subtype == "init":
+                if msg.data.get("apiKeySource") != "none":
+                    raise HostError("Claude did not confirm key-free authentication.")
+                if msg.data.get("session_id") != session_id:
+                    raise HostError("Claude opened a different conversation.")
+                emit("init", apiKeySource="none")
+                self.initialized.set()
+            elif not self.initialized.is_set() and isinstance(msg, (AssistantMessage, StreamEvent, ResultMessage)):
+                raise HostError("Missing Claude session authentication details.")
+            elif isinstance(msg, StreamEvent) and not msg.parent_tool_use_id:
+                event = msg.event
+                if event.get("type") == "content_block_start":
+                    self.partial = False
+                delta = event.get("delta", {})
+                if delta.get("type") == "text_delta":
+                    self.partial = True
+                    self.text(delta["text"])
+            elif isinstance(msg, AssistantMessage):
+                for block in msg.content:
+                    if isinstance(block, ToolUseBlock):
+                        self.text("", flush=True)
+                        emit("tool", tool=self.clean(block.name))
+                    elif isinstance(block, TextBlock) and not msg.parent_tool_use_id and not self.partial:
+                        self.text(block.text)
+                self.partial = False
+            elif isinstance(msg, ResultMessage):
+                self.text("", flush=True)
+                self.deny_pending()
+                self.busy = self.partial = False
+                if msg.is_error:
+                    emit("error", text="Claude could not complete the turn.")
+                emit("end")
+        raise HostError("Claude disconnected.")
+
+
+async def serve(launch: ChiefLaunch, conversation: Conversation, reader):
+    async with ClaudeSDKClient(options=options(launch, conversation.permission)) as client:
+        info = await client.get_server_info()
+        account = (info or {}).get("account") or {}
+        plan = account.get("subscriptionType")
+        if (account.get("apiProvider") != "firstParty" or account.get("apiKeySource") not in (None, "none")
+                or plan not in ("Claude Pro", "Claude Max", "Claude Team", "Claude Enterprise")):
+            raise HostError("No confirmed Claude subscription. Check the mini’s Claude Code login.")
+        emit("ready", session=launch.session.id, plan=plan)
+        tasks = [asyncio.create_task(conversation.inputs(client, reader)),
+                 asyncio.create_task(conversation.receive(client, launch.session.id))]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            conversation.deny_pending()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def stdio(launch, tokens):
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=1024 * 1024)
+    pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        loop.add_signal_handler(sig, pipe.close)
+    try:
+        await serve(launch, Conversation(tokens), reader)
+    finally:
+        pipe.close()
+
+
+def run(launch, tokens) -> int:
+    asyncio.run(stdio(launch, tokens))
+    return 0
