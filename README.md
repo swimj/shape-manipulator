@@ -280,9 +280,14 @@ The job runs in that desktop login so Claude Code can use the login Keychain.
 Open **Chief** to reattach to the project's running chat. A second attachment takes
 over and disconnects the first. When there is no live chat, choose **New chat** or
 paste a conversation UUID and choose **Resume**. Resume shows the messages from this
-launch onward. Switching tabs or projects, closing the window and sleeping the laptop
-leave the chat on the mini. On wake or reconnect the tab catches up and shows pending
-permissions. Review the command and reason before choosing **Allow** or **Deny**.
+launch onward. Switching tabs or projects keeps each chat and draft in memory.
+When you return, the tab shows the conversation immediately and asks the mini for
+missed events. Closing the window or sleeping the laptop also leaves the chat
+running on the mini.
+
+You can select and copy text in Markdown messages. Expand a tool summary to see
+each call. For a pending approval, read the reason and check the command before
+choosing **Allow** or **Deny**.
 
 When `sm upgrade` installs a release, an idle Chief chat picks up the new code,
 prompt and tools automatically. The tab resumes the same conversation right away

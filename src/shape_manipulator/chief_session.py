@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import socket
@@ -16,6 +17,7 @@ from uuid import uuid4
 
 from . import chief_attach as wire, chief_host, launchd
 
+INDEX_STRIDE = 256
 REPLAY_EVENTS = 2048
 REPLAY_BYTES = 4 * 1024 * 1024
 
@@ -25,6 +27,7 @@ class Session:
         self.home = home
         self.sm_version = version("shape-manipulator")  # The installation can change while we run.
         self.transcript = transcript
+        self.offsets: list[int] = []
         self.stream = str(uuid4())  # A resume of the same Claude UUID starts a different sequence.
         self.continued_from = None
         self.sequence = self.size = 0
@@ -130,9 +133,11 @@ class Session:
             self.pending[fields["id"]] = (self.sequence, wire.encode(event))
         elif kind == "resolved":
             self.pending.pop(fields["id"], None)
-        elif kind in ("ready", "user", "text", "tool", "error", "end"):
-            # Anonymous file, display fields only. A reset streams this in bounded chunks.
-            self.transcript.write(wire.encode(event))
+        # Index the anonymous redacted stream sparsely. A detached client may
+        # be thousands of deltas behind even during one long reply.
+        if (self.sequence - 1) % INDEX_STRIDE == 0:
+            self.offsets.append(self.transcript.tell())
+        self.transcript.write(line)
         self.check_idle()
         if self.live and (writer := self.writer):
             # A stuck pipe must never stall the SDK, or grow an unbounded write queue.
@@ -152,28 +157,46 @@ class Session:
             self.live = False
             self.check_idle()
 
-    async def catch_up(self, writer, after: int):
+    async def replay(self, writer, after: int, reset: bool):
+        self.transcript.flush()
+        end = self.transcript.tell()
+        index, skip = divmod(after, INDEX_STRIDE)
+        offset = self.offsets[index]
+        partial = b""
+        while offset < end:
+            chunk = os.pread(self.transcript.fileno(), min(end - offset, 65536), offset)
+            if not chunk:
+                raise ConnectionError
+            offset += len(chunk)
+            # Takeover or shutdown must always find the writer on a frame boundary.
+            lines = (partial + chunk).split(b"\n")
+            partial = lines.pop()
+            for line in lines:
+                if skip:
+                    skip -= 1
+                elif reset:
+                    # A discovery reset contains only unnumbered display frames.
+                    event = json.loads(line)
+                    if event["type"] in ("ready", "user", "text", "tool", "error", "end"):
+                        del event["seq"]
+                        writer.write(wire.encode(event))
+                else:
+                    writer.write(line + b"\n")
+            await asyncio.wait_for(writer.drain(), 10)
+            if writer is not self.writer:
+                raise ConnectionError
+
+    async def catch_up(self, writer, after: int, *, known_stream: bool):
         writer.write(wire.encode({"type": "attached", "protocol": wire.PROTOCOL, "stream": self.stream,
                                   "continued_from": self.continued_from, "session": self.conversation_id}))
+        pending_through = after
         if after < self.sequence - len(self.recent):
-            after = self.sequence
-            writer.write(wire.encode({"type": "reset"}))
-            self.transcript.flush()
-            end = self.transcript.tell()
-            offset = 0
-            partial = b""
-            while offset < end:
-                chunk = os.pread(self.transcript.fileno(), min(end - offset, 65536), offset)
-                if not chunk:
-                    raise ConnectionError
-                offset += len(chunk)
-                # Takeover or shutdown must always find the writer on a frame boundary.
-                lines, _, partial = (partial + chunk).rpartition(b"\n")
-                if lines:
-                    writer.write(lines + b"\n")
-                    await asyncio.wait_for(writer.drain(), 10)
-                    if writer is not self.writer:
-                        return
+            through = self.sequence
+            if not known_stream:
+                writer.write(wire.encode({"type": "reset"}))
+                pending_through = through
+            await self.replay(writer, after if known_stream else 0, reset=not known_stream)
+            after = through
             if after < self.sequence - len(self.recent):
                 raise ConnectionError  # Too slow even for the snapshot. Retry from a fresh one.
         # No await between replay and live delivery. Include events emitted during a reset.
@@ -181,7 +204,7 @@ class Session:
             if seq > after:
                 writer.write(line)
         for seq, line in self.pending.values():
-            if seq <= after:  # Missing from this replay. Refresh by request ID, without a new sequence.
+            if seq <= pending_through:  # Missing from this replay. Refresh by request ID, without a new sequence.
                 writer.write(line)
         writer.write(wire.encode({"type": "caught_up", "through": self.sequence, "ready": self.client is not None,
                                   "busy": bool(self.chat and self.chat.busy), "session": self.conversation_id}))
@@ -229,7 +252,7 @@ class Session:
                 old.close()
             self.writer, self.live = writer, False
             self.check_idle()
-            await self.catch_up(writer, after)
+            await self.catch_up(writer, after, known_stream=stream == self.stream)
             while line := await reader.readline():
                 if self.writer is not writer:
                     return

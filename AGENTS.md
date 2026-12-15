@@ -240,9 +240,13 @@ under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
 The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline.
 `macos/ChiefChat.swift` tries `chief-host --reattach` when the tab opens and uses
-`--attach` for New chat and Resume. Switching tabs or projects, closing the window
-and sleep detach. On wake or connection loss the tab reconnects with its stream UUID
-and last complete sequence. Only a matching `upgrade` end for that stream permits
+`--attach` for New chat and Resume. Each host and instance has an in-memory chat
+with a draft, conversation UUID, transcript blocks and stream cursor. Switching
+tabs or projects, closing the window and sleep detach. Hidden chats do no polling.
+On return, wake or connection loss the tab reconnects with its stream UUID and
+last complete sequence. Messages use selectable Markdown. Consecutive calls in
+a turn share one expandable row. Approvals show the rule reason above the command.
+Only a matching `upgrade` end for that stream permits
 automatic resume. The app passes the old stream and conversation UUIDs to
 `--attach --resume` and keeps the displayed transcript as a prefix when the new
 host confirms `continued_from`. A reset replaces only the current stream's part.
@@ -466,8 +470,10 @@ message. Justin can give further feedback on the open PR.
   `chief-end.json` before removing the socket. Verify that record under the host lock
   for `--attach --resume <uuid> --stream <old-uuid>`. Consume it on launch.
   A new attachment takes over.
-  Redact before buffering. Replay the missing events or stream a reset from the
-  anonymous transcript, then restore pending requests. EOF detaches. A `stop`
+  Redact before buffering. A matching cursor gets only missing events, even
+  beyond the memory buffer. The anonymous transcript has a sparse index for
+  those reads. Discovery can stream a reset. Restore pending requests after
+  replay. EOF detaches. A `stop`
   frame, Claude exit or error, or idle timeout ends the host and denies pending
   requests. The timeout applies after `policy.chief_idle_seconds` (default 43200)
   detached and idle or waiting for permission. A working turn has no deadline.

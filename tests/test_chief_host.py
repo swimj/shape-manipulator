@@ -121,9 +121,21 @@ for line in sys.stdin:
         send(type="stream_event", uuid="event", session_id=sid,
              event={"type":"content_block_delta","delta":{"type":"text_delta","text":"checking."}})
         send(type="assistant", message={"model":"opus","content":[{"type":"text","text":"checking."}]})
-        send(type="control_request", request_id="p", request={"subtype":"can_use_tool",
-             "tool_name":"Bash","input":{"command":"date","private":"never on wire"},
-             "tool_use_id":"t","decision_reason":"date needs approval"})
+        request = {"subtype":"can_use_tool", "tool_name":"Bash", "tool_use_id":"t",
+                   "input":{"command":"date","private":"never on wire"}, "decision_reason":"date needs approval"}
+        if text in ("Bash", "Monitor"):
+            import re, shlex, subprocess
+            settings = json.loads(sys.argv[sys.argv.index("--settings") + 1])
+            hook, = [h for h in settings["hooks"]["PreToolUse"] if re.fullmatch(h["matcher"], text)]
+            inputs = {"command":"ls /tmp; ls /tmp | cat", "description":"Show files", "private":"never on wire"}
+            event = {"tool_name":text, "tool_input":inputs, "cwd":os.getcwd(), "agent_type":"chief"}
+            raw = subprocess.check_output(shlex.split(hook["hooks"][0]["command"]), input=json.dumps(event).encode())
+            output = json.loads(raw)["hookSpecificOutput"]
+            assert output["permissionDecision"] == "ask"
+            # Claude's own path check can omit the hook reason from the SDK control request.
+            inputs = output.get("updatedInput", inputs)
+            request.update(tool_name=text, input=inputs, description=inputs["description"], decision_reason=None)
+        send(type="control_request", request_id="p", request=request)
     elif frame["type"] == "control_response":
         answer = frame["response"]["response"]
         Path(__file__).with_name("answer").write_text(answer["behavior"])
@@ -278,6 +290,22 @@ def detached(instance, binary):
 
         yield start, spawn
     assert not binary.with_name("leaked").exists()
+
+
+def test_permission_keeps_shell_reason_when_cli_omits_it(detached):
+    start, _ = detached
+    host, client = start()
+    client.read("ready")
+    for tool in ("Bash", "Monitor"):
+        client.send("message", text=tool)
+        question = client.through("permission")[-1]
+        assert question["tool"] == tool
+        assert question["reason"] == "The shell syntax ';' requires approval."
+        assert question["text"] == "ls /tmp; ls /tmp | cat"
+        client.send("permission", id=question["id"], allow=False)
+        client.through("end")
+    client.send("stop")
+    assert host.wait(timeout=10) == 0
 
 
 @pytest.mark.parametrize("allow", [True, False])
@@ -570,6 +598,12 @@ def test_reset_transcript_and_pending(detached, instance):
     client.proc.stdin.close()
     client.proc.wait(timeout=5)
     wait_for(lambda: status()["pending"] == 1)
+    # Even beyond the in-memory window, a stream cursor receives only its suffix.
+    delta = Client(spawn("--reattach", "--stream", client.stream, "--after", str(echo["seq"])))
+    missed = delta.through("caught_up")
+    assert [e["seq"] for e in missed[:-1]] == list(range(echo["seq"] + 1, missed[-1]["through"] + 1))
+    assert sum(e["type"] == "permission" for e in missed) == 1
+    assert "".join(e["text"] for e in missed if e["type"] == "text") == "word " * 2050 + "checking."
     reconnect = Client(spawn("--reattach", "--after", "1"))
     reconnect.read("reset")
     events = reconnect.through("caught_up")

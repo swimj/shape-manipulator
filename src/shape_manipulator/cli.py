@@ -457,7 +457,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, *args, **kwargs) -> tu
 def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool | None = None,
                         snapshot: dict[str, str] | None = None, *, session: Session | None = None,
                         launch_id: int | None = None, prepare_uploads: bool = False,
-                        config_socket: str | None = None) -> ChiefLaunch:
+                        config_socket: str | None = None, sdk: bool = False) -> ChiefLaunch:
     """One launch definition shared by the terminal and Agent SDK."""
     from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, chief_shell, research
 
@@ -525,7 +525,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if allow_bash:
         # Monitor can execute a shell command and uses Bash's permission checks.
         tools.extend(["Bash", "Monitor"])
-        chief_shell.configure(settings, cfg, instance_dir, read_guard, config_socket)
+        shell_guard = read_guard + (" --chief-host" if sdk else "")
+        chief_shell.configure(settings, cfg, instance_dir, shell_guard, config_socket)
     chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
@@ -645,7 +646,8 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     try:
         endpoint = stack.enter_context(chief_config.listen(instance_dir)) if allow_bash and not args.dry_run else None
         launch = chief_launch_config(cfg, instance_dir, allow_bash, snapshot, session=session,
-                                     launch_id=launch_id, prepare_uploads=not args.dry_run, config_socket=endpoint)
+                                     launch_id=launch_id, prepare_uploads=not args.dry_run, config_socket=endpoint,
+                                     sdk=args.command == "chief-host")
     except (OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "Could not prepare chief session: ")
     if args.dry_run:
