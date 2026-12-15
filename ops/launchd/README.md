@@ -30,6 +30,12 @@ private MCP token. Review pending proposals with the chief or `sm status`.
 
 The `chief-usage` job runs `sm record-chief` hourly. It picks up open and resumed chief sessions. If you keep Claude Code history in a custom `CLAUDE_CONFIG_DIR`, install the jobs with that variable set. Run `sm -i <project> runs` to see each interval's tokens, estimated cost and code reads.
 
+The `chief-host` job uses the same Claude configuration directory and starts only
+when the Mac app or `sm -i <project> chief-host --attach` requests a chat. It runs in
+the desktop login for Keychain access. Use `sm -i <project> chief-host --status`
+to inspect it. Reconnect in the Chief tab and press **Stop** to end it. Keep the job
+running across server restarts. A forced kickstart would terminate the conversation.
+
 Reinstall after changing a schedule, executable location, or tool PATH. A schedule change reloads the affected job. A path change takes effect the next time a job starts through the launcher. `sm upgrade` also restarts each server after active role runs finish.
 
 macOS can announce new LaunchAgents at first install. Older plists with Python in `ProgramArguments` stay registered while they still match the installation. Each switches to the launcher the next time it needs reloading, which macOS may announce. Subsequent interpreter or PATH changes only update the instance script.
