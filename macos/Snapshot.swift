@@ -332,6 +332,72 @@ enum ConnectionError: LocalizedError {
     }
 }
 
+struct InstanceSettings: Decodable {
+    struct Group: Decodable {
+        let title: String
+        let rows: [Setting]
+    }
+    let revision: String
+    let groups: [Group]
+}
+
+struct Setting: Decodable, Identifiable {
+    let key, title, note: String
+    let value, effort, pinned, until: String?
+    let choices: [String]?
+    let editable, restart: Bool?
+
+    var id: String { key }
+    var isRoute: Bool { key.hasPrefix("routes.") }
+    var adding: Bool { key == "routes.NAME" }
+    var implementer: Bool { key.hasPrefix("implementer.") }
+    var displayed: String {
+        if adding { return "(unset)" }
+        let current = value ?? (isRoute || implementer ? "(unpinned)" : "(unset)")
+        if isRoute { return current + " · " + (effort ?? "(unpinned)") }
+        if let until { return "\(current) (until \(until), then \(pinned ?? "(unpinned)"))" }
+        return current
+    }
+}
+
+struct SettingEdit {
+    let setting: Setting
+    var name = ""
+    var value: String
+    var effort: String
+    var until = ""
+    var clear = false
+    var restart = false
+
+    init(_ setting: Setting) {
+        self.setting = setting
+        value = setting.value ?? ""
+        effort = setting.effort ?? ""
+    }
+
+    var key: String { setting.adding ? "routes." + name : setting.key }
+    var proposed: String {
+        if clear { return setting.isRoute ? "(removed)" : setting.pinned ?? "(unpinned)" }
+        if setting.isRoute { return value + " · " + (effort.isEmpty ? "catalog default" : effort) }
+        if !until.isEmpty { return "\(value) (until \(until), then \(setting.pinned ?? setting.value ?? "unpinned"))" }
+        return value
+    }
+
+    func arguments(revision: String) -> [String] {
+        var args = ["--if-current=" + revision]
+        if setting.restart == true && restart { args.append("--restart") }
+        if clear {
+            args.append(setting.isRoute ? "--clear" : "--clear-override")
+        } else if setting.isRoute && !effort.isEmpty {
+            args.append("--effort=" + effort)
+        } else if setting.implementer && !until.isEmpty {
+            args.append("--until=" + until)
+        }
+        // A value beginning with '-' must never become an option, even after shell quoting.
+        return args + ["--", key] + (clear ? [] : [value])
+    }
+}
+
 struct Connection: Hashable {
     let host: String
     let instance: String
@@ -362,7 +428,8 @@ struct Connection: Hashable {
         // The environment lets a mini running an older sm accept the same snapshot command.
         let cursor = revisionsAfter.map { "SM_SNAPSHOT_REVISIONS_AFTER=\($0) " } ?? ""
         let slim = kind == "snapshot" && arguments.isEmpty ? "SM_SNAPSHOT_SLIM=1 " : ""
-        let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + cursor + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
+        let caller = kind == "config" ? "_SM_CALLER=app " : ""
+        let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + cursor + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
                          "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "--", host, remote]
@@ -382,6 +449,17 @@ struct Connection: Hashable {
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
         // Rebasing can wait for harvest, fetch and push before returning the result.
         try await command("decide", arguments: arguments, sshConfig: sshConfig, timeout: action == .rebase ? nil : 30) { _ in () }
+    }
+
+    func settings() async throws -> InstanceSettings {
+        try await command("config", arguments: ["--json"], sshConfig: nil) {
+            try JSONDecoder().decode(InstanceSettings.self, from: $0)
+        }
+    }
+
+    func save(_ edit: SettingEdit, revision: String) async throws {
+        try await command("config", arguments: edit.arguments(revision: revision), sshConfig: nil,
+                          timeout: edit.restart ? nil : 30) { _ in () }
     }
 
     func heartbeat(sshConfig: URL? = nil) async throws -> Int {
@@ -517,6 +595,9 @@ struct SSHRead {
                 throw ConnectionError.message("SSH killed by signal \(process.terminationStatus).")
             }
             guard process.terminationStatus == 0 else {
+                if kind == "config" && phase == "remote shell reached" && !stderr.isEmpty {
+                    throw ConnectionError.message(stderr)
+                }
                 throw ConnectionError.message("SSH exited with status \(process.terminationStatus)." + (stderr.isEmpty ? "" : " " + stderr))
             }
             let value = try decode(output.contents())
@@ -525,7 +606,11 @@ struct SSHRead {
             return value
         } catch {
             let outcome = error is CancellationError ? "abandoned" : error.localizedDescription
-            log("\(phase) · \(outcome)" + (stderr.isEmpty || outcome.contains(stderr) ? "" : " · " + stderr))
+            if kind == "config" {
+                log("\(phase) · settings request failed")
+            } else {
+                log("\(phase) · \(outcome)" + (stderr.isEmpty || outcome.contains(stderr) ? "" : " · " + stderr))
+            }
             throw error
         }
     }

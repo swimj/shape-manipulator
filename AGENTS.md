@@ -188,6 +188,7 @@ src/shape_manipulator/
   config.py              # instance selection, config.toml, role tokens, ports
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
+  settings_view.py       # public config rows and timing notes shared with sm config help
   command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
   research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
@@ -237,6 +238,15 @@ Decisions run once on a separate SSH process. Rebase PR has no timeout. Snapshot
 entries identify the instance. Each command logs its kind, duration, outcome and
 remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
+
+The **Settings** tab reads `sm -i <project> config --json` on demand. It shows the
+chief’s redacted public settings, including unpinned defaults, without writing pins.
+Merge policy, lanes, chief shell and idle settings, implementer defaults and overrides,
+and named routes accept confirmed changes. The tab sends one `sm config` command with
+`--if-current` to check the displayed public revision under the config lock.
+It shows validation errors and reloads. On managed instances, Apply now requests
+`--restart` for hand-off, implementer and route changes. Chief settings take effect
+on launch. Timers and other policy outside the CLI edit list stay read-only.
 
 The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline.
 `macos/ChiefChat.swift` keeps one chat per host and instance. Opening the tab tries
@@ -295,7 +305,7 @@ Use the first rule that matches the diff.
    `codesign --verify --deep --strict 'dist/Shape Manipulator.app'` and check that
    `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
 2. If the diff changes what `sm snapshot` or `sm heartbeat` returns, run only `macos/check.sh`.
-   It type-checks the app's Swift sources for the host architecture and exercises wiki loading,
+   It type-checks the app's Swift sources for the host architecture and exercises settings commands, wiki loading,
    cache reuse and background refresh scheduling.
 3. For all other diffs, skip Mac app checks.
 
@@ -314,7 +324,8 @@ anything from an instance folder; `.gitignore` blocks `config.toml`, `*.db*` and
 backstop.
 
 Completed CLI commands append a redacted record to `commands.jsonl` outside the event store.
-Chief shell entries carry `"caller": "chief"`. Plain terminal commands omit that field.
+Chief shell entries carry `"caller": "chief"` and Mac Settings commands carry
+`"caller": "app"`. Plain terminal commands omit that field.
 The log keeps one rotated copy. The chief can filter the newest records by subcommand with
 `command_history`. Scheduled jobs and Mac status polling skip this log.
 
