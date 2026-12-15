@@ -1,0 +1,103 @@
+"""Public, read-only settings for the Mac client and timing notes for sm config."""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from . import config, inspection
+
+# The parser and the editor share these canonical keys. The built-in route is read-only.
+CHIEF = "At the next chief launch or resume. Reattaching keeps the current settings."
+LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
+EDITABLE = {
+    "project.merge_policy": "At the next hand-off kickoff.",
+    "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
+    "policy.chief_shell": CHIEF,
+    "policy.chief_idle_seconds": CHIEF,
+    **{f"implementer.{key}": "At the next turn using instance defaults." for key in config.IMPLEMENTER_KEYS},
+    "routes.NAME": "At the next shaping pass or hand-off kickoff.",
+}
+
+
+def validation_message(cfg: config.Config, error: ValueError) -> str:
+    """Catalog errors can quote a configured model, effort or tier."""
+    detail = str(error)
+    for token in cfg.tokens.values():
+        if token:
+            detail = detail.replace(token, "[redacted]")
+    for key in config.IMPLEMENTER_KEYS:
+        for value in (cfg.implementer.get(key), cfg.implementer.get("overrides", {}).get(key, {}).get("value")):
+            if value and inspection.public_identifier(cfg, value) == "[redacted]":
+                detail = detail.replace(repr(value), "'[redacted]'").replace(value, "[redacted]")
+    return re.sub(inspection.TOKEN_PATTERN, "[redacted]", detail)
+
+
+def settings_view(cfg: config.Config, home: Path) -> dict:
+    from .launchd import job_installed
+
+    # Only format the public projection. In particular, don't use raw pin or route labels.
+    public = inspection.public_settings(cfg, home)
+    revision = hashlib.sha256(json.dumps([home.name, public], sort_keys=True).encode()).hexdigest()
+    managed = job_installed(home, "serve")
+    groups = {}
+
+    def add(group, key, title, value, note=None, **fields):
+        canonical = "routes.NAME" if key.startswith("routes.") and key != "routes.default" else key
+        editable = canonical in EDITABLE
+        if editable:
+            note = EDITABLE[canonical]
+        if isinstance(value, bool):
+            value = str(value).lower()
+        row = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
+        if editable and "[redacted]" not in (title, value, fields.get("effort"), fields.get("pinned")):
+            row["editable"] = True
+            row["restart"] = managed and not key.startswith("policy.chief_")
+        groups.setdefault(group, []).append(row)
+
+    policy = public["policy"]
+    add("Hand-offs", "project.merge_policy", "Merge policy", public["project"]["merge_policy"],
+        choices=["review", "auto"])
+    add("Hand-offs", "policy.handoff_lanes", "Hand-off lanes", policy["handoff_lanes"])
+    for key, value in public["implementer"].items():
+        override = public["implementer_overrides"].get(key, {})
+        add("Implementer defaults", f"implementer.{key}", key.replace("_", " ").capitalize(), value, **override)
+    for name, pair in public["routes"].items():
+        add("Routes", f"routes.{name}", name, pair.get("model"),
+            "Uses the implementer defaults at kickoff." if name == "default" else None,
+            effort=pair.get("reasoning_effort"))
+    add("Routes", "routes.NAME", "Add route", None)
+    add("Chief", "policy.chief_shell", "Shell access", policy["chief_shell"], choices=["true", "false"])
+    add("Chief", "policy.chief_idle_seconds", "Idle timeout (seconds)", policy["chief_idle_seconds"])
+
+    for key, title, note in (
+        ("sync_interval_days", "Sync interval (days)", "When a sync is next held or skipped."),
+        ("hold_revisit_days", "Hold revisit (days)", "On the next hold or re-hold."),
+        ("max_pending_proposals", "Proposal limit", "On the next shaping pass or proposal."),
+        ("build_bias_hours", "Build bias (hours)", "On the next shaping pass."),
+        ("shape_on_request", "Check after writes", "On the next server write."),
+        ("shaper_quiet_minutes", "Intake age (minutes)", "On the next shaping check."),
+        ("shaper_min_spacing_minutes", "Run spacing (minutes)", "On the next shaping check."),
+        ("compactor_interval_hours", "Compaction interval (hours)", "On the next compactor check."),
+        ("compactor_pending_threshold", "Pending delta threshold", "On the next compactor check."),
+        ("lesson_issue_repo", "Lesson issue repository", "On the next preview or approval."),
+        ("notify_command_configured", "Notifications configured", "When a worker next starts."),
+    ):
+        add("Policy", f"policy.{key}", title, policy[key], note)
+    add("Timers", "policy.shaper_custodial_interval_hours", "Custodial shaping (hours)",
+        policy["shaper_custodial_interval_hours"], LAUNCHD)
+    add("Timers", "policy.harvest_interval_seconds", "Harvest (seconds)", policy["harvest_interval_seconds"], LAUNCHD)
+    for role, seconds in public["timer_seconds"].items():
+        if role in ("shaper", "harvester"):
+            continue
+        add("Timers", f"timer_seconds.{role}", role.replace("-", " ").capitalize() + " (seconds)", seconds, LAUNCHD)
+    for role, agent in public["agents"].items():
+        details = " · ".join(str(v) for v in agent.values())
+        add("Agents", f"agents.{role}", role.capitalize(), details, "At the next agent launch.")
+    for section in ("project", "server"):
+        for key, value in public[section].items():
+            if key == "merge_policy":
+                continue
+            add("Project and server", f"{section}.{key}", key.replace("_", " ").capitalize(), value,
+                "Restart sm serve after changing this setting.")
+    return {"revision": revision, "groups": [{"title": title, "rows": rows} for title, rows in groups.items()]}

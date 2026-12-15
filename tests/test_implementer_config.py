@@ -705,3 +705,138 @@ def test_bulk_edits_share_directory_lock_for_symlinked_configs(tmp_path):
         assert f"{name}: merge_policy review -> auto" in result.stdout.splitlines()
         assert config.load(config.root() / name / "config.toml").merge_policy == "auto"
         assert len(command_log.recent(config.root() / name, "config", 10)) == 1
+
+
+def public_rows(capsys):
+    import json
+
+    assert cli.main(["-i", "demo", "config", "--json"]) == 0
+    result = capsys.readouterr()
+    assert not result.err
+    view = json.loads(result.out)
+    return view["revision"], {row["key"]: row for group in view["groups"] for row in group["rows"]}
+
+
+def test_public_config_read_only_and_redacted(catalog, capsys):
+    path, factory, _ = catalog
+    token = config.load(path).tokens["chief"]
+    with config.edit_config(path) as doc:
+        doc.setdefault("agents", {})["shaper"] = ["claude", "--mcp-config", "private-mcp", "--model", token]
+        doc["agents"]["implementer"] = ["private-harness", "--secret", "private-argv"]
+        doc.setdefault("policy", {})["notify_command"] = ["private-webhook"]
+        doc["implementer"] = {"model": token}
+        doc["routes"] = {"small": {"model": "sk-1234567890123456789", "reasoning_effort": "low"}}
+        doc["project"]["repo_path"] = "https://private@repo"
+    before = path.read_bytes()
+    assert cli.main(["config", "--json"]) == 0
+    result = capsys.readouterr()
+    for secret in (*config.load(path).tokens.values(), "private-", "private@", "sk-123", "--mcp-config"):
+        assert secret not in result.out + result.err
+    assert "[redacted]" in result.out
+    _, rows = public_rows(capsys)
+    assert not rows["implementer.model"].get("editable") and not rows["routes.small"].get("editable")
+    assert rows["implementer.service_tier"]["value"] is None
+    assert path.read_bytes() == before
+    factory.assert_not_called()
+
+
+def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys):
+    from shape_manipulator.settings_view import EDITABLE
+
+    monkeypatch.setattr(launchd, "job_installed", lambda home, role: True)
+    with pytest.raises(SystemExit) as done:
+        cli.main(["config", "--help"])
+    assert done.value.code == 0
+    help_text = capsys.readouterr().out
+    _, rows = public_rows(capsys)
+    expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
+                "routes.NAME", *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)}
+    assert set(EDITABLE) == expected == {key for key, row in rows.items() if row.get("editable")}
+    for key, note in EDITABLE.items():
+        assert note and note in help_text and rows[key]["note"] == note
+        assert cli._config_key(key.replace("NAME", "small"))
+    assert all(row["note"] for row in rows.values())
+    assert rows["project.merge_policy"]["restart"] and not rows["policy.chief_shell"]["restart"]
+    assert rows["policy.sync_interval_days"]["value"] == "7"
+    assert rows["policy.hold_revisit_days"]["value"] == "10"
+    assert rows["policy.harvest_interval_seconds"]["value"] == "60"
+    assert "LaunchAgents" in rows["policy.shaper_custodial_interval_hours"]["note"]
+
+
+def test_confirmed_config_edit_reload_rejection_and_history(catalog, monkeypatch, capsys):
+    path, _, _ = catalog
+    monkeypatch.setenv(command_log.CALLER_ENV, "app")
+    revision, rows = public_rows(capsys)
+    assert rows["project.merge_policy"]["value"] == "review"
+    edit = ["-i", "demo", "config", "--if-current=" + revision, "--"]
+    assert cli.main([*edit, "policy.handoff_lanes", "3"]) == 0
+    row = command_log.recent(path.parent, "config", 1)[0]
+    assert row["caller"] == "app" and row["args"]["key"] == "policy.handoff_lanes"
+    new, rows = public_rows(capsys)
+    assert rows["policy.handoff_lanes"]["value"] == "3" and new != revision
+    before = path.read_bytes()
+    assert cli.main([*edit, "policy.handoff_lanes", "4"]) == 1
+    assert "Settings changed" in capsys.readouterr().err
+    for args in (["project.merge_policy", "auto"], ["implementer.model", "--all-instances"]):
+        assert cli.main(["-i", "demo", "config", "--if-current=" + new, "--", *args]) == 1
+        err = capsys.readouterr().err
+        assert cli.main(["config", "--", *args]) == 1
+        assert err and err == capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_confirmed_route_and_override_edits(catalog, capsys):
+    def edit(*args):
+        revision, _ = public_rows(capsys)
+        assert cli.main(["config", "--if-current=" + revision, *args]) == 0
+        assert not capsys.readouterr().out
+        return public_rows(capsys)[1]
+
+    rows = edit("--effort=low", "--", "routes.small", "second")
+    assert rows["routes.small"]["value"] == "second" and rows["routes.small"]["effort"] == "low"
+    assert "routes.small" not in edit("--clear", "--", "routes.small")
+    until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    rows = edit("--until=" + until, "--", "implementer.reasoning_effort", "low")
+    assert rows["implementer.reasoning_effort"]["pinned"] == "high"
+    assert rows["routes.default"]["effort"] == "low"
+    rows = edit("--clear-override", "--", "implementer.reasoning_effort")
+    assert rows["routes.default"]["effort"] == "high"
+
+
+def test_confirmed_restart_only_after_validation(catalog, launchctl, capsys):
+    path, _, _ = catalog
+    launchd.install(config.load(path), path.parent)
+    _, actions = launchctl
+    actions.clear()
+    capsys.readouterr()
+    revision, rows = public_rows(capsys)
+    assert rows["policy.handoff_lanes"]["restart"]
+    command = ["config", "--if-current=" + revision, "--restart", "--", "policy.handoff_lanes"]
+    assert cli.main([*command, "0"]) == 1 and not actions
+    assert cli.main([*command, "2"]) == 0
+    assert actions == restart_kicks(path.parent)
+
+
+def test_confirmed_edit_redacts_hidden_pin_in_validation_error(catalog, capsys):
+    path, _, _ = catalog
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "private:model", "reasoning_effort": "high", "service_tier": "default"}
+    revision, rows = public_rows(capsys)
+    assert rows["implementer.model"]["value"] == "[redacted]"
+    assert cli.main(["config", "--if-current=" + revision, "--", "implementer.reasoning_effort", "low"]) == 1
+    result = capsys.readouterr()
+    assert "[redacted]" in result.err and "private:model" not in result.err + result.out
+
+
+def test_app_settings_refuse_project_mismatch(catalog, monkeypatch, capsys):
+    path, _, _ = catalog
+    revision, _ = public_rows(capsys)
+    before = path.read_bytes()
+    monkeypatch.setenv(command_log.CALLER_ENV, "app")
+    monkeypatch.setenv("SM_HOME", str(path.parent))
+    command = ["-i", "other", "config"]
+    assert cli.main([*command, "--json"]) == 2
+    assert cli.main([*command, "--if-current=" + revision, "--", "policy.handoff_lanes", "2"]) == 2
+    result = capsys.readouterr()
+    assert not result.out and "does not match" in result.err
+    assert path.read_bytes() == before

@@ -48,6 +48,7 @@ flowchart TB
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
   App["Mac app · laptop"] -->|SSH| Decide
+  App -->|SSH| Config
   App -->|SSH| Relay["chief-host relay"]
   Relay -->|private socket| Chief
   Store -->|"dispatch pipe: approved packet"| Dispatcher
@@ -633,7 +634,7 @@ Rules that keep runs safe:
 - **Dispatcher lock.** One dispatcher claims packets in order, fetches the selected branch for each new worktree and supervises the turns concurrently. It checks for replies, new approvals and joins while turns are active. Dispatch exits when its turns finish and it finds no eligible work. On restart it checks each interrupted hand-off’s worktree for a PR and its recorded Codex thread for a stopped turn. A surviving harness holds its packet lock until exit. Recovery keeps the original kickoff and never launches it twice.
 - **Lock files.** Each timer job takes a lock (`~/.shape-manipulator/<project>/locks/<role>.lock`) so overlapping timer firings exit at once.
 - **CLI command history.** Each completed instance command appends its UTC finish time, subcommand, redacted arguments, exit code, duration in seconds and a short failure diagnostic to `commands.jsonl`. The instance keeps the current file and one rotated copy, each up to 256 KiB. This operational history lives outside SQLite. The chief reads it with `command_history`. Flags, numeric options, parser choices and recognized setting values are visible. Free text, JSON payloads, paths, custom setting values and terminal output stay private.
-- Commands from a chief shell carry `"caller": "chief"` in the log and `command_history`. Plain terminal runs omit the field, including the command that starts the chief. The marker comes from the launch environment and grants no permissions.
+- Commands from a chief shell carry `"caller": "chief"` in the log and `command_history`. Mac Settings reads and edits carry `"caller": "app"`. Plain terminal runs omit the field, including the command that starts the chief. The marker comes from the launch environment and grants no permissions.
 - Both `upgrade` and `config --all-instances` record their overall result in each target instance. The upgrade duration includes the install and restart. Interactive `chief` and `attach` record the client exit when the session ends. A usage error leaves a record when sm can identify the subcommand and instance. The global instance listing, server, timer jobs and Mac snapshot and heartbeat polls are omitted. A command keeps its usual output and exit status if writing its history fails.
 - **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. Dispatch saves the first hand-off message, including its PR target and merge instruction, beside that log as `<run id>.kickoff.txt`. On a resumed hand-off, `handoff_run` returns the original instructions and the continuation's log, with both run IDs. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
 
@@ -864,6 +865,32 @@ The app keeps each host and instance’s last successful snapshot and fetch time
 Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. A slider beside Refresh selects 15 seconds, 1 minute, 5 minutes or 20 minutes and remembers the choice across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. The view shows elapsed wait time after five seconds and timestamps read errors. The app retries a failed refresh of the selected project after 15 seconds.
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
+
+The **Settings** tab reads `sm -i <instance> config --json` on opening, on project
+switch and on Reload settings. This separate SSH read uses the same public view as
+`config_view`. It never queries the Codex catalog or writes pins. Missing pins appear as
+unpinned. Each row includes a timing note. The editable keys share their timing table
+with `sm config --help`. The response includes no role credentials, MCP configuration,
+notification command or agent command lines. A mini without this command leaves Settings
+unavailable. The other tabs use their usual protocols.
+
+Justin can edit merge policy, hand-off lanes, chief shell access and idle timeout,
+implementer pins and temporary overrides, and named routes. Other settings, including
+launchd timers, sync interval and the hold revisit interval, are read-only. The sheet shows the
+instance, key, old value and proposed value. Confirmation sends one `sm config` edit
+with `--if-current` and the revision of the displayed public settings. The revision
+covers the instance name and the public view, including active overrides. The CLI
+checks it under the config lock before staging the edit with the usual validation.
+For app commands, the selected directory name must match the full instance name from
+the picker.
+It suppresses private config output and returns validation errors with sensitive values
+redacted. The tab reloads after success or when Justin closes an error. It never retries
+a write.
+
+On a managed instance, **Apply now** adds `--restart` to a confirmed hand-off, route
+or implementer edit. It waits without a deadline for active work to finish. A failed
+restart leaves the saved edit in place. Chief settings wait for the next launch or
+resume, and launchd timers need a LaunchAgent refresh.
 
 The experimental **Chief** tab presents one chat per host and instance. It keeps
 conversation and stream IDs internal. Opening the tab runs
@@ -1189,7 +1216,7 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
 
 ### Agent configuration
 
-- On upgrade, sm pins missing hand-off settings for each Codex app-server instance and prints the values. The first `sm config` or app-server hand-off also bootstraps them. An ephemeral thread resolves the existing Codex settings in the project without starting a model turn. If Codex returns a null effort, sm looks up the resolved model's default effort in its provider's catalog. A fresh hand-off reads the pins and applies any active instance overrides. A named route supplies its model and effort. A chief pin overrides its explicit keys. Dispatch rechecks the resulting combination against the current catalog. If the named route is absent or the check fails, it records the reason in the run log and starts with the effective instance defaults. For a routed packet, replies and PR turns reuse the latest recorded run settings. Unrouted packets read current instance settings for a new turn. Expiry takes effect on the next read and requires no scheduled job. A running turn keeps the settings it started with.
+- On upgrade, sm pins missing hand-off settings for each Codex app-server instance and prints the values. The first plain `sm config` or app-server hand-off also bootstraps them. An ephemeral thread resolves the existing Codex settings in the project without starting a model turn. If Codex returns a null effort, sm looks up the resolved model's default effort in its provider's catalog. A fresh hand-off reads the pins and applies any active instance overrides. A named route supplies its model and effort. A chief pin overrides its explicit keys. Dispatch rechecks the resulting combination against the current catalog. If the named route is absent or the check fails, it records the reason in the run log and starts with the effective instance defaults. For a routed packet, replies and PR turns reuse the latest recorded run settings. Unrouted packets read current instance settings for a new turn. Expiry takes effect on the next read and requires no scheduled job. A running turn keeps the settings it started with.
 - On hand-off thread start and resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. At kickoff it also records the requested model or effort and the applied route for `sm routes`. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. Attached planning uses the harness settings. For interactive joins, see “Joining implementation work”.
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` using a private MCP config file. Research receives a per-run credential. For configured roles, `sm mcp-config <role>` prints the client configuration.
 - The chief and the shaper run with `--model opus --effort medium`; the compactor, researcher and reviewer use the CLI's default model.
@@ -1445,7 +1472,7 @@ shape-manipulator/
     cli.py             # the sm command
   prompts/             # role prompts: chief, shaper, reviewer, compactor, completion, attached brief
   ops/launchd/         # plist templates
-  macos/               # native status and packet decision app
+  macos/               # native status, settings, packet decision and chief app
   tests/
 ```
 

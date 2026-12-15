@@ -263,6 +263,18 @@ While the window is open, the app discovers projects and refreshes every project
 
 Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. After five seconds it shows how long it has been waiting. If that refresh fails, the app displays the error time and retries after 15 seconds. Role tokens stay on the mini.
 
+Open **Settings** to see the selected instance’s public configuration. **Reload settings**
+reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes,
+chief shell access or idle timeout, implementer defaults or a named route. You can also
+add or remove routes and set or clear temporary overrides. Review the old and new values,
+then choose **Confirm**. If the settings have changed on the mini, review the reloaded
+values before trying again.
+
+Each row says when the change takes effect. **Apply now** also restarts the managed
+server after active work finishes. Chief settings wait for the next launch. Timers,
+sync frequency, hold defaults and other settings outside the `sm config` edit list
+are read-only. Run `sm -i <project> config --json` on the mini for the same public view.
+
 To diagnose a stall, run this on the laptop. Each SSH command has a request ID linking its start, result and any forced kill. A timeout marked “remote shell reached” means the laptop received the mini’s marker just before it invoked `sm`. Look for successful heartbeats during that snapshot read to help narrow down where it stalled.
 
 ```sh

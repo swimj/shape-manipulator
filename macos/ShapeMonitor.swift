@@ -191,7 +191,9 @@ private struct Overview: View {
             }
             if let snapshot {
                 Group {
-                    if tab == "Chief" {
+                    if tab == "Settings" {
+                        ProjectSettings(connection: connection) { refresh(discoverProjects: false) }
+                    } else if tab == "Chief" {
                         ChiefView(chat: chiefs.chat(for: connection))
                     } else if tab == "Work" {
                         WorkView(snapshot: snapshot) { packet, action in
@@ -444,6 +446,7 @@ private struct Overview: View {
                 Text("Backlog").tag("Backlog")
                 Text("Wiki").tag("Wiki")
                 Text("Chief").tag("Chief")
+                Text("Settings").tag("Settings")
             }
             .labelsHidden()
             .pickerStyle(.segmented)
