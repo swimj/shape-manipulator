@@ -117,9 +117,11 @@ sm -i my-project handoff --summary "Explain the delayed feed refresh" \
 ```
 
 Use `--body-file -` to read stdin. The write-up must be nonblank UTF-8 and fit in
-32 KiB. Local submissions can include up to 10 regular files with `--attach` (10 MiB
-each, 32 MiB total). sm copies them into the instance. The research-thread socket
-doesn't accept attachments. `sm -i my-project status` shows pending briefs with their
+32 KiB. Local and research-thread submissions can include up to 10 regular files with
+`--attach` (10 MiB each, 32 MiB total). In a research thread, use
+`--attach "$TMPDIR/notes.md"` for a document you want to keep. sm copies it into the
+instance before the thread closes and its scratch directory disappears.
+`sm -i my-project status` shows pending briefs with their
 source, age and attachment count. The chief reviews them with you. Accepting creates
 an intake item with the full brief and keeps the files. Dismissing records your
 reason and keeps the copies readable through the original hand-in for 30 days

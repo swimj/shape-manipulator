@@ -64,7 +64,10 @@ def seed(project: str, thread_id: str, topic: str, context: list[dict]) -> str:
         "Only when Justin asks to hand this to sm, write a self-contained brief with findings, evidence, "
         "sources and open questions. Send it to the chief's inbox with "
         f"{command} --summary <one-line-summary> --body-file - (UTF-8 body on stdin). "
-        "A temporary brief can also go in $TMPDIR. Report the returned hand-in ID.\n\n"
+        'Write temporary briefs and documents in $TMPDIR. Repeat --attach "$TMPDIR/notes.md" '
+        "for each document you want to include (up to 10 regular files, 10 MiB each, 32 MiB total). "
+        "Closing the thread deletes this scratch directory. Attached copies stay with the hand-in. "
+        "Report the returned hand-in ID.\n\n"
         f"Referenced sm records (JSON):\n{json.dumps(context, ensure_ascii=False, indent=2)}"
     )
 

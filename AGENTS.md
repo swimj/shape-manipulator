@@ -28,8 +28,8 @@ project codebases ("codelines") and manages the work that flows into them:
   upgrade time for each undated hold on each configured instance.
 - **Outside hand-ins**: `sm -i <project> handoff --summary TEXT --body-file PATH --source TEXT`
   submits a brief as `outside:handoff`. Repeat `--ref`, `--label` and `--attach FILE` as needed.
-  Local submissions can attach up to 10 regular files, 10 MiB each and 32 MiB total.
-  Symlinks and attachments over `SM_HANDOFF_SOCKET` are refused. sm copies files into
+  Local and research-thread submissions can attach up to 10 regular files, 10 MiB
+  each and 32 MiB total. sm rejects symlinks and copies the files into
   `<instance>/handins/<handin id>/`. Events keep names, byte sizes and MIME types only.
   Status lists pending briefs, attachment counts and arrivals since the chief's last look.
   The chief uses `handin_get` and opens the files as untrusted evidence for review with Justin.
@@ -101,7 +101,10 @@ project codebases ("codelines") and manages the work that flows into them:
   answers in the open chief session and background research records a report in the store.
   Research sessions read code and public sources. On Justin’s word, `sm handoff` submits
   a brief through the instance server’s private Unix socket, using a thread-scoped
-  credential. The chief reviews it like every other outside hand-in. When Justin is
+  credential. The sandboxed CLI reads documents from `$TMPDIR` with `--attach FILE`
+  and sends their basenames, sizes and bytes. The server never opens a source path.
+  The copies survive thread closure and follow the usual hand-in retention rules.
+  The chief reviews the brief like every other outside hand-in. When Justin is
   finished, he runs `research-thread close <id>` or asks the chief to call
   `close_research_thread(id)`. Close refuses while a terminal join holds the lock.
   It requests a Codex archive, records the closure and revokes the hand-in key before
@@ -189,7 +192,7 @@ src/shape_manipulator/
   agents.py              # headless role runs: plan, execute, record tokens and cost
   research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
-  handin_files.py        # local hand-in attachment storage and cleanup
+  handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
