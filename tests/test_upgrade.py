@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, command_log, config, launchd, upgrade, upgrade_pending
+from shape_manipulator import agents, chief_attach, cli, codex_app, command_log, config, launchd, upgrade, upgrade_pending
 from shape_manipulator.store import Store
 
 
@@ -236,6 +236,30 @@ def test_upgrade_with_new_python_and_path_keeps_launchagents_registered(tmp_path
                             check=True, capture_output=True, text=True)
     assert result.stdout.splitlines() == [
         python, path, "-m", "shape_manipulator.cli", "tick", "compactor", "--scheduled"]
+
+
+def test_upgrade_does_not_wait_for_or_unload_legacy_chief(launchctl, monkeypatch, capsys):
+    home = config.root() / "demo"
+    cfg, _ = config.init(home / "config.toml")
+    _, actions = launchctl
+    launchd.install(cfg, home)
+    actions.clear()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "other-claude"))
+    calls = []
+
+    def query(target, kind):
+        assert target == home and any(cmd[1] == "-k" for cmd in actions)
+        calls.append(kind)
+        return {} if kind == "upgrade" else {"type": "status", "running": True, "busy": True}
+
+    monkeypatch.setattr(chief_attach, "query", query)
+    monkeypatch.setattr(upgrade.time, "sleep", lambda _: pytest.fail("waited on a running chief"))
+    with agents.locked(home, "chief-host"):
+        assert upgrade.finish() == 0
+    assert calls == ["upgrade", "status"]
+    assert all("chief-host" not in cmd[-1] for cmd in actions)
+    output = capsys.readouterr().out
+    assert "still on the old version" in output and "does not support" in output and "turn running" in output
 
 
 def test_upgrade_preserves_matching_legacy_jobs_and_migrates_stale_ones(tmp_path, monkeypatch, launchctl):

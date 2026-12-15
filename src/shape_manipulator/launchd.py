@@ -111,7 +111,7 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
     return result
 
 
-def install(cfg: Config, home: Path, render_only: Path | None = None) -> None:
+def install(cfg: Config, home: Path, render_only: Path | None = None, *, upgrading: bool = False) -> None:
     jobs = definitions(cfg, home)
     directory = render_only if render_only is not None else Path.home() / "Library" / "LaunchAgents"
     directory.mkdir(parents=True, exist_ok=True)
@@ -136,8 +136,16 @@ def install(cfg: Config, home: Path, render_only: Path | None = None) -> None:
                         # A shaper tick may still be delivering work under the dispatcher lock.
                         roles = {"serve": SERVER_LOCKS,
                                  "shaper": ["shaper", "dispatcher"], "wiki-rebuild": ["compactor"]}.get(role, [role])
-                        for lock in roles:
-                            locks.enter_context(agents.locked(home, lock))
+                        try:
+                            for lock in roles:
+                                locks.enter_context(agents.locked(home, lock))
+                        except agents.LockBusy:
+                            if not upgrading or role != "chief-host":
+                                raise
+                            # The shared launcher is already current. Do not boot
+                            # out a chat or wait for its lifetime lock on upgrade.
+                            print(f"{home.name}: Chief tab job definition deferred. Run install-launchd when stopped.")
+                            continue
                         subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], check=True)
                         loaded = False
                 if changed:
