@@ -277,10 +277,11 @@ desktop and sign Claude Code in to a subscription there. The mini's
 `sm -i <project> install-launchd` or `sm upgrade` installs an on-demand Chief job.
 The job runs in that desktop login so Claude Code can use the login Keychain.
 
-Open **Chief** to reattach to the project's running chat. A second attachment takes
-over and disconnects the first. When there is no live chat, choose **New chat** or
-paste a conversation UUID and choose **Resume**. Resume shows the messages from this
-launch onward. Switching tabs or projects keeps each chat and draft in memory.
+Open **Chief** to connect to the project's chat. The tab reattaches to a running
+chief, resumes the latest conversation if the chief has stopped, or starts the
+first conversation. A second attachment takes over and disconnects the first.
+A resumed chat shows messages from this launch onward.
+Switching tabs or projects keeps each chat and draft in memory.
 When you return, the tab shows the conversation immediately and asks the mini for
 missed events. Closing the window or sleeping the laptop also leaves the chat
 running on the mini.
@@ -294,15 +295,17 @@ prompt and tools automatically. The tab resumes the same conversation right away
 if connected, or when it reconnects to that chat. The messages already on screen
 stay in place. If a turn is running or an approval is pending, the upgrade says
 why the chat stayed on the old version. To switch after the turn finishes, use
-**Stop** and then **Resume**. This also works for a host that lacks upgrade support.
-
-Only an upgrade can trigger automatic resume. A Stop, timeout or failure ends
-the chat. If the tab reports an incompatible protocol, it stops retrying. Check
-for updates to both the app and `sm` on the mini.
+**Stop** and then **Reconnect**. This also works for a host that lacks upgrade support.
 
 **Interrupt** stops a turn. **Stop** ends the session and denies pending requests.
-The app asks for confirmation during a turn. To continue in a terminal, copy the
-conversation ID, press **Stop**, then run `sm -i <project> chief --resume <id>`.
+The app asks for confirmation during a turn. The tab stays stopped until you click
+**Reconnect** or reopen the tab. To start fresh while stopped, choose **Start a
+new conversation…** from the **More** menu and confirm. If the tab reports an
+incompatible protocol, check for updates to both the app and `sm` on the mini.
+
+To continue in a terminal, press **Stop**. On the mini, find the stopped chat's
+`session` in `sm -i <project> chief-host --status`, then run
+`sm -i <project> chief --resume <id>` with that value.
 Exit the terminal chief before resuming in the app. Use the terminal for live channel notices.
 
 Run `sm -i <project> chief-host --status` to check the running host's sm version,
