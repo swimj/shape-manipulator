@@ -250,7 +250,7 @@ def _missing_chief(event: dict, instance: str, workspace: Path) -> str:
 
 
 def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "",
-         instance: str = "", handins_flag: str = "") -> int:
+         instance: str = "", handins_flag: str = "", host_flag: str = "") -> int:
     # Running sessions retain their launch arguments. Only an explicit workspace
     # grant (including its legacy spelling) permits chief reads beyond memory.
     root = Path(memory).parent if grant in ("workspace", "transition") else Path(memory)
@@ -288,7 +288,11 @@ def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", 
                     "hookEventName": "PreToolUse", "permissionDecision": decision.action,
                     "permissionDecisionReason": decision.reason,
                 }
-                if decision.outside_workspace:
+                if host_flag == "--chief-host" and decision.action == "ask":
+                    # Claude's own path check can drop decision_reason from can_use_tool.
+                    # The SDK still forwards the updated description alongside the command.
+                    output["updatedInput"] = {**event["tool_input"], "description": decision.reason}
+                elif decision.outside_workspace:
                     # Claude can replace the hook reason with its own working-directory
                     # warning. Keep the path and readable folders visible in the prompt.
                     args = event["tool_input"]
