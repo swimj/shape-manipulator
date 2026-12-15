@@ -163,8 +163,8 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools.
   The server limits the tools each role may call. Outside threads submit briefs through the CLI.
-- **Agents are roles, not processes.** Only the MCP server stays running. Each role run rebuilds
-  its context from the store, does one job and exits.
+- **Agents are roles, not processes.** The MCP server stays running. A Chief tab conversation
+  can outlive its client. Each headless role rebuilds its context from the store, does one job and exits.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **The implementer gets a brief, not a process.** The coding agent receives the packet's title,
   body and Justin's note. The hand-off kickoff names the selected PR target and who merges its PR.
@@ -203,7 +203,9 @@ src/shape_manipulator/
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # publish the fetched base and pin its commit for shaper passes
   chief_launch.py        # immutable diagnostics for each interactive chief boot
-  chief_host.py          # Claude Agent SDK and JSON lines for the experimental Chief tab
+  chief_host.py          # Claude Agent SDK, authentication, redaction and permission decisions
+  chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
+  chief_attach.py        # private socket protocol and the Chief tab's SSH relay
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
@@ -236,10 +238,12 @@ entries identify the instance. Each command logs its kind, duration, outcome and
 remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
-The experimental **Chief** tab uses a dedicated SSH process with no turn deadline.
-`macos/ChiefChat.swift` holds the conversation in memory and connects on New chat or
-Resume. Stop, switching projects and closing the window close the host's input.
-The app sends one decision per permission request. The terminal remains the primary chief.
+The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline.
+`macos/ChiefChat.swift` tries `chief-host --reattach` when the tab opens and uses
+`--attach` for New chat and Resume. Switching tabs or projects, closing the window
+and sleep detach. On wake or connection loss the tab reconnects with its stream UUID
+and last complete sequence. Only a confirmed user action ends a busy session with
+Stop. A takeover leaves the old client disconnected. The terminal remains the primary chief.
 
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
@@ -315,7 +319,8 @@ sync or Justin's decision to skip schedules the next one that many days from now
 `sm check-shaper` job records each due sync once. Both forms of `sm status` show the schedule.
 
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the chief shell setting, merge policy, hand-off lane count, named routes and public implementer keys. Each instance validates an edit
+It accepts the chief shell and idle settings, merge policy, hand-off lane count,
+named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 For an implementer key, add `--until 23:59` for local time today or supply a future ISO
@@ -444,13 +449,23 @@ message. Justin can give further feedback on the open PR.
   Run the printed `claude stop <job-id>`, then `sm -i <project> chief --continue`.
   The stop command uses Claude's short background job ID. Attaching or forking can
   bypass the chief arguments, hooks and tools. An inconclusive check lets the launch proceed.
-- **`sm -i <project> chief-host`** runs the installed Claude Code through the Python
-  Agent SDK. It shares the terminal launch preparation, session check and a per-UUID
-  lock with `sm chief`. The host appends the same guidance to the `claude_code` preset.
-  Keep stdout for JSON lines. Remove `ANTHROPIC_API_KEY` before any Claude probes
-  and require the SDK to confirm a first-party subscription before accepting input.
-  Use the displayed UUID for sequential resumes. The host requests the sm channel
-  but live notices have not worked in SDK testing.
+- **`sm -i <project> chief-host --attach [--resume <uuid>]`** connects to the
+  instance's private `chief.sock` or kickstarts its `chief-host --serve` LaunchAgent
+  in `gui/<uid>`. Only that job holds the live chat across SSH disconnects and server
+  restarts. `--status` inspects the session without attaching.
+  `--reattach --stream <uuid> --after <seq>` reconnects only to the same host run.
+  A new attachment takes over.
+  Redact before buffering. Replay the missing events or stream a reset from the
+  anonymous transcript, then restore pending requests. EOF detaches. A `stop`
+  frame, Claude exit or error, or idle timeout ends the host and denies pending
+  requests. The timeout applies after `policy.chief_idle_seconds` (default 43200)
+  detached and idle or waiting for permission. A working turn has no deadline.
+- The Python Agent SDK host shares preparation, the session check and a per-UUID
+  lock with `sm chief`. It appends the same guidance to the `claude_code` preset.
+  Keep stdout for JSON lines. Strip Anthropic key, token, endpoint and Claude OAuth
+  overrides before any Claude probes. Require the first-party subscription and
+  `apiKeySource=none` checks. Use the displayed conversation UUID for sequential
+  resumes. The host requests the sm channel but live notices have not worked in SDK testing.
 - **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
   Each record fixes the versions, paths, flags, environment, running-session check
   and published copy at boot. SessionStart and main-agent read refusals give recovery

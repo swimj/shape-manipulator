@@ -15,7 +15,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's intent in `direction.md`. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools. The server limits which tools each role may call. Outside threads can submit briefs to the chief's inbox with the local CLI.
-- **Agents are roles, not processes.** Nothing stays running except the MCP server. Each role run rebuilds its context from the store, does one job, and exits.
+- **Agents are roles, not processes.** Each headless role rebuilds its context from the store, does one job, and exits. Interactive chief conversations live for the duration of a session.
 - **Codex implements, Claude plans.** Claude fills the chief, shaper, researcher, lesson reviewer and wiki compactor roles. Codex fills the implementer role by default (a Codex app-server thread). Either can be swapped by changing config.
 - **The implementer gets a brief, not a process.** A packet reaches the coding agent the way a direct prompt would: what to build, in product and engineering terms, and nothing about how it was shaped. The agent never sees sm ids, wiki pages, tensions, completion formats or markers, and has no access to the control plane. Structure lives on the control-plane side: sm finds the agent's PRs from its worktree, treats a run that ends without a PR as needing you, and writes the completion record itself at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
@@ -25,7 +25,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 ## Runtime on the Mac mini
 
-One long-lived MCP server fronts one SQLite store. You, the server or launchd start each of the other processes for a short run.
+One long-lived MCP server fronts one SQLite store. You, the server or launchd start each of the other processes on demand or on a timer.
 
 ```mermaid
 flowchart TB
@@ -47,7 +47,8 @@ flowchart TB
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
   App["Mac app · laptop"] -->|SSH| Decide
-  App -->|SSH · chief-host| Chief
+  App -->|SSH| Relay["chief-host relay"]
+  Relay -->|private socket| Chief
   Store -->|"dispatch pipe: approved packet"| Dispatcher
   Harvester -->|"harvest pipe: completion record"| Store
 ```
@@ -861,13 +862,24 @@ Refreshing discovers new instances and reloads the selected project's snapshot. 
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
-The experimental **Chief** tab starts `sm -i <instance> chief-host` on the mini in its
-own SSH process. The app uses the same host validation, quoting and pinned installation
-as for snapshots. The chat has no turn deadline. Tab changes keep the session open.
-Stop, changing the connection or closing the window closes stdin. Project changes also
-clear the conversation and draft. The tab shows plain text, tool names, shell commands
-and approval reasons. Allow and Deny apply to one request. Resume takes a conversation
-UUID and displays new messages only.
+The experimental **Chief** tab opens `sm -i <instance> chief-host --reattach` in a
+dedicated SSH process with the same host validation, quoting and pinned installation
+as snapshots. If there is no live chat, New chat uses `--attach` and Resume adds
+`--resume <conversation-uuid>`. The tab shows plain text, tool names, shell commands
+and approval reasons. Allow and Deny apply to one request. Interrupt stops the turn.
+Stop explicitly ends the conversation and asks for confirmation during a turn.
+
+Leaving the tab, switching projects, closing the window and sleep close the relay.
+Changing host or project also clears the local transcript, draft and cursor. While
+the tab is open, wake and network changes replace the relay. A lost connection retries
+with backoff up to 15 seconds. Reattachment uses the host run's UUID and the last
+complete event sequence. The tab renders each sequenced event once, including the
+host's echo of an accepted user message. It replaces its transcript on reset and
+enables input after catch-up and subscription confirmation. It never resubmits a
+message or permission decision on reconnect. A takeover ends automatic retries.
+The app sends a blank line every 15 seconds with `--keepalive`. The relay consumes
+those lines and detaches after 60 seconds of silence from the app, even if sshd
+still has the laptop's connection open. There is no chat turn deadline.
 
 Each SSH read has a 30-second wall-clock deadline that includes sleep. On cancellation or timeout the app drops the result and sends SIGTERM to ssh, followed one second later by SIGKILL if it is still running. Completion follows the SSH process exit and can proceed while a helper still holds its output descriptor. Each command logs its kind, start, elapsed time and outcome in the laptop’s unified log. A marker on stderr records whether the remote shell reached the command invocation.
 
@@ -1020,7 +1032,7 @@ the chief checks which value was saved and reports the failure separately.
 
 | When edits take effect | Settings |
 | --- | --- |
-| Next fresh or resumed chief launch | `policy.chief_shell` controls Bash and Monitor together. |
+| Next fresh or resumed chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the detached Chief tab timeout. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
@@ -1038,6 +1050,7 @@ the chief checks which value was saved and reports the failure separately.
 - `[policy].lesson_issue_repo` selects the upstream GitHub repository for approved sm lessons. It defaults to `swimj/shape-manipulator`.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
 - `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
+- `[policy].chief_idle_seconds` is a positive whole number of seconds, default 43200 (12 hours). Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>`. Reattaching keeps the current session's setting.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, first set the count to 1. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer, so switching Claude and Codex is a config change
@@ -1047,12 +1060,13 @@ the chief checks which value was saved and reports the failure separately.
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` returns effective values in `implementer` and the active keys' `until` and `pinned` fields in `implementer_overrides`.
 - A plain set replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell setting, merge policy, hand-off lane count, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell and idle settings, merge policy, hand-off lane count, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Processes (launchd, in `ops/launchd/`)
 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
+- The per-instance `chief-host --serve` LaunchAgent has no schedule or automatic restart. A relay can kickstart the job in `gui/<uid>` without killing it. This gives Claude Code the desktop login's Keychain and keeps the conversation independent of SSH, `sm serve` and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
 - Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and cleans up expired hand-in attachments. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
 - Harvest checks for merges every minute by default. launchd skips interval firings while the job is running. A concurrent manual harvest exits successfully when the instance's harvester lock is busy. An idle scheduled pass skips GitHub and writes no events, command history or log output. Harvest calls the completion writer only when it finds a merge.
 - At 60 passes per hour, three open PRs needing two lookups each would use about 360 lookups per hour, well within GitHub's authenticated quota for simple PR queries. The 30-second floor caps polling at 120 scheduled passes per hour per instance. [GitHub GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
@@ -1061,6 +1075,48 @@ the chief checks which value was saved and reports the failure separately.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes all its active runs and releases its lock. New packets, replies, PR feedback and conflict turns wait for the new dispatcher. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
 - The new release runs `sm upgrade --finish`, which also sets the marks when invoked directly. Each poll round tries every unfinished instance. It refreshes the LaunchAgents once and retries a busy refresh or restart on the next round. When all six role locks are free, sm holds them through the server restart with `launchctl kickstart -k`. It then clears that instance's mark and kicks its dispatcher, so approved work can start while other instances are still waiting.
 - Timers pick up the new launcher on their next firing. A changed job definition is reloaded under its role locks. A loaded legacy plist that already specifies the right interpreter, tool path and job settings stays in place until it needs a reload.
+
+### Detached Chief tab sessions
+
+`sm -i <project> chief-host --attach` connects to the live job or asks launchd to
+start it. The first valid attachment selects a new conversation or supplies a resume
+UUID. The job exits after 30 seconds if no attachment arrives. A request to resume
+a different conversation while the host is running fails without taking over.
+`--reattach` only connects to an existing session. `--status` returns JSON with
+the running state, conversation and stream UUIDs, attachment state, turn activity,
+pending request count and seconds on the detached idle clock. It never starts a
+conversation, takes over or extends the deadline.
+
+The host holds the instance's `chief-host` lock and the shared launcher's conversation
+lock. It binds `<instance>/chief.sock` with mode 0600 in the private, owner-only
+instance directory. Both sides check the kernel's peer UID. The listener accepts a
+status query or an attachment handshake within five seconds. Each line is a UTF-8
+JSON object of at most 1 MiB. The host rejects duplicate keys, unexpected fields,
+invalid IDs and wrong value types. A malformed request disconnects only its sender.
+The attachment passes no executable, path, tool input, settings or credentials.
+After a successful handshake, a new client receives control and the old client
+receives `taken_over` and disconnects.
+
+Each launch gets a new stream UUID, including on resume of the same Claude
+conversation. The host sequences redacted events starting at 1 and keeps up to
+2,048 events and 4 MiB in memory. With `--stream <uuid> --after <seq>`, the
+client can only reattach to that launch. After `attached` the host sends events
+newer than the cursor in order. For an older gap, `reset` starts a complete
+replacement using unnumbered display frames from an anonymous temporary file.
+It includes only this launch's redacted transcript, followed by any new events
+that arrived during the reset. The host resends outstanding permission requests
+missing from the replay by request ID. The `caught_up` frame supplies the sequence
+through which the display is current and the ready and busy states. Live events
+continue from there. A slow or disconnected relay can fall behind without blocking Claude.
+
+EOF or loss of the relay detaches. A detached host starts the idle clock when
+no turn is running or a permission is waiting. Reattaching cancels that deadline.
+A working turn has no timeout. A `stop` frame, Claude exit or error, or idle expiry
+ends the host. It denies pending approvals, closes the SDK, releases the conversation
+lock and launch resources, removes the socket and reports `ended`. The last stream
+and conversation UUIDs and a public reason remain in `chief-end.json` for status
+and reconnect. This file never controls startup. After a crash the next lock holder
+can replace the stale socket. The transcript disappears with the host.
 
 ### Agent configuration
 
@@ -1091,18 +1147,19 @@ the chief checks which value was saved and reports the failure separately.
   appends the chief guidance to the `claude_code` preset. The terminal remains the
   primary surface. The SDK host requests the development channel. A connected MCP
   server alone does not establish that idle notices work.
-- The host strips and logs the presence of `ANTHROPIC_API_KEY` before launching any
-  Claude process. It removes auth token and endpoint overrides too. It requires a
+- The host strips `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`
+  and `CLAUDE_CODE_OAUTH_TOKEN` before launching any Claude process. It logs only
+  the names of removed variables. It requires a
   first-party Claude subscription in SDK initialization and checks for
   `apiKeySource=none` on the session init frame. Unknown plans and API keys stop
   the host. Claude Code handles login on the mini. Raw SDK events, account details,
   MCP configuration and tool results stay off the wire.
 - Each line is a JSON object with a `type`. The host sends `ready` with the session UUID
-  and plan, `init` with the key source, `text` deltas, `tool` summaries, `permission`
+  and plan, `init` with the key source, a `user` echo in detached sessions, `text` deltas, `tool` summaries, `permission`
   with a request ID, tool, description or command and reason, `resolved` with that ID,
   `end` and `error`. It accepts `message` with text, `permission` with the matching ID
-  and a Boolean `allow`, and `interrupt`. The input reader remains active while the
-  SDK waits for permission. Interrupt and disconnect cancel outstanding approvals.
+  and a Boolean `allow`, `interrupt` and `stop`. The input reader remains active while the
+  SDK waits for permission. Interrupt cancels outstanding approvals. Detach preserves them.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
   session UUID, launch kind, resume selection, channel flag and effective `allow_bash`

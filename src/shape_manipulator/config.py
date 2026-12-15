@@ -44,6 +44,7 @@ DEFAULT_PORT = 8737
 
 DEFAULT_POLICY: dict[str, Any] = {
     "chief_shell": True,
+    "chief_idle_seconds": 12 * 3600,
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
     "shaper_custodial_interval_hours": 24,
@@ -143,6 +144,12 @@ def validate_handoff_lanes(value: Any, merge_policy: str) -> int:
         raise ValueError("policy.handoff_lanes must be a positive integer")
     if value > 1 and merge_policy != "review":
         raise ValueError('policy.handoff_lanes above 1 requires project.merge_policy = "review"')
+    return value
+
+
+def validate_chief_idle_seconds(value: Any) -> int:
+    if type(value) is not int or value <= 0:
+        raise ValueError("policy.chief_idle_seconds must be a positive whole number")
     return value
 
 
@@ -472,6 +479,7 @@ def load(path: Path | None = None) -> Config:
     policy = dict(data.get("policy", {}))
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
         raise ValueError("policy.chief_shell must be true or false")
+    validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))
     hold_days = policy.get("hold_revisit_days", DEFAULT_POLICY["hold_revisit_days"])
     if type(hold_days) is not int or hold_days <= 0:
         raise ValueError("policy.hold_revisit_days must be a positive whole number")

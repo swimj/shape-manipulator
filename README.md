@@ -272,14 +272,27 @@ To put one approval immediately ahead of another, ask the chief to “run hx bef
 
 **Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
 
-**Chief** is an experimental chat for the selected project. It requires a mini install with
-`sm chief-host` and Claude Code signed in to a Claude plan. Choose **New chat** to connect.
-Check the command and reason before allowing or denying a shell request. **Interrupt**
-stops a turn. **Stop** ends the connection. Switching projects clears the chat.
+**Chief** is an experimental chat for the selected project. Stay signed in to the mini's
+desktop and sign Claude Code in to a subscription there. The mini's
+`sm -i <project> install-launchd` or `sm upgrade` installs an on-demand Chief job.
+The job runs in that desktop login so Claude Code can use the login Keychain.
 
-To try continuing in a terminal, copy the displayed conversation ID, stop the chat,
-then run `sm -i <project> chief --resume <id>`. To try the other direction, exit the
-terminal chief, paste its session UUID into **Conversation ID** and choose **Resume**.
-The tab only shows new messages. Use the terminal chief for live channel notices.
+Open **Chief** to reattach to the project's running chat. A second attachment takes
+over and disconnects the first. When there is no live chat, choose **New chat** or
+paste a conversation UUID and choose **Resume**. Resume shows the messages from this
+launch onward. Switching tabs or projects, closing the window and sleeping the laptop
+leave the chat on the mini. On wake or reconnect the tab catches up and shows pending
+permissions. Review the command and reason before choosing **Allow** or **Deny**.
+
+**Interrupt** stops a turn. **Stop** ends the session and denies pending requests.
+The app asks for confirmation during a turn. To continue in a terminal, copy the
+conversation ID, press **Stop**, then run `sm -i <project> chief --resume <id>`.
+Exit the terminal chief before resuming in the app. Use the terminal for live channel notices.
+
+Run `sm -i <project> chief-host --status` to check the conversation ID, attachment,
+pending requests and detached idle time. A detached chat times out after 12 hours
+idle or waiting for permission. A working turn can continue. To set a two-hour
+timeout starting with the next launch, run
+`sm -i <project> config policy.chief_idle_seconds 7200`.
 
 **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Opening Wiki loads this data on demand. The app keeps a copy in memory for each host and project and refreshes it when the wiki changes. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

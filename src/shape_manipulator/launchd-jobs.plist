@@ -13,6 +13,14 @@
 		<key>KeepAlive</key>
 		<true/>
 	</dict>
+	<key>chief-host</key>
+	<dict>
+		<key>ProgramArguments</key>
+		<array>
+			<string>chief-host</string>
+			<string>--serve</string>
+		</array>
+	</dict>
 	<key>chief-usage</key>
 	<dict>
 		<key>ProgramArguments</key>

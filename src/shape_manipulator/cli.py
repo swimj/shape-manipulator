@@ -564,17 +564,29 @@ def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
 
 
 def cmd_chief_host(args: argparse.Namespace) -> int:
+    if args.attach or args.reattach or args.status:
+        from . import chief_attach
+
+        return chief_attach.run(args)
+    launch_override = args.resume is not None or args.continue_session or args.allow_bash is not None
+    if args.after or args.stream or args.keepalive or (args.serve and launch_override):
+        return _failure(args, 2, "Invalid chief-host options")
     from . import chief_host
 
-    return chief_host.start(args, cmd_chief)
+    return chief_host.start(args, _prepare_chief)
 
 
 def cmd_chief(args: argparse.Namespace) -> int:
     with ExitStack() as stack:
-        return _launch_chief(args, stack)
+        prepared = _prepare_chief(args, stack)
+        if isinstance(prepared, int):
+            return prepared
+        launch, _ = prepared
+        os.chdir(launch.cwd)
+        return _interactive(launch.argv())
 
 
-def _launch_chief(args: argparse.Namespace, stack: ExitStack) -> int:
+def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[ChiefLaunch, config.Config]:
     from . import agents, chief_copy, chief_launch
     from .dispatch import CommandError
 
@@ -646,11 +658,7 @@ def _launch_chief(args: argparse.Namespace, stack: ExitStack) -> int:
     fd = os.open(launch.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
-    if args.command == "chief-host":
-        from .chief_host import run
-        return run(launch, cfg.tokens.values())
-    os.chdir(launch.cwd)
-    return _interactive(launch.argv())
+    return launch, cfg
 
 
 def cmd_check_shaper(args: argparse.Namespace) -> int:
@@ -905,7 +913,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 def _config_key(key: str) -> str:
     if key in ("project.merge_policy", "merge_policy", "policy.handoff_lanes", "policy.chief_shell",
-               "routes", "routes.default"):
+               "policy.chief_idle_seconds", "routes", "routes.default"):
         return key
     if key.startswith("implementer.") and key.removeprefix("implementer.") in config.IMPLEMENTER_KEYS:
         return key
@@ -956,6 +964,13 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     if key == "routes" or key.startswith("routes."):
         return _route_config(home, args, doc)
     path = home / "config.toml"
+    if key == "policy.chief_idle_seconds":
+        old = str(config.load(path).policy["chief_idle_seconds"])
+        if doc is None:
+            return old, old
+        seconds = config.validate_chief_idle_seconds(int(value) if value.isdecimal() else None)
+        doc.setdefault("policy", {})["chief_idle_seconds"] = seconds
+        return old, str(seconds)
     if key == "policy.chief_shell":
         old = str(config.load(path).policy["chief_shell"]).lower()
         if doc is None:
@@ -1120,6 +1135,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         if key is None:
             print(f"project.merge_policy = {cfg.merge_policy}")
             print(f"policy.chief_shell = {str(cfg.policy['chief_shell']).lower()}")
+            print(f"policy.chief_idle_seconds = {cfg.policy['chief_idle_seconds']}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             print(f"routes = {json.dumps(routes)}")
     except (ValueError, OSError, RuntimeError) as exc:
@@ -1405,7 +1421,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
-                        "implementer.KEY, routes or routes.NAME")
+                        "policy.chief_idle_seconds, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
@@ -1555,6 +1571,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     host = command("chief-host", "one instance", "stream a chief session over JSON lines")
     host.set_defaults(func=cmd_chief_host, dry_run=False)
+    mode = host.add_mutually_exclusive_group()
+    mode.add_argument("--attach", action="store_true", help="attach or start the login session's chief")
+    mode.add_argument("--reattach", action="store_true", help="attach only if a chief is already running")
+    mode.add_argument("--status", action="store_true", help="inspect the detached chief without taking over")
+    mode.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
+    host.add_argument("--after", type=int, default=0, help="last event sequence received")
+    host.add_argument("--stream", help="require this live host UUID when reconnecting")
+    host.add_argument("--keepalive", action="store_true", help="expect a blank line from the app every 15 seconds")
     p.set_defaults(func=cmd_chief)
     for chief_parser in (p, host):
         session = chief_parser.add_mutually_exclusive_group()
@@ -1637,6 +1661,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args)
 
     if os.environ.get(config.CHIEF_CONFIG_ENV):
+        if args.command == "chief-host":
+            return _failure(args, 2, "The chief shell cannot control a Chief tab")
         if args.command == "init" or (args.instance is not None and not config.chief_instance_matches(args.instance)):
             return _failure(args, 2, "The chief shell can only use its own instance")
         if (args.command == "mcp-config" or getattr(args, "role", "chief") != "chief"

@@ -262,9 +262,9 @@ private struct Overview: View {
             monitorProjectShortcuts()
             if !host.isEmpty { refresh() }
         }
-        .onChange(of: connection) { chief.reset() }
+        .onChange(of: connection) { chief.select(connection) }
         .onDisappear {
-            chief.stop()
+            chief.detach()
             if let projectKeyMonitor { NSEvent.removeMonitor(projectKeyMonitor) }
             projectKeyMonitor = nil
         }
@@ -284,7 +284,11 @@ private struct Overview: View {
                 }
             }
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            chief.sleep()
+        }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            chief.wake()
             if !host.isEmpty { refresh() }
         }
         .task { await watchNetwork() }
@@ -298,7 +302,10 @@ private struct Overview: View {
         defer { monitor.cancel() }
         var previous: NWPath?
         for await path in paths {
-            if let previous, path != previous, !host.isEmpty { refresh() }
+            if let previous, path != previous, !host.isEmpty {
+                chief.wake()
+                refresh()
+            }
             previous = path
         }
     }

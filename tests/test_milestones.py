@@ -38,7 +38,9 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     assert not set(rendered) & set(launchd.definitions(cfg, tmp_path / "another" / home.name))
     jobs = {name.split(".")[-1]: plistlib.loads(plist) for name, plist in rendered.items()}
     assert jobs["serve"]["KeepAlive"] and jobs["serve"]["RunAtLoad"]
-    assert {name: job["StartInterval"] for name, job in jobs.items() if name != "serve"} == {
+    assert jobs["chief-host"]["ProgramArguments"][2:] == ["chief-host", "--serve"]
+    assert not {"StartInterval", "KeepAlive", "RunAtLoad"}.intersection(jobs["chief-host"])
+    assert {name: job["StartInterval"] for name, job in jobs.items() if name not in ("serve", "chief-host")} == {
         "chief-usage": 3600, "shaper": 86400, "shaper-check": 60, "dispatcher": 300, "harvester": 60, "compactor": 600, "wiki-rebuild": 604800, "reviewer": 604800, "research": 60}
     assert jobs["research"]["ProgramArguments"][2:] == ["tick", "research"]
     assert jobs["reviewer"]["ProgramArguments"][2:] == ["tick", "reviewer"]
@@ -47,7 +49,7 @@ def test_launchagents_pin_instance_and_preserve_running_jobs(tmp_path, monkeypat
     assert jobs["shaper-check"]["ProgramArguments"][2:] == ["check-shaper"]
     for name, job in jobs.items():
         env = {"SM_HOME": str(home.resolve())}
-        if name == "chief-usage":
+        if name in ("chief-usage", "chief-host"):
             env["CLAUDE_CONFIG_DIR"] = str(claude_dir)
         assert job["EnvironmentVariables"] == env
         assert job["ProgramArguments"][:2] == ["/bin/sh", str(home.resolve() / "launchd-sm")]
