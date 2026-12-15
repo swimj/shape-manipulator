@@ -129,3 +129,172 @@ chat.wake()
 precondition(chat.transcript.contains("took over") && attempts.isEmpty)
 chat.select(Connection(host: "mini", instance: "another"))
 precondition(chat.transcript.isEmpty && chat.session.isEmpty)
+
+// A live handover and one discovered after sleep both start from this same screen.
+let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
+let old = "4846f0ef-a35a-4f6e-9755-1a73fbcc9b5f"
+let next = "a5730ef1-6c5e-431e-8721-179db00951d6"
+let before = "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nold answer"
+let after = before + "\n\nYou\nsecond\n\nChief\nnew answer"
+let oldChat = """
+echo '{"type":"attached","protocol":1,"stream":"\(old)"}'
+echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
+echo '{"seq":2,"type":"user","text":"first"}'
+echo '{"seq":3,"type":"text","text":"old answer"}'
+echo '{"seq":4,"type":"end"}'
+echo '{"type":"caught_up","through":4,"ready":true,"busy":false,"session":"\(sid)"}'
+
+"""
+let nextHello = """
+echo '{"type":"attached","protocol":1,"stream":"\(next)","continued_from":"\(old)","session":"\(sid)"}'
+
+"""
+let oldCursor = ["--reattach", "--after", "4", "--stream", old]
+let autoResume = ["--attach", "--resume", sid, "--stream", old]
+let discoverArgs = ["--reattach", "--after", "0"]
+
+for asleep in [false, true] {
+    let end = """
+    echo '{"type":"\(asleep ? "absent" : "ended")","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
+    """
+    var steps = [(discoverArgs, oldChat + (asleep ? "read -r request || exit 0" : end))]
+    if asleep { steps.append((oldCursor, end)) }
+    steps.append((autoResume, nextHello + """
+    echo '{"type":"caught_up","through":0,"ready":false,"busy":false,"session":"\(sid)"}'
+    echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
+    read -r request
+    echo "$request" | grep -q 'second'
+    echo '{"seq":2,"type":"user","text":"second"}'
+    echo '{"seq":3,"type":"init","apiKeySource":"none"}'
+    echo '{"seq":4,"type":"text","text":"new answer"}'
+    echo '{"seq":5,"type":"end"}'
+    read -r request || exit 0
+    """))
+    steps.append((["--reattach", "--after", "5", "--stream", next], nextHello + """
+    echo '{"type":"reset"}'
+    echo '{"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
+    echo '{"type":"user","text":"second"}'
+    echo '{"type":"text","text":"new answer"}'
+    echo '{"type":"end"}'
+    echo '{"type":"caught_up","through":3000,"ready":true,"busy":false,"session":"\(sid)"}'
+    read -r request
+    echo "$request" | grep -q 'stop'
+    echo '{"type":"ended","text":"Chief stopped.","stream":"\(next)","session":"\(sid)"}'
+    """))
+    let upgraded = ChiefChat { _, args in
+        let (expected, script) = steps.removeFirst()
+        precondition(args == expected + ["--keepalive"], "Unexpected relay \(args)")
+        return fixture(script)
+    }
+    upgraded.reattach(connection)
+    if asleep {
+        try await eventually { upgraded.ready }
+        precondition(upgraded.transcript == before)
+        upgraded.sleep()
+        upgraded.wake()
+    }
+    try await eventually { steps.count == 1 && upgraded.ready }
+    precondition(upgraded.transcript == before && upgraded.session == sid)
+    upgraded.draft = "second"
+    upgraded.submit()
+    try await eventually { !upgraded.busy }
+    precondition(upgraded.transcript == after)
+    upgraded.wake()
+    try await eventually { upgraded.ready }
+    precondition(upgraded.transcript == after)
+    upgraded.requestStop()
+    try await eventually { !upgraded.running }
+    precondition(steps.isEmpty && upgraded.transcript == after + "\n\nChief stopped.")
+}
+
+// Only the upgrade marker for this exact stream and conversation permits a resume.
+for response in [
+    #"{"type":"absent","text":"Chief timed out while detached.","stream":"\#(old)","session":"\#(sid)"}"#,
+    #"{"type":"absent","reason":"upgrade","stream":"\#(next)","session":"\#(sid)"}"#,
+    #"{"type":"absent","reason":"upgrade","stream":"\#(old)","session":"\#(next)"}"#,
+    #"{"type":"error","text":"Incompatible Chief tab protocol."}"#
+] {
+    var calls = 0
+    let stopped = ChiefChat { _, args in
+        calls += 1
+        precondition(calls <= 2 && args.first == "--reattach")
+        return fixture(calls == 1 ? oldChat + "read -r request || exit 0" : "echo '\(response)'")
+    }
+    stopped.reattach(connection)
+    try await eventually { stopped.ready }
+    stopped.wake()
+    try await eventually { !stopped.running }
+    precondition(stopped.transcript.hasPrefix(before))
+    if response.contains("error") { precondition(stopped.transcript.contains("Incompatible")) }
+}
+
+// An interrupted reset and an incompatible replacement must leave the complete chat visible.
+var interrupted = [
+    (discoverArgs, oldChat + "read -r request || exit 0"),
+    (oldCursor, """
+    echo '{"type":"attached","protocol":1,"stream":"\(old)"}'
+    echo '{"type":"reset"}'
+    echo '{"type":"user","text":"partial replay"}'
+    echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
+    """),
+    (autoResume, #"echo '{"type":"attached","protocol":2,"stream":"unknown"}'"#)
+]
+let interruptedChat = ChiefChat { _, args in
+    let (expected, script) = interrupted.removeFirst()
+    precondition(args == expected + ["--keepalive"])
+    return fixture(script)
+}
+interruptedChat.reattach(connection)
+try await eventually { interruptedChat.ready }
+interruptedChat.wake()
+try await eventually { !interruptedChat.running }
+precondition(interrupted.isEmpty && interruptedChat.transcript.hasPrefix(before + "\n\nIncompatible"))
+
+// When the upgrade wins a simultaneous send, the user can still edit the unsent draft.
+var race = [
+    (discoverArgs, oldChat + """
+    read -r request
+    echo "$request" | grep -q 'unsent'
+    echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
+    """),
+    (autoResume, nextHello + """
+    echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
+    echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(sid)"}'
+    read -r request
+    echo "$request" | grep -q 'stop'
+    echo '{"type":"ended","text":"Chief stopped."}'
+    """)
+]
+let raced = ChiefChat { _, args in
+    let (expected, script) = race.removeFirst()
+    precondition(args == expected + ["--keepalive"])
+    return fixture(script)
+}
+raced.reattach(connection)
+try await eventually { raced.ready }
+raced.draft = "unsent"
+raced.submit()
+try await eventually { race.isEmpty && raced.ready }
+precondition(raced.draft == "unsent" && raced.transcript == before)
+raced.requestStop()
+try await eventually { !raced.running }
+
+for script in [
+    "exit 2",
+    #"echo '{"type":"attached","protocol":1,"stream":"incomplete"}'"#,
+    #"echo '{"type":"attached","protocol":2,"stream":"other"}'"#,
+    oldChat + #"echo '{"seq":5,"type":"future_event"}'"#,
+    oldChat + "echo 'malformed frame'"
+] {
+    var calls = 0
+    let incompatible = ChiefChat { _, _ in
+        calls += 1
+        precondition(calls == 1)
+        return fixture(script)
+    }
+    incompatible.reattach(connection)
+    try await eventually { !incompatible.running }
+    incompatible.wake()
+    precondition(!incompatible.running && incompatible.transcript.contains("Incompatible Chief tab protocol"))
+    if script.hasPrefix(oldChat) { precondition(incompatible.transcript.hasPrefix(before)) }
+}

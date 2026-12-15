@@ -4,7 +4,13 @@ import SwiftUI
 @MainActor
 final class ChiefChat: ObservableObject {
     struct Event: Decodable {
-        let type: String
+        enum Kind: String, Decodable {
+            case attached, reset, absent, ended, ready, user, text, tool, permission, resolved, error, end
+            case initialized = "init", caughtUp = "caught_up", takenOver = "taken_over"
+        }
+        let type: Kind
+        var `protocol`: Int?
+        var continuedFrom: String?
         var id: String?
         var plan: String?
         var session: String?
@@ -41,8 +47,11 @@ final class ChiefChat: ObservableObject {
     private var input: FileHandle?
     private var stream: String?
     private var sequence = 0
+    private var attached = false
+    private var priorTranscript: String?
+    private var unacknowledged: String?
     private var caughtUp = false
-    private var restoring = false
+    private var resetTranscript: String?
     private var continuing = false
     private var retry: Task<Void, Never>?
     private var keepalive: Task<Void, Never>?
@@ -88,13 +97,13 @@ final class ChiefChat: ObservableObject {
     }
 
     private func reconnect() {
-        // A reconnect can never create a new conversation or resume a stopped one.
+        // Always discover first. Only a matching upgrade end can authorize a resume.
         var args = ["--reattach", "--after", String(sequence)]
         if let stream { args += ["--stream", stream] }
         connect(args)
     }
 
-    private func connect(_ arguments: [String]) {
+    private func connect(_ arguments: [String], handover: Bool = false) {
         closeRelay()
         guard let connection else { return }
         do {
@@ -120,15 +129,33 @@ final class ChiefChat: ObservableObject {
             Task.detached {
                 var data = Data()
                 let decoder = JSONDecoder()
+                decoder.keyDecodingStrategy = .convertFromSnakeCase
+                var handshakeComplete = false
                 do {
                     for try await byte in stdout.fileHandleForReading.bytes {
                         if byte == 10 {
-                            let event = try decoder.decode(Event.self, from: data)
-                            guard await self.receive(event, from: ssh) else { return }
+                            guard let event = try? decoder.decode(Event.self, from: data) else {
+                                await self.incompatible(ssh)
+                                return
+                            }
+                            if event.type == .caughtUp { handshakeComplete = true }
+                            guard await self.receive(event, from: ssh, handover: handover) else { return }
                             data.removeAll(keepingCapacity: true)
                         } else {
-                            if data.count >= 1024 * 1024 { break }
+                            if data.count >= 1024 * 1024 - 1 {
+                                await self.incompatible(ssh)
+                                return
+                            }
                             data.append(byte)
+                        }
+                    }
+                    if !handshakeComplete {
+                        // A relay rejecting the command can exit without a frame.
+                        // SSH itself returns 255 on transport failure.
+                        ssh.waitUntilExit()
+                        if ssh.terminationReason == .exit && ssh.terminationStatus != 255 {
+                            await self.incompatible(ssh)
+                            return
                         }
                     }
                 } catch { } // A lost connection can end partway through a frame.
@@ -138,6 +165,12 @@ final class ChiefChat: ObservableObject {
             detach()
             line("Could not start chief. " + error.localizedDescription)
         }
+    }
+
+    private func incompatible(_ ssh: Process) {
+        guard process === ssh else { return }
+        detach()
+        line("Incompatible Chief tab protocol. Update the app and sm on the mini.")
     }
 
     private func lost(_ ssh: Process) {
@@ -164,8 +197,9 @@ final class ChiefChat: ObservableObject {
         process = nil
         input = nil
         ready = false
+        attached = false
         caughtUp = false
-        restoring = false
+        resetTranscript = nil
         confirmStop = false
         pending = []
     }
@@ -192,20 +226,32 @@ final class ChiefChat: ObservableObject {
     private func clearTranscript() {
         stream = nil
         sequence = 0
+        priorTranscript = nil
+        unacknowledged = nil
         transcript = ""
         continuing = false
         takenOver = false
     }
 
+    private func append(_ text: String) {
+        if resetTranscript != nil { resetTranscript?.append(text) }
+        else { transcript += text }
+    }
+
     private func line(_ text: String) {
-        if !transcript.isEmpty { transcript += "\n\n" }
-        transcript += text
+        if !(resetTranscript ?? transcript).isEmpty { append("\n\n") }
+        append(text)
         continuing = false
     }
 
-    private func receive(_ event: Event, from ssh: Process) -> Bool {
+    private func receive(_ event: Event, from ssh: Process, handover: Bool) -> Bool {
         guard process === ssh else { return false }
-        if let seq = event.seq, !restoring {
+        guard (event.protocol ?? 1) == 1,
+              attached || [.attached, .absent, .error].contains(event.type) else {
+            incompatible(ssh)
+            return false
+        }
+        if let seq = event.seq, resetTranscript == nil {
             guard seq > sequence else { return true }
             guard seq == sequence + 1 else {
                 lost(ssh)
@@ -214,64 +260,109 @@ final class ChiefChat: ObservableObject {
             sequence = seq
         }
         switch event.type {
-        case "attached":
-            if stream != event.stream { clearTranscript() }
-            stream = event.stream
-        case "reset":
-            // Transcript frames are unnumbered. Commit the cursor only at caught_up.
-            restoring = true
-            sequence = 0
+        case .attached:
+            guard !attached, let next = event.stream, !next.isEmpty else {
+                incompatible(ssh)
+                return false
+            }
+            if let stream, stream != next {
+                // The host checked the upgrade record under its lifetime lock.
+                // Keep prior launches outside this stream's replay and resets.
+                guard event.continuedFrom == stream, event.session == session, UUID(uuidString: next) != nil else {
+                    incompatible(ssh)
+                    return false
+                }
+                priorTranscript = transcript.isEmpty ? nil : transcript
+                sequence = 0
+                continuing = false
+            } else if handover {
+                incompatible(ssh)
+                return false
+            } else if stream == nil {
+                clearTranscript()
+            }
+            stream = next
+            attached = true
+        case .reset:
+            // Keep the last complete display if an upgrade interrupts this reset.
+            // Commit both text and cursor at caught_up.
+            resetTranscript = priorTranscript ?? ""
             continuing = false
-            transcript = ""
             pending = []
-        case "caught_up":
-            restoring = false
-            sequence = event.through ?? sequence
+        case .caughtUp:
+            guard let through = event.through, let working = event.busy, let available = event.ready,
+                  resetTranscript != nil || through == sequence,
+                  priorTranscript == nil || event.session == session else {
+                incompatible(ssh)
+                return false
+            }
+            if let resetTranscript {
+                transcript = resetTranscript
+                self.resetTranscript = nil
+            }
+            sequence = through
             session = event.session ?? session
-            busy = event.busy ?? false
+            busy = working
             caughtUp = true
             delay = 1
-            ready = event.ready == true && !stopping
+            ready = available && !stopping
             if stopping { send(Request(type: "stop")) }
-        case "absent", "ended", "taken_over":
+        case .absent, .ended, .takenOver:
+            let canResume = event.type == .ended || (event.type == .absent && !handover)
+            if canResume, !stopping, event.reason == "upgrade",
+               let stream, UUID(uuidString: stream) != nil, event.stream == stream, let id = event.session,
+               UUID(uuidString: id) != nil, session == id || session.isEmpty {
+                session = id
+                // A send that lost the race never got a user echo. Leave it
+                // editable, never replay it into the resumed conversation.
+                if let unacknowledged, draft.isEmpty { draft = unacknowledged }
+                unacknowledged = nil
+                connect(["--attach", "--resume", id, "--stream", stream], handover: true)
+                return false
+            }
             let wasConnected = stream != nil
             detach()
-            takenOver = event.type == "taken_over"
+            takenOver = event.type == .takenOver
             stream = nil
             sequence = 0
             if let text = event.text { line(text) }
             else if wasConnected { line("Chief session is no longer running.") }
             return false
-        case "ready":
-            session = event.session ?? ""
+        case .ready:
+            guard let id = event.session, priorTranscript == nil || id == session else {
+                incompatible(ssh)
+                return false
+            }
+            session = id
             ready = caughtUp && !stopping
-            line("Connected · " + (event.plan ?? "Claude"))
-        case "user":
+            if priorTranscript == nil { line("Connected · " + (event.plan ?? "Claude")) }
+        case .initialized: break
+        case .user:
+            unacknowledged = nil
             line("You\n" + (event.text ?? ""))
             busy = true
-        case "text":
+        case .text:
             if !continuing { line("Chief\n") }
             continuing = true
-            transcript += event.text ?? ""
+            append(event.text ?? "")
             busy = true
-        case "tool":
+        case .tool:
             line("Tool · " + (event.tool ?? ""))
             busy = true
-        case "permission":
+        case .permission:
             if !pending.contains(where: { $0.id == event.id }) { pending.append(event) }
             busy = true
-        case "resolved": pending.removeAll { $0.id == event.id }
-        case "error":
+        case .resolved: pending.removeAll { $0.id == event.id }
+        case .error:
             line(event.text ?? "Chief error.")
-            if event.seq == nil && stream == nil {
+            if event.seq == nil && resetTranscript == nil {
                 detach()
                 return false
             }
-        case "end":
+        case .end:
             continuing = false
             pending = []
             busy = false
-        default: break
         }
         return true
     }
@@ -301,6 +392,7 @@ final class ChiefChat: ObservableObject {
         }
         busy = true
         // Only the host's redacted user event enters the transcript, even after a lost acknowledgement.
+        unacknowledged = draft
         write(data + Data([10]))
         draft = ""
     }
