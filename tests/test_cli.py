@@ -690,9 +690,11 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     }
     assert "mcp__sm__pr_read" in investigator["tools"]
     chief_handles = {f"mcp__sm__{h}" for h, spec in HANDLES.items() if "chief" in spec.roles and h != "pr_read"}
-    assert set(definitions["chief"]["tools"]) == (builtins - {"Agent"}) | {"Agent(investigator)"} | chief_handles
+    assert set(definitions["chief"]["tools"]) == ((builtins - {"Agent"}) | chief_handles |
+                                                  {"Agent(investigator)", "mcp__chief_settings__change"})
     assert set(investigator["mcpServers"][0]) == {"packet_files"}
-    assert "mcpServers" not in definitions["chief"] and packet_files.isdisjoint(definitions["chief"]["tools"])
+    assert set(definitions["chief"]["mcpServers"][0]) == {"chief_settings"}
+    assert packet_files.isdisjoint(definitions["chief"]["tools"])
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" not in settings["env"]
     assert settings["env"]["CLAUDE_CODE_FORK_SUBAGENT"] == "0"
@@ -879,15 +881,16 @@ def test_chief_shell_permissions(sm_home, capsys, configured, flags, enabled):
     assert not (sm_home / "chief-code").exists()
     if not enabled:
         assert "sandbox" not in settings and "allow" not in permissions
-        assert config.CHIEF_CONFIG_ENV not in settings["env"]
+        assert "mcpServers" not in definitions["chief"]
+        assert "mcp__chief_settings__change" not in definitions["chief"]["tools"]
         return
     assert permissions["defaultMode"] == "default"
-    assert {"Bash(sm *)", "Bash(ls *)", "Bash(cat *)", "Bash(grep *)", "Bash(tail *)",
-            "Bash(git status)", "Bash(git log)", "Bash(git diff)", "Bash(git show)"} <= set(permissions["allow"])
-    assert shell.union({"Bash(*)", "Bash(git *)", "Bash(git diff *)", "Bash(rg *)"}).isdisjoint(permissions["allow"])
+    assert "allow" not in permissions
+    assert permissions["ask"] == ["mcp__chief_settings__change"]
     sandbox = settings["sandbox"]
     assert sandbox["enabled"] and sandbox["failIfUnavailable"]
-    assert not sandbox["autoAllowBashIfSandboxed"] and not sandbox["allowUnsandboxedCommands"]
+    assert sandbox["autoAllowBashIfSandboxed"] and not sandbox["allowUnsandboxedCommands"]
+    assert not sandbox["excludedCommands"]
     files = sandbox["filesystem"]
     assert {"~/.claude/uploads", "~/Library/Application Support/rex/uploads"} <= set(files["denyWrite"])
     assert {str(sm_home / x) for x in ("config.toml", "mcp-chief.json")} <= set(files["denyRead"])
@@ -1250,7 +1253,7 @@ def test_chief_prompt_renders(sm_home):
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
     assert "## Product" in prompt and "## Release vision — <name>" in prompt
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
-    assert "Bash and Monitor" in prompt and "read-only checks" in prompt
+    assert "Bash and Monitor" in prompt and "$SM_CHIEF_SCRATCH" in prompt and "tests" in prompt
     assert "Do not change the project's code" in prompt and "only through approved packets" in prompt
     assert "app_actions_since_last_look" in prompt and "conflicts with your" in prompt
     assert "~/.claude/uploads/<session-id>/" in prompt

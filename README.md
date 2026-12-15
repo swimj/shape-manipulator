@@ -25,16 +25,27 @@ If both contain files, sm keeps the active memory index and prints the path to t
 tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.
 
-The chief has Bash and Monitor by default. It can run `sm status` and simple
-read-only checks within its read scope without prompting. Other commands,
-including pipelines and redirects, ask for your approval. The sandbox protects
-the published checkout, uploads and private credentials. Use `sm -i <project> chief --no-bash`
+Both the terminal chief and the Chief tab can run tests, builds, project CLIs,
+Git reads and pipelines without approval. Bash and Monitor require Claude Code's
+sandbox. Each launch gets a private `$SM_CHIEF_SCRATCH` directory with a detached
+copy of the published commit, or an empty directory if there's no repo. For
+example, the chief can run `cd "$SM_CHIEF_SCRATCH" && uv run pytest`. Refreshing
+`current/` leaves the test copy pinned. Closing the host or exiting the terminal
+session removes scratch and its caches. A resume starts clean.
+
+The chief leaves source code alone, even in scratch. Code changes go through
+packets. The shell can't write to the project, packet worktrees, published copies,
+attachments or live instance state. Private settings and role credentials stay
+unreadable. The shell pre-allows `pypi.org` and `files.pythonhosted.org` for fresh
+Python installs and blocks GitHub. Use `sm -i <project> chief --no-bash`
 for one session or `sm -i <project> config policy.chief_shell false` for future launches.
 Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
 
 You can ask the chief to change this instance's routes, default implementer,
-merge policy or hand-off lane count. On your explicit word it runs `sm config`,
-reads the setting back and reports `old -> new`. Run
+merge policy or hand-off lane count. The shell can inspect state with `sm status`
+and read settings with `sm config KEY`. On your explicit word the chief requests
+approval for a separate settings tool that runs `sm config`. It reads the setting
+back and reports `old -> new`. Decisions stay with the chief's MCP tools. Run
 `sm -i <project> call command_history command=config` to review the commands.
 Chief shell entries include `"caller": "chief"`.
 

@@ -17,7 +17,6 @@ must never be copied into the repo.
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import re
 import secrets
@@ -34,7 +33,6 @@ from typing import Any
 import tomlkit
 
 ROLES = ("chief", "shaper", "compactor", "reviewer")
-CHIEF_CONFIG_ENV = "_SM_CHIEF_CONFIG"
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
 
@@ -202,16 +200,6 @@ def chief_prefix_length(own: str) -> int:
         if _instance_matches(own[:size], known) == [own]:
             return size
     return len(own)
-
-
-def chief_instance_matches(name: str) -> bool:
-    own = home().name
-    if name == own:
-        return True
-    minimum = json.loads(os.environ[CHIEF_CONFIG_ENV]).get("instance_prefix_length")
-    if minimum is None:
-        minimum = chief_prefix_length(own)
-    return len(name) >= minimum and own.startswith(name)
 
 
 def home() -> Path:
@@ -458,15 +446,9 @@ def validate_sync_interval(days: int) -> None:
 
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
-    if public := os.environ.get(CHIEF_CONFIG_ENV):
-        # The chief shell has no filesystem access to the role-bearing TOML.
-        if path != config_path():
-            raise InstanceError("The chief shell can only use its own instance")
-        data = json.loads(public)
-    else:
-        if not path.exists():
-            raise FileNotFoundError(f"{path} not found; run `sm init` first")
-        data = tomllib.loads(path.read_text())
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found; run `sm init` first")
+    data = tomllib.loads(path.read_text())
     if "front" in data.get("roles", {}):
         raise SystemExit(
             f"{path}: the front role is now called chief. Under [roles], rename `front =` to "

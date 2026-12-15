@@ -9,12 +9,14 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
 from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -363,7 +365,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         with core.store.transaction():
             status = core.status(Caller.for_role("chief", "cli"), peek=True)
             # Keep app actions, research answers and due holds pending for the chief.
-            core.store.set_cursor("chief:status", status["through_seq"])
+            if not command_log.from_chief():
+                core.store.set_cursor("chief:status", status["through_seq"])
         if upgrade_pending.is_pending(home):
             status["upgrade_pending"] = True
         _print(status)
@@ -457,7 +460,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, *args, **kwargs) -> tu
 def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool | None = None,
                         snapshot: dict[str, str] | None = None, *, session: Session | None = None,
                         launch_id: int | None = None, prepare_uploads: bool = False,
-                        config_socket: str | None = None, sdk: bool = False) -> ChiefLaunch:
+                        read_socket: str | None = None, scratch: Path | None = None) -> ChiefLaunch:
     """One launch definition shared by the terminal and Agent SDK."""
     from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, chief_shell, research
 
@@ -496,6 +499,9 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         facts.append(f"This boot's diagnostics are available with chief_launch(launch_id={launch_id}).")
     if snapshot:
         facts.append(f"At launch, {snapshot['ref']} was {snapshot['commit']} (checked {snapshot['checked_at']}).")
+    if scratch:
+        facts.append(f"Use $SM_CHIEF_SCRATCH ({scratch / 'work'}) for tests, builds and diagnostic output. "
+                     "It lasts only for this launch.")
     # Claude's outside-read block also applies to hook approvals. Its directory
     # grants are loaded at startup and skip directories that don't exist yet.
     directories = []
@@ -525,8 +531,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if allow_bash:
         # Monitor can execute a shell command and uses Bash's permission checks.
         tools.extend(["Bash", "Monitor"])
-        shell_guard = read_guard + (" --chief-host" if sdk else "")
-        chief_shell.configure(settings, cfg, instance_dir, shell_guard, config_socket)
+        shell_guard = read_guard + " --scratch-shell"
+        chief_shell.configure(settings, cfg, instance_dir, shell_guard, read_socket, scratch)
     chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
@@ -538,6 +544,13 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
                          "mcpServers": [{"packet_files": research.packet_file_server(cfg.db_path)}],
                          "tools": research.investigator_tools()},
     }
+    if allow_bash:
+        definitions["chief"]["tools"].append(chief_config.CHANGE_TOOL)
+        definitions["chief"]["mcpServers"] = [{"chief_settings": {
+            "type": "stdio", "command": sys.executable,
+            "args": ["-I", "-m", "shape_manipulator.chief_config", str(instance_dir)],
+        }}]
+        settings["permissions"]["ask"] = [chief_config.CHANGE_TOOL]
     # Use the CLI definitions on both paths to preserve investigator-only MCP servers and omitClaudeMd.
     flags = {"dangerously-load-development-channels": "server:sm", "agents": json.dumps(definitions),
              "agent": "chief"}
@@ -644,10 +657,13 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
         if snapshot and args.command == "chief":
             print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
     try:
-        endpoint = stack.enter_context(chief_config.listen(instance_dir)) if allow_bash and not args.dry_run else None
+        scratch = endpoint = None
+        if allow_bash and not args.dry_run:
+            scratch = stack.enter_context(chief_copy.scratch(cfg, instance_dir, snapshot))
+            endpoint = stack.enter_context(chief_config.listen(instance_dir))
         launch = chief_launch_config(cfg, instance_dir, allow_bash, snapshot, session=session,
-                                     launch_id=launch_id, prepare_uploads=not args.dry_run, config_socket=endpoint,
-                                     sdk=args.command == "chief-host")
+                                     launch_id=launch_id, prepare_uploads=not args.dry_run,
+                                     read_socket=endpoint, scratch=scratch)
     except (OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "Could not prepare chief session: ")
     if args.dry_run:
@@ -657,9 +673,19 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
         stamp = argv[prompt_index].splitlines()[-1]
         print(shlex.join([*argv[:prompt_index], f"<chief prompt> {stamp}", *argv[prompt_index + 1:]]))
         return 0
-    fd = os.open(launch.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
+    # Check the inode before truncation. A second link in a readable tree
+    # would expose the bearer under a name the sandbox cannot anticipate.
+    try:
+        fd = os.open(launch.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, "w") as f:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return _failure(args, 1, "The chief MCP config must be a private regular file without links.")
+            os.fchmod(fd, 0o600)
+            f.truncate(0)
+            f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
+    except OSError as exc:
+        return _failure(args, 1, exc, "Could not prepare chief MCP config: ")
     return launch, cfg
 
 
@@ -1092,8 +1118,6 @@ def cmd_config(args: argparse.Namespace) -> int:
     chief = command_log.from_chief()
     if chief and args.all_instances:
         return _failure(args, 2, "The chief shell can only use its own instance")
-    if os.environ.get(config.CHIEF_CONFIG_ENV) and args.key:
-        return _failure(args, 2, "Named settings require a fresh chief shell. Relaunch with sm chief --continue")
     implementer_key = args.key and args.key.startswith("implementer.")
     route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
     if args.restart and args.key is None:
@@ -1348,6 +1372,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sm", description="shape-manipulator control plane")
+    parser.add_argument("--version", action="version", version=f"sm {version('shape-manipulator')}")
     parser.add_argument("-i", "--instance", metavar="PROJECT",
                         help="select one instance by project name or unique prefix. If omitted, sm uses SM_INSTANCE "
                              "or the sole instance. SM_HOME, when set, takes precedence.")
@@ -1651,7 +1676,7 @@ def main(argv: list[str] | None = None) -> int:
         # argparse sets the subcommand on the parent namespace before parsing its
         # options. Even a rejected argument can be attributed without storing raw argv.
         if (exc.code == 2 and getattr(args, "command", None) and args.command not in command_log.UNLOGGED_COMMANDS
-                and not os.environ.get("SM_HANDOFF_SOCKET")):
+                and not os.environ.get("SM_HANDOFF_SOCKET") and not os.environ.get(chief_config.SOCKET_ENV)):
             with suppress(Exception):
                 _select_instance(args)
                 command_log.record(args, _log_homes(args), started, 2, "Invalid command arguments")
@@ -1662,20 +1687,8 @@ def main(argv: list[str] | None = None) -> int:
             return _failure(args, 2, "Only sm handoff is available in this research session")
         return _run(args)
 
-    if os.environ.get(config.CHIEF_CONFIG_ENV):
-        if args.command == "chief-host":
-            return _failure(args, 2, "The chief shell cannot control a Chief tab")
-        if args.command == "init" or (args.instance is not None and not config.chief_instance_matches(args.instance)):
-            return _failure(args, 2, "The chief shell can only use its own instance")
-        if (args.command == "mcp-config" or getattr(args, "role", "chief") != "chief"
-                or getattr(args, "handle", None) == "pr_read"):
-            return _failure(args, 2, "Role credentials and other roles are unavailable in the chief shell")
-
-        if args.command == "config" and (endpoint := os.environ.get(chief_config.SOCKET_ENV)):
-            # The launcher fixes the instance and subcommand and logs the result once.
-            words = sys.argv[1:] if argv is None else argv
-            start = words.index("config", 2 if words[0] in ("-i", "--instance") else 0)
-            return chief_config.request(endpoint, words[start + 1:])
+    if endpoint := os.environ.get(chief_config.SOCKET_ENV):
+        return chief_config.request(endpoint, sys.argv[1:] if argv is None else argv)
 
     try:
         _select_instance(args)

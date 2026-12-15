@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -407,6 +409,59 @@ def test_chief_launch_keeps_publish_evidence_across_refresh_and_failure(world, m
     skipped = core.chief_launch(CHIEF)
     assert skipped["publish"] == {"status": "not_attempted", "error": None}
     assert skipped["code_copy_at_launch"] == failed["code_copy_at_launch"]
+
+
+@pytest.mark.parametrize("client", ["chief", "chief-host"])
+def test_chief_scratch_runs_project_checks_and_is_discarded(world, monkeypatch, client):
+    from shape_manipulator import chief_copy
+
+    cfg, _, home, repo = world
+    monkeypatch.setenv("HOME", str(home.parent))
+    (repo / "tests").mkdir()
+    shutil.copyfile(Path(__file__).with_name("test_store_projector.py"), repo / "tests/test_store_projector.py")
+    git("add", "tests", cwd=repo)
+    git("commit", "-qm", "project tests", cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    revision = git("rev-parse", "HEAD", cwd=repo).strip()
+    worktrees = git("worktree", "list", cwd=repo)
+    args = cli.build_parser().parse_args([client, "--allow-bash"])
+    with ExitStack() as stack:
+        launch, _ = cli._prepare_chief(args, stack)
+        env = {**os.environ, **launch.settings["env"]}
+        work = Path(env["SM_CHIEF_SCRATCH"])
+        assert work.is_dir() and work.parent.stat().st_mode & 0o777 == 0o700
+        # Claude sources these exports for shell commands, outside its own
+        # process and the trusted settings tool.
+        env_file = home / "test-env"
+        start = launch.settings["hooks"]["SessionStart"][0]["hooks"]
+        export, = [h["command"] for h in start if "CLAUDE_ENV_FILE" in h["command"]]
+        subprocess.run(["/bin/sh", "-c", export], env={**env, "CLAUDE_ENV_FILE": str(env_file)}, check=True)
+        for key in ("TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                    "GIT_CONFIG_GLOBAL", "UV_CACHE_DIR", "PIP_CACHE_DIR"):
+            assert key not in launch.settings["env"]
+            assert f"export {key}=" in env_file.read_text()
+        assert git("rev-parse", "HEAD", cwd=work).strip() == revision
+        assert not git("remote", cwd=work) and not git("branch", "--show-current", cwd=work)
+        assert git("worktree", "list", cwd=repo) == worktrees
+        command = ('cd "$SM_CHIEF_SCRATCH" && git log --format=%s --graph -2 && '
+                   'git diff -U5 HEAD~1 HEAD -- tests > "$TMPDIR/diff" && '
+                   f'{shlex.quote(sys.executable)} -m pytest -q tests/test_store_projector.py::test_ids')
+        hook, = [h for h in launch.settings["hooks"]["PreToolUse"] if re.fullmatch(h["matcher"], "Bash")]
+        event = {"agent_type": "chief", "tool_name": "Bash", "cwd": str(launch.cwd),
+                 "tool_input": {"command": command}}
+        response = subprocess.check_output(shlex.split(hook["hooks"][0]["command"]), input=json.dumps(event), text=True)
+        assert json.loads(response)["hookSpecificOutput"]["permissionDecision"] == "allow"
+        result = subprocess.check_output(["/bin/sh", "-c", '. "$1" && ' + command, "sh", str(env_file)],
+                                         cwd=launch.cwd, env=env, text=True)
+        assert "project tests" in result and "1 passed" in result
+        assert "test_ids" in (work.parent / "tmp/diff").read_text()
+        assert (work / ".pytest_cache").is_dir()
+        assert not (chief_copy.current(home) / ".pytest_cache").exists()
+        git("commit", "-q", "--allow-empty", "-m", "new base", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        assert chief_copy.refresh(cfg, home)["commit"] != revision
+        assert git("rev-parse", "HEAD", cwd=work).strip() == revision
+    assert not work.parent.exists()
 
 
 def test_failed_chief_checkout_keeps_published_files_readable(world, monkeypatch):

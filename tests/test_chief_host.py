@@ -131,10 +131,13 @@ for line in sys.stdin:
             event = {"tool_name":text, "tool_input":inputs, "cwd":os.getcwd(), "agent_type":"chief"}
             raw = subprocess.check_output(shlex.split(hook["hooks"][0]["command"]), input=json.dumps(event).encode())
             output = json.loads(raw)["hookSpecificOutput"]
-            assert output["permissionDecision"] == "ask"
-            # Claude's own path check can omit the hook reason from the SDK control request.
-            inputs = output.get("updatedInput", inputs)
-            request.update(tool_name=text, input=inputs, description=inputs["description"], decision_reason=None)
+            assert output["permissionDecision"] == "allow"
+            send(type="result", subtype="success", is_error=False, duration_ms=1, duration_api_ms=1,
+                 num_turns=1, session_id=sid)
+            continue
+        if text == "settings":
+            request.update(tool_name="mcp__chief_settings__change", input={"args":["policy.handoff_lanes","2"]},
+                           decision_reason="Confirm settings change")
         send(type="control_request", request_id="p", request=request)
     elif frame["type"] == "control_response":
         answer = frame["response"]["response"]
@@ -292,18 +295,19 @@ def detached(instance, binary):
     assert not binary.with_name("leaked").exists()
 
 
-def test_permission_keeps_shell_reason_when_cli_omits_it(detached):
+def test_sandbox_commands_skip_approval_and_setting_change_shows_command(detached):
     start, _ = detached
     host, client = start()
     client.read("ready")
     for tool in ("Bash", "Monitor"):
         client.send("message", text=tool)
-        question = client.through("permission")[-1]
-        assert question["tool"] == tool
-        assert question["reason"] == "The shell syntax ';' requires approval."
-        assert question["text"] == "ls /tmp; ls /tmp | cat"
-        client.send("permission", id=question["id"], allow=False)
-        client.through("end")
+        assert all(e["type"] != "permission" for e in client.through("end"))
+    client.send("message", text="settings")
+    question = client.through("permission")[-1]
+    assert question["reason"] == "Confirm settings change"
+    assert question["text"] == "sm config policy.handoff_lanes 2"
+    client.send("permission", id=question["id"], allow=False)
+    client.through("end")
     client.send("stop")
     assert host.wait(timeout=10) == 0
 

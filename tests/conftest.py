@@ -13,6 +13,7 @@ def isolated_root(tmp_path, monkeypatch):
     monkeypatch.setenv("SM_ROOT", str(tmp_path / "sm-root"))
     monkeypatch.delenv("SM_HOME", raising=False)
     monkeypatch.delenv("SM_INSTANCE", raising=False)
+    monkeypatch.delenv("_SM_CHIEF_READ_SOCKET", raising=False)
     return tmp_path / "sm-root"
 
 

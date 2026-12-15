@@ -13,7 +13,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import CHIEF_CONFIG_ENV
 from .ids import is_handle
 from .store import now_iso
 
@@ -37,7 +36,7 @@ PUBLIC_SETTINGS = {
 
 
 def from_chief() -> bool:
-    return bool(os.environ.get(CHIEF_CONFIG_ENV)) or os.environ.get(CALLER_ENV) == "chief"
+    return os.environ.get(CALLER_ENV) == "chief"
 
 
 def _arguments(args: argparse.Namespace, code: int) -> dict:
@@ -86,7 +85,7 @@ def _open(path: Path, flags: int) -> int:
 
 
 def _append(home: Path, line: bytes) -> None:
-    if not os.environ.get(CHIEF_CONFIG_ENV) and not (home / "config.toml").is_file():
+    if not (home / "config.toml").is_file():
         return
     (home / "locks").mkdir(exist_ok=True)
     path = home / FILENAME
