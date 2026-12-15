@@ -362,7 +362,13 @@ def test_detached_stop_denies_and_unlocks(detached, instance, binary):
     assert host.wait(timeout=10) == 0
     assert binary.with_name("answer").read_text() == "deny"
     assert not (home / chief_attach.SOCKET).exists()
-    assert status()["running"] is False
+    stopped = status()
+    assert stopped["running"] is False and stopped["session"] == sid
+    second, resumed = start("--resume", stopped["session"])
+    assert resumed.stream != attached.stream and resumed.read("ready")["session"] == sid
+    resumed.send("stop")
+    resumed.read("ended")
+    assert second.wait(timeout=10) == 0
     assert b"terminal resumed" in subprocess.check_output(command, env=env, timeout=10)
 
 
