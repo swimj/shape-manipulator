@@ -117,8 +117,8 @@ def record(args: argparse.Namespace, homes: list[Path], started_ns: int, code: i
     row = {"ts": now_iso(), "command": args.command, "args": arguments, "exit_code": code,
            "duration_s": round((time.monotonic_ns() - started_ns) / 1e9, 6),
            "error": (error or f"Command exited with status {code}") if code else None}
-    if from_chief():
-        row["caller"] = "chief"
+    if os.environ.get(CALLER_ENV) in ("chief", "app"):
+        row["caller"] = os.environ[CALLER_ENV]
     line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
     for home in homes:
         try:

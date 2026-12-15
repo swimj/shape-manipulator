@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import subprocess
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any
@@ -27,17 +28,20 @@ def public_config(home: Path) -> dict:
     return public_settings(config.load(home / "config.toml"), home)
 
 
+def public_identifier(cfg: config.Config, value: Any, pattern: str = r"[\w./+~-]+") -> str | None:
+    if value is None:
+        return None
+    if (not isinstance(value, str) or len(value) > 1024 or not re.fullmatch(pattern, value)
+            or any(token and token in value for token in cfg.tokens.values())
+            or re.search(TOKEN_PATTERN, value)):
+        return "[redacted]"
+    return value
+
+
 def public_settings(cfg: config.Config, home: Path) -> dict:
     from .launchd import job_templates
 
-    def public_text(value: Any, pattern: str = r"[\w./+~-]+") -> str | None:
-        if value is None:
-            return None
-        if (not isinstance(value, str) or len(value) > 1024 or not re.fullmatch(pattern, value)
-                or any(token and token in value for token in cfg.tokens.values())
-                or re.search(TOKEN_PATTERN, value)):
-            return "[redacted]"
-        return value
+    public_text = partial(public_identifier, cfg)
 
     def agent(argv: list[str]) -> dict:
         # Commands can carry credentials in environment assignments, headers, URLs or scripts.

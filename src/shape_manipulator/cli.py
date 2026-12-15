@@ -29,6 +29,7 @@ from .core import (
     observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
+from .settings_view import EDITABLE, settings_view, validation_message
 from .store import Store
 
 if TYPE_CHECKING:
@@ -940,10 +941,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 
 def _config_key(key: str) -> str:
-    if key in ("project.merge_policy", "merge_policy", "policy.handoff_lanes", "policy.chief_shell",
-               "policy.chief_idle_seconds", "routes", "routes.default"):
-        return key
-    if key.startswith("implementer.") and key.removeprefix("implementer.") in config.IMPLEMENTER_KEYS:
+    if key in ("merge_policy", "routes", "routes.default") or (key in EDITABLE and key != "routes.NAME"):
         return key
     if key.startswith("routes.") and config.valid_route_name(key.removeprefix("routes.")):
         return key
@@ -1112,6 +1110,47 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
     return _restart_config_servers(args, homes, changed)
 
 
+def _public_config(args: argparse.Namespace, home: Path, until: datetime | None) -> int:
+    """Read without bootstrapping pins, or validate one confirmed edit under the usual lock."""
+    # The picker always sends a full instance name. An inherited SM_HOME or a
+    # newly unique prefix must never silently send an app edit to another project.
+    if os.environ.get(command_log.CALLER_ENV) == "app" and args.instance != home.name:
+        return _failure(args, 2, "The selected instance does not match the project. Check SM_HOME on the mini.")
+    if args.json:
+        if args.key or args.if_current is not None:
+            return _failure(args, 2, "--json reads all public settings without a key", "error: ")
+        try:
+            _print(settings_view(config.load(home / "config.toml"), home))
+        except (Exception, SystemExit):
+            # Malformed private TOML can appear verbatim in parser diagnostics.
+            return _failure(args, 1, "Could not read public settings. Check config.toml on the mini.")
+        return 0
+    if args.value is None and not args.clear and not args.clear_override:
+        return _failure(args, 2, "--if-current requires a config edit", "error: ")
+
+    class RejectedEdit(ValueError):
+        """A user-facing validation failure, safe to relay over SSH."""
+
+    try:
+        with config.edit_config(home / "config.toml") as doc:
+            cfg = config.load(home / "config.toml")
+            if settings_view(cfg, home)["revision"] != args.if_current:
+                raise RejectedEdit("Settings changed. Reload and review the new values.")
+            try:
+                old, new = _config_value(home, args, doc, until)
+            except ValueError as exc:
+                raise RejectedEdit(validation_message(cfg, exc)) from None
+    except RejectedEdit:
+        raise
+    except (Exception, SystemExit):
+        return _failure(args, 1, "Could not update settings. Check config.toml on the mini.")
+    # Do not echo unfiltered CLI labels, including pins exposed by clearing an override.
+    result = _restart_config_servers(args, [home], [home] if old != new else [])
+    if result:
+        print("Settings were saved, but the server restart failed.", file=sys.stderr)
+    return result
+
+
 def cmd_config(args: argparse.Namespace) -> int:
     from . import implementer
 
@@ -1137,6 +1176,10 @@ def cmd_config(args: argparse.Namespace) -> int:
         return _failure(args, 2, "--offline requires an implementer key and value or routes.NAME MODEL --effort EFFORT", "error: ")
     try:
         until = config.parse_until(args.until) if args.until is not None else None
+        if args.json or args.if_current is not None:
+            if args.all_instances or args.offline:
+                return _failure(args, 2, "Public settings require a single instance and online validation", "error: ")
+            return _public_config(args, config.home(), until)
         if args.all_instances:
             return _config_all(args, until)
         home = config.home()
@@ -1446,6 +1489,11 @@ def build_parser() -> argparse.ArgumentParser:
                 description="Show effective settings and Codex catalog choices. A model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
+    p.formatter_class = argparse.RawDescriptionHelpFormatter
+    p.epilog += "\n\nWhen changes take effect\n" + "\n".join(
+        f"  {key}  {note}" for key, note in EDITABLE.items())
+    p.add_argument("--json", action="store_true", help="read public settings and their revision without changing pins")
+    p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
                         "policy.chief_idle_seconds, implementer.KEY, routes or routes.NAME")
