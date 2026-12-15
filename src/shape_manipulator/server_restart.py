@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
-from . import agents, config, launchd, upgrade_pending
+from . import agents, chief_attach, config, launchd, upgrade_pending
 
 
 @contextmanager
@@ -33,6 +33,35 @@ def _restart(home: Path, prepare: Callable[[], int] | None) -> int:
     return result
 
 
+def _upgrade_chief(home: Path) -> None:
+    """Ask once after the new server is in place. A chat never holds up the upgrade."""
+    try:
+        reply = chief_attach.query(home, "upgrade")
+        if reply is None:
+            return
+        if reply.get("type") == "ended" and reply.get("reason") == "upgrade":
+            print(f"{home.name}: idle Chief tab chat will resume on the new version", flush=True)
+            return
+        reason = reply.get("reason")
+        if (reply.get("type") != "refused"
+                or reason not in ("turn running", "approval pending", "still starting", "already stopping")):
+            # A host predating handovers silently closes an unknown request.
+            # Status is diagnostic only. Never follow it with a Stop.
+            status = chief_attach.query(home, "status")
+            if not status or not status.get("running"):
+                print(f"{home.name}: could not confirm Chief tab handover. Check chief-host --status.", flush=True)
+                return
+            reason = "host does not support upgrade handover"
+            if status.get("pending"):
+                reason += ", approval pending"
+            elif status.get("busy"):
+                reason += ", turn running"
+    except OSError:
+        print(f"{home.name}: could not reach the Chief tab for upgrade. Check chief-host --status.", flush=True)
+        return
+    print(f"{home.name}: Chief tab chat is still on the old version ({reason})", flush=True)
+
+
 def restart_servers(managed: list[Path], *, refresh_jobs: bool = False,
                     preparations: dict[Path, Callable[[], int]] | None = None, poll: float = 10.0) -> int:
     """Upgrades also refresh jobs and prepare configured instances, including unmanaged ones."""
@@ -47,7 +76,7 @@ def restart_servers(managed: list[Path], *, refresh_jobs: bool = False,
                     if home in marks:
                         if refresh_jobs and not jobs_refreshed:
                             what = "refresh LaunchAgents"
-                            launchd.install(config.load(home / "config.toml"), home)
+                            launchd.install(config.load(home / "config.toml"), home, upgrading=True)
                             pending[home] = True
                         what = "restart the server"
                         result |= _restart(home, preparations.get(home))
@@ -65,6 +94,8 @@ def restart_servers(managed: list[Path], *, refresh_jobs: bool = False,
                         release = f" on sm {version('shape-manipulator')}" if refresh_jobs else ""
                         print(f"{home.name}: server restarted{release}", flush=True)
                         launchd.kick_dispatcher(home)
+                    if refresh_jobs:
+                        _upgrade_chief(home)
                 del pending[home]
             if pending:
                 time.sleep(poll)

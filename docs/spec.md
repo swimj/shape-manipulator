@@ -874,9 +874,25 @@ Changing host or project also clears the local transcript, draft and cursor. Whi
 the tab is open, wake and network changes replace the relay. A lost connection retries
 with backoff up to 15 seconds. Reattachment uses the host run's UUID and the last
 complete event sequence. The tab renders each sequenced event once, including the
-host's echo of an accepted user message. It replaces its transcript on reset and
-enables input after catch-up and subscription confirmation. It never resubmits a
+host's echo of an accepted user message. It commits a reset and its cursor together
+at `caught_up` and enables input after catch-up and subscription confirmation. It never resubmits a
 message or permission decision on reconnect. A takeover ends automatic retries.
+If a send races an upgrade and receives no user echo, the tab puts the text
+back in the composer if it is empty.
+
+Only an `ended` or `absent` with `reason="upgrade"` for the tab's stream and
+conversation triggers automatic resume. The tab immediately calls
+`--attach --resume <session> --stream <old-stream>`, including on wake.
+An explicit Stop in progress takes precedence. The tab keeps the displayed transcript
+when `attached` confirms the old stream in `continued_from` and the same conversation
+on a new stream. It starts the new sequence at zero and omits the repeated connection
+line. A subsequent reset replaces only the part from this launch. Earlier launches
+survive only in the tab's memory.
+
+The relay checks the first socket reply before forwarding replay. A rejected
+handshake, incompatible protocol version, malformed complete frame or unknown
+event type ends automatic retries and shows an error in the tab. A broken SSH
+connection can still retry from the last complete event.
 The app sends a blank line every 15 seconds with `--keepalive`. The relay consumes
 those lines and detaches after 60 seconds of silence from the app, even if sshd
 still has the laptop's connection open. There is no chat turn deadline.
@@ -1074,6 +1090,7 @@ the chief checks which value was saved and reports the failure separately.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script, which sets the install-time tool `PATH` and executes the installed Python with the job's arguments. The installer atomically replaces the script when either path changes. `--render-only <dir>` previews the plists without updating the launcher or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes all its active runs and releases its lock. New packets, replies, PR feedback and conflict turns wait for the new dispatcher. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
 - The new release runs `sm upgrade --finish`, which also sets the marks when invoked directly. Each poll round tries every unfinished instance. It refreshes the LaunchAgents once and retries a busy refresh or restart on the next round. When all six role locks are free, sm holds them through the server restart with `launchctl kickstart -k`. It then clears that instance's mark and kicks its dispatcher, so approved work can start while other instances are still waiting.
+- Once each instance is ready, upgrade asks its Chief tab host to end if idle. It never waits for a turn, denies an approval or force-restarts a host. A running chat can defer a changed Chief job definition until `install-launchd` runs with the chat stopped. The shared launcher still updates. A plain server restart leaves the chat alone.
 - Timers pick up the new launcher on their next firing. A changed job definition is reloaded under its role locks. A loaded legacy plist that already specifies the right interpreter, tool path and job settings stays in place until it needs a reload.
 
 ### Detached Chief tab sessions
@@ -1083,24 +1100,36 @@ start it. The first valid attachment selects a new conversation or supplies a re
 UUID. The job exits after 30 seconds if no attachment arrives. A request to resume
 a different conversation while the host is running fails without taking over.
 `--reattach` only connects to an existing session. `--status` returns JSON with
-the running state, conversation and stream UUIDs, attachment state, turn activity,
-pending request count and seconds on the detached idle clock. It never starts a
-conversation, takes over or extends the deadline.
+the running state, host's launch-time `sm_version`, conversation and stream UUIDs,
+attachment state, turn activity, pending request count and seconds on the detached
+idle clock. For a host without a version field the relay looks up the session's
+launch diagnostics. Status never starts a conversation, takes over or extends the deadline.
 
 The host holds the instance's `chief-host` lock and the shared launcher's conversation
 lock. It binds `<instance>/chief.sock` with mode 0600 in the private, owner-only
 instance directory. Both sides check the kernel's peer UID. The listener accepts a
-status query or an attachment handshake within five seconds. Each line is a UTF-8
+status query, upgrade request or attachment handshake within five seconds. Each line is a UTF-8
 JSON object of at most 1 MiB. The host rejects duplicate keys, unexpected fields,
 invalid IDs and wrong value types. A malformed request disconnects only its sender.
 The attachment passes no executable, path, tool input, settings or credentials.
 After a successful handshake, a new client receives control and the old client
-receives `taken_over` and disconnects.
+receives `taken_over` and disconnects. The `attached` frame declares `protocol=1`.
+An unversioned v1 handshake is also valid for ordinary attachments.
+
+The exact request `{"type":"upgrade"}` uses its own connection. The host checks
+pending permissions and turn activity and sets its stop flag without yielding
+the event loop. A message that wins this race marks the turn busy before its
+first await. A message that loses gets no user echo and never reaches Claude.
+A refusal leaves the session untouched. Upgrade reports a pending approval, a
+running turn or an unavailable handover and finishes. A host still starting or
+already stopping cannot accept the request.
 
 Each launch gets a new stream UUID, including on resume of the same Claude
 conversation. The host sequences redacted events starting at 1 and keeps up to
 2,048 events and 4 MiB in memory. With `--stream <uuid> --after <seq>`, the
-client can only reattach to that launch. After `attached` the host sends events
+client reattaches to that launch. If the first handshake of an upgrade continuation
+was lost, the running successor also accepts the preceding stream UUID and starts
+replay at zero. After `attached` the host sends events
 newer than the cursor in order. For an older gap, `reset` starts a complete
 replacement using unnumbered display frames from an anonymous temporary file.
 It includes only this launch's redacted transcript, followed by any new events
@@ -1114,9 +1143,20 @@ no turn is running or a permission is waiting. Reattaching cancels that deadline
 A working turn has no timeout. A `stop` frame, Claude exit or error, or idle expiry
 ends the host. It denies pending approvals, closes the SDK, releases the conversation
 lock and launch resources, removes the socket and reports `ended`. The last stream
-and conversation UUIDs and a public reason remain in `chief-end.json` for status
-and reconnect. This file never controls startup. After a crash the next lock holder
-can replace the stale socket. The transcript disappears with the host.
+and conversation UUIDs and a public explanation remain in `chief-end.json` for
+status and reconnect. After a crash the next lock holder can replace the stale
+socket. The transcript disappears with the host.
+
+Only a clean upgrade shutdown adds `reason="upgrade"` to the private end record.
+The host publishes it atomically after releasing the conversation lock and before
+removing the socket. The upgrade caller and attached tab receive the same `ended`
+frame. A later `--reattach` for that stream sees the record in `absent`. Neither
+discovery without a stream nor a different stream gets this authorization.
+For an automatic resume the relay checks the record before kickstart and the
+fresh host verifies both UUIDs and the reason under its lifetime lock. The first
+accepted launch consumes the record, including a manual launch. The host uses
+the ordinary resume path with current settings, guidance, tools and authentication
+checks. A Stop, timeout, error or crash never authorizes a resume.
 
 ### Agent configuration
 

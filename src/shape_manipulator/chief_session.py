@@ -9,6 +9,7 @@ import socket
 import stat
 from collections import deque
 from contextlib import ExitStack, chdir, suppress
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryFile
 from uuid import uuid4
@@ -20,9 +21,12 @@ REPLAY_BYTES = 4 * 1024 * 1024
 
 
 class Session:
-    def __init__(self, transcript):
+    def __init__(self, home: Path, transcript):
+        self.home = home
+        self.sm_version = version("shape-manipulator")  # The installation can change while we run.
         self.transcript = transcript
         self.stream = str(uuid4())  # A resume of the same Claude UUID starts a different sequence.
+        self.continued_from = None
         self.sequence = self.size = 0
         self.recent: deque[tuple[int, bytes]] = deque()
         self.pending: dict[str, tuple[int, bytes]] = {}
@@ -31,6 +35,7 @@ class Session:
         self.started = asyncio.Event()
         self.stopped = asyncio.Event()
         self.closed = asyncio.Event()
+        self.end = {}
         self.reason = ""
         self.conversation_id = None
         self.chat: chief_host.Conversation | None = None
@@ -44,8 +49,46 @@ class Session:
         if not self.stopped.is_set():
             self.reason = reason
             self.stopped.set()
-            if self.chat:
+            if self.chat and reason != "upgrade":
                 self.chat.deny_pending()
+
+    def upgrade(self) -> str | None:
+        # No await here or between handle's stopped check and request setting
+        # busy. Whichever runs first excludes the other on this event loop.
+        if self.stopped.is_set():
+            return "already stopping"
+        if self.pending:
+            return "approval pending"
+        if self.chat and self.chat.busy:
+            return "turn running"
+        if self.client is None:
+            return "still starting"
+        self.stop("upgrade")
+        return None
+
+    def record_end(self, code: int):
+        self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason}
+        if self.reason == "upgrade":
+            if code:
+                self.end["text"] = "Chief failed to shut down for upgrade. Resume manually."
+            else:
+                self.end.update(reason="upgrade", text="Chief stopped for upgrade.")
+        try:
+            launchd._replace_file(self.home / wire.LAST_END, wire.encode(self.end))
+        except OSError:
+            if self.end.pop("reason", None):
+                self.end["text"] = "Could not record the Chief upgrade. Resume manually."
+
+    def matches(self, hello: dict) -> bool:
+        stream = hello["stream"]
+        if not self.started.is_set():
+            # Check again under the lifetime lock. A manual launch, Stop or
+            # crash since the relay's check must invalidate the handover.
+            if hello["existing"]:
+                return False
+            return stream is None or wire.handover(wire.last_end(self.home), stream, hello["resume"])
+        return (stream is None or stream == self.continued_from
+                or (hello["existing"] and stream == self.stream))
 
     def check_idle(self):
         # A turn gets unlimited compute time, but not unlimited time waiting for Justin.
@@ -67,7 +110,8 @@ class Session:
 
     def status(self):
         idle = self.loop.time() - self.idle_since if self.idle_since is not None else 0
-        return {"type": "status", "running": self.started.is_set(), "session": self.conversation_id,
+        return {"type": "status", "running": self.started.is_set(), "sm_version": self.sm_version,
+                "session": self.conversation_id,
                 "stream": self.stream, "attached": self.writer is not None, "idle_seconds": int(idle),
                 "busy": bool(self.chat and self.chat.busy), "pending": len(self.pending)}
 
@@ -109,7 +153,8 @@ class Session:
             self.check_idle()
 
     async def catch_up(self, writer, after: int):
-        writer.write(wire.encode({"type": "attached", "stream": self.stream}))
+        writer.write(wire.encode({"type": "attached", "protocol": wire.PROTOCOL, "stream": self.stream,
+                                  "continued_from": self.continued_from, "session": self.conversation_id}))
         if after < self.sequence - len(self.recent):
             after = self.sequence
             writer.write(wire.encode({"type": "reset"}))
@@ -150,16 +195,29 @@ class Session:
             if hello == {"type": "status"}:
                 writer.write(wire.encode(self.status()))
                 return
+            if hello == {"type": "upgrade"}:
+                if refusal := self.upgrade():
+                    writer.write(wire.encode({"type": "refused", "reason": refusal}))
+                else:
+                    await self.closed.wait()
+                    writer.write(wire.encode({"type": "ended", **self.end}))
+                return
             if not wire.valid_attach(hello):
                 return
-            if (self.stopped.is_set() or (hello["existing"] and not self.started.is_set())
-                    or (hello["stream"] and hello["stream"] != self.stream)):
-                writer.write(wire.encode({"type": "absent", "text": self.reason or "Chief session is no longer running."}))
+            if self.stopped.is_set():
+                await self.closed.wait()
+            stream = hello["stream"]
+            if self.stopped.is_set() or not self.matches(hello):
+                writer.write(wire.encode(wire.absent(self.home, stream)))
                 return
-            if hello["after"] > self.sequence:
+            # SSH may have dropped the first attached frame of the new launch.
+            after = 0 if stream and stream == self.continued_from else hello["after"]
+            if after > self.sequence:
                 writer.write(wire.encode({"type": "error", "text": "Invalid Chief session cursor."}))
                 return
             if not self.started.is_set():
+                (self.home / wire.LAST_END).unlink(missing_ok=True)
+                self.continued_from = stream
                 self.conversation_id = hello["resume"]
                 self.started.set()
             elif hello["resume"] and hello["resume"] != self.conversation_id:
@@ -171,9 +229,12 @@ class Session:
                 old.close()
             self.writer, self.live = writer, False
             self.check_idle()
-            await self.catch_up(writer, hello["after"])
+            await self.catch_up(writer, after)
             while line := await reader.readline():
-                if self.writer is not writer or self.stopped.is_set():
+                if self.writer is not writer:
+                    return
+                if self.stopped.is_set():
+                    await self.closed.wait()
                     return
                 request = wire.decode(line)
                 if not wire.valid_request(request):
@@ -202,7 +263,7 @@ class Session:
         self.check_idle()
         return self.stopped.wait()
 
-    async def host(self, home, args, builder):
+    async def host(self, args, builder):
         try:
             async with asyncio.timeout(30):
                 await self.started.wait()
@@ -210,7 +271,6 @@ class Session:
             return 0  # SSH disappeared between kickstart and the opening handshake.
         args.resume = self.conversation_id
         try:
-            (home / wire.LAST_END).unlink(missing_ok=True)
             with ExitStack() as stack:
                 launch, cfg = await asyncio.to_thread(chief_host.prepare, args, builder, stack)
                 self.conversation_id = launch.session.id
@@ -237,24 +297,28 @@ async def run(home: Path, args, builder) -> int:
             sock.bind(wire.SOCKET)
         try:
             path.chmod(0o600)
-            session = Session(transcript)
+            session = Session(home, transcript)
             session.loop.add_signal_handler(signal.SIGTERM, session.stop, "Chief host was terminated.")
             server = await asyncio.start_unix_server(session.handle, sock=sock, limit=wire.FRAME_LIMIT)
             try:
-                code = await session.host(home, args, builder)
+                code = await session.host(args, builder)
+                if session.started.is_set():
+                    # Publish before removing the socket. Reattach always has
+                    # either this host or its end record to consult.
+                    session.record_end(code)
             finally:
                 # Server.wait_closed also waits for the client awaiting our final frame.
                 server.close()
         finally:
             path.unlink(missing_ok=True)
         if session.started.is_set():
-            end = {"stream": session.stream, "session": session.conversation_id, "text": session.reason}
-            with suppress(OSError):
-                launchd._replace_file(home / wire.LAST_END, wire.encode(end))
+            session.closed.set()
             if writer := session.writer:
-                writer.write(wire.encode({"type": "ended", **end}))
                 with suppress(OSError):
+                    writer.write(wire.encode({"type": "ended", **session.end}))
                     await asyncio.wait_for(writer.drain(), 2)
                 writer.close()
-            session.closed.set()
+            # Let concurrent upgrade and reattach requests receive the final frame.
+            with suppress(TimeoutError):
+                await asyncio.wait_for(server.wait_closed(), 1)
         return code

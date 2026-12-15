@@ -12,12 +12,15 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, chdir
+from importlib.metadata import version
 from tempfile import TemporaryFile
 from uuid import uuid4
 
 import pytest
 
-from shape_manipulator import chief_attach, chief_host, chief_launch, chief_session, cli, config, launchd
+from shape_manipulator import (
+    agents, chief_attach, chief_host, chief_launch, chief_session, cli, config, implementer, launchd, server_restart, upgrade,
+)
 from shape_manipulator.core import Caller
 
 
@@ -233,7 +236,8 @@ def status():
 class Client:
     def __init__(self, proc):
         self.proc = proc
-        self.stream = self.read("attached")["stream"]
+        self.attached = self.read("attached")
+        self.stream = self.attached["stream"]
 
     def send(self, kind, **fields):
         self.proc.stdin.write(chief_attach.encode({"type": kind, **fields}))
@@ -334,6 +338,203 @@ def test_detached_stop_denies_and_unlocks(detached, instance, binary):
     assert b"terminal resumed" in subprocess.check_output(command, env=env, timeout=10)
 
 
+@pytest.mark.parametrize("attached", [True, False])
+def test_idle_upgrade_and_guarded_resume(detached, instance, attached):
+    _, home = instance
+    start, spawn = detached
+    host, first = start()
+    sid = first.read("ready")["session"]
+    first.send("message", text="before")
+    permission = first.through("permission")[-1]
+    first.send("permission", id=permission["id"], allow=True)
+    cursor = first.through("end")[-1]["seq"]
+    if not attached:
+        first.proc.stdin.close()
+        first.proc.wait(timeout=5)
+        wait_for(lambda: not status()["attached"])
+    reply = chief_attach.query(home, "upgrade")
+    assert reply["type"] == "ended" and reply["reason"] == "upgrade"
+    assert reply["session"] == sid and reply["stream"] == first.stream
+    if attached:
+        assert first.read("ended") == reply
+    assert not (home / chief_attach.SOCKET).exists()
+    with agents.locked(home, f"chief-{sid}"):
+        assert host.wait(timeout=10) == 0
+    end = json.loads((home / chief_attach.LAST_END).read_bytes())
+    assert {"type": "ended", **end} == reply
+    assert status() == {"type": "status", "running": False, **end}
+
+    def absent(*args):
+        frame = json.loads(subprocess.check_output([*HOST, *args], timeout=5))
+        assert frame["type"] == "absent"
+        return frame
+
+    assert "reason" not in absent("--reattach")
+    assert "reason" not in absent("--reattach", "--stream", str(uuid4()))
+    assert absent("--reattach", "--stream", first.stream, "--after", str(cursor)) == {
+        "type": "absent", "running": False, **end}
+    # Stand in for launchd. Only the recorded stream and session can claim the handover.
+    job = spawn("--serve")
+    wait_for(lambda: (home / chief_attach.SOCKET).is_socket())
+    assert absent("--reattach", "--stream", first.stream)["reason"] == "upgrade"
+    absent("--attach", "--resume", sid, "--stream", str(uuid4()))
+    absent("--attach", "--resume", str(uuid4()), "--stream", first.stream)
+    assert not status()["running"]
+    resumed = Client(spawn("--attach", "--resume", sid, "--stream", first.stream))
+    assert resumed.stream != first.stream
+    assert resumed.attached["continued_from"] == first.stream and resumed.attached["session"] == sid
+    assert resumed.read("caught_up")["through"] == 0
+    ready = resumed.read("ready")
+    assert ready["seq"] == 1 and ready["session"] == sid
+    assert not (home / chief_attach.LAST_END).exists()
+
+    # Losing the new hello still permits reattach using the old cursor.
+    second = Client(spawn("--reattach", "--stream", first.stream, "--after", str(cursor)))
+    assert second.stream == resumed.stream and second.read("ready") == ready
+    assert second.read("caught_up")["through"] == 1
+    second.send("message", text="after")
+    events = second.through("permission")
+    assert [e["text"] for e in events if e["type"] == "user"] == ["after"]
+    second.send("permission", id=events[-1]["id"], allow=True)
+    second.through("end")
+    second.send("stop")
+    second.read("ended")
+    assert job.wait(timeout=10) == 0
+    assert "reason" not in absent("--reattach", "--stream", resumed.stream)
+    absent("--attach", "--resume", sid, "--stream", first.stream)
+
+
+def test_legacy_status_uses_launch_version(instance, monkeypatch, capsys):
+    cfg, home = instance
+    session = chief_launch.Session.select(home)
+    monkeypatch.setattr(chief_launch, "version", lambda _: "0.49.0")
+    chief_launch.record(cfg, home, session, False, None, None, chief_launch.SessionCheck("not_checked"))
+    # A newer failed attempt to open the same conversation isn't the live host.
+    monkeypatch.setattr(chief_launch, "version", lambda _: "99.0.0")
+    chief_launch.record(cfg, home, session, False, None, None, chief_launch.SessionCheck("running", "sm"))
+    legacy = {"type": "status", "running": True, "session": session.id}
+    monkeypatch.setattr(chief_attach, "query", lambda *args: legacy)
+    assert cli.main(["chief-host", "--status"]) == 0
+    assert json.loads(capsys.readouterr().out)["sm_version"] == "0.49.0"
+
+
+def test_upgrade_requires_private_record_and_matching_ids(instance, monkeypatch, capsys):
+    _, home = instance
+    stream, sid = str(uuid4()), str(uuid4())
+    path = home / chief_attach.LAST_END
+    launchd._replace_file(path, chief_attach.encode({"stream": stream, "session": sid, "reason": "upgrade"}))
+    path.chmod(0o644)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected kickstart"))
+    assert cli.main(["chief-host", "--attach", "--resume", sid, "--stream", stream]) == 0
+    assert "reason" not in json.loads(capsys.readouterr().out)
+    assert cli.main(["chief-host", "--attach", "--stream", stream]) == 2
+    assert cli.main(["chief-host", "--attach", "--stream", stream, "--resume", sid, "--after", "1"]) == 2
+    assert cli.main(["chief-host", "--reattach", "--stream", stream, "--resume", sid]) == 2
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_upgrade_leaves_working_chief_unchanged(detached, instance, binary, pending, monkeypatch, capsys, launchctl):
+    _, home = instance
+    start, _ = detached
+    host, client = start()
+    client.read("ready")
+    client.send("message", text="wait")
+    client.through("init")
+    if pending:
+        binary.with_name("go").touch()
+        question = client.through("permission")[-1]
+    before = status()
+    assert before["busy"] and before["pending"] == int(pending)
+    monkeypatch.setattr(upgrade, "managed_instances", lambda: [home])
+    monkeypatch.setattr(implementer, "settings", lambda *a, **kw: None)
+    monkeypatch.setattr(server_restart, "version", lambda _: "99.0.0")
+    assert cli.main(["upgrade", "--finish"]) == 0
+    output = capsys.readouterr().out
+    assert "server restarted on sm 99.0.0" in output
+    why = "approval pending" if pending else "turn running"
+    assert f"demo: Chief tab chat is still on the old version ({why})" in output
+    assert status() == before and before["sm_version"] == version("shape-manipulator")
+    assert not binary.with_name("answer").exists() and not (home / chief_attach.LAST_END).exists()
+    if not pending:
+        binary.with_name("go").touch()
+        question = client.through("permission")[-1]
+    client.send("permission", id=question["id"], allow=True)
+    client.through("end")
+    assert binary.with_name("answer").read_text() == "allow"
+    client.send("stop")
+    assert host.wait(timeout=10) == 0
+
+
+def test_pending_permission_alone_prevents_upgrade(tmp_path):
+    async def pending():
+        with TemporaryFile() as transcript:
+            session = chief_session.Session(tmp_path, transcript)
+            session.chat = chief_host.Conversation([], session.publish)
+            session.client = object()
+            session.timeout = 60
+            session.started.set()
+            key = str(uuid4())
+            decision = session.chat.pending[key] = asyncio.get_running_loop().create_future()
+            session.publish("permission", id=key)
+            before = session.status()
+            assert not before["busy"] and before["pending"] == 1
+            assert session.upgrade() == "approval pending"
+            assert session.status() == before and not session.stopped.is_set() and not decision.done()
+
+    asyncio.run(pending())
+
+
+@pytest.mark.parametrize("message_first", [True, False])
+def test_message_racing_upgrade(detached, instance, binary, message_first):
+    _, home = instance
+    start, _ = detached
+    host, client = start()
+    ready = client.read("ready")
+    # Queue both frames directly, without waiting for either acknowledgement.
+    with socket.socket(socket.AF_UNIX) as chat, socket.socket(socket.AF_UNIX) as control:
+        for sock in (chat, control):
+            sock.settimeout(10)
+            with chdir(home):
+                sock.connect(chief_attach.SOCKET)
+        chat.sendall(chief_attach.encode({"type": "attach", "existing": True, "resume": None,
+                                          "stream": client.stream, "after": ready["seq"]}))
+        with chat.makefile("rb") as events, control.makefile("rb") as replies:
+            def read():
+                return json.loads(events.readline())
+
+            assert read()["type"] == "attached" and read()["type"] == "caught_up"
+            actions = [(chat, {"type": "message", "text": "wait"}), (control, {"type": "upgrade"})]
+            for sock, frame in actions if message_first else reversed(actions):
+                sock.sendall(chief_attach.encode(frame))
+            result = json.loads(replies.readline())
+            if result["type"] == "refused":
+                assert result["reason"] == "turn running"
+                assert read()["type"] == "user" and read()["type"] == "init"
+                binary.with_name("go").touch()
+                while (event := read())["type"] != "permission":
+                    assert event["type"] == "text"
+                chat.sendall(chief_attach.encode({"type": "permission", "id": event["id"], "allow": True}))
+                while (event := read())["type"] != "end":
+                    assert event["type"] in ("text", "resolved")
+                chat.sendall(chief_attach.encode({"type": "stop"}))
+            else:
+                assert result["reason"] == "upgrade" and read() == result  # No user echo.
+    assert host.wait(timeout=10) == 0
+
+
+@pytest.mark.parametrize("response", [None, {"type": "future"}, {"type": "attached", "stream": str(uuid4()),
+                                                                 "protocol": chief_attach.PROTOCOL + 1}])
+def test_relay_reports_incompatible_handshake(response, capsys):
+    relay, host = socket.socketpair()
+    with relay, host:
+        if response:
+            host.sendall(chief_attach.encode(response))
+        host.shutdown(socket.SHUT_WR)
+        assert not chief_attach.handshake(relay, {"type": "attach"})
+    error = json.loads(capsys.readouterr().out)
+    assert error["type"] == "error" and "Incompatible Chief tab protocol" in error["text"]
+
+
 @pytest.mark.parametrize("pending", [True, False])
 def test_detached_timeout(detached, binary, pending):
     assert cli.main(["config", "policy.chief_idle_seconds", "0"]) == 1
@@ -387,6 +588,7 @@ def test_private_socket_rejects_bad_frames(detached, instance):
     client.read("ready")
     assert stat.S_IMODE((home / chief_attach.SOCKET).stat().st_mode) == 0o600
     for bad in (b'{"type":"stop"}\n', b'{"type":"attach","after":true}\n',
+                b'{"type":"upgrade","path":"/tmp"}\n', b'{"type":"upgrade","type":"upgrade"}\n',
                 b'{"type":"status","type":"status"}\n', b'bad\n', b'\xff\n'):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(5)
@@ -406,19 +608,21 @@ def test_private_socket_rejects_bad_frames(detached, instance):
     assert not (home / chief_attach.SOCKET).exists()
 
 
-def test_other_user_cannot_take_over(monkeypatch):
+@pytest.mark.parametrize("hello", [{"type": "attach", "existing": False, "resume": None, "stream": None, "after": 0},
+                                   {"type": "upgrade"}])
+def test_other_user_cannot_take_over_or_upgrade(monkeypatch, tmp_path, hello):
     async def foreign():
         with TemporaryFile() as transcript, monkeypatch.context() as patch:
-            session = chief_session.Session(transcript)
+            session = chief_session.Session(tmp_path, transcript)
             server, peer = socket.socketpair()
             with peer:
                 reader, writer = await asyncio.open_connection(sock=server)
-                peer.sendall(chief_attach.encode({"type": "attach", "existing": False,
-                                                  "resume": None, "stream": None, "after": 0}))
+                peer.sendall(chief_attach.encode(hello))
                 uid = os.getuid()
                 patch.setattr(os, "getuid", lambda: uid + 1)
+                patch.setattr(session, "upgrade", lambda: pytest.fail("foreign upgrade request"))
                 await asyncio.wait_for(session.handle(reader, writer), 2)
-                assert writer.is_closing() and not session.started.is_set()
+                assert writer.is_closing() and not session.started.is_set() and not session.stopped.is_set()
     asyncio.run(foreign())
 
 

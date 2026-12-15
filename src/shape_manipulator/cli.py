@@ -1577,7 +1577,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--status", action="store_true", help="inspect the detached chief without taking over")
     mode.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     host.add_argument("--after", type=int, default=0, help="last event sequence received")
-    host.add_argument("--stream", help="require this live host UUID when reconnecting")
+    host.add_argument("--stream", help="require this stream on reconnect or its upgrade record with --attach --resume")
     host.add_argument("--keepalive", action="store_true", help="expect a blank line from the app every 15 seconds")
     p.set_defaults(func=cmd_chief)
     for chief_parser in (p, host):
