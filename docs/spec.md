@@ -862,15 +862,26 @@ Refreshing discovers new instances and reloads the selected project's snapshot. 
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
-The experimental **Chief** tab opens `sm -i <instance> chief-host --reattach` in a
-dedicated SSH process with the same host validation, quoting and pinned installation
-as snapshots. If there is no live chat, New chat uses `--attach` and Resume adds
-`--resume <conversation-uuid>`. User and chief messages render as selectable Markdown.
+The experimental **Chief** tab presents one chat per host and instance. It keeps
+conversation and stream IDs internal. Opening the tab runs
+`sm -i <instance> chief-host --reattach` in a dedicated SSH process with the same
+host validation, quoting and pinned installation as snapshots. If the chief is
+absent, the tab checks `--status`. A running host gets another reattachment attempt.
+Otherwise the tab uses `--attach --resume` with the optional `latest_session`,
+the last end record's `session` or the in-memory conversation, in that order.
+Only a successful lookup with no known conversation starts one with `--attach`.
+A failed lookup or resume leaves the tab disconnected.
+
+The header shows Connecting, Ready, Working or Stopping while connected or
+connecting. User and chief messages render as selectable Markdown.
 The tab appends blocks for messages, tool groups and notices. Streaming text updates
 only the current message. Consecutive tool calls within a turn share a compact count
 and summary that expands to list each call. The approval panel shows the reason
 above the command. Allow and Deny apply to one request. Interrupt stops the turn.
-Stop explicitly ends the conversation and asks for confirmation during a turn.
+Stop ends the host and asks for confirmation during a turn. The tab stays
+Stopped with a Reconnect button that resumes the same conversation. The More
+menu offers a confirmed fresh start while stopped. Reopening the tab connects
+to the project's chief again.
 
 Leaving the tab, switching projects, closing the window and sleep close the relay.
 The window keeps the transcript, draft, conversation UUID and cursor in memory for
@@ -887,8 +898,9 @@ message or permission decision on reconnect. A takeover ends automatic retries.
 If a send races an upgrade and receives no user echo, the tab puts the text
 back in the composer if it is empty.
 
-Only an `ended` or `absent` with `reason="upgrade"` for the tab's stream and
-conversation triggers automatic resume. The tab immediately calls
+During a live chat or a transport retry, only an `ended` or `absent` with
+`reason="upgrade"` for the tab's stream and conversation triggers a resume.
+The tab immediately calls
 `--attach --resume <session> --stream <old-stream>`, including on wake.
 An explicit Stop in progress takes precedence. The tab keeps the displayed transcript
 when `attached` confirms the old stream in `continued_from` and the same conversation
@@ -1110,7 +1122,11 @@ a different conversation while the host is running fails without taking over.
 the running state, host's launch-time `sm_version`, conversation and stream UUIDs,
 attachment state, turn activity, pending request count and seconds on the detached
 idle clock. For a host without a version field the relay looks up the session's
-launch diagnostics. Status never starts a conversation, takes over or extends the deadline.
+launch diagnostics. With no host the SSH relay returns the last end record.
+It adds an optional `latest_session` when the most recent project transcript
+selected by the `sm chief --continue` lookup has a UUID and is newer than that
+record or the record has no session. Status never starts a conversation,
+takes over or extends the deadline.
 
 The host holds the instance's `chief-host` lock and the shared launcher's conversation
 lock. It binds `<instance>/chief.sock` with mode 0600 in the private, owner-only
@@ -1161,11 +1177,11 @@ The host publishes it atomically after releasing the conversation lock and befor
 removing the socket. The upgrade caller and attached tab receive the same `ended`
 frame. A later `--reattach` for that stream sees the record in `absent`. Neither
 discovery without a stream nor a different stream gets this authorization.
-For an automatic resume the relay checks the record before kickstart and the
+For an upgrade handover the relay checks the record before kickstart and the
 fresh host verifies both UUIDs and the reason under its lifetime lock. The first
 accepted launch consumes the record, including a manual launch. The host uses
 the ordinary resume path with current settings, guidance, tools and authentication
-checks. A Stop, timeout, error or crash never authorizes a resume.
+checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
 
 ### Agent configuration
 

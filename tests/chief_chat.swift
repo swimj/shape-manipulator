@@ -29,12 +29,13 @@ func eventually(_ condition: () -> Bool) async throws {
     }
 }
 
+let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
 let connection = Connection(host: "mini", instance: "demo")
-let discover = fixture(#"echo '{"type":"absent","running":false}'"#)
+let absent = #"echo '{"type":"absent","running":false}'"#
 let first = fixture(#"""
 echo '{"type":"attached","stream":"stream-one"}'
 echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
-echo '{"seq":1,"type":"ready","session":"session-one","plan":"Claude Pro"}'
+echo '{"seq":1,"type":"ready","session":"\#(sid)","plan":"Claude Pro"}'
 read -r request
 echo "$request" | grep -q 'first'
 echo '{"seq":2,"type":"user","text":"first"}'
@@ -75,7 +76,7 @@ read -r request && exit 1 || exit 0
 let reset = fixture(#"""
 echo '{"type":"attached","stream":"stream-one"}'
 echo '{"type":"reset"}'
-echo '{"type":"ready","session":"session-one","plan":"Claude Pro"}'
+echo '{"type":"ready","session":"\#(sid)","plan":"Claude Pro"}'
 echo '{"type":"user","text":"from history"}'
 echo '{"type":"text","text":"fresh answer"}'
 echo '{"type":"caught_up","through":5000,"ready":true,"busy":false}'
@@ -87,29 +88,35 @@ echo '{"type":"ended","text":"Chief stopped."}'
 let resume = fixture(#"""
 echo '{"type":"attached","stream":"stream-two"}'
 echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
-echo '{"seq":1,"type":"ready","session":"session-one","plan":"Claude Pro"}'
+echo '{"seq":1,"type":"ready","session":"\#(sid)","plan":"Claude Pro"}'
 echo '{"type":"taken_over","text":"Another client took over."}'
 """#)
 
+func relayArgs(_ args: [String]) -> [String] {
+    args == ["--status"] ? args : args + ["--keepalive"]
+}
+
 var attempts: [([String], Process)] = [
-    (["--reattach", "--after", "0"], discover),
+    (["--reattach", "--after", "0"], fixture(absent)),
+    (["--status"], fixture(#"echo '{"type":"status","running":false}'"#)),
     (["--attach"], first),
     (["--reattach", "--after", "3", "--stream", "stream-one"], reconnect),
     (["--reattach", "--after", "9", "--stream", "stream-one"], wake),
     (["--reattach", "--after", "12", "--stream", "stream-one"], reset),
-    (["--attach", "--resume", "session-one"], resume)
+    (["--attach", "--resume", sid], resume)
 ]
 let chat = ChiefChat(connection) { target, args in
     let (expected, proc) = attempts.removeFirst()
-    precondition(target == connection && args == expected + ["--keepalive"], "Unexpected relay \(args)")
+    precondition(target == connection && args == relayArgs(expected), "Unexpected relay \(args)")
     return proc
 }
 chat.reattach()
-try await eventually { !chat.running }
-chat.start(resume: false)
+precondition(chat.stateLabel == "Connecting…")
 try await eventually { chat.ready }
+precondition(chat.stateLabel == "Ready")
 chat.draft = "first"
 chat.submit()
+precondition(chat.stateLabel == "Working…")
 try await eventually { chat.ready && chat.pending.first?.reason == "needs approval" }
 precondition(chat.busy && chat.screen == "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nhello again")
 chat.answer(chat.pending[0], allow: false)
@@ -135,14 +142,16 @@ chat.reattach()
 try await eventually { chat.ready }
 precondition(chat.screen.contains("fresh answer") && !chat.screen.contains("approved"))
 chat.requestStop()
+precondition(chat.stateLabel == "Stopping…")
 try await eventually { !chat.running }
-precondition(chat.screen.contains("Chief stopped.") && chat.session == "session-one")
-chat.start(resume: true)
+precondition(chat.screen.contains("Chief stopped.") && chat.session == sid)
+precondition(chat.stateLabel == "Stopped")
+chat.wake()
+chat.reconnect()
 try await eventually { chat.takenOver && !chat.running }
 chat.wake()
-precondition(chat.screen.contains("took over") && attempts.isEmpty)
+precondition(chat.screen.contains("took over") && attempts.isEmpty && chat.session == sid)
 // A live handover and one discovered after sleep both start from this same screen.
-let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
 let old = "4846f0ef-a35a-4f6e-9755-1a73fbcc9b5f"
 let next = "a5730ef1-6c5e-431e-8721-179db00951d6"
 let before = "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nold answer"
@@ -163,6 +172,79 @@ echo '{"type":"attached","protocol":1,"stream":"\(next)","continued_from":"\(old
 let oldCursor = ["--reattach", "--after", "4", "--stream", old]
 let autoResume = ["--attach", "--resume", sid, "--stream", old]
 let discoverArgs = ["--reattach", "--after", "0"]
+
+// Cold opens use the last end on older minis and prefer a newer terminal
+// conversation when available. A host that starts during lookup wins.
+let ordinaryResume = ["--attach", "--resume", sid]
+for (response, expected) in [
+    (#"{"type":"status","running":false,"session":"\#(sid)"}"#, ordinaryResume),
+    (#"{"type":"status","running":false,"session":"\#(next)","latest_session":"\#(sid)"}"#, ordinaryResume),
+    (#"{"type":"status","running":true,"session":"\#(sid)"}"#, discoverArgs)
+] {
+    var steps = [(discoverArgs, absent), (["--status"], "echo '\(response)'"),
+                 (expected, oldChat + "read -r request || exit 0")]
+    let opened = ChiefChat(connection) { _, args in
+        let (expected, script) = steps.removeFirst()
+        precondition(args == relayArgs(expected))
+        return fixture(script)
+    }
+    opened.reattach()
+    try await eventually { opened.ready }
+    precondition(steps.isEmpty && opened.session == sid && opened.screen == before)
+    opened.detach()
+}
+
+// Never present a different conversation as the one requested.
+var mismatch = [
+    (discoverArgs, absent),
+    (["--status"], #"echo '{"type":"status","running":false,"session":"\#(sid)"}'"#),
+    (ordinaryResume, #"echo '{"type":"attached","stream":"\#(old)","session":"\#(next)"}'"#)
+]
+let rejected = ChiefChat(connection) { _, args in
+    let (expected, script) = mismatch.removeFirst()
+    precondition(args == relayArgs(expected))
+    return fixture(script)
+}
+rejected.reattach()
+try await eventually { !rejected.running }
+precondition(mismatch.isEmpty && rejected.screen.contains("Incompatible") && rejected.session == nil)
+
+// Reopening after idle expiry is an open, unlike a transport retry.
+var expiredSteps = [
+    (discoverArgs, oldChat + "read -r request || exit 0"),
+    (oldCursor, #"echo '{"type":"absent","stream":"\#(old)","session":"\#(sid)"}'"#),
+    (["--status"], #"echo '{"type":"status","running":false}'"#),
+    (ordinaryResume, #"echo '{"type":"error","text":"Cannot open \#(sid)."}'"#),
+    (["--attach"], oldChat + "read -r request || exit 0")
+]
+let expired = ChiefChat(connection) { _, args in
+    let (expected, script) = expiredSteps.removeFirst()
+    precondition(args == relayArgs(expected))
+    return fixture(script)
+}
+expired.reattach()
+try await eventually { expired.ready }
+expired.detach()
+expired.reattach()
+try await eventually { !expired.running }
+precondition(expiredSteps.count == 1 && expired.screen.contains("Cannot open") && !expired.screen.contains(sid))
+expired.startNewConversation()
+try await eventually { expired.ready }
+precondition(expiredSteps.isEmpty)
+expired.detach()
+
+// Missing or malformed status is not evidence that a project has no history.
+for script in ["exit 1", #"echo '{"type":"status","running":false,"session":"bad"}'"#] {
+    var steps = [(discoverArgs, absent), (["--status"], script)]
+    let failed = ChiefChat(connection) { _, args in
+        let (expected, script) = steps.removeFirst()
+        precondition(args == relayArgs(expected))
+        return fixture(script)
+    }
+    failed.reattach()
+    try await eventually { !failed.running }
+    precondition(steps.isEmpty && !failed.screen.isEmpty)
+}
 
 for asleep in [false, true] {
     let end = """

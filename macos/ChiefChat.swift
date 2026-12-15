@@ -127,16 +127,28 @@ final class ChiefChat: ObservableObject {
         var allow: Bool?
     }
 
+    private struct Status: Decodable {
+        enum Kind: String, Decodable { case status }
+        let type: Kind
+        let running: Bool
+        let session: String?
+        let latest_session: String?
+    }
+
     @Published private(set) var transcript = ChiefTranscript()
     @Published private(set) var pending: [Event] = []
     @Published private(set) var running = false
     @Published private(set) var ready = false
     @Published private(set) var busy = false
-    @Published var session = ""
+    private(set) var session: String?
     @Published var draft = ""
+    @Published var confirmNew = false
     @Published var confirmStop = false
     @Published private(set) var stopping = false
     @Published private(set) var takenOver = false
+    private var opening = false
+    private var stoppedSession: String?
+    private var lookup: Task<Void, Never>?
     private let makeProcess: (Connection, [String]) throws -> Process
     private let connection: Connection
     private var process: Process?
@@ -158,20 +170,29 @@ final class ChiefChat: ObservableObject {
         self.makeProcess = makeProcess
     }
 
-    func start(resume: Bool) {
+    func startNewConversation() {
         guard !running else { return }
-        clearTranscript()
-        if !resume { session = "" }
-        connect(["--attach"] + (resume ? ["--resume", session] : []))
+        launch(nil)
+    }
+
+    func reconnect() {
+        guard !running else { return }
+        if let stoppedSession {
+            // A competing conversation is rejected by the host without taking it over.
+            launch(stoppedSession)
+        } else {
+            reattach()
+        }
     }
 
     func reattach() {
         guard !running else { return }
-        reconnect()
+        opening = true
+        discover()
     }
 
     func wake() {
-        if running { reconnect() }
+        if running { discover() }
     }
 
     func sleep() {
@@ -179,14 +200,56 @@ final class ChiefChat: ObservableObject {
         closeRelay()
     }
 
-    private func reconnect() {
-        // Always discover first. Only a matching upgrade end can authorize a resume.
+    private func discover() {
         var args = ["--reattach", "--after", String(sequence)]
         if let stream { args += ["--stream", stream] }
         connect(args)
     }
 
-    private func connect(_ arguments: [String], handover: Bool = false) {
+    // Only opening the tab or clicking Reconnect can get here. A transport
+    // retry after attachment must never restart a stopped or failed host.
+    private func findConversation() {
+        closeRelay()
+        lookup = Task {
+            do {
+                try Task.checkCancellation()
+                let ssh = try makeProcess(connection, ["--status"])
+                let status = try await SSHRead(kind: "chief-host").run(ssh, timeout: 30) {
+                    try JSONDecoder().decode(Status.self, from: $0)
+                }
+                try Task.checkCancellation()
+                lookup = nil
+                opening = false
+                if status.running {
+                    // A host appeared between discovery and status. Attach to it once.
+                    discover()
+                } else {
+                    launch(status.latest_session ?? status.session ?? session)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                detach()
+                line("Could not check the project's Chief conversation. Try reconnecting.")
+            }
+        }
+    }
+
+    private func launch(_ id: String?) {
+        var args = ["--attach"]
+        if let id {
+            guard UUID(uuidString: id) != nil else {
+                detach()
+                line("Could not identify the project's last Chief conversation.")
+                return
+            }
+            args += ["--resume", id]
+        }
+        stream = nil
+        sequence = 0
+        connect(args, resuming: id)
+    }
+
+    private func connect(_ arguments: [String], resuming id: String? = nil, handover: Bool = false) {
         closeRelay()
         do {
             let ssh = try makeProcess(connection, arguments + ["--keepalive"])
@@ -216,7 +279,8 @@ final class ChiefChat: ObservableObject {
                 do {
                     for try await byte in stdout.fileHandleForReading.bytes {
                         if byte == 10 {
-                            guard let event = try? decoder.decode(Event.self, from: data) else {
+                            guard let event = try? decoder.decode(Event.self, from: data),
+                                  id == nil || event.session == nil || event.session == id else {
                                 await self.incompatible(ssh)
                                 return
                             }
@@ -260,12 +324,14 @@ final class ChiefChat: ObservableObject {
         closeRelay()
         retry = Task { [delay] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            reconnect()
+            discover()
         }
         delay = min(15, delay * 2)
     }
 
     private func closeRelay() {
+        lookup?.cancel()
+        lookup = nil
         retry?.cancel()
         retry = nil
         keepalive?.cancel()
@@ -282,12 +348,15 @@ final class ChiefChat: ObservableObject {
         attached = false
         caughtUp = false
         resetTranscript = nil
+        confirmNew = false
         confirmStop = false
         pending = []
     }
 
     func detach() {
         closeRelay()
+        opening = false
+        stoppedSession = nil
         running = false
         stopping = false
         busy = false
@@ -317,7 +386,10 @@ final class ChiefChat: ObservableObject {
     private var display: ChiefTranscript { resetTranscript ?? transcript }
 
     private func line(_ text: String) {
-        display.append(.notice, text)
+        // Diagnostic text from older relays can include internal identifiers.
+        display.append(.notice, text.replacingOccurrences(
+            of: #"(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b"#,
+            with: "[hidden]", options: .regularExpression))
     }
 
     private func receive(_ event: Event, from ssh: Process, handover: Bool) -> Bool {
@@ -338,6 +410,8 @@ final class ChiefChat: ObservableObject {
         if !busy, [.user, .text, .tool, .permission].contains(event.type) { busy = true }
         switch event.type {
         case .attached:
+            opening = false
+            stoppedSession = nil
             guard !attached, let next = event.stream, !next.isEmpty else {
                 incompatible(ssh)
                 return false
@@ -345,7 +419,8 @@ final class ChiefChat: ObservableObject {
             if let stream, stream != next {
                 // The host checked the upgrade record under its lifetime lock.
                 // Keep prior launches outside this stream's replay and resets.
-                guard event.continuedFrom == stream, event.session == session, UUID(uuidString: next) != nil else {
+                guard let session, event.continuedFrom == stream, event.session == session,
+                      UUID(uuidString: next) != nil else {
                     incompatible(ssh)
                     return false
                 }
@@ -357,6 +432,7 @@ final class ChiefChat: ObservableObject {
                 return false
             } else if stream == nil {
                 clearTranscript()
+                session = event.session
             }
             stream = next
             attached = true
@@ -392,13 +468,14 @@ final class ChiefChat: ObservableObject {
             let canResume = event.type == .ended || (event.type == .absent && !handover)
             if canResume, !stopping, event.reason == "upgrade",
                let stream, UUID(uuidString: stream) != nil, event.stream == stream, let id = event.session,
-               UUID(uuidString: id) != nil, session == id || session.isEmpty {
+               UUID(uuidString: id) != nil, session == id || session == nil {
+                opening = false
                 session = id
                 // A send that lost the race never got a user echo. Leave it
                 // editable, never replay it into the resumed conversation.
                 if let unacknowledged, draft.isEmpty { draft = unacknowledged }
                 unacknowledged = nil
-                connect(["--attach", "--resume", id, "--stream", stream], handover: true)
+                connect(["--attach", "--resume", id, "--stream", stream], resuming: id, handover: true)
                 return false
             }
             if event.type == .absent, !handover, !stopping, stream != nil, event.stream == nil {
@@ -406,11 +483,20 @@ final class ChiefChat: ObservableObject {
                 // Discover once without it, keeping the screen until a new hello.
                 stream = nil
                 sequence = 0
-                reconnect()
+                discover()
+                return false
+            }
+            if event.type == .absent, opening, !stopping, event.reason == nil,
+               event.stream == stream, event.session == nil || event.session == session {
+                stream = nil
+                sequence = 0
+                findConversation()
                 return false
             }
             let wasConnected = stream != nil
+            let stopped = stopping && event.type != .takenOver
             detach()
+            if stopped { stoppedSession = session }
             takenOver = event.type == .takenOver
             if !takenOver {
                 stream = nil
@@ -489,6 +575,13 @@ final class ChiefChat: ObservableObject {
     }
 
     func interrupt() { if ready && busy { send(Request(type: "interrupt")) } }
+
+    var stateLabel: String {
+        if stopping { return "Stopping…" }
+        if !running { return takenOver ? "Connected elsewhere" : "Stopped" }
+        if !ready { return "Connecting…" }
+        return busy ? "Working…" : "Ready"
+    }
 }
 
 private struct ChiefTranscriptView: View {
@@ -544,20 +637,29 @@ struct ChiefView: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
+                if chat.running && (!chat.ready || chat.busy) { ProgressView().controlSize(.small) }
+                Text(chat.stateLabel).foregroundStyle(.secondary)
+                Spacer()
                 if chat.running {
-                    if !chat.ready || chat.busy { ProgressView().controlSize(.small) }
-                    Text(chat.stopping ? "Stopping…" : chat.ready ? chat.session : "Connecting…").textSelection(.enabled)
-                        .font(.caption.monospaced())
-                    Spacer()
                     Button("Interrupt") { chat.interrupt() }.disabled(!chat.ready || !chat.busy)
                     Button("Stop") { chat.requestStop() }.disabled(!chat.ready)
-                } else if chat.takenOver {
-                    Button("Reattach") { chat.reattach() }
                 } else {
-                    Button("New chat") { chat.start(resume: false) }
-                    TextField("Conversation ID", text: $chat.session)
-                    Button("Resume") { chat.start(resume: true) }
-                        .disabled(UUID(uuidString: chat.session) == nil)
+                    Button("Reconnect") { chat.reconnect() }
+                    if !chat.takenOver {
+                        Menu {
+                            Button("Start a new conversation…") { chat.confirmNew = true }
+                        } label: {
+                            Label("More", systemImage: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .alert("Start a new conversation?", isPresented: $chat.confirmNew) {
+                            Button("Start New", role: .destructive) { chat.startNewConversation() }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("The chief will start without the context of your current conversation.")
+                        }
+                    }
                 }
             }
             Divider()
@@ -578,12 +680,14 @@ struct ChiefView: View {
                     }
                 }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            HStack {
-                TextField("Message the chief", text: $chat.draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .onSubmit { chat.submit() }
-                Button("Send") { chat.submit() }
-                    .disabled(!chat.ready || chat.busy || chat.draft.isEmpty)
+            if chat.running {
+                HStack {
+                    TextField("Message the chief", text: $chat.draft, axis: .vertical)
+                        .lineLimit(1...5)
+                        .onSubmit { chat.submit() }
+                    Button("Send") { chat.submit() }
+                        .disabled(!chat.ready || chat.busy || chat.draft.isEmpty)
+                }
             }
         }.padding()
         .onAppear { chat.reattach() }

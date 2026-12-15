@@ -239,15 +239,18 @@ remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
 The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline.
-`macos/ChiefChat.swift` tries `chief-host --reattach` when the tab opens and uses
-`--attach` for New chat and Resume. Each host and instance has an in-memory chat
-with a draft, conversation UUID, transcript blocks and stream cursor. Switching
+`macos/ChiefChat.swift` keeps one chat per host and instance. Opening the tab tries
+`chief-host --reattach` first. If absent, the tab checks `--status` and resumes
+the latest conversation with `--attach --resume`. With no history it uses
+`--attach`. Stop leaves Reconnect for the same conversation. The More menu
+offers a confirmed fresh start while stopped. The draft, conversation UUID,
+transcript blocks and stream cursor stay in memory. IDs stay hidden. Switching
 tabs or projects, closing the window and sleep detach. Hidden chats do no polling.
 On return, wake or connection loss the tab reconnects with its stream UUID and
 last complete sequence. Messages use selectable Markdown. Consecutive calls in
 a turn share one expandable row. Approvals show the rule reason above the command.
-Only a matching `upgrade` end for that stream permits
-automatic resume. The app passes the old stream and conversation UUIDs to
+Only a matching `upgrade` end for that stream permits a live handover.
+The app passes the old stream and conversation UUIDs to
 `--attach --resume` and keeps the displayed transcript as a prefix when the new
 host confirms `continued_from`. A reset replaces only the current stream's part.
 An incompatible handshake or unknown frame stops retries with a visible diagnostic.
@@ -461,7 +464,9 @@ message. Justin can give further feedback on the open PR.
 - **`sm -i <project> chief-host --attach [--resume <uuid>]`** connects to the
   instance's private `chief.sock` or kickstarts its `chief-host --serve` LaunchAgent
   in `gui/<uid>`. Only that job holds the live chat across SSH disconnects and server
-  restarts. `--status` includes the host's launch-time `sm_version`.
+  restarts. `--status` includes the host's launch-time `sm_version`. With no host,
+  the SSH relay reports the last end record and an optional `latest_session`
+  for a newer conversation found through the same lookup as `sm chief --continue`.
   `--reattach --stream <uuid> --after <seq>` never launches Claude. It can reach
   the same stream or its running upgrade continuation if the first reply was lost.
   The owner-only socket accepts a separate `upgrade` request. Check for a turn
@@ -481,7 +486,7 @@ message. Justin can give further feedback on the open PR.
   lock with `sm chief`. It appends the same guidance to the `claude_code` preset.
   Keep stdout for JSON lines. Strip Anthropic key, token, endpoint and Claude OAuth
   overrides before any Claude probes. Require the first-party subscription and
-  `apiKeySource=none` checks. Use the displayed conversation UUID for sequential
+  `apiKeySource=none` checks. Use the `session` from `chief-host --status` for sequential
   resumes. The host requests the sm channel but live notices have not worked in SDK testing.
 - **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
   Each record fixes the versions, paths, flags, environment, running-session check

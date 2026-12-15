@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from shape_manipulator import chief_usage, cli, config, overview
+from shape_manipulator import chief_attach, chief_usage, cli, config, overview
 from shape_manipulator.core import Caller, Core
 from shape_manipulator.store import Store
 
@@ -170,6 +170,31 @@ def test_only_chief_sessions_in_either_mode(instance):
     wiki = store.events()[-1].payload
     assert wiki["cost_usd"] is None and wiki["cost_source"] == "unknown_model"
     assert wiki["input_tokens"] == 100 and wiki["code_reads"] == 0
+
+
+def test_stopped_tab_status_selects_latest_project_conversation(instance, capsys):
+    _, home, projects = instance
+
+    def status():
+        assert cli.main(["chief-host", "--status"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    stopped = {"type": "status", "running": False}
+    assert status() == stopped
+    path = transcript(projects, home / "chief-code", str(uuid4()))
+    append(path, {"type": "user", "cwd": str(home / "chief-code"), "entrypoint": "cli"})
+    assert status() == {**stopped, "latest_session": path.stem}
+
+    end = {"session": str(uuid4()), "stream": str(uuid4()), "reason": "upgrade"}
+    record = home / chief_attach.LAST_END
+    record.touch(mode=0o600)
+    record.write_bytes(chief_attach.encode(end))
+    os.utime(path, (10, 10))
+    os.utime(record, (20, 20))
+    assert status() == {**stopped, **end}
+    os.utime(path, (30, 30))
+    assert status() == {**stopped, **end, "latest_session": path.stem}
+    assert chief_attach.last_end(home) == end
 
 
 def test_continue_across_memory_migration(instance):
