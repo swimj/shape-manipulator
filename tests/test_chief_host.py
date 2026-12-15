@@ -598,6 +598,12 @@ def test_reset_transcript_and_pending(detached, instance):
     client.proc.stdin.close()
     client.proc.wait(timeout=5)
     wait_for(lambda: status()["pending"] == 1)
+    # Even beyond the in-memory window, a stream cursor receives only its suffix.
+    delta = Client(spawn("--reattach", "--stream", client.stream, "--after", str(echo["seq"])))
+    missed = delta.through("caught_up")
+    assert [e["seq"] for e in missed[:-1]] == list(range(echo["seq"] + 1, missed[-1]["through"] + 1))
+    assert sum(e["type"] == "permission" for e in missed) == 1
+    assert "".join(e["text"] for e in missed if e["type"] == "text") == "word " * 2050 + "checking."
     reconnect = Client(spawn("--reattach", "--after", "1"))
     reconnect.read("reset")
     events = reconnect.through("caught_up")
