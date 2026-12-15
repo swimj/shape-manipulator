@@ -47,6 +47,7 @@ flowchart TB
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
   App["Mac app · laptop"] -->|SSH| Decide
+  App -->|SSH · chief-host| Chief
   Store -->|"dispatch pipe: approved packet"| Dispatcher
   Harvester -->|"harvest pipe: completion record"| Store
 ```
@@ -855,6 +856,14 @@ Refreshing discovers new instances and reloads the selected project's snapshot. 
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
+The experimental **Chief** tab starts `sm -i <instance> chief-host` on the mini in its
+own SSH process. The app uses the same host validation, quoting and pinned installation
+as for snapshots. The chat has no turn deadline. Tab changes keep the session open.
+Stop, changing the connection or closing the window closes stdin. Project changes also
+clear the conversation and draft. The tab shows plain text, tool names, shell commands
+and approval reasons. Allow and Deny apply to one request. Resume takes a conversation
+UUID and displays new messages only.
+
 Each SSH read has a 30-second wall-clock deadline that includes sleep. On cancellation or timeout the app drops the result and sends SIGTERM to ssh, followed one second later by SIGKILL if it is still running. Completion follows the SSH process exit and can proceed while a helper still holds its output descriptor. Each command logs its kind, start, elapsed time and outcome in the laptop’s unified log. A marker on stderr records whether the remote shell reached the command invocation.
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
@@ -1071,6 +1080,24 @@ the chief checks which value was saved and reports the failure separately.
   Upgrade prepares `shaper-code/` at the same commit under the shaper lock.
   A failed fetch leaves the published revision available. Harvest retries on its next
   pass. Startup reports a refresh failure and exits.
+- `sm chief-host` uses the same launch preparation, working directory, strict MCP file,
+  empty settings sources, hooks, shell socket, agent definitions, tool grants and model
+  as `sm chief`. It passes the installed Claude executable to the Python Agent SDK and
+  appends the chief guidance to the `claude_code` preset. The terminal remains the
+  primary surface. The SDK host requests the development channel. A connected MCP
+  server alone does not establish that idle notices work.
+- The host strips and logs the presence of `ANTHROPIC_API_KEY` before launching any
+  Claude process. It removes auth token and endpoint overrides too. It requires a
+  first-party Claude subscription in SDK initialization and checks for
+  `apiKeySource=none` on the session init frame. Unknown plans and API keys stop
+  the host. Claude Code handles login on the mini. Raw SDK events, account details,
+  MCP configuration and tool results stay off the wire.
+- Each line is a JSON object with a `type`. The host sends `ready` with the session UUID
+  and plan, `init` with the key source, `text` deltas, `tool` summaries, `permission`
+  with a request ID, tool, description or command and reason, `resolved` with that ID,
+  `end` and `error`. It accepts `message` with text, `permission` with the matching ID
+  and a Boolean `allow`, and `interrupt`. The input reader remains active while the
+  SDK waits for permission. Interrupt and disconnect cancel outstanding approvals.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
   session UUID, launch kind, resume selection, channel flag and effective `allow_bash`
@@ -1108,10 +1135,15 @@ the chief checks which value was saved and reports the failure separately.
 - If the tools version is missing or stale, both `status` and `chief_reload` ask Justin to
   exit the chief and run `sm -i <project> chief --continue` to reopen with current tools.
   For `--continue`, sm selects the most recently updated interactive transcript for the
-  instance across `chief-code/` and `chief-memory/` and resumes that path.
+  instance across `chief-code/` and `chief-memory/` and resumes that path. A Python
+  SDK transcript qualifies when it identifies the main agent as chief.
   Use `sm chief --resume <session-id>` to choose a specific conversation. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
   prompt guidance for its tools. `--dry-run` shows the guidance version and agent definitions.
+- Both launchers hold an exclusive per-conversation lock for the lifetime of a
+  selected UUID. This also covers SDK clients absent from the active listing.
+  The host accepts only UUIDs for explicit resume. Exit the current client before
+  resuming on the other surface.
 - Before either resume launches Claude, sm checks the selected conversation UUID against
   the active sessions from `claude agents --json`. If the listing is unavailable or
   inconclusive, sm checks its user's Claude processes for a matching session or transcript

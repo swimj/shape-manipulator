@@ -339,9 +339,8 @@ struct Connection: Hashable {
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
     var revisionCursorKey: String { "packetRevisions/\(host)/\(instance)" }
 
-    private func command<T>(_ kind: String, arguments: [String] = [], sshConfig: URL?,
-                            revisionsAfter: Int? = nil, timeout: TimeInterval? = 30,
-                            decode: (Data) throws -> T) async throws -> T {
+    func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil,
+                    revisionsAfter: Int? = nil) throws -> Process {
         guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
               !host.contains(where: { $0.isWhitespace }) else {
             throw ConnectionError.message("Enter an SSH host.")
@@ -367,6 +366,13 @@ struct Connection: Hashable {
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
                          "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "--", host, remote]
+        return ssh
+    }
+
+    private func command<T>(_ kind: String, arguments: [String] = [], sshConfig: URL?,
+                            revisionsAfter: Int? = nil, timeout: TimeInterval? = 30,
+                            decode: (Data) throws -> T) async throws -> T {
+        let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig, revisionsAfter: revisionsAfter)
         let logKind = kind == "snapshot" ? ([kind] + arguments + ["-i", instance]).joined(separator: " ") : kind
         return try await SSHRead(kind: logKind).run(ssh, timeout: timeout, decode: decode)
     }
