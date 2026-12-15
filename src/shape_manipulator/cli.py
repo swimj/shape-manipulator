@@ -118,8 +118,6 @@ def cmd_add(args: argparse.Namespace) -> int:
 
 def cmd_handoff(args: argparse.Namespace) -> int:
     endpoint = os.environ.get("SM_HANDOFF_SOCKET")
-    if endpoint and args.attach:
-        return _failure(args, 2, "--attach is unavailable over the research-thread socket (SM_HANDOFF_SOCKET)")
     try:
         if args.body_file == "-":
             body = sys.stdin.buffer.read(HANDIN_BODY_BYTES + 1)
@@ -133,7 +131,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
             from .handoff_socket import submit
 
             handin_id = submit(endpoint, args.instance or os.environ.get("SM_INSTANCE"),
-                               args.summary, args.source, body, args.ref, args.label)
+                               args.summary, args.source, body, args.ref, args.label, args.attach)
         else:
             cfg = config.load()
             with closing(_store(cfg)) as store:
@@ -1396,7 +1394,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--body-file", required=True, metavar="PATH", help="UTF-8 write-up, up to 32 KiB (use - for stdin)")
     p.add_argument("--source", required=True, help="source thread or agent, up to 160 characters")
     p.add_argument("--attach", action="append", type=Path, default=[], metavar="FILE",
-                   help="copy a regular file (repeatable, up to 10 files, 10 MiB each, 32 MiB total, local only)")
+                   help="copy a regular file (repeatable, up to 10 files, 10 MiB each, 32 MiB total)")
     p.add_argument("--ref", action="append", default=[], help="supporting reference (repeatable)")
     p.add_argument("--label", action="append", default=[], help="intake label (repeatable)")
     p.set_defaults(func=cmd_handoff)

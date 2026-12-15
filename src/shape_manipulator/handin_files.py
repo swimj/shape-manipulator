@@ -8,6 +8,7 @@ import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -17,6 +18,26 @@ RETENTION = timedelta(days=30)
 MAX_FILES = 10
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_BYTES = 32 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Attachment:
+    name: str
+    data: bytes
+
+
+def check_count(count: int) -> None:
+    if count > MAX_FILES:
+        raise ValueError(f"at most {MAX_FILES} attachments per hand-in")
+
+
+def check_size(size: int, remaining: int, name: str) -> None:
+    if type(size) is not int or size < 0:
+        raise ValueError("attachment size must be a nonnegative integer")
+    if size > MAX_FILE_BYTES:
+        raise ValueError(f"attachment exceeds {MAX_FILE_BYTES} bytes: {name}")
+    if size > remaining:
+        raise ValueError(f"attachments exceed {MAX_TOTAL_BYTES} bytes in total")
 
 
 def root(home: Path) -> Path:
@@ -44,7 +65,7 @@ def describe(home: Path, handin_id: str, metadata: list[dict]) -> list[dict]:
     return files
 
 
-def _copy(source: Path, target: Path, remaining: int) -> dict:
+def _read(source: Path, remaining: int) -> bytes:
     try:
         info = source.lstat()
         if stat.S_ISLNK(info.st_mode):
@@ -58,17 +79,26 @@ def _copy(source: Path, target: Path, remaining: int) -> dict:
             if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
                 raise ValueError(f"attachment changed while opening: {source}")
             size = opened.st_size
-            if size > MAX_FILE_BYTES:
-                raise ValueError(f"attachment exceeds {MAX_FILE_BYTES} bytes: {source}")
-            if size > remaining:
-                raise ValueError(f"attachments exceed {MAX_TOTAL_BYTES} bytes in total")
+            check_size(size, remaining, str(source))
             data = stream.read(size + 1)
             if len(data) != size:
                 raise ValueError(f"attachment changed size while copying: {source}")
     except OSError as exc:
         raise ValueError(f"cannot read attachment {source}: {exc.strerror}") from exc
-    target.write_bytes(data)
-    return {"name": source.name, "size": size, "type": mimetypes.guess_type(target.name)[0] or "application/octet-stream"}
+    return data
+
+
+def read_files(sources: list[Path] | list[Attachment]) -> Iterator[Attachment]:
+    check_count(len(sources))
+    remaining = MAX_TOTAL_BYTES
+    for source in sources:
+        if isinstance(source, Path):
+            file = Attachment(source.name, _read(source, remaining))
+        else:
+            file = source
+            check_size(len(file.data), remaining, file.name)
+        remaining -= len(file.data)
+        yield file
 
 
 @contextmanager
@@ -85,17 +115,15 @@ def _directory(home: Path) -> Iterator[int]:
 
 
 @contextmanager
-def publish(home: Path, handin_id: str, sources: list[Path]) -> Iterator[list[dict]]:
+def publish(home: Path, handin_id: str, sources: list[Path] | list[Attachment]) -> Iterator[list[dict]]:
     """Stage outside the readable tree, then expose the complete set for the event append."""
-    if len(sources) > MAX_FILES:
-        raise ValueError(f"at most {MAX_FILES} attachments per hand-in")
     with tempfile.TemporaryDirectory(dir=home, prefix=".handoff-") as tmp:
         metadata = []
-        remaining = MAX_TOTAL_BYTES
-        for index, source in enumerate(sources, 1):
-            entry = _copy(source, Path(tmp) / _filename(index, source.name), remaining)
-            remaining -= entry["size"]
-            metadata.append(entry)
+        for index, file in enumerate(read_files(sources), 1):
+            target = Path(tmp) / _filename(index, file.name)
+            target.write_bytes(file.data)
+            mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            metadata.append({"name": file.name, "size": len(file.data), "type": mime})
         with _directory(home) as fd:
             os.rename(tmp, handin_id, dst_dir_fd=fd)
             try:

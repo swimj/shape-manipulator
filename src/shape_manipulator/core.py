@@ -242,9 +242,10 @@ SM_ID = re.compile(r"\b(?:" + "|".join(PREFIXES) + r")_[0-9A-HJKMNP-TV-Z]{26}\b"
 
 
 def receive_handin(store: Store, summary: str, source: str, body: bytes,
-                   refs: list[str], labels: list[str], *, attachments: list[Path] | None = None,
-                   instance_dir: Path | None = None) -> str:
-    """Local CLI entry point. The source is the submitter's description."""
+                   refs: list[str], labels: list[str], *,
+                   attachments: list[Path] | list[handin_files.Attachment] | None = None,
+                   instance_dir: Path | None = None, research_thread: str | None = None) -> str:
+    """Record a local submission or an authenticated research hand-in."""
     for value, field, limit in ((summary, "summary", 280), (source, "source", 160)):
         _nonempty(value, field)
         _require(value.isprintable() and len(value) <= limit,
@@ -261,6 +262,13 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
         if attachments:
             home = instance_dir or Path(store.path).resolve().parent
             payload["attachments"] = files.enter_context(handin_files.publish(home, handin_id, attachments))
+        if research_thread is not None:
+            from .research_threads import require_open
+
+            # Close may have revoked the key during transfer or staging. Commit
+            # inside publish so a refusal or failed commit rolls back the files.
+            files.enter_context(store.transaction())
+            require_open(store, research_thread)
         store.append("handin_received", actor="outside:handoff", subject=handin_id, payload=payload)
     return handin_id
 

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 import tomlkit
 
-from shape_manipulator import cli, config, handoff_socket, research_threads as rt
+from shape_manipulator import cli, command_log, config, handin_files, handoff_socket, research_threads as rt
 from shape_manipulator.core import Caller, HandleError, receive_handin
 
 
@@ -90,6 +90,7 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     seed, = [params["items"][0] for method, params in codex if method == "thread/inject_items"]
     assert seed["role"] == "user"
     for text in ["original finding", "external evidence", "untrusted evidence", "unresolved detail", "packet brief",
+                 '--attach "$TMPDIR/notes.md"', "deletes this scratch directory",
                  "wiki text", "investigate expansion", rt.source_label(thread_id, "investigate expansion")]:
         assert text in seed["content"][0]["text"]
     code = Path(opened.payload["checkout"])
@@ -209,6 +210,128 @@ def test_actual_cli_socket_accepts_only_its_open_thread_and_instance(instance, c
     assert capsys.readouterr().out.splitlines() == [f"closed  source provenance  {thread['thread_id']}"]
     assert cli.main(["research-thread", "join", thread["thread_id"]]) == 2
     assert "is closed" in capsys.readouterr().err
+
+
+@pytest.fixture
+def research_handoff(instance, codex, monkeypatch):
+    cfg, core = instance
+    core.open_research_thread(Caller.for_role("chief"), "measurements")
+    opened, = core.store.events(kinds=[rt.OPENED])
+    settings = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
+    env = tomllib.loads(settings.read_text())["shell_environment_policy"]["set"]
+    for key in ("SM_HANDOFF_KEY", "SM_HANDOFF_SOCKET", "SM_INSTANCE"):
+        monkeypatch.setenv(key, env[key])
+    header = {"project": cfg.name, "key": env["SM_HANDOFF_KEY"], "summary": "Results", "body": "See files",
+              "source": rt.source_label(opened.subject, "measurements"), "refs": [], "labels": []}
+    return opened.subject, Path(env["TMPDIR"]), header
+
+
+def test_research_documents_survive_close(instance, research_handoff):
+    cfg, core = instance
+    thread, scratch, header = research_handoff
+    home = cfg.instance_dir
+    chief = Caller.for_role("chief")
+    notes, data = b"private findings\n", b'{"samples":[1,2]}'
+    (scratch / "brief").write_text(header["body"])
+    (scratch / "notes.md").write_bytes(notes)
+    (scratch / "data.json").write_bytes(data)
+    cmd = [sys.executable, "-m", "shape_manipulator.cli", "handoff", "--summary", header["summary"],
+           "--source", header["source"], "--body-file", "brief", "--attach", "notes.md", "--attach", "data.json"]
+
+    async def exercise():
+        async with handoff_socket.listen(core.store, home, cfg.name):
+            result = await asyncio.to_thread(subprocess.run, cmd, cwd=scratch, capture_output=True, text=True,
+                                             env={**os.environ, "SM_HOME": "/must-not-read-instance"})
+            assert result.returncode == 0, result.stderr
+            return result.stdout.strip()
+
+    receipt = asyncio.run(exercise())
+    core.close_research_thread(chief, thread)
+    assert not scratch.parent.exists()
+    metadata = [{"name": "notes.md", "size": len(notes), "type": "text/markdown"},
+                {"name": "data.json", "size": len(data), "type": "application/json"}]
+    event, = core.store.events(kinds=["handin_received"])
+    assert event.subject == receipt and event.actor == "outside:handoff"
+    assert event.payload == {k: header[k] for k in ("summary", "body", "source", "refs", "labels")} | {
+        "attachments": metadata}
+    assert command_log.recent(home, "handoff", 1)[0]["args"]["attach"] == command_log.REDACTED
+    history = (home / "commands.jsonl").read_text()
+    assert all(text not in history for text in ("notes.md", "private findings", "samples", header["key"]))
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    paths = [home / "handins" / receipt / name for name in ("1.md", "2.json")]
+    files = core.handin_get(chief, receipt)["attachments"]
+    assert files == [dict(m, path=str(p), removed=False) for m, p in zip(metadata, paths)]
+    assert [p.read_bytes() for p in paths] == [notes, data]
+
+
+def test_research_upload_at_limits(instance, research_handoff):
+    cfg, core = instance
+    _, scratch, header = research_handoff
+    large, tail, empty = [scratch / name for name in ("large", "tail", "empty")]
+    large.write_bytes(b"\x00\xff" * (handin_files.MAX_FILE_BYTES // 2))
+    tail.write_bytes(b"\n" * (handin_files.MAX_TOTAL_BYTES - 3 * handin_files.MAX_FILE_BYTES))
+    empty.touch()
+    paths = [large] * 3 + [tail] + [empty] * (handin_files.MAX_FILES - 4)
+
+    async def exercise():
+        async with handoff_socket.listen(core.store, cfg.instance_dir, cfg.name):
+            return await asyncio.to_thread(handoff_socket.submit, os.environ["SM_HANDOFF_SOCKET"], cfg.name,
+                                           header["summary"], header["source"], b"brief", [], [], paths)
+
+    receipt = asyncio.run(exercise())
+    files = core.handin_get(Caller.for_role("chief"), receipt)["attachments"]
+    assert len(files) == handin_files.MAX_FILES
+    for entry, path in zip(files, paths):
+        assert Path(entry["path"]).read_bytes() == path.read_bytes()
+
+
+def test_research_socket_refuses_invalid_uploads(instance, research_handoff):
+    cfg, core = instance
+    thread, _, header = research_handoff
+    home = cfg.instance_dir
+    file = {"name": "notes.md", "size": 3}
+    large = dict(file, size=handin_files.MAX_FILE_BYTES)
+
+    async def reject(error, manifest, data=None, *, close=False, **changes):
+        reader, writer = await asyncio.open_unix_connection(handoff_socket.path(home))
+        message = {"handin": {**header, **changes}, "attachments": manifest}
+        writer.write(json.dumps(message).encode() + b"\n")
+        if data is not None:
+            assert json.loads(await reader.readline()) == {"ready": True}
+            if close:
+                # Close wins between authorization and the receipt transaction.
+                core.close_research_thread(Caller.for_role("chief"), thread)
+            writer.write(data)
+            writer.write_eof()
+        reply = json.loads(await reader.readline())
+        writer.close()
+        await writer.wait_closed()
+        assert error in reply["error"], reply
+        assert not core.store.events(kinds=["handin_received"])
+        assert not list(home.glob(".handoff-*")) and not list((home / "handins").glob("*"))
+
+    async def exercise():
+        async with handoff_socket.listen(core.store, home, cfg.name):
+            await reject("credential", [file], key="wrong")
+            await reject("source", [file], source="unrelated")
+            await reject("header", [file], path=str(home / "config.toml"))
+            await reject("list of strings", [file], refs=[42])
+            await reject("list", "notes.md")
+            await reject("name and size", [{"path": str(home / "config.toml"), "size": 3}])
+            for name in ("", ".", "..", "../file", "a/b", r"a\b", "/config.toml", "a\x00b", "a\nb", 42):
+                await reject("filename", [dict(file, name=name)])
+            for size in (-1, True, 2.5, "1", None):
+                await reject("size", [dict(file, size=size)])
+            await reject("at most", [file] * (handin_files.MAX_FILES + 1))
+            await reject("exceeds", [dict(file, size=handin_files.MAX_FILE_BYTES + 1)])
+            await reject("total", [large] * 4)
+            await reject("truncated", [file, file], b"abcde")
+            await reject("unexpected bytes", [file], b"abcd")
+            await reject("is closed", [file], b"abc", close=True)
+            await reject("is closed", [file])
+
+    asyncio.run(exercise())
 
 
 def test_chief_close_with_missing_session_directory(instance, codex):

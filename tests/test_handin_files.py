@@ -102,13 +102,19 @@ def test_receipt_and_review(inbox, capsys):
     assert "private pixels" not in json.dumps([e.payload for e in inbox.store.events()])
 
 
-def test_attachment_errors_leave_no_receipt_or_files(inbox, capsys):
+@pytest.mark.parametrize("research", [False, True])
+def test_attachment_errors_leave_no_receipt_or_files(inbox, capsys, monkeypatch, research):
+    if research:
+        # All client-side failures must precede even connecting to the socket.
+        monkeypatch.setenv("SM_HANDOFF_SOCKET", "unused")
+        Path("bad..name").touch()
+        submit(capsys, "bad..name", error="filename")
     home = inbox.instance_dir
     Path("link").symlink_to("brief.md")
     os.mkfifo("pipe")
     with open("large", "wb") as f:
         f.truncate(handin_files.MAX_FILE_BYTES + 1)
-    for path, message in [("missing", "No such file"), ("link", "symlink"), (".", "regular file"),
+    for path, message in [("missing", "cannot read attachment missing"), ("link", "symlink"), (".", "regular file"),
                           ("pipe", "regular file"), ("large", "exceeds")]:
         submit(capsys, "brief.md", path, error=message)
     submit(capsys, *(["brief.md"] * (handin_files.MAX_FILES + 1)), error="at most")
@@ -116,13 +122,6 @@ def test_attachment_errors_leave_no_receipt_or_files(inbox, capsys):
         f.truncate(handin_files.MAX_FILE_BYTES)
     submit(capsys, *(["large"] * 4), error="total")
     assert not list(home.glob(".handoff-*")) and not (home / "handins").exists()
-    assert inbox.store.events() == []
-
-
-def test_socket_rejected_before_opening_files(inbox, capsys, monkeypatch):
-    monkeypatch.setenv("SM_HANDOFF_SOCKET", "unused")
-    Path("brief.md").unlink()
-    submit(capsys, "missing", error="--attach is unavailable over the research-thread socket")
     assert inbox.store.events() == []
 
 

@@ -214,16 +214,21 @@ checkout, scratch space and hand-in access.
 
 Close asks Codex to archive the thread and records `research_thread_closed` with the
 actor and thread ID. If Codex cannot archive it, close reports the warning and continues.
-The event revokes the thread’s hand-in key and prevents future joins. The socket checks
-the key and records each accepted hand-in in one transaction. Close then removes the
-private session directory. Repeating close retries cleanup and returns the original close
+The event revokes the thread’s hand-in key and prevents future joins. Close then removes
+the private session directory. Copies already submitted with a hand-in survive closure.
+Repeating close retries cleanup and returns the original close
 sequence, including when the directory is already gone.
 
 When Justin asks for a hand-in, Codex runs the ordinary `sm handoff` command with the
 source label from the seed. It can read the body from stdin or a file in `$TMPDIR`.
-The CLI sends the brief over a private Unix socket served by `sm serve`. The server
-checks the selected project, thread credential and source, then calls the existing
-hand-in writer. The chief reviews the resulting pending brief with Justin through the
+It can repeat `--attach FILE` for documents it wrote there. The sandboxed CLI checks and
+reads the files before connecting to the private Unix socket served by `sm serve`.
+The server checks the project, thread credential, open state and source in the bounded
+JSON header. For attachments it validates the count, sizes and basenames (no path
+separators or `..`) before requesting the file bytes. It reads exactly the declared
+lengths in order and rejects truncated or excess data. It never opens a thread-supplied
+path. After staging, the server rechecks that the thread is open in the transaction
+that records the hand-in. The chief reviews the pending brief with Justin through the
 usual inbox. Only his explicit acceptance creates intake.
 
 ### Outside hand-ins
@@ -236,9 +241,9 @@ thread needs the local CLI and write access to the selected instance. Submission
 with the MCP server stopped. The CLI history redacts the arguments.
 
 Repeat `--attach FILE` to include up to 10 regular files, each at most 10 MiB and
-together at most 32 MiB. sm rejects symlinks and non-regular files. The research-thread
-socket (`SM_HANDOFF_SOCKET`) does not accept attachments. The local CLI stages private
-copies before taking the database write lock. It publishes the complete directory at
+together at most 32 MiB. sm rejects symlinks and non-regular files. Local and research-thread
+hand-ins share these limits, storage and retention. sm stages private copies before
+taking the database write lock. It publishes the complete directory at
 `<instance>/handins/<handin id>/` and removes it if the receipt fails. Stored filenames
 use the attachment number and a simple extension so identical source names can coexist.
 `handin_received.attachments` records only each original basename, size in bytes and MIME
