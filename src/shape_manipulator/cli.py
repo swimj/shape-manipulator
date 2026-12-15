@@ -13,9 +13,11 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, closing, suppress
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import tomlkit
 
@@ -422,11 +424,43 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | None = None,
-                  snapshot: dict[str, str] | None = None, *, session: Session | None = None,
-                  launch_id: int | None = None, prepare_uploads: bool = False,
-                  config_socket: str | None = None) -> tuple[Path, list[str], Path]:
-    """(working directory, argv, mcp config path) for an interactive chief session."""
+@dataclass(frozen=True)
+class ChiefLaunch:
+    cwd: Path
+    session: Session
+    mcp_path: Path
+    settings: dict
+    tools: list[str]
+    allowed: list[str]
+    prompt: str
+    flags: dict[str, str]
+
+    def argv(self) -> list[str]:
+        selector = (["--session-id", self.session.id] if self.session.resume_arg is None else [])
+        argv = [
+            "claude", *selector, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(self.mcp_path),
+            "--settings", json.dumps(self.settings),
+            *(word for name, value in self.flags.items() for word in ("--" + name, value)),
+            "--tools", ",".join(self.tools), "--allowedTools", *self.allowed, *config.JUDGMENT_MODEL,
+            "--append-system-prompt", self.prompt,
+        ]
+        if self.session.resume_arg is not None:
+            argv.extend(["--resume", self.session.resume_arg])
+        if self.session.kind != "fresh":
+            argv.extend(["--system-prompt-snapshot", "off"])
+        return argv
+
+
+def chief_command(cfg: config.Config, instance_dir: Path, *args, **kwargs) -> tuple[Path, list[str], Path]:
+    launch = chief_launch_config(cfg, instance_dir, *args, **kwargs)
+    return launch.cwd, launch.argv(), launch.mcp_path
+
+
+def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool | None = None,
+                        snapshot: dict[str, str] | None = None, *, session: Session | None = None,
+                        launch_id: int | None = None, prepare_uploads: bool = False,
+                        config_socket: str | None = None) -> ChiefLaunch:
+    """One launch definition shared by the terminal and Agent SDK."""
     from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, chief_shell, research
 
     instance = instance_dir.name
@@ -505,23 +539,12 @@ def chief_command(cfg: config.Config, instance_dir: Path, allow_bash: bool | Non
                          "mcpServers": [{"packet_files": research.packet_file_server(cfg.db_path)}],
                          "tools": research.investigator_tools()},
     }
-    argv = [
-        "claude",
-        *(["--session-id", session.id] if session.resume_arg is None else []),
-        "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
-        "--dangerously-load-development-channels", "server:sm",
-        "--settings", json.dumps(settings),
-        "--agents", json.dumps(definitions), "--agent", "chief",
-        "--tools", ",".join(["Agent", *tools]),
-        "--allowedTools", "Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS,
-        *config.JUDGMENT_MODEL,
-        "--append-system-prompt", chief_guidance.build(cfg.project).prompt,
-    ]
-    if session.resume_arg is not None:
-        argv.extend(["--resume", session.resume_arg])
-    if session.kind != "fresh":
-        argv.extend(["--system-prompt-snapshot", "off"])
-    return memory.parent, argv, mcp_path
+    # Use the CLI definitions on both paths to preserve investigator-only MCP servers and omitClaudeMd.
+    flags = {"dangerously-load-development-channels": "server:sm", "agents": json.dumps(definitions),
+             "agent": "chief"}
+    return ChiefLaunch(memory.parent, session, mcp_path, settings, ["Agent", *tools],
+                       ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS],
+                       chief_guidance.build(cfg.project).prompt, flags)
 
 
 def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
@@ -542,8 +565,19 @@ def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
                 continue
 
 
+def cmd_chief_host(args: argparse.Namespace) -> int:
+    from . import chief_host
+
+    return chief_host.start(args, cmd_chief)
+
+
 def cmd_chief(args: argparse.Namespace) -> int:
-    from . import chief_copy, chief_launch
+    with ExitStack() as stack:
+        return _launch_chief(args, stack)
+
+
+def _launch_chief(args: argparse.Namespace, stack: ExitStack) -> int:
+    from . import agents, chief_copy, chief_launch
     from .dispatch import CommandError
 
     cfg = config.load()
@@ -567,6 +601,19 @@ def cmd_chief(args: argparse.Namespace) -> int:
                       sep="\n", file=sys.stderr)
                 args._error = "Chief conversation is already running"
                 return 1
+        # Some Claude builds omit SDK sessions from the active listing. Serialize both
+        # sm launch paths by UUID even when the external check was inconclusive.
+        try:
+            uid = UUID(session.id)
+        except ValueError:
+            uid = None  # Terminal --resume also accepts a free-form selector.
+        if uid:
+            try:
+                stack.enter_context(agents.locked(instance_dir, f"chief-{uid}"))
+            except config.LockBusy:
+                check = chief_launch.SessionCheck("running", "sm")
+                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check)
+                return _failure(args, 1, "Chief conversation is already running")
         publishing = False
         preparation_error = None
         try:
@@ -583,26 +630,29 @@ def cmd_chief(args: argparse.Namespace) -> int:
                                        preparation_error if publishing else None, check)
         if preparation_error:
             return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
-        if snapshot:
+        if snapshot and args.command == "chief":
             print(f"{snapshot['ref']} at {snapshot['commit']} (checked {snapshot['checked_at']})", flush=True)
-    with ExitStack() as stack:
-        try:
-            endpoint = stack.enter_context(chief_config.listen(instance_dir)) if allow_bash and not args.dry_run else None
-            cwd, argv, mcp_path = chief_command(cfg, instance_dir, allow_bash, snapshot, session=session,
-                                               launch_id=launch_id, prepare_uploads=not args.dry_run, config_socket=endpoint)
-        except (OSError, RuntimeError) as exc:
-            return _failure(args, 1, exc, "Could not prepare chief session: ")
-        if args.dry_run:
-            print(f"cd {shlex.quote(str(cwd))}")
-            prompt_index = argv.index("--append-system-prompt") + 1
-            stamp = argv[prompt_index].splitlines()[-1]
-            print(shlex.join([*argv[:prompt_index], f"<chief prompt> {stamp}", *argv[prompt_index + 1:]]))
-            return 0
-        fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
-        os.chdir(cwd)
-        return _interactive(argv)
+    try:
+        endpoint = stack.enter_context(chief_config.listen(instance_dir)) if allow_bash and not args.dry_run else None
+        launch = chief_launch_config(cfg, instance_dir, allow_bash, snapshot, session=session,
+                                     launch_id=launch_id, prepare_uploads=not args.dry_run, config_socket=endpoint)
+    except (OSError, RuntimeError) as exc:
+        return _failure(args, 1, exc, "Could not prepare chief session: ")
+    if args.dry_run:
+        argv = launch.argv()
+        print(f"cd {shlex.quote(str(launch.cwd))}")
+        prompt_index = argv.index("--append-system-prompt") + 1
+        stamp = argv[prompt_index].splitlines()[-1]
+        print(shlex.join([*argv[:prompt_index], f"<chief prompt> {stamp}", *argv[prompt_index + 1:]]))
+        return 0
+    fd = os.open(launch.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
+    if args.command == "chief-host":
+        from .chief_host import run
+        return run(launch, cfg.tokens.values())
+    os.chdir(launch.cwd)
+    return _interactive(launch.argv())
 
 
 def cmd_check_shaper(args: argparse.Namespace) -> int:
@@ -1504,16 +1554,19 @@ def build_parser() -> argparse.ArgumentParser:
                 description="After an sm upgrade that changes the chief's tools or prompt, exit the chief "
                             "and use --continue or --resume to keep the conversation with the current tools "
                             "and prompt.")
-    session = p.add_mutually_exclusive_group()
-    session.add_argument("--continue", dest="continue_session", action="store_true",
-                         help="continue this instance's most recent chief conversation")
-    session.add_argument("--resume", metavar="SESSION_ID", help="resume a chief conversation by session ID")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
-    shell = p.add_mutually_exclusive_group()
-    shell.add_argument("--no-bash", dest="allow_bash", action="store_false", default=None,
-                       help="disable Bash and Monitor for this launch (default from policy.chief_shell)")
-    shell.add_argument("--allow-bash", action="store_true", help="enable Bash and Monitor for this launch")
+    host = command("chief-host", "one instance", "stream a chief session over JSON lines")
+    host.set_defaults(func=cmd_chief_host, dry_run=False)
     p.set_defaults(func=cmd_chief)
+    for chief_parser in (p, host):
+        session = chief_parser.add_mutually_exclusive_group()
+        session.add_argument("--continue", dest="continue_session", action="store_true",
+                             help="continue this instance's most recent chief conversation")
+        session.add_argument("--resume", metavar="SESSION_ID", help="resume a chief conversation by session ID")
+        shell = chief_parser.add_mutually_exclusive_group()
+        shell.add_argument("--no-bash", dest="allow_bash", action="store_false", default=None,
+                           help="disable Bash and Monitor for this launch (default from policy.chief_shell)")
+        shell.add_argument("--allow-bash", action="store_true", help="enable Bash and Monitor for this launch")
 
     p = command("mcp-config", "one instance", "print an MCP client config for a role (contains its token)")
     p.add_argument("role", choices=config.ROLES)

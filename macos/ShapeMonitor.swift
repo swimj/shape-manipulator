@@ -172,6 +172,7 @@ private struct Overview: View {
     @ViewState private var discoveryError: String?
     @ViewState private var heartbeatError: String?
     @ViewState private var snapshots = LiveSnapshotCache()
+    @StateObject private var chief = ChiefChat()
     @StateObject private var wikiCache = WikiCache()
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
@@ -190,7 +191,9 @@ private struct Overview: View {
             }
             if let snapshot {
                 Group {
-                    if tab == "Work" {
+                    if tab == "Chief" {
+                        ChiefView(chat: chief, connection: connection)
+                    } else if tab == "Work" {
                         WorkView(snapshot: snapshot) { packet, action in
                             confirmation = PacketDecision(connection: connection, packet: packet, action: action,
                                                           through: snapshot.through_seq)
@@ -259,7 +262,9 @@ private struct Overview: View {
             monitorProjectShortcuts()
             if !host.isEmpty { refresh() }
         }
+        .onChange(of: connection) { chief.reset() }
         .onDisappear {
+            chief.stop()
             if let projectKeyMonitor { NSEvent.removeMonitor(projectKeyMonitor) }
             projectKeyMonitor = nil
         }
@@ -432,6 +437,7 @@ private struct Overview: View {
                 Text("Work").tag("Work")
                 Text("Backlog").tag("Backlog")
                 Text("Wiki").tag("Wiki")
+                Text("Chief").tag("Chief")
             }
             .labelsHidden()
             .pickerStyle(.segmented)

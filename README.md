@@ -270,4 +270,14 @@ To put one approval immediately ahead of another, ask the chief to “run hx bef
 
 **Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
 
+**Chief** is an experimental chat for the selected project. It requires a mini install with
+`sm chief-host` and Claude Code signed in to a Claude plan. Choose **New chat** to connect.
+Check the command and reason before allowing or denying a shell request. **Interrupt**
+stops a turn. **Stop** ends the connection. Switching projects clears the chat.
+
+To try continuing in a terminal, copy the displayed conversation ID, stop the chat,
+then run `sm -i <project> chief --resume <id>`. To try the other direction, exit the
+terminal chief, paste its session UUID into **Conversation ID** and choose **Resume**.
+The tab only shows new messages. Use the terminal chief for live channel notices.
+
 **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Opening Wiki loads this data on demand. The app keeps a copy in memory for each host and project and refreshes it when the wiki changes. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

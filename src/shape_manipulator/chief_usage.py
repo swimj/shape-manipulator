@@ -219,13 +219,19 @@ def latest_conversation(home: Path) -> Path | None:
             except OSError:
                 continue  # Unreadable or pruned after discovery.
     for _, path, cwd in sorted(candidates, reverse=True):
+        chief = False
         try:
             with path.open("rb") as stream:
                 for line in stream:
                     row = json.loads(line)
-                    if isinstance(row, dict) and row.get("type") == "user":
-                        # Project slugs can collide. Check the first user message's actual launch directory.
-                        if row.get("cwd") == str(cwd) and row.get("entrypoint", "cli") == "cli":
+                    if not isinstance(row, dict):
+                        continue
+                    if row.get("type") == "agent-setting":
+                        chief = row.get("agentSetting") == "chief"
+                    if row.get("type") == "user":
+                        # Project slugs can collide. Only include SDK conversations marked as chief.
+                        source = row.get("entrypoint", "cli")
+                        if row.get("cwd") == str(cwd) and (source == "cli" or (source == "sdk-py" and chief)):
                             return path
                         break
         except (OSError, ValueError, RecursionError):

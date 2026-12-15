@@ -200,6 +200,7 @@ src/shape_manipulator/
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # publish the fetched base and pin its commit for shaper passes
   chief_launch.py        # immutable diagnostics for each interactive chief boot
+  chief_host.py          # Claude Agent SDK and JSON lines for the experimental Chief tab
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
@@ -231,6 +232,11 @@ Decisions run once on a separate SSH process. Rebase PR has no timeout. Snapshot
 entries identify the instance. Each command logs its kind, duration, outcome and
 remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
+
+The experimental **Chief** tab uses a dedicated SSH process with no turn deadline.
+`macos/ChiefChat.swift` holds the conversation in memory and connects on New chat or
+Resume. Stop, switching projects and closing the window close the host's input.
+The app sends one decision per permission request. The terminal remains the primary chief.
 
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
@@ -435,6 +441,13 @@ message. Justin can give further feedback on the open PR.
   Run the printed `claude stop <job-id>`, then `sm -i <project> chief --continue`.
   The stop command uses Claude's short background job ID. Attaching or forking can
   bypass the chief arguments, hooks and tools. An inconclusive check lets the launch proceed.
+- **`sm -i <project> chief-host`** runs the installed Claude Code through the Python
+  Agent SDK. It shares the terminal launch preparation, session check and a per-UUID
+  lock with `sm chief`. The host appends the same guidance to the `claude_code` preset.
+  Keep stdout for JSON lines. Remove `ANTHROPIC_API_KEY` before any Claude probes
+  and require the SDK to confirm a first-party subscription before accepting input.
+  Use the displayed UUID for sequential resumes. The host requests the sm channel
+  but live notices have not worked in SDK testing.
 - **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
   Each record fixes the versions, paths, flags, environment, running-session check
   and published copy at boot. SessionStart and main-agent read refusals give recovery

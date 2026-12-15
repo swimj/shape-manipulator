@@ -67,7 +67,8 @@ DEFAULT_POLICY: dict[str, Any] = {
 # Verified against claude 2.1.326 and codex-cli 0.167.2; see AGENTS.md.
 # {placeholders} are filled in by the agent launcher (milestone 4+).
 # The chief and the shaper carry the project's coherence, so they get the strongest model.
-JUDGMENT_MODEL = ["--model", "opus", "--effort", "medium"]
+JUDGMENT = {"model": "opus", "effort": "medium"}
+JUDGMENT_MODEL = [word for name, value in JUDGMENT.items() for word in ("--" + name, value)]
 
 DEFAULT_AGENTS: dict[str, list[str]] = {
     "shaper": [
