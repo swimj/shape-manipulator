@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import sys
@@ -20,7 +21,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import StreamEvent
 
-from . import config, inspection
+from . import chief_config, config, inspection
 from .chief_attach import FRAME_LIMIT, decode, valid_request
 
 if TYPE_CHECKING:
@@ -142,10 +143,15 @@ class Conversation:
     async def permission(self, tool, inputs, context):
         # SDK control requests run concurrently with the session event reader.
         await self.initialized.wait()
+        command = inputs.get("command") if tool in ("Bash", "Monitor") else None
+        if tool == chief_config.CHANGE_TOOL:
+            args = inputs.get("args")
+            if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                return PermissionResultDeny(message="Expected sm config arguments.")
+            command = shlex.join(["sm", "config", *args])
         key = str(uuid4())
         answer = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
-            command = inputs.get("command") if tool in ("Bash", "Monitor") else None
             summary = command or context.title or tool
             reason = context.decision_reason or context.description or "Claude needs your permission."
             self.emit("permission", id=key, tool=self.clean(tool), text=self.clean(summary), reason=self.clean(reason))

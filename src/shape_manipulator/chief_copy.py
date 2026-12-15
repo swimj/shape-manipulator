@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -94,6 +95,24 @@ def _prepare(path: Path, repo: Path, revision: str) -> None:
     run_cmd(["git", "clone", "--shared", "--no-checkout", "--no-tags", "--origin", "codeline",
              "--", str(repo), str(path)])
     run_cmd(checkout, cwd=path)
+
+
+@contextmanager
+def scratch(cfg: Config, home: Path, snapshot: dict[str, str] | None):
+    """Keep build products out of the trusted workspace and every publication slot."""
+    with tempfile.TemporaryDirectory(dir=home.resolve(), prefix=".chief-") as directory:
+        root = Path(directory)
+        for name in ("tmp", "cache"):
+            (root / name).mkdir(mode=0o700)
+        work = root / "work"
+        if snapshot:
+            # Use the launch SHA, even if another publisher has rotated current.
+            # A shared clone borrows objects but owns its index and all its refs.
+            _prepare(work, Project.from_config(cfg, home).repo.resolve(), snapshot["commit"])
+            run_cmd([*_git(work), "remote", "remove", "codeline"], cwd=work)
+        else:
+            work.mkdir(mode=0o700)
+        yield root
 
 
 def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
