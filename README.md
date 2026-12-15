@@ -284,13 +284,25 @@ launch onward. Switching tabs or projects, closing the window and sleeping the l
 leave the chat on the mini. On wake or reconnect the tab catches up and shows pending
 permissions. Review the command and reason before choosing **Allow** or **Deny**.
 
+When `sm upgrade` installs a release, an idle Chief chat picks up the new code,
+prompt and tools automatically. The tab resumes the same conversation right away
+if connected, or when it reconnects to that chat. The messages already on screen
+stay in place. If a turn is running or an approval is pending, the upgrade says
+why the chat stayed on the old version. To switch after the turn finishes, use
+**Stop** and then **Resume**. This also works for a host that lacks upgrade support.
+
+Only an upgrade can trigger automatic resume. A Stop, timeout or failure ends
+the chat. If the tab reports an incompatible protocol, it stops retrying. Check
+for updates to both the app and `sm` on the mini.
+
 **Interrupt** stops a turn. **Stop** ends the session and denies pending requests.
 The app asks for confirmation during a turn. To continue in a terminal, copy the
 conversation ID, press **Stop**, then run `sm -i <project> chief --resume <id>`.
 Exit the terminal chief before resuming in the app. Use the terminal for live channel notices.
 
-Run `sm -i <project> chief-host --status` to check the conversation ID, attachment,
-pending requests and detached idle time. A detached chat times out after 12 hours
+Run `sm -i <project> chief-host --status` to check the running host's sm version,
+conversation ID, attachment, pending requests and detached idle time.
+A detached chat times out after 12 hours
 idle or waiting for permission. A working turn can continue. To set a two-hour
 timeout starting with the next launch, run
 `sm -i <project> config policy.chief_idle_seconds 7200`.

@@ -33,8 +33,12 @@ The `chief-usage` job runs `sm record-chief` hourly. It picks up open and resume
 The `chief-host` job uses the same Claude configuration directory and starts only
 when the Mac app or `sm -i <project> chief-host --attach` requests a chat. It runs in
 the desktop login for Keychain access. Use `sm -i <project> chief-host --status`
-to inspect it. Reconnect in the Chief tab and press **Stop** to end it. Keep the job
-running across server restarts. A forced kickstart would terminate the conversation.
+to inspect the running version and session. Server restarts leave the chat running.
+After a release upgrade restarts the server, sm asks an idle chat to end so the
+tab can resume it on the new version. A working chat or one awaiting permission
+stays on the old version. A forced kickstart would terminate the conversation.
+If an upgrade defers a changed Chief job definition, press **Stop** when the
+chat is idle and run `sm -i <project> install-launchd` to load that definition.
 
 Reinstall after changing a schedule, executable location, or tool PATH. A schedule change reloads the affected job. A path change takes effect the next time a job starts through the launcher. `sm upgrade` also restarts each server after active role runs finish.
 

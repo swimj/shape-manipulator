@@ -242,8 +242,13 @@ The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline
 `macos/ChiefChat.swift` tries `chief-host --reattach` when the tab opens and uses
 `--attach` for New chat and Resume. Switching tabs or projects, closing the window
 and sleep detach. On wake or connection loss the tab reconnects with its stream UUID
-and last complete sequence. Only a confirmed user action ends a busy session with
-Stop. A takeover leaves the old client disconnected. The terminal remains the primary chief.
+and last complete sequence. Only a matching `upgrade` end for that stream permits
+automatic resume. The app passes the old stream and conversation UUIDs to
+`--attach --resume` and keeps the displayed transcript as a prefix when the new
+host confirms `continued_from`. A reset replaces only the current stream's part.
+An incompatible handshake or unknown frame stops retries with a visible diagnostic.
+Stop requires confirmation during a turn. A takeover leaves the old client disconnected.
+The terminal remains the primary chief.
 
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
@@ -452,8 +457,14 @@ message. Justin can give further feedback on the open PR.
 - **`sm -i <project> chief-host --attach [--resume <uuid>]`** connects to the
   instance's private `chief.sock` or kickstarts its `chief-host --serve` LaunchAgent
   in `gui/<uid>`. Only that job holds the live chat across SSH disconnects and server
-  restarts. `--status` inspects the session without attaching.
-  `--reattach --stream <uuid> --after <seq>` reconnects only to the same host run.
+  restarts. `--status` includes the host's launch-time `sm_version`.
+  `--reattach --stream <uuid> --after <seq>` never launches Claude. It can reach
+  the same stream or its running upgrade continuation if the first reply was lost.
+  The owner-only socket accepts a separate `upgrade` request. Check for a turn
+  or pending permission and set the stop flag in one event-loop turn. After clean
+  shutdown, write the old stream, session UUID and `reason="upgrade"` to
+  `chief-end.json` before removing the socket. Verify that record under the host lock
+  for `--attach --resume <uuid> --stream <old-uuid>`. Consume it on launch.
   A new attachment takes over.
   Redact before buffering. Replay the missing events or stream a reset from the
   anonymous transcript, then restore pending requests. EOF detaches. A `stop`
@@ -582,9 +593,11 @@ Cut a release once Justin gives the go.
 dispatcher finishes all its active runs and leaves new packets and blocked-run replies for the
 new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
 an instance's LaunchAgents are refreshed and all six role locks are free, it restarts the
-server under those locks, clears that instance's mark and kicks its dispatcher. `sm status`
-shows the pause. Dispatch ignores marks from exited upgrade processes and marks older than
-24 hours.
+server under those locks, clears that instance's mark and kicks its dispatcher.
+It asks the Chief tab host once to end if idle and reports why a chat stays on the
+old version. Never force-restart the host or wait for a turn or permission.
+`sm status` shows the pause. Dispatch ignores marks from exited upgrade processes
+and marks older than 24 hours.
 
 One-time setup of the release account and the feed is in [macos/UPDATES.md](macos/UPDATES.md).
 
