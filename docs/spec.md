@@ -865,13 +865,20 @@ While the window is open, the app also fetches slim snapshots for the other disc
 The experimental **Chief** tab opens `sm -i <instance> chief-host --reattach` in a
 dedicated SSH process with the same host validation, quoting and pinned installation
 as snapshots. If there is no live chat, New chat uses `--attach` and Resume adds
-`--resume <conversation-uuid>`. The tab shows plain text, tool names, shell commands
-and approval reasons. Allow and Deny apply to one request. Interrupt stops the turn.
+`--resume <conversation-uuid>`. User and chief messages render as selectable Markdown.
+The tab appends blocks for messages, tool groups and notices. Streaming text updates
+only the current message. Consecutive tool calls within a turn share a compact count
+and summary that expands to list each call. The approval panel shows the reason
+above the command. Allow and Deny apply to one request. Interrupt stops the turn.
 Stop explicitly ends the conversation and asks for confirmation during a turn.
 
 Leaving the tab, switching projects, closing the window and sleep close the relay.
-Changing host or project also clears the local transcript, draft and cursor. While
-the tab is open, wake and network changes replace the relay. A lost connection retries
+The window keeps the transcript, draft, conversation UUID and cursor in memory for
+each host and instance. Hidden chats make no requests. Returning immediately shows
+the cached blocks and requests only missed events. If the host has no matching
+stream or end record, the tab tries discovery once without the cursor. A new
+unrelated stream starts its own transcript. While the tab is open, wake and
+network changes replace the relay. A lost connection retries
 with backoff up to 15 seconds. Reattachment uses the host run's UUID and the last
 complete event sequence. The tab renders each sequenced event once, including the
 host's echo of an accepted user message. It commits a reset and its cursor together
@@ -1129,11 +1136,13 @@ conversation. The host sequences redacted events starting at 1 and keeps up to
 2,048 events and 4 MiB in memory. With `--stream <uuid> --after <seq>`, the
 client reattaches to that launch. If the first handshake of an upgrade continuation
 was lost, the running successor also accepts the preceding stream UUID and starts
-replay at zero. After `attached` the host sends events
-newer than the cursor in order. For an older gap, `reset` starts a complete
-replacement using unnumbered display frames from an anonymous temporary file.
-It includes only this launch's redacted transcript, followed by any new events
-that arrived during the reset. The host resends outstanding permission requests
+replay at zero. After `attached` the host sends events newer than the cursor in
+order. An anonymous temporary file holds this launch's redacted, numbered frames,
+including permission events. The host indexes every 256th frame so a matching
+stream cursor can retrieve just the missing suffix beyond the memory buffer.
+For discovery beyond the buffer, `reset` starts a complete replacement using
+unnumbered display frames from that file. The host then sends any new events
+that arrived during replay. It resends outstanding permission requests
 missing from the replay by request ID. The `caught_up` frame supplies the sequence
 through which the display is current and the ready and busy states. Live events
 continue from there. A slow or disconnected relay can fall behind without blocking Claude.
@@ -1200,6 +1209,10 @@ checks. A Stop, timeout, error or crash never authorizes a resume.
   `end` and `error`. It accepts `message` with text, `permission` with the matching ID
   and a Boolean `allow`, `interrupt` and `stop`. The input reader remains active while the
   SDK waits for permission. Interrupt cancels outstanding approvals. Detach preserves them.
+- For Bash and Monitor approvals, the SDK launch's PreToolUse hook also supplies
+  the rule reason as the updated tool description. Claude Code's own path checks
+  can omit the hook reason from the SDK decision field. The host uses the decision
+  reason when present and falls back to the description. The command stays intact.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
   session UUID, launch kind, resume selection, channel flag and effective `allow_bash`
