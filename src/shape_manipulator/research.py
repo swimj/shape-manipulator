@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import agents, chief_copy, chief_reads
 from .config import Config
-from .core import HANDLES
+from .core import available_handles
 from .ids import new_id
 from .store import Store
 
@@ -28,13 +28,16 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def packet_file_server(db: Path) -> dict:
-    return {"type": "stdio", "command": sys.executable,
-            "args": ["-I", "-m", "shape_manipulator.investigator_files", str(db.resolve())]}
+def packet_file_server(cfg: Config) -> dict:
+    args = ["-I", "-m", "shape_manipulator.investigator_files", str(cfg.db_path.resolve())]
+    if cfg.service_runbook:
+        args.append(str((cfg.instance_dir or cfg.db_path.parent).resolve()))
+    return {"type": "stdio", "command": sys.executable, "args": args}
 
 
-def investigator_tools() -> list[str]:
-    reads = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "research" in spec.roles and not spec.writes]
+def investigator_tools(cfg: Config) -> list[str]:
+    reads = [f"mcp__sm__{name}" for name, spec in available_handles(cfg.service_runbook).items()
+             if "research" in spec.roles and not spec.writes]
     return [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *reads]
 
 
@@ -56,7 +59,7 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
         "hooks": {"PreToolUse": [{"matcher": "^(Read|Grep|Glob)$",
                                  "hooks": [{"type": "command", "command": read_guard}]}]},
     }
-    allowed = [*investigator_tools(), "mcp__sm__research_report"]
+    allowed = [*investigator_tools(cfg), "mcp__sm__research_report"]
     definition = {"description": "Answer the chief's queued question.", "omitClaudeMd": True, "tools": allowed,
                   "prompt": investigator_prompt(code) + "\n" + agents.prompt("research.md")}
     argv = ["claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
@@ -65,7 +68,7 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
             "--agent", "investigator", "--tools", ",".join([*agents.READ_TOOLS, *WEB_TOOLS]),
             "--allowedTools", *allowed, "--max-turns", str(MAX_TURNS), "--output-format", "json"]
     servers = {"sm": {"type": "http", "url": cfg.mcp_url, "headers": {"Authorization": f"Bearer {token}"}},
-               "packet_files": packet_file_server(cfg.db_path)}
+               "packet_files": packet_file_server(cfg)}
     return agents.RunPlan("research", run_id, runs, argv, json.dumps(question, ensure_ascii=False),
                           runs / f"{run_id}.log", mcp_path, subject=question["id"], mcp_servers=servers)
 

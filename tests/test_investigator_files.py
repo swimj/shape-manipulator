@@ -79,3 +79,58 @@ def test_live_packet_files(tmp_path, closed):
         asyncio.run(exercise())
     finally:
         db.close()
+
+
+def test_paged_service_log_is_the_only_service_file_for_both_investigators(tmp_path):
+    from shape_manipulator import research
+
+    home = tmp_path / "instance"
+    cfg, _ = config.init(home / "config.toml", project_name="demo")
+    with config.edit_config(home / "config.toml") as doc:
+        doc["service"] = {"runbook": "ops/service.toml"}
+        doc["server"]["db_path"] = str(tmp_path / "other" / "custom.db")
+    cfg = config.load(home / "config.toml")
+    Store(cfg.db_path).close()
+    launch = cli.chief_launch_config(cfg, home)
+    investigator = json.loads(launch.flags["agents"])["investigator"]
+    interactive = investigator["mcpServers"][0]["packet_files"]
+    background = research.plan_run(cfg, home, {"id": "q-1"}, "dummy", "run_test")
+    assert interactive == background.mcp_servers["packet_files"]
+
+    root = home / "service"
+    log = root / "logs/service.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("older\n" + "漢" * 16000 + "\nrecent")
+    data = root / "data/private"
+    release = root / "releases/current/service.log"
+    for path in (data, release, root / "logs/other", root / "launch"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("private")
+
+    async def exercise():
+        async with stdio_client(StdioServerParameters(**interactive)) as (r, w), ClientSession(r, w) as client:
+            await client.initialize()
+
+            async def read(path, offset=0):
+                return await client.call_tool("read", {"file_path": str(path), "offset": offset})
+
+            page = (await read("service/logs/service.log")).structured_content
+            last = (await read(log, page["next_offset"])).structured_content
+            assert page["content"] + last["content"] == log.read_text() and last["next_offset"] is None
+            for path in (data, release, root / "logs/other", root / "launch", root / "logs/../data/private"):
+                assert (await read(path)).is_error
+            for path in (root, root / "logs", release.parent, data.parent):
+                assert (await client.call_tool("search", {"path": str(path)})).is_error
+            log.unlink()
+            log.symlink_to(data)
+            assert (await read(log)).is_error
+            log.unlink()
+            os.link(release, log)
+            assert (await read(log)).is_error
+            log.unlink()
+            log.write_text("retained after removal")
+            with config.edit_config(home / "config.toml") as doc:
+                del doc["service"]
+            assert (await read(log)).is_error
+
+    asyncio.run(exercise())
