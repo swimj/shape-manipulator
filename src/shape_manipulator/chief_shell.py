@@ -50,6 +50,8 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
         if (home / name).is_symlink():
             private.append(str((home / name).resolve()))
     state = [db, db + "-wal", db + "-shm", db + "-journal", db + ".chief-wake", log, log + ".1"]
+    if cfg.service_runbook:
+        state.append(str(home / "service"))
     protected = [
         str(workspace), *checkouts, *private, *state, str(home / "runs"), str(home / "locks"),
         str(home / "shaper-code"), str(worktrees),

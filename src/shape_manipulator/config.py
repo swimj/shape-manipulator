@@ -344,6 +344,7 @@ class Config:
     instance_dir: Path | None = None
     implementer: dict[str, Any] = field(default_factory=dict)
     routes: dict[str, dict[str, str]] = field(default_factory=dict)
+    service_runbook: str | None = None
 
     @property
     def route_settings(self) -> dict[str, dict[str, str]]:
@@ -461,6 +462,15 @@ def from_document(path: Path, data: dict) -> Config:
     server = data.get("server", {})
     project = dict(data.get("project", {}))
     project.pop("transition", None)
+    runbook = None
+    if "service" in data:
+        service = data["service"]
+        if not isinstance(service, dict) or set(service) != {"runbook"}:
+            raise ValueError("[service] requires exactly one key, runbook")
+        runbook = service["runbook"]
+        if (not isinstance(runbook, str) or not runbook.strip() or "\0" in runbook
+                or Path(runbook).is_absolute() or not Path(runbook).parts or ".." in Path(runbook).parts):
+            raise ValueError("service.runbook must be a relative file path inside the repository")
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
@@ -483,7 +493,7 @@ def from_document(path: Path, data: dict) -> Config:
         port=int(server.get("port", DEFAULT_PORT)),
         db_path=Path(server.get("db_path", path.parent / "state.db")).expanduser(),
         tokens={k: v for k, v in dict(data.get("roles", {})).items() if k in ROLES},  # old configs list "implementer"
-        project=project,
+        project=project, service_runbook=runbook,
         policy={**DEFAULT_POLICY, **policy},
         agents={**DEFAULT_AGENTS, **data.get("agents", {})},
         implementer=dict(data.get("implementer", {})), routes=routes,
@@ -542,6 +552,8 @@ def render(cfg: Config) -> str:
         lines += [tomlkit.dumps({"routes": cfg.routes}).rstrip(), ""]
     if cfg.implementer:
         lines += [tomlkit.dumps({"implementer": cfg.implementer}).rstrip(), ""]
+    if cfg.service_runbook is not None:
+        lines += [tomlkit.dumps({"service": {"runbook": cfg.service_runbook}}).rstrip(), ""]
     if cfg.project:
         lines.append("[project]")
         lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items() if k != "transition")
