@@ -25,6 +25,7 @@ UNLOGGED_COMMANDS = {"instances", "serve", "check-shaper", "tick", "record-chief
 REDACTED = "[redacted]"
 # These fields have choices enforced by the CLI parser.
 CHOICE_FIELDS = {
+    "service": {"action"},
     "research-thread": {"action"}, "decide": {"action"}, "call": {"handle", "role"}, "config": {"key"}, "mcp-config": {"role"}, "spend": {"by"},
 }
 PUBLIC_SETTINGS = {

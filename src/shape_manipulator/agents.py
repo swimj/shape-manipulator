@@ -88,7 +88,7 @@ class RunResult:
 def has_work(store: Store, role: str, *, now: datetime | None = None) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    if store.query_one("SELECT 1 FROM events e WHERE seq > ? AND ledger NOT IN ('inbox','research','sync')"
+    if store.query_one("SELECT 1 FROM events e WHERE seq > ? AND ledger NOT IN ('inbox','research','sync','service')"
                        " AND actor NOT GLOB 'research:*' AND actor NOT GLOB ?"
                        f" AND (? != 'shaper' OR (e.kind != 'item_revisit_due' AND {VISIBLE_TO_SHAPER})) LIMIT 1",
                        (cursor, f"{role}:*", role, utc_iso(now or datetime.now(UTC)))):

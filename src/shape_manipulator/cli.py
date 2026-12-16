@@ -205,6 +205,11 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     out.extend([f"Next sync: {timing}" + (" (due)" if sync["due"] else ""), ""])
     if paused:
         out.extend([upgrade_pending.PAUSED, ""])
+    if cfg.service_runbook:
+        from .service import describe, history
+
+        service = history(store)
+        out.extend(["Needs you · service" if service["needs_you"] else "Service", f"  {describe(service)}", ""])
     actions = unseen_app_actions(store)
     if actions:
         out.append("Mac app actions since the chief's last look")
@@ -916,6 +921,38 @@ def cmd_record_chief(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_service(args: argparse.Namespace) -> int:
+    from .service import Service, ServiceError, describe
+
+    cfg = config.load()
+    try:
+        with closing(_store(cfg)) as store:
+            service = Service(cfg, store)
+            if args.action == "logs":
+                print(service.logs(args.last), end="")
+                return 0
+            if args.action == "status":
+                status = service.status()
+                state = "running" if status["running"] else "stopped" if status["loaded"] else "not loaded"
+                print(f"{cfg.name}: {state} · {describe(status)}")
+                return 0
+            if args.action == "deploy":
+                result = service.deploy(args.commit)
+            elif args.action == "rollback":
+                result = service.rollback()
+            else:
+                result = service.restart()
+            for warning in result["warnings"]:
+                print(f"warning: {warning}", file=sys.stderr)
+            if result["release"] is None:
+                print(f"{cfg.name}: rollback stopped the unconfirmed first release")
+            else:
+                print(f"{cfg.name}: {args.action} succeeded · {result['release']} · health check passed")
+    except (config.LockBusy, ServiceError, OSError, subprocess.SubprocessError) as exc:
+        return _failure(args, 1, exc, "service: ", "Service command failed")
+    return 0
+
+
 def cmd_install_launchd(args: argparse.Namespace) -> int:
     from . import agents, launchd
 
@@ -1545,6 +1582,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("serve", "one instance", "run the MCP server (streamable HTTP, localhost only)")
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
+
+    p = command("service", "one instance", "manage the project's local server declared in [service]")
+    actions = p.add_subparsers(dest="action", required=True)
+    deploy = actions.add_parser("deploy", help="build and activate a fetched base-branch commit")
+    deploy.add_argument("--commit", metavar="SHA", help="commit on the base branch (default: latest fetched tip)")
+    actions.add_parser("status", help="show running state, current and previous releases and last deploy")
+    logs = actions.add_parser("logs", help="tail build and server output")
+    logs.add_argument("-n", dest="last", metavar="N", type=int, default=40, help="lines to show (default 40)")
+    actions.add_parser("restart", help="restart and health-check the current release")
+    actions.add_parser("rollback", help="activate and health-check the previous release")
+    p.set_defaults(func=cmd_service)
 
     p = command("install-launchd", "one instance", "install this instance's server and timer jobs at login")
     p.add_argument("--render-only", type=Path, metavar="DIR", help="write plists to DIR for inspection")

@@ -824,6 +824,8 @@ class Core:
     def status(self, caller: Caller, guidance_version: str | None = None,
                tools_version: str | None = None, peek: bool = False) -> dict[str, Any]:
         cursor_role = "shaper:status" if caller.role == "shaper" else "chief:status"
+        settings = self._settings()
+        service_status = None
         with self.store.transaction():
             last_look = self.store.get_cursor(cursor_role)
             now = self.clock()
@@ -844,6 +846,10 @@ class Core:
             app_actions = None
             questions = None
             if caller.role == "chief":
+                if settings.service_runbook:
+                    from .service import history
+
+                    service_status = history(self.store)
                 app_actions = unseen_app_actions(self.store)
                 questions = research_status(self.store, self.store.get_cursor("chief:research"), all_answers=peek)
                 if not peek:
@@ -905,7 +911,7 @@ class Core:
             "awaiting_resume": [self._summary(p) for p in blocked if p["reply_queued"]],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
-            "lesson_proposals": lessons.proposals(self.store, self._settings().policy["lesson_issue_repo"], self.project),
+            "lesson_proposals": lessons.proposals(self.store, settings.policy["lesson_issue_repo"], self.project),
             "recent_steers": _rows(self.store.query(RECENT_STEERS)),
             "items": {"open": count("open"), "held": count("held"), "in_packet": count("in_packet")},
             "wiki_gaps": self._gap_stats(),
@@ -922,6 +928,8 @@ class Core:
             result["holds_due_since_last_look"] = due_holds
         if questions is not None:
             result["research"] = questions
+        if service_status is not None:
+            result["service"] = service_status
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
@@ -1309,7 +1317,7 @@ class Core:
                          " VALUES (?, ?, ?)", (caller.actor, through, cutoff))
             held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at > ?", (now,))[0]
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
-                AND e.ledger NOT IN ('inbox', 'research', 'sync') AND e.actor NOT GLOB 'research:*'
+                AND e.ledger NOT IN ('inbox', 'research', 'sync', 'service') AND e.actor NOT GLOB 'research:*'
                 AND e.kind != 'shaper_input_measured' AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
         for item in items:
             item.pop("revisit_due_seq")
