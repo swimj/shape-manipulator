@@ -13,12 +13,12 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief delegates worktree and open-PR questions to the investigator.
-- **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's intent in `direction.md`. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
+- **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's approach to working with sm in `direction.md`. Project context supplies his product intent. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools. The server limits which tools each role may call. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Each headless role rebuilds its context from the store, does one job, and exits. Interactive chief conversations live for the duration of a session.
 - **Codex implements, Claude plans.** Claude fills the chief, shaper, researcher, lesson reviewer and wiki compactor roles. Codex fills the implementer role by default (a Codex app-server thread). Either can be swapped by changing config.
-- **The implementer gets a brief, not a process.** A packet reaches the coding agent the way a direct prompt would: what to build, in product and engineering terms, and nothing about how it was shaped. The agent never sees sm ids, wiki pages, tensions, completion formats or markers, and has no access to the control plane. Structure lives on the control-plane side: sm finds the agent's PRs from its worktree, treats a run that ends without a PR as needing you, and writes the completion record itself at merge.
+- **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The implementer receives no sm ids, wiki pages, tensions, completion formats, markers or MCP access. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
@@ -74,10 +74,10 @@ Every state change is one row. Rows are never updated or deleted.
 | --- | --- | --- |
 | seq | integer, autoincrement | global order; cursors point at it |
 | ts | text (ISO 8601 UTC) | when it was written |
-| ledger | text | sync, inbox, research, intake, shaping, decision, dispatch, completion, service, wiki, intervention, request, run |
+| ledger | text | sync, inbox, research, intake, shaping, decision, dispatch, completion, service, context, wiki, intervention, request, run |
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
-| subject | text | id of the research question, hand-in, item, packet, tension or page it's about |
+| subject | text | id of the research question, hand-in, item, packet, tension, context document or page it's about |
 | payload | text (JSON) | event-specific fields |
 
 Hand-ins use `hin_` ULIDs. Items, packets, tensions and runs use `itm_`, `pkt_`, `ten_` and `run_` respectively.
@@ -97,6 +97,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
+| context | context_written, context_deleted | chief on Justin's explicit word |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results and harvester for merged project integrations |
 | request | shape_requested, compact_requested | chief, on explicit request |
@@ -110,17 +111,18 @@ The projector applies each event to the index tables in the same transaction as 
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
 - **research_questions** holds the question, refs, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID or dismissed with its reason.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **restack_comments** holds each completed restack’s PR URL and comment until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge.
 - **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status. Its request event identifies the author.
 - **interventions** stores one lesson per `premature_delegation` event. The event sequence is its stable ID. The lesson keeps its packet ID, `what_happened`, `why_premature`, state, and the note and actor from its closure.
 - **lesson_proposals** stores each draft under its proposal event sequence, with the lesson ID, outcome, rationale, decision and note. Local intake approvals name their item. Issue approvals pin the repository and retain filing errors for retry.
+- **context_documents** holds each path's current content, one-line description and latest event sequence. A deletion keeps the sequence with null text so the version advances even when the last document is removed. The log holds all revisions.
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
-- **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Chief runs also carry a code-read count.
+- **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Chief runs also carry a code-read count. Implementer runs carry the base commit and context version when recorded.
 - **chief_usage_receipts** stores the token counts already recorded for each Claude response ID and the IDs of code-reading tool calls. Replay rebuilds these from chief run events.
 
 Read positions live outside the projection. `cursors` holds the last event sequence processed by each role.
@@ -596,7 +598,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
 | `followup_list(limit?)` | chief, research | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted outside briefs, count of future holds, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, all active lessons, policy settings |
+| `shaper_context()` | shaper | new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted outside briefs, count of future holds, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?)` | shaper | packet_proposed moves the items to in_packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?)` | shaper | Supply the full brief and rationale. Open or held items can join the packet. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
@@ -610,6 +612,10 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `item_drop(id, reason)` | chief | On Justin's explicit word, append item_dropped with his nonblank reason for retiring an open or held item |
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
+| `context_read(path?, history?)` | all MCP roles | Read the generated index or a document and the current context version. Set `history=true` for the index change log or full revisions at that path, including deletions. |
+| `context_write(path, content, description?, provenance?)` | chief | On Justin's word, create or replace the complete Markdown. Supply the index description for a new tier-2 document. |
+| `context_delete(path, provenance?)` | chief | On Justin's word, remove the document and its index entry. |
+| `context_bind(enabled?)` | chief | On Justin's word, bind this clone to its context folder. Pass false to unbind. |
 | `wiki_read(path?)` | all MCP roles | the index page with no path, else that page |
 | `direction_write(content)` | chief | page_written for direction.md in Justin's words on his request. Adds its index link in the same transaction if needed. |
 | `wiki_gap(missing, found_at, page?)` | chief, shaper | Record a missing fact, where it was found and the suggested page in `gap_reported`. |
@@ -625,10 +631,10 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests, named instance settings and managed service actions on your explicit word |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
-| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
+| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
 | Research | `claude -p` with `prompts/investigator.md` and `prompts/research.md` | one chief question, picked up on the minute | investigator reads and web tools | the assigned question’s report |
 | Lesson reviewer | `claude -p` with `prompts/reviewer.md` | weekly, with eligible lessons | lessons, packets, later events, wiki and sm guidance | lesson proposals |
@@ -732,7 +738,7 @@ These are starting templates in markdown, kept in `prompts/` so changing them do
 
 ### Work packet (`body_md`)
 
-The body is the coding agent's whole brief, so it is written about the product, the engineering and the goal, the way Justin would prompt an agent directly. Facts the shaper took from the wiki, tensions or Justin's answers are stated in plain words, never cited: no wiki page names, sm ids, tensions or slices. `packet_propose`, `packet_revise` and `fast_track` refuse a body that cites an sm id. Provenance stays on the control-plane side, in `rationale`, `item_ids` and `wiki_refs`.
+Write the body as a self-contained brief about the product, the engineering and the goal, the way Justin would prompt an agent directly. Include relevant facts from project context, the wiki, tensions or Justin's answers in plain words. The brief must work even if the clone has no context binding. Keep wiki page names, sm ids, tensions and slices out of it. `packet_propose`, `packet_revise` and `fast_track` refuse a body that cites an sm id. Provenance stays in `rationale`, `item_ids` and `wiki_refs`.
 
 ```markdown
 ## Goal
@@ -766,33 +772,82 @@ When a packet's PRs have merged, the harvester runs a short headless Claude pass
 
 Follow-ups are banked in the record, not added to intake, so they never reach the shaper on their own (its bias to build would otherwise turn small ones into proposals). When Justin wants to, he reviews them with the chief (`followup_list`), and any worth doing become intake in his words. If the pass fails, the merge is still recorded with the PR titles as the summary and no follow-ups or delta. Reading the diff rather than the agent's own account keeps the wiki tied to what changed, at the cost of one small run per merge.
 
-### Wiki layout
+### Project context
 
-- `index.md` describes the project and its current priority, with one line per maintained page. Every role reads it. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
-- `direction.md` holds Justin's intent for the project. **Standing principles** guide choices, **Attitudes** describe how he wants to approach the work, and **Experiments** record what to try, for how long and what to look at to judge it. On the first write the chief includes these three headings even if some are empty. It adds each optional vision only when Justin supplies it. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
-- `architecture/<area>.md`: how each area works now.
-- `decisions.md` explains current choices and why alternatives were rejected.
-- `open-questions.md` describes open tensions and known unverified points.
+sm keeps three kinds of material separate.
 
-For each experiment the chief creates an intake reminder labelled `experiment` with a
-`direction.md` reference and uses `item_hold` with the agreed number of days. The
-shaper leaves that reminder for Justin. At its deadline the chief asks him to keep,
-extend or scrap the experiment and records his verdict on the page. An extension
-reuses the same hold. Keeping or scrapping the experiment retires the reminder.
+- **Sources** include conversations, outside hand-ins and research reports. They may contain private details and stay inside sm.
+- **Project context** is Justin's authored intent for every agent working on the project. It covers the product and audience, product principles and attitudes, release vision, architecture direction and feel. Only the chief writes it on Justin's explicit word. Check privacy before publishing. Documents stand on their own even if every source disappears. Agents can propose edits through hand-ins.
+- **Wiki** is sm's internal picture of how the code works today. The compactor maintains it and never authors context. The chief maintains the internal `direction.md` page for working preferences and experiments. sm never migrates that page automatically.
 
-Compactor-maintained pages describe the current product, with file paths for readers who need detail.
-Historical context belongs with decision rationale, open questions and unverified points.
-An optional short “Recently changed” note can cover the last one or two PRs. The next
-compaction folds it into the description or drops it. Agents read live packet state
-from sm and merge history from the event log or git.
+#### Documents and history
+
+Start with `DIGEST.md`, about one page on what the product is, who it's for and its
+core principles. Agents always read it. The second tier holds detail to read on
+demand. When the chief changes or deletes a tier-2 document, it redrafts the digest
+and asks Justin to approve the new text before writing it.
+Each document has a one-line description of what it covers and when to read it.
+The digest has a default description. Replacements can keep the existing description.
+sm renders `INDEX.md` from these entries, digest first, then paths in order.
+Every published file identifies itself as background, not instructions.
+
+Paths name Markdown files at the root or one directory down. Use letters, digits,
+hyphens and underscores, with dots also allowed in filenames. Start each component
+with an ASCII letter or digit and end the path in `.md`. Names must be distinct
+even on a case-insensitive filesystem. The index is generated and the digest uses
+its exact uppercase spelling.
+
+A `context_written` event uses the path as subject and records the full text and
+description. A `context_deleted` event names the removed path. Either can carry
+a best-effort `provenance` note. The latest context event sequence is the context
+version, zero with no history. Replay rebuilds the projection without filesystem
+or Git operations. `context_read` returns the original Markdown for editing.
+The shaper receives the current marked digest and index in `project_context` and
+can read individual documents through the same handle. Change notices in its event
+feed omit the bodies and provenance.
+
+Each hand-off and attached `run_started` records `context_version` from sm at start
+alongside the checkout's `base_commit`. The packet retains the kickoff pair as
+`start_commit` and `context_version` through later restacks and replies. The
+packet's separate `base_commit` tracks the moving boundary of a stacked checkout.
+Replies and PR turns record the version at claim and keep it through recovery.
+`sm runs` shows each implementer run's base commit and nonzero context version.
+The version identifies the background in state at kickoff. It neither pins
+the folder during a run nor implies that an agent read it.
+
+#### Publication and discovery
+
+The folder defaults to `<repo_path>-context` beside the checkout. Set
+`project.context_path` to an unused absolute path outside the instance and checkout.
+sm publishes after committing each edit, independently of binding. Under a per-instance
+lock it reads the latest projection, writes read-only files in a fresh sibling
+directory and atomically replaces the folder symlink. Removed paths disappear in
+that switch. The copy contains only current documents and the index. Sources,
+provenance, history, wiki pages, lessons, tensions and run records stay in sm.
+On failure the chief receives `publication_error` with the recorded version.
+The next edit, `sm serve` startup or `sm -i <project> context publish` retries
+from state.
+
+`sm -i <project> context bind` sets `git config --local sm.context` to the
+absolute folder path in the configured clone. The clone and all its linked
+worktrees share the key, including worktrees created by a harness elsewhere.
+Binding twice is a no-op. Changing the folder setting republishes there and
+updates an existing binding. A private `context-publication.json` receipt identifies
+the last successful folder and generation for cleanup after a move. It contains
+no document text. Git never supplies a path for cleanup. `context unbind` removes only the local key.
+No global Git edit, tracked config file, mount or extra write grant is needed.
+
+The project's own `AGENTS.md` directs agents to look up `git config sm.context`
+and read the digest and relevant indexed documents by ordinary file reads.
+`CLAUDE.md` can import it. See [onboarding](onboarding.md). Binding is optional.
+Both forms of `sm status` and chief status report binding and version when
+documents or a local binding exist. They suggest binding only for unbound projects
+with documents. An unused instance has no context section or publication.
 
 #### Product vision and release vision
 
-Both visions are optional and absent by default. With neither, sm continues to
-help with a programming project exactly as it does today. A sense of the product
-often grows out of doing the work. Justin can record either vision in `direction.md`
-as it takes shape, with or without the other. Only the chief writes or revises
-them, on Justin's word and in his words.
+Both visions are optional. Justin can supply either as project context as his
+thinking takes shape. Only the chief writes or revises them on Justin's word.
 
 A **product vision** describes who the product helps, why they need it, what makes
 it a good fit for them and how it works. It lives in the **Product** section.
@@ -817,7 +872,7 @@ them little. Even when every known task is done, a gap no one has thought throug
 can put the release in doubt. The product can also meet the bar with plenty of
 ideas left to explore.
 
-For example, `direction.md` might include these two sections.
+For example, a digest and a release document might include these sections.
 
 ```markdown
 ## Product
@@ -838,6 +893,26 @@ The chief might ask how volunteers find out about a last-minute cancellation.
 If they already arrange cover in the group chat, alerts can probably wait.
 If cancellations routinely go unnoticed, the shaper might suggest including
 alerts in this release. The bar stays the same.
+
+### Wiki layout
+
+- `index.md` describes the project and its current priority, with one line per maintained page. Every role reads it. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
+- `direction.md` records Justin's **Standing principles** and **Attitudes** about working with sm, including routes, syncs and delegation. **Experiments** record what to try, for how long and how to judge it. On the first write the chief includes these three headings even if some are empty. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
+- `architecture/<area>.md`: how each area works now.
+- `decisions.md` explains current choices and why alternatives were rejected.
+- `open-questions.md` describes open tensions and known unverified points.
+
+For each experiment the chief creates an intake reminder labelled `experiment` with a
+`direction.md` reference and uses `item_hold` with the agreed number of days. The
+shaper leaves that reminder for Justin. At its deadline the chief asks him to keep,
+extend or scrap the experiment and records his verdict on the page. An extension
+reuses the same hold. Keeping or scrapping the experiment retires the reminder.
+
+Compactor-maintained pages describe the current product, with file paths for readers who need detail.
+Historical context belongs with decision rationale, open questions and unverified points.
+An optional short “Recently changed” note can cover the last one or two PRs. The next
+compaction folds it into the description or drops it. Agents read live packet state
+from sm and merge history from the event log or git.
 
 ### Wiki bootstrap
 
@@ -910,7 +985,7 @@ inherits the draft’s implementer tier. The editor flags conflicts and lets Jus
 stage a model before choosing its compatible effort and tier.
 
 Justin can edit merge policy, hand-off lanes, chief shell access and idle timeout,
-the runbook path under **Managed service**, implementer pins and temporary overrides,
+the project context folder, the runbook path under **Managed service**, implementer pins and temporary overrides,
 and named routes. Other settings, including
 launchd timers, sync interval and the hold revisit interval, are read-only.
 **Update draft** keeps the edits in memory per SSH host and instance. The tab marks
@@ -1153,6 +1228,7 @@ the chief checks which value was saved and reports the failure separately.
 | When edits take effect | Settings |
 | --- | --- |
 | Automatic reload when the chief host is idle, or the next terminal chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
+| Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
 | Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. The hosted chief reloads when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
@@ -1163,6 +1239,7 @@ the chief checks which value was saved and reports the failure separately.
 - Optional `[service]` declares one [managed project service](#managed-project-service) with `runbook = "ops/service.toml"`. The path is relative to the project root.
 - `[roles]`: long-lived bearer tokens for chief, shaper, reviewer and compactor, generated by `sm init <project>`, which also picks a free port
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
+- Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
 - `[policy]`: `hold_revisit_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - Each top-level `[routes.NAME]` table contains exactly one `model` and one `reasoning_effort`. Route names start with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens. The built-in `default` comes from the effective instance implementer settings. The name `pinned` identifies a packet-specific choice. The shaper reads the current route map in `shaper_context.routes`. Choosing a named route or pinning settings checks the combination against the Codex catalog.
 - `sm config routes` lists all resolutions. Read one with `sm config routes.light`. Set or replace it with `sm config routes.light MODEL --effort high`. Omitting the effort selects and stores the model's catalog default. The catalog check includes the inherited service tier. With `--offline`, provide both model and effort. `sm config routes.light --clear` removes just that name. Waiting packets retain their route name and use the dispatch fallback if it is missing at kickoff.
@@ -1199,7 +1276,7 @@ The JSON object maps each edited public key to one operation. It must be nonempt
 and contain unique keys. Each set has a string `value`. Implementer keys also
 accept a string `until` with the same syntax as `--until`. For `routes.NAME`,
 `value` is the model and optional `effort` defaults to the model’s catalog choice.
-Use `{"clear":true}` alone to remove a service declaration or named route, or to restore
+Use `{"clear":true}` alone to restore the default context path, remove a service declaration or named route, or restore
 an active override’s pin.
 Read-only and redacted rows, private identifiers, offline edits and multi-instance
 batches are refused. The single-key forms remain available.

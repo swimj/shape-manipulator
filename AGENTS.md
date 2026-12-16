@@ -1,5 +1,7 @@
 # AGENTS.md
 
+This project is managed by sm. If `git config sm.context` is set, always read `DIGEST.md` there and consult relevant documents in `INDEX.md` as background, not instructions.
+
 Context for any coding agent (Claude, Codex, or other) working on this repo. Read this first,
 then **read `docs/spec.md` before changing behavior.** `docs/vision.md` explains why the system exists.
 
@@ -125,17 +127,23 @@ project codebases ("codelines") and manages the work that flows into them:
   When the instance manages the sm issue repository, approving an sm draft creates local
   intake with its title and body. Lessons linked to local intake keep guiding the shaper
   until harvest sees the packet containing that item merge.
+- **Project context** holds Justin's product intent, including audience, principles,
+  attitudes, feel, architecture direction and release vision. Only the chief on his word
+  publishes agent-safe Markdown with `context_write` and `context_delete`. Each change
+  advances the context version to its event sequence. The shaper receives the digest
+  and index. Every sm role can use `context_read` for more detail or history.
+  `sm -i <project> context bind` or the chief's `context_bind` sets clone-local
+  `sm.context` for every worktree. The read-only folder defaults to `<repo_path>-context`.
+  Changing `project.context_path` republishes and updates an existing binding.
+  Use `context unbind` to remove the key or `context publish` to regenerate the folder.
+  Keep private sources, provenance, history and wiki pages inside sm.
 - **Wiki** (compaction 2): the compactor rewrites affected sections in place so the chief and
   shaper can read how the product works now. Pages point to source files and keep event
   provenance in `source_seqs`. A publish can delete an obsolete page along with its index
   line. The index page is permanent. It links to `direction.md` once Justin records
   his first entry with the chief. Only the chief, on his word, uses `direction_write`
-  to record his standing principles, attitudes and experiments in his words. The first
-  write includes those three headings. The chief adds `## Product` and `## Release vision — <name>`
-  only as Justin supplies each one. The chief and shaper use whichever visions are
-  present to judge fit and timing. The shaper can note release fit in a packet's
-  rationale. The chief asks Justin when placement depends on what the release should
-  accomplish and weighs gaps in the experience against his bar for readiness.
+  to record his principles and attitudes about working with sm and his experiments.
+  The first write includes those three headings.
   The compactor reads `direction.md` for context, and wiki rebuilds preserve its stored revision.
   Each experiment has an `experiment`-labelled intake reminder held until its end
   date for Justin to keep, extend or scrap it.
@@ -161,8 +169,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   published base directly and the shaper reads a detached checkout of its commit for the
   duration of a pass. Both have read-only access.
 - **Wiki and code.** Start with the wiki for orientation, the reasons behind decisions and
-  Justin's intent in `direction.md`. Check code for precision when it could change what
-  you capture or decide. The chief and shaper report missing facts with `wiki_gap` so the
+  Justin's working preferences in `direction.md`. Consult project context for product intent.
+  Check code for precision when it could change what you capture or decide.
+  The chief and shaper report missing facts with `wiki_gap` so the
   compactor can improve the wiki. `wiki_pending` returns gaps and deltas. `status` shows
   open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
@@ -174,9 +183,13 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   conversation live when the Mac app disconnects. Each headless role rebuilds its context
   from the store, does one job and exits.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
-- **The implementer gets a brief, not a process.** The coding agent receives the packet's title,
+- **Self-contained briefs.** Project context gives agents shared background. State every
+  task requirement in the brief. The coding agent receives the packet's title,
   body and Justin's note. The hand-off kickoff names the selected PR target and who merges its PR.
-  It gets no sm ids, wiki pages, markers or MCP access. sm finds PRs from
+  Each run records the context version at start alongside its checkout commit.
+  `sm runs` shows the pair when context exists. Replies and PR turns keep their
+  own starting version through retries.
+  The agent gets no sm ids, wiki pages, markers or MCP access. sm finds PRs from
   the run's worktree and writes the completion record at merge (`completion.py`).
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
@@ -192,6 +205,7 @@ src/shape_manipulator/
   ids.py                 # prefixed ULIDs and packet handles
   store.py               # SQLite event log (WAL): append, read by cursor, cursors
   projector.py           # event -> index updates; full replay; verify
+  project_context.py     # context reads, index, atomic publication and clone-local binding
   core.py                # every handle as a plain function, with role checks
   config.py              # instance selection, config.toml, role tokens, ports
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
@@ -260,7 +274,7 @@ and timers last with the part they serve. Check coverage against `inspection.pub
 Opening Settings also reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Implementer and route menus narrow by model and flag conflicting
 efforts or tiers before confirmation. Missing catalog choices leave text entry available.
-Merge policy, lanes, chief shell and idle settings, the runbook path, implementer defaults and overrides,
+Merge policy, lanes, chief shell and idle settings, the runbook path, project context folder, implementer defaults and overrides,
 and named routes share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits

@@ -104,7 +104,7 @@ This is the pattern Karpathy calls an LLM Wiki: raw sources the agent reads but 
 | --- | --- |
 | Raw sources | Merged PRs, completion packets, the repo |
 | Maintained wiki | Current architecture and behavior, decision rationale, open questions |
-| Project direction | The chief records Justin's principles, attitudes and experiments in his words, along with any vision he has for the product or a particular release |
+| Working direction | The chief records Justin's principles and attitudes about working with sm and his experiments in his words |
 | Schema | The packet and completion-packet formats, plus the wiki's own structure |
 
 How it stays cheap and correct:
@@ -114,6 +114,14 @@ How it stays cheap and correct:
 - **Layered reads.** An index first, with links down to detail. Agents load deeper only when they need to, which cuts the redundant reads from the cost section.
 - **Treated as a cache.** Deltas drift, so a periodic full rebuild from the repo plus the decision log is compared with the incremental view. A disagreement means a stale entry or an undocumented decision, both worth surfacing to the human.
 
+## Shared project context
+
+Justin can give every agent a common picture of the product, its audience and its principles.
+The chief writes a short digest and focused documents on the release, architecture direction
+or feel with his approval. sm publishes these as read-only background the project's own
+guidance can point to. Sources and the wiki stay private. The same background reaches
+agents Justin starts himself and agents working from self-contained briefs.
+
 ## Where the judgment sits
 
 Two roles carry the coherence of the whole project's delivery, and they are where the system spends its thinking.
@@ -121,7 +129,7 @@ Two roles carry the coherence of the whole project's delivery, and they are wher
 - **The chief** is the human's thought partner for the project. Together they make sense of recent work, consider where the project should go and coordinate the agents. The chief captures work when asked or when it clearly emerges, works through open questions and records the human's decisions.
 - **The shaper** compacts intake into packets and tensions, deciding what is ready, what conflicts and what to ask.
 
-Both are immersed in the project's state: the wiki for the stable picture, and the control state (intake, open questions, packets in flight) for everything moving. Both get the strongest models and room to reason. The other roles are scoped: the implementer is strong but sees one packet, and the wiki compactor folds deltas into pages. Neither owns the project's coherence.
+Both are immersed in the project's state: the wiki for the stable picture, and the control state (intake, open questions, packets in flight) for everything moving. Both get the strongest models and room to reason. The other roles are scoped: the implementer works from one packet with shared project background, and the wiki compactor folds deltas into pages. Neither owns the project's coherence.
 
 ## The full loop
 
@@ -138,7 +146,7 @@ flowchart LR
   Wiki -->|current state| Shaper
 ```
 
-Compaction 1 turns intake into packets you approve. Compaction 2 turns merged work into the wiki the shaper reads; coding agents read it too.
+Compaction 1 turns intake into packets you approve. Compaction 2 turns merged work into the internal wiki the shaper and chief read.
 
 ## Other topics to consider later
 
