@@ -62,8 +62,14 @@ CREATE TABLE IF NOT EXISTS handins (
     created_seq INTEGER NOT NULL,
     state       TEXT NOT NULL DEFAULT 'pending',
     item_id     TEXT UNIQUE,
-    reason      TEXT
+    reason      TEXT,
+    note        TEXT,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    referenced_by TEXT NOT NULL DEFAULT '[]',
+    attachment_cleanup_at TEXT,
+    cleanup_seq INTEGER
 );
+CREATE INDEX IF NOT EXISTS handins_cleanup ON handins(cleanup_seq) WHERE cleanup_seq IS NOT NULL;
 CREATE INDEX IF NOT EXISTS handins_by_state ON handins(state, created_seq);
 CREATE TABLE IF NOT EXISTS items (
     id          TEXT PRIMARY KEY,
@@ -269,7 +275,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 36
+INDEX_VERSION = 37
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -348,8 +354,8 @@ def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, *, revisit_at: s
     )
 
 
-def _label_set(value: Any) -> set[str]:
-    return {label for label in _list(value) if isinstance(label, str)}
+def _string_set(value: Any) -> set[str]:
+    return {s for s in _list(value) if isinstance(s, str)}
 
 
 @_on("sync_scheduled", "sync_held", "sync_skipped")
@@ -400,19 +406,34 @@ def _handin_received(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("INSERT OR IGNORE INTO handins (id, summary, source, body, refs, labels, created_seq)"
                  " VALUES (?, ?, ?, ?, ?, ?, ?)",
                  (e.subject, _str(p.get("summary")), _str(p.get("source")), _str(p.get("body")),
-                  _json(_list(p.get("refs"))), _json(sorted(_label_set(p.get("labels")))), e.seq))
+                  _json(_list(p.get("refs"))), _json(sorted(_string_set(p.get("labels")))), e.seq))
 
 
-@_on("handin_dismissed")
-def _handin_dismissed(conn: sqlite3.Connection, e: Event) -> None:
-    conn.execute("UPDATE handins SET state='dismissed', reason=? WHERE id=? AND state='pending'",
-                 (_str(e.payload.get("reason")), e.subject))
+@_on("handin_dismissed", "handin_referenced")
+def _handin_reviewed(conn: sqlite3.Connection, e: Event) -> None:
+    state = "reference" if e.kind == "handin_referenced" else "dismissed"
+    deadline = _str(e.payload.get("attachment_cleanup_at")) or None
+    conn.execute("""
+        UPDATE handins SET state=?, reason=?, note=?, attachment_cleanup_at=?, cleanup_seq=?
+        WHERE id=? AND state='pending'
+    """, (state, _str(e.payload.get("reason")) or None, _str(e.payload.get("note")) or None,
+          deadline, e.seq if deadline else None, e.subject))
+
+
+@_on("handin_pin_changed")
+def _handin_pin_changed(conn: sqlite3.Connection, e: Event) -> None:
+    pinned = e.payload.get("pinned")
+    if type(pinned) is not bool:
+        return
+    deadline = _str(e.payload.get("attachment_cleanup_at")) or None
+    conn.execute("UPDATE handins SET pinned=?, attachment_cleanup_at=?, cleanup_seq=? WHERE id=?",
+                 (pinned, deadline, e.seq if deadline else None, e.subject))
 
 
 @_on("item_added")
 def _item_added(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
-    labels = sorted(_label_set(p.get("labels")))
+    labels = sorted(_string_set(p.get("labels")))
     inserted = conn.execute(
         "INSERT OR IGNORE INTO items (id, text, refs, labels, state, created_seq, updated_seq)"
         " VALUES (?, ?, ?, ?, 'open', ?, ?)",
@@ -429,8 +450,8 @@ def _item_labels_changed(conn: sqlite3.Connection, e: Event) -> None:
     if row is None:
         return
     labels = set(json.loads(row[0]))
-    labels.update(_label_set(e.payload.get("added")))
-    labels.difference_update(_label_set(e.payload.get("removed")))
+    labels.update(_string_set(e.payload.get("added")))
+    labels.difference_update(_string_set(e.payload.get("removed")))
     # updated_seq drives the shaper's idle clock. A label edit is metadata only.
     conn.execute("UPDATE items SET labels = ? WHERE id = ?", (_json(sorted(labels)), e.subject))
 
@@ -905,6 +926,13 @@ def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("context_written", "context_deleted")
 def _context_document(conn: sqlite3.Connection, e: Event) -> None:
+    # Each citation belongs to a historical revision, even after replacement or deletion.
+    for source_id in _string_set(e.payload.get("source_ids")):
+        conn.execute("""
+            UPDATE handins SET referenced_by=json_insert(referenced_by, '$[#]',
+                json_object('version', ?, 'path', ?, 'kind', ?)),
+                attachment_cleanup_at=NULL, cleanup_seq=NULL WHERE id=?
+        """, (e.seq, e.subject, e.kind, source_id))
     written = e.kind == "context_written"
     conn.execute(
         "INSERT OR REPLACE INTO context_documents (path, content, description, updated_seq) VALUES (?, ?, ?, ?)",

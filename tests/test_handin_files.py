@@ -180,3 +180,102 @@ def test_scheduled_cleanup_retries_without_following_links(inbox, capsys, tmp_pa
     assert not (root / receipt).exists()
     assert cli.main(["check-shaper"]) == 0
     assert inbox.handin_get(CHIEF, receipt)["attachments"][0]["removed"] is True
+
+
+@pytest.mark.parametrize("outcome", ["reference", "dismissed"])
+def test_pin_cancels_cleanup_and_unpin_starts_fresh(inbox, capsys, outcome):
+    store, home = inbox.store, inbox.instance_dir
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    inbox.clock = lambda: now
+
+    def review(id):
+        if outcome == "reference":
+            return inbox.handin_reference(CHIEF, id)
+        return inbox.handin_dismiss(CHIEF, id, "duplicate")
+
+    pinned, ordinary, early = [submit(capsys, "brief.md") for _ in range(3)]
+    deadline = now + timedelta(days=30)
+    assert review(pinned)["attachment_cleanup_at"] == utc_iso(deadline)
+    review(ordinary)
+    inbox.handin_pin(CHIEF, early, True)
+    assert review(early).get("attachment_cleanup_at") is None
+    now += timedelta(days=28)
+    inbox.handin_pin(CHIEF, pinned, True)
+    store.rebuild_index()
+    for id in (pinned, early):
+        row = inbox.handin_get(CHIEF, id)
+        assert row["state"] == outcome and row["pinned"] is True and row["attachment_cleanup_at"] is None
+
+    def removed(id):
+        return inbox.handin_get(CHIEF, id)["attachments"][0]["removed"]
+
+    handin_files.cleanup(store, home, deadline - timedelta(microseconds=1))
+    assert not removed(ordinary)
+    handin_files.cleanup(store, home, deadline)
+    assert removed(ordinary) and not removed(pinned) and not removed(early)
+    # The cleanup cursor has passed the first deadline. Only the new one applies.
+    now += timedelta(days=90)
+    new_deadline = now + timedelta(days=30)
+    assert inbox.handin_pin(CHIEF, pinned, False)["attachment_cleanup_at"] == utc_iso(new_deadline)
+    now += timedelta(days=2)
+    assert inbox.handin_pin(CHIEF, pinned, False)["attachment_cleanup_at"] == utc_iso(new_deadline)
+    assert store.verify() == []
+    store.rebuild_index()
+    handin_files.cleanup(store, home, new_deadline - timedelta(microseconds=1))
+    assert not removed(pinned)
+    handin_files.cleanup(store, home, new_deadline)
+    assert removed(pinned) and not removed(early)
+
+
+def test_historical_context_citations_protect_files(inbox, capsys):
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    inbox.clock = lambda: now
+    first, second = [submit(capsys, "brief.md") for _ in range(2)]
+    inbox.handin_reference(CHIEF, first, "Product vision")
+    inbox.handin_reference(CHIEF, second)
+    path = "DIGEST.md"
+    written = inbox.context_write(CHIEF, path, "Independent text", provenance="Interview", source_ids=[first, first])
+    inbox.context_write(CHIEF, path, "Replacement")
+    inbox.handin_pin(CHIEF, second, True)
+    deleted = inbox.context_delete(CHIEF, path, source_ids=[second])
+    assert inbox.handin_pin(CHIEF, second, False)["attachment_cleanup_at"] is None
+    history = inbox.context_read(CHIEF, path, history=True)["history"]
+    assert history[0]["source_ids"] == [first] and history[0]["provenance"] == "Interview"
+    assert history[-1]["source_ids"] == [second]
+    sources = inbox.reference_list(Caller.for_role("research"))
+    assert [s["id"] for s in sources] == [first, second]
+    assert sources[0]["note"] == "Product vision" and sources[1]["note"] is None
+    for source, event, kind in zip(sources, [written, deleted], ["context_written", "context_deleted"]):
+        assert source["referenced_by"] == [{"version": event["version"], "path": path, "kind": kind}]
+        assert source["pinned"] is False and source["attachment_cleanup_at"] is None
+        assert Path(source["attachments"][0]["path"]).is_file()
+    assert cli.main(["status"]) == 0
+    board = capsys.readouterr().out
+    assert "Reference sources" in board and f"{first}  Feed · 1 citation" in board
+    assert cli.main(["verify"]) == 0
+    inbox.store.rebuild_index()
+    handin_files.cleanup(inbox.store, inbox.instance_dir, now + timedelta(days=365))
+    assert inbox.reference_list(CHIEF) == sources
+    assert inbox.handin_get(CHIEF, first)["referenced_by"] == sources[0]["referenced_by"]
+
+
+def test_cleanup_excludes_concurrent_pin_until_removal(inbox, capsys, monkeypatch):
+    receipt = submit(capsys, "brief.md")
+    inbox.handin_reference(CHIEF, receipt)
+    remove = handin_files.shutil.rmtree
+    other = Store(inbox.store.path)
+    other.conn.execute("PRAGMA busy_timeout=0")
+
+    def check_lock(path, **kwargs):
+        assert path == receipt
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            Core(other, instance_dir=inbox.instance_dir).handin_pin(CHIEF, receipt, True)
+        remove(path, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(handin_files.shutil, "rmtree", check_lock)
+            handin_files.cleanup(inbox.store, inbox.instance_dir, datetime.now(UTC) + timedelta(days=31))
+        assert inbox.handin_get(CHIEF, receipt)["attachments"][0]["removed"]
+    finally:
+        other.close()

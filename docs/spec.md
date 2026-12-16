@@ -89,7 +89,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
-| inbox | handin_received, handin_dismissed | outside:handoff on submission, chief on dismissal |
+| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | outside:handoff on submission, chief on Justin's word for review and pin changes |
 | research | research_thread_opened, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:upgrade` for dating undated holds |
@@ -110,7 +110,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
 - **research_questions** holds the question, refs, run assignment, state, report and stop reason. It holds only the digest of the active credential.
-- **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID or dismissed with its reason.
+- **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
@@ -274,16 +274,33 @@ reviews conflicts, overlap and open questions with Justin. On acceptance, a sing
 both creates the item and links it to the original body. The intake text defaults to
 the submitted summary and can carry Justin's clarification. The item inherits the refs
 and labels. Acceptance keeps the files and `item_get` returns the same attachment metadata
-and paths. Dismissal records Justin's reason. For briefs with attachments,
-`handin_dismissed` records `attachment_cleanup_at` 30 days after dismissal. Both
-`handin_dismiss` and `handin_get` return the deadline. A raw note folded into another
-brief keeps its own files accessible by its original hand-in ID during that time.
+and paths. Dismissal records Justin's reason.
 
-The minute `sm check-shaper` job processes up to 100 dismissals in sequence per pass.
-It stops at the first future deadline and removes only expired dismissed hand-in
-directories. It advances the `handin-file-cleanup` cursor after a successful batch.
-A failed cleanup retries on the next pass. After removal, `handin_get` returns each
-attachment's metadata with `removed: true` and a null path. Index replay does no file I/O.
+On Justin's word the chief can instead file the pending brief as a private source
+with `handin_reference(id, note?)`. The `handin_referenced` event sets its state to
+`reference` without creating intake or changing project context. Chief status lists
+`reference_sources` separately from pending briefs. Plain `sm status` also lists
+sources. The chief and research roles use `reference_list` for each source's hand-in
+ID, summary, origin, optional note, pin, files, deadline and `referenced_by` history.
+Each citation identifies the context path, version and event kind. `handin_get`
+includes the full body and the same retention information.
+
+Only the chief on Justin's word may use `handin_pin(id, pinned)` on any hand-in.
+`handin_pin_changed` leaves the review state alone. Pins protect files indefinitely.
+Any context citation protects a source's files even after a rewrite, deletion or
+unpin. Pending and intake-accepted briefs keep their files regardless of pinning.
+
+For files of an unpinned dismissal or uncited, unpinned reference, the review event
+sets `attachment_cleanup_at` 30 days from review. A pin or citation cancels it.
+Unpinning starts a fresh 30 days if the files are eligible. Repeating the same
+pin setting leaves the deadline alone. Folded notes retain their own hand-in ID.
+
+The minute `sm check-shaper` job processes up to 100 directories in deadline-setting
+event order, stopping at the first future deadline. It holds the database write lock
+while checking the current state, pin, citations and deadline and removing one
+eligible directory. Each success advances the `handin-file-cleanup` cursor. Failures
+retry on the next pass. After removal the metadata remains with `removed: true` and
+a null path. A later pin or citation cannot restore files. Index replay does no file I/O.
 
 The shaper sees the accepted body and
 hand-in ID in `shaper_context` and `item_get`. Inbox events are excluded from shaping
@@ -575,7 +592,10 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
 | `handin_get(id)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
 | `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
-| `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain its files for 30 days |
+| `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain unpinned files for 30 days |
+| `handin_reference(id, note?)` | chief | On Justin's word, file a pending brief as a private reference source |
+| `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
+| `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
 | `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons and revisit times, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time, packet, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
@@ -613,8 +633,8 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
 | `context_read(path?, history?)` | all MCP roles | Read the generated index or a document and the current context version. Set `history=true` for the index change log or full revisions at that path, including deletions. |
-| `context_write(path, content, description?, provenance?)` | chief | On Justin's word, create or replace the complete Markdown. Supply the index description for a new tier-2 document. |
-| `context_delete(path, provenance?)` | chief | On Justin's word, remove the document and its index entry. |
+| `context_write(path, content, description?, provenance?, source_ids?)` | chief | On Justin's word, create or replace the complete Markdown. Supply the index description for a new tier-2 document. |
+| `context_delete(path, provenance?, source_ids?)` | chief | On Justin's word, remove the document and its index entry. |
 | `context_bind(enabled?)` | chief | On Justin's word, bind this clone to its context folder. Pass false to unbind. |
 | `wiki_read(path?)` | all MCP roles | the index page with no path, else that page |
 | `direction_write(content)` | chief | page_written for direction.md in Justin's words on his request. Adds its index link in the same transaction if needed. |
@@ -799,7 +819,10 @@ its exact uppercase spelling.
 
 A `context_written` event uses the path as subject and records the full text and
 description. A `context_deleted` event names the removed path. Either can carry
-a best-effort `provenance` note. The latest context event sequence is the context
+a best-effort `provenance` note and a `source_ids` list of private reference sources.
+Each ID must name a hand-in in `reference` state on this instance or the entire edit
+fails. A source counts once per change. Free text alone creates no retention link.
+Both fields stay in sm's context history. The latest context event sequence is the context
 version, zero with no history. Replay rebuilds the projection without filesystem
 or Git operations. `context_read` returns the original Markdown for editing.
 The shaper receives the current marked digest and index in `project_context` and

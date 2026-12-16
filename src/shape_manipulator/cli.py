@@ -27,7 +27,7 @@ import tomlkit
 from . import chief_config, command_log, config, handin_files, lessons, project_context, upgrade_pending
 from .core import (
     APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, available_handles,
-    observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
+    observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
 from .settings_view import EDITABLE, catalog_view, runbook_warning, settings_view, validation_message
@@ -233,6 +233,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             count = handin["attachment_count"]
             files = f" · {count} attachment{'s' if count != 1 else ''}" if count else ""
             out.append(f"  {handin['id']}  {handin['summary']}  ({handin['source']}, {handin['age_hours']:g}h ago{files}{new})")
+        out.append("")
+    if sources := reference_sources(store):
+        out.append("Reference sources")
+        for source in sources:
+            pin = " · pinned" if source["pinned"] else ""
+            cited = f" · {n(source['citations'], 'citation')}" if source["citations"] else ""
+            out.append(f"  {source['id']}  {source['summary']}{pin}{cited}")
         out.append("")
     research = research_status(store, store.get_cursor("chief:research"), all_answers=True)
     for group, heading in (("open", "Open research"), ("answered", "Answered research"), ("stopped", "Stopped research")):
@@ -730,7 +737,7 @@ def cmd_check_shaper(args: argparse.Namespace) -> int:
         agents.wake_shaper(store, cfg, config.home())
         try:
             handin_files.cleanup(store, cfg.instance_dir or config.home(), now)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return _failure(args, 1, exc, "cannot clean up expired hand-in attachments: ")
     return 0
 

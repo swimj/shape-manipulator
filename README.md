@@ -142,10 +142,13 @@ Use `--body-file -` to read stdin. The write-up must be nonblank UTF-8 and fit i
 `--attach "$TMPDIR/notes.md"` for a document you want to keep. sm copies it into the
 instance before the thread closes and its scratch directory disappears.
 `sm -i my-project status` shows pending briefs with their
-source, age and attachment count. The chief reviews them with you. Accepting creates
-an intake item with the full brief and keeps the files. Dismissing records your
-reason and keeps the copies readable through the original hand-in for 30 days
-before automatic cleanup.
+source, age and attachment count. The chief reviews them with you. Accepting for
+work creates an intake item with the full brief and keeps the files. You can also
+file a private reference source for writing project context, or dismiss a brief
+with a reason. Ask the chief to pin any hand-in to keep its files indefinitely.
+Any citation in context history also keeps the source's files. Otherwise sm removes
+files 30 days after filing as a reference, dismissal or unpinning. The brief and
+file metadata remain in sm.
 
 **Codex sandbox check (Mac mini, December 7, 2026).** Codex CLI 0.173.0 discovered
 the installed skill in a scratch Codex home. A workspace-write Codex thread ran
