@@ -896,3 +896,177 @@ def test_app_settings_refuse_project_mismatch(catalog, monkeypatch, capsys):
     result = capsys.readouterr()
     assert not result.out and "does not match" in result.err
     assert path.read_bytes() == before
+
+
+def batch(revision, edits, *flags):
+    raw = edits if isinstance(edits, str) else json.dumps(edits)
+    return cli.main(["-i", "demo", "config", "--if-current=" + revision, "--batch=" + raw, *flags])
+
+
+def test_batch_atomic_policy_restart_and_stale_revision(catalog, launchctl, monkeypatch, capsys):
+    path, factory, _ = catalog
+    launchd.install(config.load(path), path.parent)
+    _, actions = launchctl
+    actions.clear()
+    capsys.readouterr()
+    monkeypatch.setenv(command_log.CALLER_ENV, "app")
+    revision, _ = public_rows(capsys)
+    edits = {"policy.chief_shell": {"value": "true"}, "policy.handoff_lanes": {"value": "3"},
+             "project.merge_policy": {"value": "auto"}}
+    before = path.read_bytes()
+    assert batch(revision, edits, "--restart") == 1
+    assert "requires project.merge_policy" in capsys.readouterr().err
+    assert path.read_bytes() == before and not actions
+    del edits["project.merge_policy"]
+    assert batch(revision, edits, "--restart") == 0
+    assert actions == restart_kicks(path.parent)
+    row = command_log.recent(path.parent, "config", 1)[0]
+    assert row["caller"] == "app" and row["args"]["restart"]
+    assert row["args"]["batch"] == [{"key": "policy.chief_shell", "value": "true"},
+                                     {"key": "policy.handoff_lanes", "value": "[redacted]"}]
+    saved = path.read_bytes()
+    assert config.load(path).handoff_lanes == 3 and config.load(path).policy["chief_shell"]
+    edits = {"project.merge_policy": {"value": "auto"}, "policy.handoff_lanes": {"value": "1"}}
+    assert batch(revision, edits, "--restart") == 1
+    assert "Settings changed. Reload" in capsys.readouterr().err
+    assert path.read_bytes() == saved and actions == restart_kicks(path.parent)
+    assert batch(public_rows(capsys)[0], edits) == 0
+    assert config.load(path).merge_policy == "auto" and config.load(path).handoff_lanes == 1
+    factory.assert_not_called()
+    assert "implementer" not in tomllib.loads(path.read_text())
+
+
+def test_batch_model_and_effort_only_valid_together(catalog, capsys):
+    path, factory, server = catalog
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "second", "reasoning_effort": "low", "service_tier": "default"}
+    server.request.side_effect = None
+    server.request.return_value = {"data": [
+        {"model": name, "supportedReasoningEfforts": [{"reasoningEffort": effort}]}
+        for name, effort in (("first", "high"), ("second", "low"))
+    ]}
+    revision, _ = public_rows(capsys)
+    before = path.read_bytes()
+    edits = {"implementer.model": {"value": "first"}, "implementer.reasoning_effort": {"value": "high"}}
+    for key, edit in edits.items():
+        assert batch(revision, {key: edit}) == 1
+        assert "Unsupported implementer.reasoning_effort" in capsys.readouterr().err
+        assert path.read_bytes() == before
+    factory.reset_mock()
+    assert batch(revision, edits) == 0
+    factory.assert_called_once()
+    assert config.load(path).implementer == {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
+
+
+def test_batch_route_tier_and_override_expiries(catalog, capsys):
+    path, _, _ = catalog
+    revision, _ = public_rows(capsys)
+    before = path.read_bytes()
+    edits = {"routes.quick": {"value": "second"}, "implementer.service_tier": {"value": "fast"}}
+    assert batch(revision, edits) == 1
+    assert "routes.quick" in capsys.readouterr().err and path.read_bytes() == before
+    edits["implementer.service_tier"]["value"] = "default"
+    assert batch(revision, edits) == 0
+    assert config.load(path).routes["quick"] == {"model": "second", "reasoning_effort": "low"}
+    revision, _ = public_rows(capsys)
+    before = path.read_bytes()
+    assert batch(revision, {"implementer.service_tier": {"value": "fast"}}) == 1
+    assert "routes.quick" in capsys.readouterr().err
+    until = datetime.now(UTC) + timedelta(hours=1)
+    edits = {"routes.quick": {"clear": True},
+             "implementer.model": {"value": "second", "until": (until + timedelta(hours=1)).isoformat()},
+             "implementer.reasoning_effort": {"value": "low", "until": until.isoformat()}}
+    assert batch(revision, edits) == 1
+    assert "reasoning_effort 'high'" in capsys.readouterr().err and path.read_bytes() == before
+    edits["implementer.model"]["until"] = until.isoformat()
+    assert batch(revision, edits) == 0
+    assert not config.load(path).routes
+    revision, rows = public_rows(capsys)
+    assert rows["implementer.model"]["pinned"] == "first"
+    assert batch(revision, {key: {"clear": True} for key in edits if key.startswith("implementer.")}) == 0
+    assert "overrides" not in config.load(path).implementer
+
+
+@pytest.mark.parametrize("edits", [
+    {}, [], '{"policy.chief_shell":{"value":"true"},"policy.chief_shell":{"value":"false"}}',
+    {"roles.chief": {"value": "secret"}}, {"policy.sync_interval_days": {"value": "1"}},
+    {"routes.default": {"value": "first"}}, {"routes.NAME": {"value": "first"}},
+    {"policy.chief_shell": {"clear": True}}, {"policy.handoff_lanes": {"value": "1", "until": "22:00"}},
+    {"implementer.model": {"value": "second", "effort": "low"}}, {"routes.quick": {"value": 42}},
+])
+def test_batch_rejects_malformed_or_private_edits(catalog, capsys, edits):
+    path, factory, _ = catalog
+    before = path.read_bytes()
+    assert batch(public_rows(capsys)[0], edits) == 1
+    assert path.read_bytes() == before
+    factory.assert_not_called()
+
+
+def test_batch_redacts_errors_and_refuses_hidden_rows(catalog, capsys, monkeypatch):
+    path, factory, _ = catalog
+    monkeypatch.setenv(command_log.CALLER_ENV, "app")
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "private:model", "reasoning_effort": "low", "service_tier": "default"}
+        doc["routes"] = {"hidden": {"model": "private:route", "reasoning_effort": "high"}}
+    before = path.read_bytes()
+    revision, _ = public_rows(capsys)
+    for key in ("implementer.model", "routes.hidden"):
+        assert batch(revision, {key: {"value": "first"}}) == 1
+        assert "not publicly editable" in capsys.readouterr().err
+    factory.assert_not_called()
+    edits = {"policy.handoff_lanes": {"value": "2"}, "implementer.reasoning_effort": {"value": "high"}}
+    assert batch(revision, edits) == 1
+    result = capsys.readouterr()
+    assert "[redacted]" in result.err and "private:" not in result.out + result.err
+    factory.side_effect = OSError("private:provider")
+    assert batch(revision, edits) == 1
+    assert "private:" not in capsys.readouterr().err + (path.parent / command_log.FILENAME).read_text()
+    assert path.read_bytes() == before
+
+
+def test_batch_rejects_one_bad_value_without_pinning_or_restarting(catalog, capsys, monkeypatch):
+    path, _, _ = catalog
+    monkeypatch.setenv(command_log.CALLER_ENV, "app")
+    restart = Mock()
+    monkeypatch.setattr(server_restart, "restart_servers", restart)
+    before = path.read_bytes()
+    revision, _ = public_rows(capsys)
+    edits = {"policy.chief_idle_seconds": {"value": "3600"}, "implementer.model": {"value": "first"},
+             "routes.quick": {"value": "second", "effort": "invalid"}}
+    assert batch(revision, edits, "--restart") == 1
+    assert "routes.quick: Unsupported implementer.reasoning_effort 'invalid'" in capsys.readouterr().err
+    assert path.read_bytes() == before
+    restart.assert_not_called()
+    row = command_log.recent(path.parent, "config", 1)[0]
+    assert row["caller"] == "app" and row["exit_code"] == 1
+    assert all(private not in json.dumps(row) for private in ("quick", "first", '"second"', "invalid"))
+
+
+def test_batch_redacts_route_validation_and_catalog_choices(catalog, capsys):
+    path, _, server = catalog
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "first", "reasoning_effort": "low", "service_tier": "default"}
+        doc["routes"] = {"hidden": {"model": "private:route", "reasoning_effort": "high"}}
+    server.request.side_effect = None
+    server.request.return_value = {"data": [
+        {"model": "first", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]},
+        {"model": "private:option", "supportedReasoningEfforts": []},
+    ]}
+    before = path.read_bytes()
+    revision, _ = public_rows(capsys)
+    assert batch(revision, {"implementer.service_tier": {"value": "custom"}}) == 1
+    result = capsys.readouterr()
+    assert "routes.hidden" in result.err and "[redacted]" in result.err
+    assert "private:" not in result.out + result.err and path.read_bytes() == before
+
+
+def test_batch_requires_revision_and_single_online_scope(catalog, capsys):
+    path, factory, _ = catalog
+    before = path.read_bytes()
+    payload = '{"policy.handoff_lanes":{"value":"3"}}'
+    revision, _ = public_rows(capsys)
+    assert cli.main(["config", "--batch", payload]) == 2
+    for flags in (["--offline"], ["--json"], ["--all-instances"], ["policy.chief_shell", "false"]):
+        assert batch(revision, payload, *flags) == 2
+    assert path.read_bytes() == before
+    factory.assert_not_called()

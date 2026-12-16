@@ -266,18 +266,24 @@ Refresh and ⌘R start a fresh read for the selected project, including during a
 Open **Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes,
 chief shell access or idle timeout, implementer defaults or a named route. You can also
-add or remove routes and set or clear temporary overrides. Review the old and new values,
-then choose **Confirm**. If the settings have changed on the mini, review the reloaded
-values before trying again.
+add or remove routes and set or clear temporary overrides. Choose **Update draft**
+to stage each change locally. The draft lists the old and new values. Use **Undo**
+for one change or **Discard** for the whole draft. Switching projects and reloading
+keep the draft for that host and project while the window is open.
+
+Choose **Save…** to review all changes together. The sheet offers one optional
+server restart when applicable and lists the settings it applies to. Confirm with
+**Save**. If validation fails, correct the draft and save again. If settings changed
+on the mini, discard the stale draft to see the reloaded values.
 
 Settings loads the mini’s Codex model catalog separately when the tab opens.
 Choose a model to see its supported efforts and service tiers. Routes inherit the
-implementer tier. If a model conflicts with a default, change that default first.
+implementer tier. You can stage a model and its compatible effort and tier together.
 When the catalog is unavailable, use **Retry catalog** or type the values. The mini
 still validates each save. A model without a tier list accepts a typed tier.
 
-Each row says when the change takes effect. **Apply now** also restarts the managed
-server after active work finishes. Chief settings wait for the next launch. Timers,
+Each row says when the change takes effect. A requested restart waits for active work
+to finish. Chief settings wait for the next launch. Timers,
 sync frequency, hold defaults and other settings outside the `sm config` edit list
 are read-only. Run `sm -i <project> config --json` on the mini for the same public view.
 

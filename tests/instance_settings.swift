@@ -17,25 +17,41 @@ var route = SettingEdit(rows[1])
 route.name = "small"
 route.value = "--all-instances"
 route.effort = "--offline"
-route.restart = true
-let arguments = route.arguments(revision: settings.revision)
-precondition(arguments == ["--if-current=abc", "--restart", "--effort=--offline", "--", "routes.small", "--all-instances"])
+var draft = SettingsDraft(settings)
+draft.stage(route, replacing: rows[1].key)
+let arguments = try draft.arguments(restart: true)
+precondition(arguments.count == 3 && arguments[0] == "--if-current=abc" && arguments[2] == "--restart")
+func changes(_ args: [String]) throws -> [String: [String: String]] {
+    precondition(args[1].hasPrefix("--batch="))
+    return try JSONDecoder().decode([String: [String: String]].self, from: Data(args[1].dropFirst(8).utf8))
+}
+let payload = try changes(arguments)
+precondition(payload == ["routes.small": ["value": "--all-instances", "effort": "--offline"]])
 let connection = Connection(host: "mini", instance: "demo")
 let ssh = try connection.sshProcess("config", arguments: arguments)
 let remote = ssh.arguments!.last!
 precondition(remote.contains("_SM_CALLER=app exec") && remote.contains("'-i' 'demo' 'config' '--if-current=abc'"))
 var pin = SettingEdit(rows[2])
-precondition(pin.setting.displayed.contains("then second"))
+precondition(pin.setting.displayed.contains("then second") && pin.proposed == pin.setting.displayed)
 pin.clear = true
 precondition(pin.proposed == "second")
-precondition(pin.arguments(revision: "abc") == ["--if-current=abc", "--clear-override", "--", "implementer.model"])
+precondition(pin.payload.clear == true && pin.payload.value == nil)
+draft.stage(pin, replacing: pin.key)
+precondition(draft.implementerValue("model") == "second" && draft.edits.count == 2)
 pin.clear = false
 pin.until = "23:00"
-precondition(pin.arguments(revision: "abc") == ["--if-current=abc", "--until=23:00", "--", "implementer.model", "first"])
+draft.stage(pin, replacing: pin.key)
+let combined = try draft.arguments(restart: false)
+let values = try changes(combined)
+precondition(values.count == 2 && values["implementer.model"] == ["value": "first", "until": "23:00"])
+precondition(combined.count == 2 && draft.restartKeys == ["routes.small"])
+draft.remove(route.key)
+let withoutRestart = try draft.arguments(restart: true)
+precondition(withoutRestart.count == 2 && draft.restartKeys.isEmpty)
 var light = SettingEdit(rows[3])
 precondition(light.setting.displayed == "first · low")
 light.clear = true
-precondition(light.arguments(revision: "abc") == ["--if-current=abc", "--clear", "--", "routes.light"])
+precondition(light.payload.clear == true && light.payload.effort == nil)
 
 let catalogJSON = #"""
 {"models":{
@@ -46,13 +62,35 @@ let catalogJSON = #"""
 """#
 let catalog = try JSONDecoder().decode(ModelCatalog.self, from: Data(catalogJSON.utf8))
 func selection(_ edit: SettingEdit, in view: InstanceSettings = settings) -> ModelSelection {
-    ModelSelection(edit: edit, settings: view, catalog: catalog)
+    ModelSelection(edit: edit, draft: SettingsDraft(view), catalog: catalog)
 }
 let effort = SettingEdit(rows[4]), tier = SettingEdit(rows[5])
 precondition(selection(effort).values == ["low", "high"] && selection(tier).values == ["default", "fast"])
 pin.value = "second"
 precondition(selection(pin).conflict?.contains("high") == true)
 precondition(selection(pin).options?.service_tier == ["default"])
+draft.stage(pin, replacing: pin.key)
+precondition(ModelSelection(edit: effort, draft: draft, catalog: catalog).values == ["low"])
+precondition(ModelSelection(edit: tier, draft: draft, catalog: catalog).values == ["default"])
+var newEffort = effort, newTier = tier
+newEffort.value = "low"
+newTier.value = "default"
+draft.stage(newEffort, replacing: effort.key)
+draft.stage(newTier, replacing: tier.key)
+precondition(ModelSelection(edit: pin, draft: draft, catalog: catalog).conflict == nil)
+var drafts = [connection: draft]
+let other = Connection(host: "other", instance: "demo")
+precondition(drafts[other] == nil && drafts[Connection(host: "mini", instance: "other")] == nil)
+drafts[connection]?.failure = "Settings changed. Reload and review the new values."
+precondition(drafts[connection]?.edits.count == 3 && drafts[connection]?.base.revision == "abc")
+let reloaded = InstanceSettings(revision: "new", groups: settings.groups)
+precondition(draft.isStale(comparedTo: reloaded) && !draft.isStale(comparedTo: settings))
+let staleArguments = try draft.arguments(restart: false)
+precondition(staleArguments.first == "--if-current=abc")
+drafts[connection]?.stage(effort, replacing: effort.key)
+precondition(drafts[connection]?.edits.count == 2 && drafts[connection]?.failure == nil)
+drafts[connection] = nil
+precondition(drafts.isEmpty && settings.implementerValue("model") == "first")
 pin.clear = true
 precondition(selection(pin).conflict == nil)
 
@@ -74,12 +112,17 @@ add.name = "quick"
 precondition(selection(add).values == ["first", "legacy", "second"])
 add.value = "first"
 precondition(selection(add).options?.default_effort == "high" && selection(add).conflict == nil)
-precondition(add.arguments(revision: "abc") == ["--if-current=abc", "--", "routes.quick", "first"])
+precondition(add.payload.effort == nil && add.payload.value == "first")
 add.value = "legacy"
 precondition(selection(add).conflict != nil)
 add.effort = "low"
 precondition(selection(add).conflict == nil)
-precondition(add.arguments(revision: "abc") == ["--if-current=abc", "--effort=low", "--", "routes.quick", "legacy"])
+precondition(add.payload.effort == "low" && add.payload.value == "legacy")
+draft.stage(add, replacing: rows[1].key)
+precondition(draft.contains("routes.quick") && draft.contains("routes.light"))
+add.name = "renamed"
+draft.stage(add, replacing: "routes.quick")
+precondition(!draft.contains("routes.quick") && draft.contains("routes.renamed"))
 
 let failure = Process()
 failure.executableURL = URL(fileURLWithPath: "/bin/sh")

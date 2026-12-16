@@ -885,28 +885,31 @@ The app reuses the result across settings reloads in that tab. An older mini or 
 failed catalog read leaves text entry available with a notice and a retry button.
 When a model has no tier metadata, its tier accepts text under the CLI's syntax check.
 
-The effort and tier menus use the effective implementer model. Choosing a model
+The effort and tier menus use the draft’s implementer model. Choosing a model
 shows its supported options. A named route has its own model and effort menus and
-inherits the implementer tier. A conflicting effort or tier blocks confirmation
-until Justin chooses a supported effort in the route or changes the conflicting
-default separately. The CLI checks the current catalog and expiring overrides on save.
+inherits the draft’s implementer tier. The editor flags conflicts and lets Justin
+stage a model before choosing its compatible effort and tier.
 
 Justin can edit merge policy, hand-off lanes, chief shell access and idle timeout,
 implementer pins and temporary overrides, and named routes. Other settings, including
-launchd timers, sync interval and the hold revisit interval, are read-only. The sheet shows the
-instance, key, old value and proposed value. Confirmation sends one `sm config` edit
-with `--if-current` and the revision of the displayed public settings. The revision
-covers the instance name and the public view, including active overrides. The CLI
-checks it under the config lock before staging the edit with the usual validation.
-For app commands, the selected directory name must match the full instance name from
-the picker.
-It suppresses private config output and returns validation errors with sensitive values
-redacted. The tab reloads after success or when Justin closes an error. It never retries
-a write.
+launchd timers, sync interval and the hold revisit interval, are read-only.
+**Update draft** keeps the edits in memory per SSH host and instance. The tab marks
+changed rows and lists each old and proposed value. Justin can edit or undo a change,
+or discard the draft. Reloading or switching projects preserves the original draft
+and its revision. When the loaded revision differs, the tab blocks Save and offers
+Discard to show the latest saved values.
 
-On a managed instance, **Apply now** adds `--restart` to a confirmed hand-off, route
-or implementer edit. It waits without a deadline for active work to finish. A failed
-restart leaves the saved edit in place. Chief settings wait for the next launch or
+**Save…** opens one confirmation with the instance and every change. On a managed
+instance the sheet lists the changed rows marked for restart and offers one restart
+if that list is nonempty. Confirmation sends one `sm config --batch` command with
+`--if-current` and the original revision. The revision covers the instance name and
+public view, including active overrides. The selected directory name must match the
+full instance name from the picker. The app shows the CLI’s redacted error verbatim
+and retains a rejected draft. It reloads the saved settings after the attempt and
+never retries a write or falls back to individual edits on an older mini.
+
+A requested `--restart` waits without a deadline for active work to finish. A failed
+restart leaves the saved batch in place. Chief settings wait for the next launch or
 resume, and launchd timers need a LaunchAgent refresh.
 
 The experimental **Chief** tab presents one chat per host and instance. It keeps
@@ -1146,17 +1149,45 @@ the chief checks which value was saved and reports the failure separately.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
 - `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
 - `[policy].chief_idle_seconds` is a positive whole number of seconds, default 43200 (12 hours). Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>`. Reattaching keeps the current session's setting.
-- `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, first set the count to 1. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
+- `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, set the count to 1 beforehand or in the same batch. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer, so switching Claude and Codex is a config change
 - `[implementer]` holds the instance's Codex hand-off `model`, `reasoning_effort` and `service_tier`. Run `sm -i <project> config` to see effective settings alongside the models from Codex's `model/list` and the selected model's efforts and tiers. A single-key read prints the current value.
-- Set a pin with a command such as `sm -i <project> config implementer.service_tier priority`. The model must appear in the project provider's catalog and support the selected effort. Tier choices include `default` for standard speed, the model's catalog tiers and any advertised speed aliases. A catalog that omits tier metadata allows any printable, nonempty tier identifier without whitespace. A model switch that conflicts with the selected effort or tier fails and lists the target model's choices. Set a compatible value before retrying.
+- Set a pin with a command such as `sm -i <project> config implementer.service_tier priority`. The model must appear in the project provider's catalog and support the selected effort. Tier choices include `default` for standard speed, the model's catalog tiers and any advertised speed aliases. A catalog that omits tier metadata allows any printable, nonempty tier identifier without whitespace. A model switch that conflicts with the selected effort or tier fails and lists the target model's choices. Set a compatible value first or include it in the same batch.
 - Only the three implementer pins accept a temporary override. For example, `sm config --all-instances implementer.service_tier fast --until 23:59` applies the fast tier until 23:59 today on the host. The single-instance form accepts the same option. An ISO datetime can specify another day and a UTC offset. A datetime without an offset uses local time. The expiry must be in the future.
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` returns effective values in `implementer` and the active keys' `until` and `pinned` fields in `implementer_overrides`.
 - A plain set replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
 - `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell and idle settings, merge policy, hand-off lane count, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
+
+### Saving a settings batch
+
+Read `sm -i <project> config --json` and use its `revision` for one
+`sm -i <project> config --if-current REVISION --batch JSON [--restart]` command.
+For example, to switch to auto merge and reduce the lane count together, run
+
+```sh
+sm -i demo config --if-current "$revision" --batch '{"project.merge_policy":{"value":"auto"},"policy.handoff_lanes":{"value":"1"}}'
+```
+
+The JSON object maps each edited public key to one operation. It must be nonempty
+and contain unique keys. Each set has a string `value`. Implementer keys also
+accept a string `until` with the same syntax as `--until`. For `routes.NAME`,
+`value` is the model and optional `effort` defaults to the model’s catalog choice.
+Use `{"clear":true}` alone to remove a named route or restore an active override’s pin.
+Read-only and redacted rows, private identifiers, offline edits and multi-instance
+batches are refused. The single-key forms remain available.
+
+Under one config lock, sm checks the revision, stages the edits and validates
+the resulting settings. It checks the final merge policy and lane count together.
+For configured implementer values or named routes, one Codex catalog supplies the
+model, effort and tier checks for the defaults and every route, including each
+combination that will take effect as overrides expire. Failed validation or a
+stale revision leaves the file intact. On success sm atomically replaces a changed
+file, releases the lock and performs the optional restart once. The command log
+records one entry with the usual per-key redaction and the app caller marker for
+Mac saves.
 
 ### Processes (launchd, in `ops/launchd/`)
 

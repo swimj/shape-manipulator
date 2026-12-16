@@ -1106,7 +1106,7 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
 
 
 def _public_config(args: argparse.Namespace, home: Path, until: datetime | None) -> int:
-    """Read without bootstrapping pins, or validate one confirmed edit under the usual lock."""
+    """Read without bootstrapping pins, or validate confirmed edits under the usual lock."""
     # The picker always sends a full instance name. An inherited SM_HOME or a
     # newly unique prefix must never silently send an app edit to another project.
     if os.environ.get(command_log.CALLER_ENV) == "app" and args.instance != home.name:
@@ -1123,7 +1123,7 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
                 return _failure(args, 1, "Could not read the Codex model catalog on the mini.")
             return _failure(args, 1, "Could not read public settings. Check config.toml on the mini.")
         return 0
-    if args.value is None and not args.clear and not args.clear_override:
+    if args.batch is None and args.value is None and not args.clear and not args.clear_override:
         return _failure(args, 2, "--if-current requires a config edit", "error: ")
 
     class RejectedEdit(ValueError):
@@ -1132,10 +1132,19 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     try:
         with config.edit_config(home / "config.toml") as doc:
             cfg = config.load(home / "config.toml")
-            if settings_view(cfg, home)["revision"] != args.if_current:
+            view = settings_view(cfg, home)
+            if view["revision"] != args.if_current:
                 raise RejectedEdit("Settings changed. Reload and review the new values.")
             try:
-                old, new = _config_value(home, args, doc, until)
+                if args.batch is not None:
+                    from .settings_batch import parse_batch, stage_batch
+
+                    args._edits = parse_batch(args.batch, cfg, view)
+                    old = doc.as_string()
+                    stage_batch(doc, cfg, home, args._edits)
+                    new = doc.as_string()
+                else:
+                    old, new = _config_value(home, args, doc, until)
             except ValueError as exc:
                 raise RejectedEdit(validation_message(cfg, exc)) from None
     except RejectedEdit:
@@ -1159,7 +1168,11 @@ def cmd_config(args: argparse.Namespace) -> int:
     route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
     if args.catalog and not args.json:
         return _failure(args, 2, "--catalog requires --json", "error: ")
-    if args.restart and args.key is None:
+    if args.batch is not None:
+        if (args.if_current is None or args.key or args.json or args.clear or args.clear_override
+                or args.effort is not None or args.until is not None):
+            return _failure(args, 2, "--batch requires --if-current and accepts only --restart", "error: ")
+    elif args.restart and args.key is None:
         return _failure(args, 2, "--restart requires a config key", "error: ")
     if args.clear and (not route_key or args.value is not None):
         return _failure(args, 2, "--clear requires routes.NAME without a model", "error: ")
@@ -1494,6 +1507,8 @@ def build_parser() -> argparse.ArgumentParser:
         f"  {key}  {note}" for key, note in EDITABLE.items())
     p.add_argument("--json", action="store_true", help="read public settings and their revision without changing pins")
     p.add_argument("--catalog", action="store_true", help="with --json, read public Codex model choices instead of settings")
+    p.add_argument("--batch", metavar="JSON", help='with --if-current, apply a JSON object of public edits together, '
+                   'e.g. {"policy.handoff_lanes":{"value":"2"}}')
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "

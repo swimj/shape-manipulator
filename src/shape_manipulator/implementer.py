@@ -72,19 +72,23 @@ def _choices(catalog: list[dict[str, Any]], model: str | None) -> dict[str, list
     return choices
 
 
-def read_catalog(cfg: Config, home: Path) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def read_catalog(cfg: Config, home: Path, *, require_pins: bool = False) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Read all models once and resolve missing defaults without writing any pins."""
     cwd = Path(cfg.project.get("repo_path") or home).expanduser()
     settings = ImplementerSettings(cfg.implementer)
+    # Validation needs the permanent fallback even when an override is active.
+    known = settings.pins if require_pins else settings.values
     defaults = {}
     with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
         server.initialize()
         catalog = list(codex_app.model_entries(server))
-        if any(key not in settings.values for key in IMPLEMENTER_KEYS):
+        if any(key not in known for key in IMPLEMENTER_KEYS):
             try:
                 discovered = codex_app.discover_settings(server, cwd, settings.pins, catalog)
-                defaults = {k: v for k, v in discovered.items() if k not in settings.values}
+                defaults = {k: v for k, v in discovered.items() if k not in known}
             except (OSError, codex_app.AppServerError):
+                if require_pins:
+                    raise
                 # A retired pin can prevent discovery. Keep the model picker available.
                 pass
     return catalog, defaults
@@ -128,6 +132,33 @@ def recorded_settings(store: Store, packet_id: str) -> dict[str, str]:
                              " ORDER BY seq DESC LIMIT 1", (packet_id,))
     payload = json.loads(latest["payload"]) if latest else {}
     return {key: payload[key] for key in IMPLEMENTER_KEYS if payload.get(key)}
+
+
+def set_override(doc: tomlkit.TOMLDocument, key: str, value: str | None, until: datetime | None) -> None:
+    """A permanent pin or explicit clear removes the temporary override."""
+    if until is not None:
+        table = doc.setdefault("implementer", tomlkit.table())
+        table.setdefault("overrides", {})[key] = {"value": value, "until": until}
+    elif key in doc.get("implementer", {}).get("overrides", {}):
+        table = doc["implementer"]
+        del table["overrides"][key]
+        if not table["overrides"]:
+            del table["overrides"]
+
+
+def validate_batch_choices(catalog: list[dict], table: dict, routes: dict[str, dict]) -> None:
+    """Check the complete default and each route with every tier it will inherit."""
+    current = ImplementerSettings(table)
+    for when in [current.now, *sorted(set(current.expiries.values()))]:
+        values = ImplementerSettings(table, when).values
+        validate_identifiers(values)
+        _validate_choices(values, "model", _choices(catalog, values["model"]))
+        for name, route in routes.items():
+            choice = {**values, **route}
+            try:
+                _validate_choices(choice, "model", _choices(catalog, choice["model"]))
+            except ValueError as exc:
+                raise ValueError(f"routes.{name}: {exc}") from None
 
 
 def configure_document(
@@ -175,13 +206,9 @@ def configure_document(
     if any(table.get(k) != v for k, v in pins.items()):
         table = doc.setdefault("implementer", tomlkit.table())
         table.update(pins)
-    if until is not None:
-        table = doc.setdefault("implementer", tomlkit.table())
-        table.setdefault("overrides", {})[key] = {"value": value, "until": until}
-    elif key is not None and key in table.get("overrides", {}):
-        del table["overrides"][key]
-        if not table["overrides"]:
-            del table["overrides"]
+    if key is not None:
+        set_override(doc, key, value, until)
+    table = doc.get("implementer", {})
     settings = ImplementerSettings(table)
     if until is not None and until <= settings.now:
         raise ValueError("--until must be in the future")

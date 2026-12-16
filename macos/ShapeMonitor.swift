@@ -170,6 +170,7 @@ private struct Overview: View {
     @ViewState private var heartbeatError: String?
     @ViewState private var snapshots = LiveSnapshotCache()
     @ViewState private var chiefs = ChiefChats()
+    @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
     @StateObject private var wikiCache = WikiCache()
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
@@ -189,7 +190,9 @@ private struct Overview: View {
             if let snapshot {
                 Group {
                     if tab == "Settings" {
-                        ProjectSettings(connection: connection) { refresh(discoverProjects: false) }
+                        ProjectSettings(connection: connection, drafts: $settingsDrafts) { [connection] in
+                            if connection == self.connection { refresh(discoverProjects: false) }
+                        }
                     } else if tab == "Chief" {
                         ChiefView(chat: chiefs.chat(for: connection))
                     } else if tab == "Work" {

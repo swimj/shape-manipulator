@@ -375,19 +375,20 @@ struct Setting: Decodable, Identifiable {
     }
 }
 
-struct SettingEdit {
+struct SettingEdit: Identifiable {
+    var id: String { key }
     let setting: Setting
     var name = ""
     var value: String
     var effort: String
     var until = ""
     var clear = false
-    var restart = false
 
     init(_ setting: Setting) {
         self.setting = setting
         value = setting.value ?? ""
         effort = setting.effort ?? ""
+        until = setting.until ?? ""
     }
 
     var key: String { setting.adding ? "routes." + name : setting.key }
@@ -398,18 +399,57 @@ struct SettingEdit {
         return value
     }
 
-    func arguments(revision: String) -> [String] {
-        var args = ["--if-current=" + revision]
-        if setting.restart == true && restart { args.append("--restart") }
-        if clear {
-            args.append(setting.isRoute ? "--clear" : "--clear-override")
-        } else if setting.isRoute && !effort.isEmpty {
-            args.append("--effort=" + effort)
-        } else if setting.implementer && !until.isEmpty {
-            args.append("--until=" + until)
-        }
-        // A value beginning with '-' must never become an option, even after shell quoting.
-        return args + ["--", key] + (clear ? [] : [value])
+    struct Payload: Encodable {
+        var value, effort, until: String?
+        var clear: Bool?
+    }
+
+    var payload: Payload {
+        if clear { return Payload(clear: true) }
+        return Payload(value: value, effort: effort.isEmpty ? nil : effort, until: until.isEmpty ? nil : until)
+    }
+}
+
+struct SettingsDraft {
+    let base: InstanceSettings
+    private(set) var edits: [SettingEdit] = []
+    var saving = false
+    var failure: String?
+
+    init(_ base: InstanceSettings) { self.base = base }
+
+    var restartKeys: [String] { edits.filter { $0.setting.restart == true }.map(\.key) }
+
+    func isStale(comparedTo settings: InstanceSettings) -> Bool { base.revision != settings.revision }
+
+    func edit(for key: String) -> SettingEdit? { edits.first { $0.key == key } }
+
+    mutating func remove(_ key: String) {
+        failure = nil
+        edits.removeAll { $0.key == key }
+    }
+
+    mutating func stage(_ edit: SettingEdit, replacing key: String) {
+        guard edit.setting.editable == true, key == edit.key || !contains(edit.key) else { return }
+        remove(key)
+        if edit.proposed != edit.setting.displayed { edits.append(edit) }
+    }
+
+    func contains(_ key: String) -> Bool {
+        edit(for: key) != nil || base.groups.contains { $0.rows.contains { $0.key == key } }
+    }
+
+    func implementerValue(_ key: String) -> String? {
+        guard let edit = edit(for: "implementer." + key) else { return base.implementerValue(key) }
+        return edit.clear ? edit.setting.pinned : edit.value
+    }
+
+    func arguments(restart: Bool) throws -> [String] {
+        let changes = Dictionary(uniqueKeysWithValues: edits.map { ($0.key, $0.payload) })
+        let data = try JSONEncoder().encode(changes)
+        var args = ["--if-current=" + base.revision, "--batch=" + String(decoding: data, as: UTF8.self)]
+        if restart && !restartKeys.isEmpty { args.append("--restart") }
+        return args
     }
 }
 
@@ -420,9 +460,9 @@ struct ModelSelection {
     let values: [String]?
     let conflict: String?
 
-    init(edit: SettingEdit, settings: InstanceSettings, catalog: ModelCatalog) {
+    init(edit: SettingEdit, draft: SettingsDraft, catalog: ModelCatalog) {
         func current(_ key: String) -> String? {
-            let value = settings.implementerValue(key) ?? catalog.defaults?[key]
+            let value = draft.implementerValue(key) ?? catalog.defaults?[key]
             return value == "[redacted]" ? nil : value
         }
         let choosingModel = edit.setting.isRoute || edit.key == "implementer.model"
@@ -444,12 +484,12 @@ struct ModelSelection {
             if effort.isEmpty {
                 conflict = "Choose an effort for \(model)."
             } else {
-                let action = edit.setting.isRoute ? "Choose another effort." : "Change Reasoning effort first."
+                let action = edit.setting.isRoute ? "Choose another effort." : "Update Reasoning effort in this draft."
                 conflict = "\(model) doesn’t support effort “\(effort)”. \(action)"
             }
         } else if choosingModel, let tiers = options?.service_tier,
                   let tier = current("service_tier"), !tiers.contains(tier) {
-            conflict = "\(model) doesn’t support tier “\(tier)”. Change Service tier first."
+            conflict = "\(model) doesn’t support tier “\(tier)”. Update Service tier in this draft."
         } else {
             conflict = nil
         }
@@ -522,9 +562,9 @@ struct Connection: Hashable {
         }
     }
 
-    func save(_ edit: SettingEdit, revision: String) async throws {
-        try await command("config", arguments: edit.arguments(revision: revision), sshConfig: nil,
-                          timeout: edit.restart ? nil : 30) { _ in () }
+    func save(_ draft: SettingsDraft, restart: Bool) async throws {
+        try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
+                          timeout: restart ? nil : 30) { _ in () }
     }
 
     func heartbeat(sshConfig: URL? = nil) async throws -> Int {

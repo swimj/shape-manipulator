@@ -448,7 +448,11 @@ def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.exists():
         raise FileNotFoundError(f"{path} not found; run `sm init` first")
-    data = tomllib.loads(path.read_text())
+    return from_document(path, tomllib.loads(path.read_text()))
+
+
+def from_document(path: Path, data: dict) -> Config:
+    """Apply the same defaults and validation to saved and staged TOML."""
     if "front" in data.get("roles", {}):
         raise SystemExit(
             f"{path}: the front role is now called chief. Under [roles], rename `front =` to "
