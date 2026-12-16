@@ -20,8 +20,7 @@ if TYPE_CHECKING:
     from .chief_reads import ReadScope
 
 
-def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str | None,
-              scratch: Path | None) -> None:
+def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     # Keep classifier approval out of network and settings decisions. There is
     # deliberately no Bash(*) rule that could also approve an unsandboxed call.
     permissions = settings["permissions"]
@@ -41,12 +40,12 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
     log = str(home / command_log.FILENAME)
     worktrees = Path(cfg.project.get("worktree_root") or home / "worktrees").expanduser().resolve()
     private = [
-        str(home / "config.toml"), str(home / "mcp-chief.json"), str(home / "mcp-*.json"),
+        *(str(home / name) for name in chief_reads.PRIVATE_FILES), str(home / "mcp-*.json"),
         str(home.parent / "*/config.toml"), str(home.parent / "*/mcp-*.json"),
         str(home.parent / "*/runs/*.mcp.json"), str(home / "runs/*.mcp.json"),
         "~/.claude.json", "~/.gitconfig", "~/.config/git/config", "~/.git-credentials", "~/.config/gh", "~/.netrc",
     ]
-    for name in ("config.toml", "mcp-chief.json"):
+    for name in chief_reads.PRIVATE_FILES:
         if (home / name).is_symlink():
             private.append(str((home / name).resolve()))
     state = [db, db + "-wal", db + "-shm", db + "-journal", db + ".chief-wake", log, log + ".1"]
@@ -77,14 +76,38 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
 
     env = settings["env"]
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_CEILING_DIRECTORIES=str(home), GIT_TERMINAL_PROMPT="0")
+    # The sandbox inherits the parent's environment, including exported tokens.
+    secrets = {key for key, value in os.environ.items() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
+               and (re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY|SSH_AUTH_SOCK", key, re.I)
+                    or any(token and token in value for token in cfg.tokens.values()))}
+    settings["sandbox"] = {
+        "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+        "autoAllowBashIfSandboxed": True, "excludedCommands": [],
+        "credentials": {"envVars": [{"name": key, "mode": "deny"} for key in sorted(secrets)]},
+        "network": {
+            "allowUnixSockets": [],
+            "allowedDomains": ["pypi.org", "files.pythonhosted.org"],
+            "deniedDomains": ["github.com", "*.github.com"],
+        },
+        "filesystem": {
+            "allowRead": readable, "allowWrite": [], "denyWrite": protected, "denyRead": [*private, *state],
+        },
+    }
+
+
+def bind_resources(settings: dict, endpoint: str | None, scratch: Path | None) -> None:
+    """Add the private paths allocated for just this boot."""
+    env = settings["env"]
+    sandbox = settings["sandbox"]
+    fs = sandbox["filesystem"]
     if endpoint:
+        sandbox["network"]["allowUnixSockets"].append(endpoint)
         env[chief_config.SOCKET_ENV] = endpoint
-        readable.append(endpoint)
-    writable = []
+        fs["allowRead"].append(endpoint)
     if scratch:
-        readable.append(str(scratch))
-        writable.extend(str(scratch / name) for name in ("work", "tmp", "cache"))
-        protected.append(str(scratch / "work/.git"))
+        fs["allowRead"].append(str(scratch))
+        fs["allowWrite"].extend(str(scratch / name) for name in ("work", "tmp", "cache"))
+        fs["denyWrite"].append(str(scratch / "work/.git"))
         env["SM_CHIEF_SCRATCH"] = str(scratch / "work")
         # Export in the shell itself. Claude sets its own TMPDIR and trusted
         # hooks and MCP servers must never load caches writable by project code.
@@ -98,23 +121,6 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
         exports.append(f'export PATH="$PATH":{shlex.quote(str(python_bin))}')
         write_env = shlex.join(["printf", "%s\\n", *exports]) + ' >> "$CLAUDE_ENV_FILE"'
         settings["hooks"]["SessionStart"][0]["hooks"].append({"type": "command", "command": write_env})
-    # The sandbox inherits the parent's environment, including exported tokens.
-    secrets = {key for key, value in os.environ.items() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
-               and (re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY|SSH_AUTH_SOCK", key, re.I)
-                    or any(token and token in value for token in cfg.tokens.values()))}
-    settings["sandbox"] = {
-        "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
-        "autoAllowBashIfSandboxed": True, "excludedCommands": [],
-        "credentials": {"envVars": [{"name": key, "mode": "deny"} for key in sorted(secrets)]},
-        "network": {
-            "allowUnixSockets": [endpoint] if endpoint else [],
-            "allowedDomains": ["pypi.org", "files.pythonhosted.org"],
-            "deniedDomains": ["github.com", "*.github.com"],
-        },
-        "filesystem": {
-            "allowRead": readable, "allowWrite": writable, "denyWrite": protected, "denyRead": [*private, *state],
-        },
-    }
 
 
 @dataclass(frozen=True)
@@ -175,7 +181,7 @@ def permission_decision(event: dict, scope: ReadScope) -> Decision:
         return Decision("deny", "The shell command is missing or empty.")
 
     home = scope.memory.parent.parent
-    private = (home / "config.toml", home / "mcp-chief.json")
+    private = tuple(home / name for name in chief_reads.PRIVATE_FILES)
     # Path-based sandbox denials can't distinguish another name for the
     # same inode. Fail closed for every program, including interpreters.
     for path in private:

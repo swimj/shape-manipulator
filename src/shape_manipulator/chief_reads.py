@@ -12,6 +12,7 @@ from uuid import UUID
 from shape_manipulator.store import open_reader
 
 REX_UPLOADS = Path("~/Library/Application Support/rex/uploads")
+PRIVATE_FILES = ("config.toml", "mcp-chief.json", "mcp-chief-host.json")
 
 
 def active_worktree_path(db: Path, path: Path) -> Path | None:
@@ -101,6 +102,14 @@ class ReadScope:
     repo: Path | None
     rex_granted: bool
     handins_granted: bool = False
+    hosted: bool = False
+
+    def relaunch(self, terminal: str) -> str:
+        if self.hosted:
+            from shape_manipulator.chief_launch import HOST_RELOAD
+
+            return HOST_RELOAD
+        return terminal
 
     def describe(self, agent: str) -> str:
         handins = (f" Hand-in attachments are readable under {self.memory.parent.parent / 'handins'}."
@@ -154,7 +163,8 @@ class ReadScope:
 
         # Resolving symlinks alone misses a hard link inside memory or an upload.
         home = self.memory.parent.parent
-        for private in (home / "config.toml", home / "mcp-chief.json"):
+        for name in PRIVATE_FILES:
+            private = home / name
             if private.is_file() and path.exists():
                 if path.samefile(private):
                     return "Role credentials are private. Use config_view for public settings."
@@ -164,7 +174,8 @@ class ReadScope:
         handins = home / "handins"
         if path.is_relative_to(handins):
             if not self.handins_granted:
-                return "No hand-in attachment grant. Check the handins directory and relaunch with sm chief --continue."
+                return "No hand-in attachment grant. " + self.relaunch(
+                    "Check the handins directory and relaunch with sm chief --continue.")
             if path.resolve() != path or (pattern and (path / pattern).resolve() != path / pattern):
                 return "The hand-in attachment path or pattern contains a symlink."
             return _handin_refusal(path, tool in ("Grep", "Glob"))
@@ -174,10 +185,11 @@ class ReadScope:
             if agent != "chief":
                 return "Rex uploads are reserved for the main chief."
             if not rex_uploads_available():
-                return ("The Rex uploads directory is missing or has a symlink in its path. "
-                        "Relaunch with sm chief --continue once every component is a real directory.")
+                return ("The Rex uploads directory is missing or has a symlink in its path. " + self.relaunch(
+                    "Relaunch with sm chief --continue once every component is a real directory."))
             if not self.rex_granted:
-                return "This launch has no Rex uploads grant. To load it, relaunch with sm chief --continue."
+                return "This launch has no Rex uploads grant. " + self.relaunch(
+                    "To load it, relaunch with sm chief --continue.")
             return _upload_refusal(path, rex, pattern)
         if path.is_relative_to(Path.home().resolve() / ".claude/uploads"):
             if agent != "chief":
@@ -240,35 +252,38 @@ class ReadScope:
         return "The repo checkout is outside scope. The investigator's published copy has no readable counterpart here."
 
 
-def _missing_chief(event: dict, instance: str, workspace: Path) -> str:
+def _missing_chief(event: dict, instance: str, scope: ReadScope) -> str:
     from shape_manipulator.chief_launch import SessionCheck, session_check
 
+    reason = "Unrecognized agent. This session is missing sm's chief launch arguments (--agent chief and --agents). "
     session_id = event.get("session_id")
     try:
         session_id = str(UUID(session_id)) if isinstance(session_id, str) else None
     except ValueError:
         session_id = None
-    check = session_check(session_id, workspace) if session_id else SessionCheck("unknown")
-    return ("Unrecognized agent. This session is missing sm's chief launch arguments (--agent chief and --agents). "
-            "It probably came from `claude attach` or a background resume. "
-            + check.recovery(session_id or "<session-id>", instance))
+    check = SessionCheck("unknown")
+    if not scope.hosted:
+        reason += "It probably came from `claude attach` or a background resume. "
+        if session_id:
+            check = session_check(session_id, scope.memory.parent)
+    return reason + check.recovery(session_id or "<session-id>", instance, hosted=scope.hosted)
 
 
 def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", rex_flag: str = "",
-         instance: str = "", handins_flag: str = "", shell_flag: str = "") -> int:
+         instance: str = "", handins_flag: str = "", shell_flag: str = "", surface: str = "") -> int:
     # Running sessions retain their launch arguments. Only an explicit workspace
     # grant (including its legacy spelling) permits chief reads beyond memory.
     root = Path(memory).parent if grant in ("workspace", "transition") else Path(memory)
     scope = ReadScope(Path(memory), root, Path(code) if code else None,
                       Path(db) if db else None, Path(repo) if repo else None, rex_flag == "--rex-uploads",
-                      handins_flag == "--handins")
+                      handins_flag == "--handins", surface == "--hosted")
     instance_name = instance or scope.memory.parent.parent.name
     agent = "unrecognized agent"
     try:
         event = json.load(sys.stdin)
         if event.get("hook_event_name") == "SessionStart":
             if event.get("agent_type") != "chief" and not event.get("agent_id"):
-                warning = _missing_chief(event, instance_name, scope.memory.parent)
+                warning = _missing_chief(event, instance_name, scope)
                 print(json.dumps({"systemMessage": warning, "hookSpecificOutput": {
                     "hookEventName": "SessionStart", "additionalContext": warning}}))
             return 0
@@ -280,7 +295,7 @@ def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", 
         elif event.get("agent_id"):
             agent = "subagent"
         else:
-            print(_missing_chief(event, instance_name, scope.memory.parent), file=sys.stderr)
+            print(_missing_chief(event, instance_name, scope), file=sys.stderr)
             return 2
         if event["tool_name"] in ("Bash", "Monitor"):
             from shape_manipulator.chief_shell import permission_decision
@@ -291,7 +306,7 @@ def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", 
             # A running conversation can load an upgraded hook while retaining
             # launch settings that still grant writes to the live database.
             if shell_flag != "--scratch-shell":
-                print("Relaunch with sm chief --continue to load the chief sandbox.", file=sys.stderr)
+                print(scope.relaunch("Relaunch with sm chief --continue to load the chief sandbox."), file=sys.stderr)
                 return 2
             decision = permission_decision(event, scope)
             print(json.dumps({"hookSpecificOutput": {

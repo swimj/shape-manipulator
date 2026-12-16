@@ -10,7 +10,7 @@ import socket
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -484,6 +484,43 @@ def test_missing_tools_version_requires_restart(server):
     notice = status["chief_guidance_stale"]
     assert loaded["tools_require_restart"] == notice
     assert "no tools version" in notice and "chief --continue" in notice
+
+
+def test_chief_recovery_follows_the_requesting_surface(tmp_path, monkeypatch):
+    home = tmp_path / "demo"
+    monkeypatch.setenv("SM_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg, _ = config.init(home / "config.toml", project_name="demo", port=free_port())
+
+    async def check(launch, hosted):
+        headers = json.loads(launch.mcp_path.read_text())["mcpServers"]["sm"]["headers"]
+        transport = streamable_http_client(cfg.mcp_url, http_client=create_mcp_http_client(headers=headers))
+        async with Client(transport) as client:
+            for stamp in ("", "outdated"):
+                args = {"tools_version": stamp}
+                loaded = payload(await client.call_tool("chief_reload", args))
+                assert loaded["prompt"] == launch.prompt
+                args["guidance_version"] = loaded["guidance_version"]
+                notice = payload(await client.call_tool("status", args))["chief_guidance_stale"]
+                assert notice == loaded["tools_require_restart"]
+                if hosted:
+                    assert "next idle point" in notice and "next idle point" in launch.prompt
+                    for text in (notice, launch.prompt):
+                        assert "--continue" not in text and "sm -i " not in text and "run in a terminal" not in text
+                else:
+                    assert "sm -i demo chief --continue" in notice and "sm -i demo chief --continue" in launch.prompt
+
+    with ExitStack() as stack:
+        def prepare(command):
+            args = cli.build_parser().parse_args([command, "--no-bash"])
+            launch, _ = cli._prepare_chief(args, stack)
+            return launch
+
+        hosted = prepare("chief-host")
+        terminal = prepare("chief")
+        with serving(cfg, cli._core(cfg)):
+            asyncio.run(check(hosted, True))
+            asyncio.run(check(terminal, False))
 
 
 @pytest.mark.parametrize("change", ["chief prompt", "server instructions", "tool schema", "tool description",

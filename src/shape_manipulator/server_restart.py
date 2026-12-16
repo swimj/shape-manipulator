@@ -36,8 +36,10 @@ def _restart(home: Path, prepare: Callable[[], int] | None) -> int:
 def _upgrade_chief(home: Path) -> None:
     """Ask once after the new server is in place. The chief host never holds up the upgrade."""
     try:
-        reply = chief_attach.query(home, "upgrade")
-        if reply is None:
+        reply = chief_attach.query(home, "upgrade", sm_version=version("shape-manipulator"))
+        if reply == {}:  # Hosts with only the original handover reject unknown fields.
+            reply = chief_attach.query(home, "upgrade")
+        if reply is None or reply.get("type") == "current":
             return
         if reply.get("type") == "ended" and reply.get("reason") == "upgrade":
             print(f"{home.name}: idle chief host stopped. The Mac app will resume the conversation on the new version.", flush=True)

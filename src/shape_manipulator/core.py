@@ -86,6 +86,7 @@ class HandleError(ValueError):
 class Caller:
     role: str
     actor: str
+    hosted: bool = False  # Chief presentation only. Never changes authority or attribution.
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
@@ -739,7 +740,7 @@ class Core:
     def chief_reload(self, caller: Caller, tools_version: str = "") -> dict[str, Any]:
         from . import chief_guidance
 
-        guidance = chief_guidance.build(self.project, self._settings().service_runbook)
+        guidance = chief_guidance.build(self.project, self._settings().service_runbook, hosted=caller.hosted)
         result = {
             "notice": "These chief instructions supersede the chief prompt and sm server instructions "
                       "you started with, and any earlier reload, wherever they conflict.",
@@ -987,7 +988,7 @@ class Core:
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
-            guidance = chief_guidance.build(self.project, settings.service_runbook)
+            guidance = chief_guidance.build(self.project, settings.service_runbook, hosted=caller.hosted)
             if notice := guidance.restart_notice(self.instance_dir.name, tools_version or ""):
                 result["chief_guidance_stale"] = notice
             elif guidance_version != guidance.version:

@@ -21,6 +21,8 @@ from .config import Config
 from .dispatch import CommandError
 from .store import Store, dumps, now_iso
 
+HOST_RELOAD = "The chief host will reload this conversation automatically at the next idle point."
+
 
 @dataclass(frozen=True)
 class Session:
@@ -56,7 +58,9 @@ class SessionCheck:
     stop_id: str | None = None
     interactive: bool = False
 
-    def recovery(self, session_id: str, instance: str) -> str:
+    def recovery(self, session_id: str, instance: str, *, hosted: bool = False) -> str:
+        if hosted:
+            return HOST_RELOAD
         relaunch = shlex.join(["sm", "-i", instance, "chief", "--continue"])
         if self.interactive:
             return f"Enter /exit in that session, then run `{relaunch}`."

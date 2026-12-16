@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -30,7 +31,7 @@ from .core import (
 )
 from .ids import is_handle
 from .settings_view import EDITABLE, catalog_view, settings_view, validation_message
-from .store import Store
+from .store import Store, dumps
 
 if TYPE_CHECKING:
     from .chief_launch import Session
@@ -388,7 +389,8 @@ def cmd_events(args: argparse.Namespace) -> int:
 
 
 def mcp_client_config(
-    cfg: config.Config, role: str, run_id: str | None = None, name: str = "sm", *, chief_channel: bool = False
+    cfg: config.Config, role: str, run_id: str | None = None, name: str = "sm", *,
+    chief_channel: bool = False, hosted: bool = False,
 ) -> dict[str, Any]:
     """MCP config for `claude --mcp-config` (also the shape `.mcp.json` uses).
 
@@ -398,6 +400,8 @@ def mcp_client_config(
     headers = {"Authorization": f"Bearer {cfg.tokens[role]}"}
     if chief_channel and role == "chief":
         headers["X-SM-Channel"] = "chief"
+        if hosted:
+            headers["X-SM-Surface"] = "hosted"
     if run_id:
         headers["X-SM-Run"] = run_id
     return {"mcpServers": {name: {"type": "http", "url": cfg.mcp_url, "headers": headers}}}
@@ -437,6 +441,7 @@ class ChiefLaunch:
     allowed: list[str]
     prompt: str
     flags: dict[str, str]
+    fingerprint: str
 
     def argv(self) -> list[str]:
         selector = (["--session-id", self.session.id] if self.session.resume_arg is None else [])
@@ -462,7 +467,7 @@ def chief_command(cfg: config.Config, instance_dir: Path, *args, **kwargs) -> tu
 def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool | None = None,
                         snapshot: dict[str, str] | None = None, *, session: Session | None = None,
                         launch_id: int | None = None, prepare_uploads: bool = False,
-                        read_socket: str | None = None, scratch: Path | None = None) -> ChiefLaunch:
+                        read_socket: str | None = None, scratch: Path | None = None, hosted: bool = False) -> ChiefLaunch:
     """One launch definition shared by the terminal and Agent SDK."""
     from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, chief_shell, research
 
@@ -479,13 +484,14 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     repo = cfg.project.get("repo_path")
     code = chief_copy.current(instance_dir) if repo else None
     db = str(cfg.db_path.resolve())
-    mcp_path = instance_dir / "mcp-chief.json"
+    # A terminal launch can coexist with a hosted conversation for this instance.
+    mcp_path = instance_dir / ("mcp-chief-host.json" if hosted else "mcp-chief.json")
     guard = shlex.join([sys.executable, "-I", chief_memory.__file__, str(memory)])
-    read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(memory),
-                             "workspace" if code else "memory", str(code) if code else "", db,
-                             str(Path(repo).expanduser().absolute()) if repo else "",
-                             "--rex-uploads" if rex_granted else "", instance,
-                             "--handins" if handins_granted else ""])
+    guard_args = [sys.executable, "-I", chief_reads.__file__, str(memory),
+                  "workspace" if code else "memory", str(code) if code else "", db,
+                  str(Path(repo).expanduser().absolute()) if repo else "",
+                  "--rex-uploads" if rex_granted else "", instance, "--handins" if handins_granted else ""]
+    read_guard = shlex.join([*guard_args, "", "--hosted"] if hosted else guard_args)
     settings = {
         "autoMemoryEnabled": True,
         "autoMemoryDirectory": str(memory),
@@ -525,8 +531,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if directories:
         settings["permissions"]["additionalDirectories"] = directories
         settings["permissions"]["deny"] = [f"Edit({root}/**)" for root in write_denials]
-    start_hooks = [{"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])}] if facts else []
-    start_hooks.append({"type": "command", "command": read_guard})
+    start_hooks = [{"type": "command", "command": read_guard}]
     settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": start_hooks}]
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", "TaskStop", "ScheduleWakeup", *research.WEB_TOOLS]
     if allow_bash is None:
@@ -534,8 +539,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if allow_bash:
         # Monitor can execute a shell command and uses Bash's permission checks.
         tools.extend(["Bash", "Monitor"])
-        shell_guard = read_guard + " --scratch-shell"
-        chief_shell.configure(settings, cfg, instance_dir, shell_guard, read_socket, scratch)
+        shell_guard = shlex.join([*guard_args, "--scratch-shell", "--hosted" if hosted else ""])
+        chief_shell.configure(settings, cfg, instance_dir, shell_guard)
     chief_tools = [f"mcp__sm__{name}" for name, spec in available_handles(cfg.service_runbook).items()
                    if "chief" in spec.roles and name != "pr_read"]
     definitions = {
@@ -558,9 +563,22 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     # Use the CLI definitions on both paths to preserve investigator-only MCP servers and omitClaudeMd.
     flags = {"dangerously-load-development-channels": "server:sm", "agents": json.dumps(definitions),
              "agent": "chief"}
+    allowed = ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS]
+    guidance = chief_guidance.build(cfg.project, cfg.service_runbook, hosted=hosted)
+    # Hash the actual grants, hooks, sandbox and agent definitions before binding
+    # the boot ID, published revision, scratch directory and private read socket.
+    # Tokens affect MCP authentication and redaction. Keep this digest in memory.
+    fingerprint = hashlib.sha256(dumps([
+        version("shape-manipulator"), guidance.version, guidance.tools_version,
+        settings, flags, tools, allowed, config.JUDGMENT,
+        cfg.mcp_url, cfg.tokens, cfg.base_branch if repo else None, cfg.policy["chief_idle_seconds"],
+    ]).encode()).hexdigest()
+    if facts:
+        start_hooks.insert(0, {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])})
+    if allow_bash:
+        chief_shell.bind_resources(settings, read_socket, scratch)
     return ChiefLaunch(memory.parent, session, mcp_path, settings, ["Agent", *tools],
-                       ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS],
-                       chief_guidance.build(cfg.project, cfg.service_runbook).prompt, flags)
+                       allowed, guidance.prompt, flags, fingerprint)
 
 
 def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
@@ -609,6 +627,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     from .dispatch import CommandError
 
     cfg = config.load()
+    hosted = args.command == "chief-host"
     allow_bash = cfg.policy["chief_shell"] if args.allow_bash is None else args.allow_bash
     instance_dir = config.config_path().parent.absolute()
     session = chief_launch.Session.select(instance_dir, continue_session=args.continue_session, resume=args.resume)
@@ -622,6 +641,8 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
             check = chief_launch.session_check(session.id, cwd, session.resume_arg)
             if check.status == "running":
                 chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check)
+                if hosted:
+                    return _failure(args, 1, "Chief conversation is already running")
                 where = "in another terminal" if check.interactive else "in the background"
                 print(f"The {instance_dir.name} chief conversation {session.id} is still running {where}.",
                       check.recovery(session.id, instance_dir.name),
@@ -667,7 +688,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
             endpoint = stack.enter_context(chief_config.listen(instance_dir))
         launch = chief_launch_config(cfg, instance_dir, allow_bash, snapshot, session=session,
                                      launch_id=launch_id, prepare_uploads=not args.dry_run,
-                                     read_socket=endpoint, scratch=scratch)
+                                     read_socket=endpoint, scratch=scratch, hosted=hosted)
     except (OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "Could not prepare chief session: ")
     if args.dry_run:
@@ -687,7 +708,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
                 return _failure(args, 1, "The chief MCP config must be a private regular file without links.")
             os.fchmod(fd, 0o600)
             f.truncate(0)
-            f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True), indent=2))
+            f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True, hosted=hosted), indent=2))
     except OSError as exc:
         return _failure(args, 1, exc, "Could not prepare chief MCP config: ")
     return launch, cfg
@@ -1073,6 +1094,10 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
 
 
 def _restart_config_servers(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
+    from . import chief_attach
+
+    for home in changed:
+        chief_attach.notify(home)
     if not args.restart:
         return 0
 

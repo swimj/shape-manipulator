@@ -8,12 +8,12 @@ from pathlib import Path
 from . import config, inspection
 
 # The parser and the editor share these canonical keys. The built-in route is read-only.
-CHIEF = "At the next chief launch or resume. Reattaching keeps the current settings."
+CHIEF = "The Mac app's chief reloads automatically when idle."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 EDITABLE = {
     "project.merge_policy": "At the next hand-off kickoff.",
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
-    "policy.chief_shell": CHIEF,
+    "policy.chief_shell": CHIEF + " Terminal chiefs pick up changes at launch or resume.",
     "policy.chief_idle_seconds": CHIEF,
     **{f"implementer.{key}": "At the next turn using instance defaults." for key in config.IMPLEMENTER_KEYS},
     "routes.NAME": "At the next shaping pass or hand-off kickoff.",

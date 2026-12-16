@@ -247,16 +247,16 @@ def test_upgrade_does_not_wait_for_or_unload_legacy_chief(launchctl, monkeypatch
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "other-claude"))
     calls = []
 
-    def query(target, kind):
+    def query(target, kind, **fields):
         assert target == home and any(cmd[1] == "-k" for cmd in actions)
-        calls.append(kind)
+        calls.append((kind, set(fields)))
         return {} if kind == "upgrade" else {"type": "status", "running": True, "busy": True}
 
     monkeypatch.setattr(chief_attach, "query", query)
     monkeypatch.setattr(upgrade.time, "sleep", lambda _: pytest.fail("waited on a running chief"))
     with agents.locked(home, "chief-host"):
         assert upgrade.finish() == 0
-    assert calls == ["upgrade", "status"]
+    assert calls == [("upgrade", {"sm_version"}), ("upgrade", set()), ("status", set())]
     assert all("chief-host" not in cmd[-1] for cmd in actions)
     output = capsys.readouterr().out
     assert "still on the old version" in output and "does not support" in output and "turn running" in output
