@@ -149,18 +149,14 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
     from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
-    from .dependencies import PACKETS_WITH_PARENT, pr_stacks
-    from .projector import OPEN_PACKET, PACKET_ORDER
+    from .dependencies import ordered_packets, pr_stacks
+    from .projector import OPEN_PACKET
     from .steering import RECENT_STEERS
 
     name = cfg.name
     route_settings = cfg.route_settings
     paused = upgrade_pending.is_pending(instance_dir)
-    packets = _rows(store.query(
-        f"SELECT p.*, ({REPLY_QUEUED}) AS reply_queued FROM {PACKETS_WITH_PARENT} p"
-        f" WHERE {OPEN_PACKET}"
-        f" ORDER BY {PACKET_ORDER}"
-    ))
+    packets = _rows(ordered_packets(store.query, f"p.*, ({REPLY_QUEUED}) AS reply_queued", OPEN_PACKET))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
     merged = _rows(store.query("SELECT * FROM packets WHERE state = 'merged' ORDER BY updated_seq DESC LIMIT 5"))
     gaps = store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0]
@@ -186,8 +182,6 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("proposed", lambda p: p["go_on_clear"], "Fast lane, in shaper review", "runs as soon as the shaper clears it"),
         ("discuss", lambda p: p["discussion_owner"] == "human", "Flagged by the shaper for your input", None),
         ("discuss", lambda p: p["discussion_owner"] == "shaper", "Waiting on shaper", None),
-        ("approved", None, "Approved, not dispatched yet", None if paused else f"start with `sm -i {name} dispatch --once`"),
-        ("queued", None, "Queued for startup", None),
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
         ("blocked", lambda p: p["reply_queued"], "Answered · waiting for a hand-off lane", None),
         ("blocked", lambda p: p["stop_reason"] == "parent_closed", "Needs you · parent PR closed", None),
@@ -197,6 +191,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("merge_blocked", None, "Needs you · hand-off PR still open", None),
         ("pr_open", lambda p: p["merge_policy"] == "auto" or p["pr_state"] in ("CLOSED", "MERGED"), "PR waiting for harvest", None),
         ("pr_open", lambda p: p["merge_policy"] != "auto" and p["pr_state"] in (None, "OPEN"), "PR open, waiting for review and merge", f"after merging, run `sm -i {name} harvest --once`"),
+        ("queued", None, "Queued for startup", None),
+        ("approved", None, "Approved, not dispatched yet", None if paused else f"start with `sm -i {name} dispatch --once`"),
         ("failed", None, "Failed", None),
         ("deferred", None, "Deferred", None),
     ]
@@ -240,15 +236,14 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
     restack_attention = [p for p in packets if p["state"] in ("pr_open", "merge_blocked") and p["restack_attention"]]
     stopped = [p for p in packets if p["dependency_issue"]]
-    waiting = [p for p in packets if p["state"] in ("approved", "queued") and p["waiting_on"] and not p["dependency_issue"]]
     revising = [p for p in packets if feedback_stage(p)]
     feedback_stopped = [p for p in packets if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
-    grouped = stacked.union(p["id"] for p in stopped + waiting + restack_attention + revising + feedback_stopped)
+    grouped = stacked.union(p["id"] for p in stopped + restack_attention + revising + feedback_stopped)
     single = [p for p in packets if p["id"] not in grouped]
     sections = [("Needs you · PR feedback", None, [p for p in feedback_stopped if p["id"] not in stacked]),
                 ("Revising PR", None, [p for p in revising if p["id"] not in stacked]),
                 ("Needs you · restack pending", None, [p for p in restack_attention if p["id"] not in stacked]),
-                ("Needs you · dependency stopped", None, stopped), ("Waiting for parent", None, waiting)]
+                ("Needs you · dependency stopped", None, stopped)]
     for state, pred, heading, hint in groups:
         rows = [p for p in single if p["state"] == state and (pred is None or pred(p))]
         sections.append((heading, hint, rows))

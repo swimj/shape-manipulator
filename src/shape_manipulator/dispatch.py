@@ -36,9 +36,8 @@ from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import Config
 from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
-from .dependencies import PACKETS_WITH_PARENT
+from .dependencies import PACKETS_WITH_PARENT, ordered_packets
 from .ids import new_id
-from .projector import PACKET_ORDER
 from .steering import STEERS_WITH_ACTOR, Steering
 from .store import Store, now_iso
 
@@ -178,11 +177,8 @@ def nudge_if_waiting(store: Store, instance_dir: Path) -> None:
 
 def next_packet(store: Store, active: Collection[str] = (), *, attached_only: bool = False,
                 lanes: int = 1) -> dict[str, Any] | None:
-    ready = store.query(f"""
-        SELECT * FROM {PACKETS_WITH_PARENT} WHERE {READY}
-        ORDER BY state = 'queued' DESC, CASE WHEN state = 'queued' THEN updated_seq END,
-                 {PACKET_ORDER}
-        """)
+    queue = ordered_packets(store.query, "p.*", "state IN ('approved', 'queued')")
+    ready = [p for p in queue if p["waiting_on"] is None]
     # Running turns and active startups already have workers. Recover the other
     # eligible queued claims within the current limit, even after a limit reduction.
     starting = {p["id"] for p in ready

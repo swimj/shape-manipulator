@@ -287,11 +287,13 @@ In **Work**, choose **Go**, **No-go** or **Defer** on a proposal or discussion, 
 
 An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden while a rebase or PR feedback job is pending. To update a clean PR against its base, use `sm rebase <handle>`.
 
-For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button on the first approval ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
+For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button when the first approval in the queue is ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
 
 The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next status check and flags any conflict with your conversation.
 
-To put one approval immediately ahead of another, ask the chief to “run hx before yg” or use `sm -i csa decide hx before yg`. The moved packet takes the target’s urgency. Use `sm -i csa decide hx urgent` or `sm -i csa decide hx not-urgent` to change just urgency. `sm status` shows eligible approvals in dispatch order and identifies packets waiting on a parent.
+To put one approval immediately ahead of another, ask the chief to “run hx before yg” or use `sm -i csa decide hx before yg`. The moved packet takes the target’s urgency. Use `sm -i csa decide hx urgent` or `sm -i csa decide hx not-urgent` to change just urgency.
+
+Once a parent starts, its hand-off children run ahead of unrelated ordinary hand-offs as soon as they are ready. Work and `sm status` show waiting children in their expected queue positions and name the parent. To interrupt a chain, use **Run next** or move another approval before the child after the parent starts.
 
 **Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
 

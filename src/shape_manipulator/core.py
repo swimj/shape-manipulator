@@ -19,9 +19,9 @@ from typing import Any, Callable
 
 from . import command_log, handin_files, inspection, lessons
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
-from .dependencies import PACKETS_WITH_PARENT, pr_stacks
+from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
-from .projector import EXECUTIONS, PACKET_ORDER
+from .projector import EXECUTIONS
 from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
@@ -874,9 +874,8 @@ class Core:
             f"SELECT id, handle, title, state, builds_on, waiting_on, dependency_issue FROM {PACKETS_WITH_PARENT}"
             " WHERE waiting_on IS NOT NULL ORDER BY created_seq"
         ))
-        in_flight = _rows(self.store.query(
-            f"SELECT * FROM {PACKETS_WITH_PARENT} WHERE state IN ({_placeholders(IN_FLIGHT_STATES)})"
-            f" ORDER BY waiting_on IS NOT NULL, {PACKET_ORDER}", IN_FLIGHT_STATES
+        in_flight = _rows(ordered_packets(
+            self.store.query, "p.*", f"state IN ({_placeholders(IN_FLIGHT_STATES)})", IN_FLIGHT_STATES
         ))
         result = {
             "waiting_on_parent": dependencies,
@@ -1021,9 +1020,9 @@ class Core:
             else:
                 payload = {"urgent": urgent}
             ev = self.store.append("packet_reprioritized", actor=caller.actor, subject=p["id"], payload=payload)
-            queue = _rows(self.store.query(f"SELECT handle, title, urgent, waiting_on FROM {PACKETS_WITH_PARENT}"
-                                           " WHERE state = 'approved' AND run_started_at IS NULL"
-                                           f" ORDER BY waiting_on IS NOT NULL, {PACKET_ORDER}"))
+            rows = ordered_packets(self.store.query, "id, handle, title, urgent, waiting_on, builds_on, execution, state",
+                                   "state = 'approved' AND run_started_at IS NULL")
+            queue = [{k: row[k] for k in ("handle", "title", "urgent", "waiting_on")} for row in rows]
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "approved", "seq": ev.seq,
                 "queue": queue}
 

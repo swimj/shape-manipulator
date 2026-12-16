@@ -278,8 +278,9 @@ Work rows accept confirmed go, no-go and defer on proposals and discussions, und
 deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
 PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
 harvest observed a conflict. A pending rebase or feedback job hides the button.
-Work hides Run next on the first approved, unstarted packet in dispatch order that can
-proceed without waiting for a parent. Urgent approvals still show Clear urgent and the Urgent marker.
+Work hides Run next on the first approved, unstarted packet in queue order if it is ready.
+When the first approval waits on a parent, Run next stays available on the packets behind it.
+Urgent approvals still show Clear urgent and the Urgent marker.
 The optional snapshot field `app_actions` lists the available buttons.
 The app calls `sm -i <project> decide <handle-or-id> <action> [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new
@@ -398,8 +399,12 @@ to `auto`. An unjoined hand-off occupies a lane during eligible startup and whil
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
 replies in reply order, then PR feedback and rebase conflicts, then eligible approvals in urgent-first queue order.
-Within each urgency level the queue starts in go order. `sm decide <handle> before <other>`
-moves the packet immediately before its target and adopts the target’s urgency.
+The queue starts in go order. Among ordinary hand-offs, the child of a parent with a run start,
+open PR or merge comes first as soon as it is eligible. Competing chains use the parents’
+queue positions. Status, Work and `packet_prioritize` show waiting children in their expected
+positions. Run next or a `before` move after the parent starts can interrupt the chain.
+`sm decide <handle> before <other>` moves the packet immediately before its target and
+adopts the target’s urgency.
 Use `urgent` or `not-urgent` to change only urgency. These decisions preserve approval history.
 Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
 thread reads the code and stops with its plan and questions.
