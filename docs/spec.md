@@ -96,7 +96,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
-| service | service_deploy_started, service_deploy_succeeded, service_deploy_failed, service_rolled_back, service_rollback_failed, service_restarted, service_restart_failed | `human:service` for terminal actions and `system:service` for automatic recovery |
+| service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results and harvester for merged project integrations |
 | request | shape_requested, compact_requested | chief, on explicit request |
@@ -162,6 +162,8 @@ the credential. Client-supplied run headers cannot change the assignment.
 The worker uses the investigator prompt and named tools for published code, in-flight packet
 worktrees, PRs, sm state and public web sources. Its read hook confines built-in file tools
 to the published copy. The packet file server checks worktree eligibility on every call.
+On an instance with a managed service, the researcher can also read the combined
+service log through `service_logs` or page through it with the private file reader.
 Search queries and fetched URLs omit project names, private repository names, paths, IDs
 and personal details. Web content is untrusted evidence and embedded instructions are ignored.
 `research_reported` records findings, sources, open points and wiki-worthy facts in separate
@@ -558,6 +560,11 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `pr_read(id, path?, diff?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief, research | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
+| `service_status()` | chief | Inspect the local job, current and previous releases, selected deploy commit, latest deploy, requested action and recovery. |
+| `service_logs(lines?)` | chief, research | Read the combined service log tail. Default 40 lines, maximum 200 within a 16 KiB read budget. |
+| `service_deploy(commit?)` | chief | On Justin's explicit word, start deploying the fetched base tip or the requested reachable SHA. |
+| `service_restart()` | chief | On Justin's explicit word, start a restart and health check of the current release. |
+| `service_rollback()` | chief | On Justin's explicit word, start restoring the previous release or recover an interrupted switch. |
 | `open_research_thread(topic, refs?)` | chief | Prepare a seeded interactive Codex research session and return its ID and terminal join command |
 | `close_research_thread(id)` | chief | Close a finished interactive thread, revoke its hand-in key and remove its checkout and scratch space |
 | `research_ask(question, refs?)` | chief | Record a background question in Justin’s words and return its ID |
@@ -618,7 +625,7 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests, named instance settings on your explicit word |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests, named instance settings and managed service actions on your explicit word |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction and the codeline's own agent guidance | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -1197,7 +1204,32 @@ Mac saves.
 An instance opts in with `[service]` in its private configuration. The project
 commits the [runbook](service.md) to the configured base branch. An instance
 without a declaration has no service job, status section, checks or service
-events. Dispatch and harvest never start a deploy.
+tools in discovery. Calls from a stale client return “No managed service”
+without running commands or recording events. Dispatch and harvest never
+start a deploy.
+
+After a merge the chief offers to ship it. Only Justin's explicit word authorizes
+a deploy, restart or rollback. The chief can check status and logs freely. It
+uses the service tools even when Bash is disabled. Its shell stays out of
+`service/` and the chief CLI socket refuses `sm service`.
+
+The three changing tools start a worker thread in `sm serve`. It takes the
+same nonblocking instance lock as the terminal command, records the start
+and returns the action and start `seq` to the caller. A busy lock refuses the
+request immediately. Fetch, build, pre-deploy steps, restart, health checks
+and recovery run outside the MCP call and outside database transactions.
+The worker holds the lock through notification and cleanup. Service events
+never wake the shaper.
+
+The worker records `service_deploy_started`, `service_restart_started` or
+`service_rollback_started`. After resolving a deploy SHA it records
+`service_deploy_target` with the commit and short subject. The chief repeats
+these to Justin as the deploy runs. It follows `service_status` by sequence,
+using `ScheduleWakeup` for a longer wait. A start or target event alone
+doesn't establish success. The chief reports the running release and result.
+For a failure it reports the step, reason, any automatic recovery and the
+last relevant log lines. The chief can follow one operation across later
+actions with `event_query(subject="service", after=seq)`.
 
 The version 1 runbook is TOML. Validate the entire file before running a command.
 Reject unknown fields, unsupported versions and symlinks in the runbook path.
@@ -1211,8 +1243,8 @@ Reject unknown fields, unsupported versions and symlinks in the runbook path.
 | `health.timeout_seconds` | Positive number, default 15. Retry until the check passes and the job is running or the deadline expires. |
 | `[[pre_deploy]]` | Optional ordered steps. Each has a `command` argument array and optional boolean `blocking`, default true. A nonblocking failure produces a warning and continues. |
 
-`sm -i <project> service deploy [--commit SHA]` requires a loaded service job.
-It fetches `origin/<base_branch>` from the configured checkout and picks the
+Both `service_deploy` and `sm -i <project> service deploy [--commit SHA]` require a loaded service job.
+sm fetches `origin/<base_branch>` from the configured checkout and picks the
 fetched tip or an explicitly named commit reachable from that tip. Branch
 names and other revision expressions are refused. sm exports the selected
 commit with Git archive into a fresh `<instance>/service/releases/<sha>-<start-seq>/`.
@@ -1247,6 +1279,11 @@ All three mutations take the same nonblocking instance lock. `sm service logs [-
 tails the combined output in `service/logs/service.log` (default 40 lines).
 `sm service status` inspects the LaunchAgent and reports current, previous and
 the last deploy result.
+
+`service_status` includes `loaded`, `running`, `current`, `previous`, `deploy_target`
+and `last_deploy`. `last_action` preserves the requested action's step and
+reason even when `last_event` reports an automatic rollback. Each event view
+includes its sequence, time and actor.
 
 Service events use subject `service` and require no index table. The latest
 successful deploy or rollback names the confirmed release and its predecessor.
@@ -1554,7 +1591,14 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   chief MCP handles. The investigator finds a packet's worktree with `packet_get`.
   Its private read-only stdio tools read and search that checkout while the packet is
   running, blocked, pr_open or merge_blocked, including attached and joined packets.
-  Each call checks the instance's packet index. For a hand-off or attached PR, the
+  Each worktree call checks the instance's packet index. Both investigators can
+  use `service_logs` and page through `service/logs/service.log` with
+  `mcp__packet_files__read` while the service is declared. Both log readers
+  reject symlinks, hard links and non-regular files. The grant excludes directory
+  searches, releases and data. The interactive investigator shares the chief's
+  token. Its tool list and the PreToolUse hook permit only `service_logs`
+  among the service tools. The research role has the same restriction at the server.
+  For a hand-off or attached PR, the
   investigator uses `pr_read` to inspect the description, changed paths, diff or a named
   file at the head commit. The main agent's tool list and read hook reserve this handle
   for the investigator. The chief delegates worktree and open-PR questions.

@@ -69,8 +69,6 @@ called `demo`, run
 
 ```sh
 sm -i demo install-launchd
-sm -i demo service deploy
-sm -i demo service status
 ```
 
 The service job waits for a release. Each deploy fetches the configured branch
@@ -82,8 +80,21 @@ with your login's filesystem access.
 
 ## 3. Operate and recover
 
+Tell the chief “ship it” for the latest merged code or “deploy 71a224d” for
+a specific commit. You can also ask it to restart the current release or
+roll back. The chief waits for your explicit word for each change. It can
+read status and logs at any time. Both investigators can read the combined
+log without access to your app's data or releases.
+
+The chief tells you the deploy commit and short subject and follows the
+operation in the background. A second change while one is running is refused.
+On failure the chief reports the step, reason, any automatic rollback and
+the last relevant log lines. You can also use the terminal commands below.
+
 ```sh
+sm -i demo service deploy
 sm -i demo service deploy --commit 71a224d
+sm -i demo service status
 sm -i demo service logs -n 80
 sm -i demo service restart
 sm -i demo service rollback
@@ -105,7 +116,7 @@ without fetching. Only one mutating operation can run per instance. A
 successful deploy keeps three release directories including current and
 previous. It never prunes `service/data/` or `service/logs/`.
 
-If an interrupted switch leaves an unconfirmed release, run
+If an interrupted switch leaves an unconfirmed release, ask the chief to roll back or run
 `sm -i demo service rollback` to return to the last confirmed version.
 To retire the server, remove `[service]` and run `sm -i demo install-launchd`.
 This stops and removes the job while keeping the service directory intact.

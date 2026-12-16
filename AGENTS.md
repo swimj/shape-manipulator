@@ -113,7 +113,9 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
 - **Managed service**: an instance can opt into one local project server on the mini.
-  Justin deploys a merged version explicitly from the terminal. See [the runbook guide](docs/service.md).
+  The chief offers to ship after a merge. On Justin's explicit word it calls
+  `service_deploy`, `service_restart` or `service_rollback` and reports the outcome.
+  Justin can also run `sm service` himself. See [the runbook guide](docs/service.md).
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
   upstream sm issue, a project intake item or a reason to drop a lesson. Only the chief
   records Justin's decision. On his explicit word, the chief can revise an active lesson's wording
@@ -220,7 +222,7 @@ src/shape_manipulator/
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
   chief_shell.py         # chief shell permissions, command checks and sandbox
   chief_config.py        # shell read socket and separate chief settings tool
-  investigator_files.py  # investigator-only worktree reads and searches
+  investigator_files.py  # investigator worktree reads and searches, paged service log
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
@@ -426,6 +428,20 @@ tails the combined log. `sm service restart` and `sm service rollback` health-ch
 the result and share the nonblocking deploy lock. Service events have no index
 tables or shaping signals. Chief status and `sm status` include their latest
 outcomes on declared instances. Failures also use `notify_command`.
+
+With `[service]`, the chief can check `service_status` and `service_logs(lines=40)`
+freely. The tail accepts 1–200 lines within 16 KiB. Both investigators can use
+that reader and page through `service/logs/service.log` with their private
+`mcp__packet_files__read`. No directory searches, releases, data or writes
+are granted. Keep the chief's shell out of `service/`.
+
+The chief's three changing tools start a worker in `sm serve`. It holds the CLI's
+nonblocking lock and returns the start event's sequence before fetching or
+running commands. Follow `service_status.last_action` and `last_event` for
+automatic recovery. The chief repeats the selected SHA and short subject from
+`deploy_target` during deploy. It reports a failure's step, reason, rollback
+outcome and last log lines. Chief actions use `human:chief`, terminal commands
+use `human:service` and automatic recovery uses `system:service`.
 
 ## Execution modes
 

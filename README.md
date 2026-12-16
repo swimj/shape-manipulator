@@ -188,8 +188,19 @@ and a `[health]` command or local HTTP URL with `timeout_seconds`. Ordered
 The project owns backups and migrations. The old server stays live through
 those steps. Rollback restores code only.
 
+Run `sm -i demo install-launchd` to install the job. Then tell the chief
+“ship it” to deploy the latest merged code, or give it a specific commit.
+After a merge the chief offers to ship and waits for your answer. Only your
+explicit request authorizes `service_deploy`, `service_restart` or
+`service_rollback`. The chief names the commit and short subject as it deploys,
+then checks the result. You can keep talking during the build.
+
+Ask whether the app is running or what failed. The chief can use
+`service_status` and `service_logs` freely. Its investigator and background
+researcher can read the combined log. Releases and app data stay private.
+You can also operate the service from the terminal.
+
 ```sh
-sm -i demo install-launchd
 sm -i demo service deploy                  # latest fetched origin/<base_branch>
 sm -i demo service deploy --commit 71a224d # a specific commit on that branch
 sm -i demo service status
@@ -198,7 +209,7 @@ sm -i demo service restart
 sm -i demo service rollback
 ```
 
-Deploys are manual. A failed build or blocking step leaves the current process
+A failed build or blocking step leaves the current process
 alone. A failed start or health check restores the previous server when available
 and appears under **Needs you** in `sm status`. The service job runs independently
 of `sm serve`. Use `SM_SERVICE_DATA_DIR` and `SM_SERVICE_LOG_DIR` for persistent
