@@ -10,8 +10,8 @@ from typing import Literal
 from .activity import recent_activity
 from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
 from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, can_prioritize, feedback_stage
-from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, pr_stacks
-from .projector import NEEDS_YOU, OPEN_PACKET, PACKET_ORDER
+from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks
+from .projector import NEEDS_YOU, OPEN_PACKET
 from .restack import rebase_refusal
 from .steering import RECENT_STEERS
 from .store import open_reader
@@ -200,14 +200,16 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                 WHERE subject=p.id AND kind IN ('packet_proposed','packet_revised','packet_revised_after_go',
                     'packet_reproposed_after_go','packet_go','packet_routed') AND json_type(payload,'$.implementer')='object'
                 ORDER BY seq DESC LIMIT 1) END AS route"""
-        packet_order = "urgent DESC, created_seq"
+        fields = ("id,handle,title,size,execution,state,urgent,go_on_clear,body_md,decision_note,discussion_owner,"
+                  f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
         if index_version >= 30:
-            packet_order = f"(state = 'approved' AND waiting_on IS NOT NULL), {PACKET_ORDER}"
-        packets = _rows(db.execute(
-            "SELECT id,handle,title,size,execution,state,urgent,go_on_clear,body_md,decision_note,discussion_owner,"
-            f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}"
-            f" FROM {source} p WHERE {OPEN_PACKET} ORDER BY {packet_order}"))
-        queue_front_id = next((p["id"] for p in packets if can_prioritize(p) and p.get("waiting_on") is None), None)
+            packets = _rows(ordered_packets(db.execute, fields, OPEN_PACKET))
+        else:
+            packets = _rows(db.execute(f"SELECT {fields} FROM {source} p WHERE {OPEN_PACKET} ORDER BY urgent DESC, created_seq"))
+        # A waiting chain can take the next lane when its parent merges.
+        # Keep Run next available on the ready approval behind it.
+        front = next((p for p in packets if can_prioritize(p)), None)
+        queue_front_id = front["id"] if front and not front.get("waiting_on") else None
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         routes = cfg.route_settings
         for packet in packets:

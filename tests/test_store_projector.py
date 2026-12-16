@@ -316,6 +316,36 @@ def test_out_of_range_seq_does_not_break_projection():
 
 
 
+def test_competing_chains_follow_parent_rank_across_replay(tmp_path):
+    from shape_manipulator.config import Config
+    from shape_manipulator.dispatch import next_packet
+    from shape_manipulator.overview import snapshot
+
+    cfg = Config(db_path=tmp_path / "queue.db")
+    store = Store(cfg.db_path)
+
+    def record(kind, pid, **payload):
+        store.append(kind, actor="test", subject=pid, payload=payload)
+
+    for pid, parent in (("left", None), ("right", None), ("other", None),
+                        ("left_child", "left"), ("right_child", "right")):
+        record("packet_proposed", pid, builds_on=parent)
+        record("packet_go", pid)
+    record("packet_reprioritized", "right", before="left")
+    record("pr_opened", "right", branch="review")
+    record("packet_merged", "left")
+    assert next_packet(store)["id"] == "right_child"
+    record("packet_reprioritized", "other", before="right_child")
+    record("packet_merged", "right")
+    store.rebuild_index()
+    assert next_packet(store)["id"] == "other"
+    assert [p["id"] for p in snapshot(cfg)["packets"] if p["state"] == "approved"] == [
+        "other", "right_child", "left_child"]
+    record("packet_queued", "left_child")
+    assert next_packet(store)["id"] == "left_child"
+    assert store.verify() == []
+
+
 def test_old_index_version_rebuilds_on_open(tmp_path):
     path = tmp_path / "state.db"
     store = Store(path)

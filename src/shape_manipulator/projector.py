@@ -23,7 +23,8 @@ if TYPE_CHECKING:
 
 OPEN_PACKET = "state NOT IN ('merged', 'rejected', 'abandoned', 'dismissed')"
 QUEUE_KEY = "COALESCE(queue_seq, approved_seq, created_seq)"
-PACKET_ORDER = f"urgent DESC, CASE WHEN state = 'approved' THEN {QUEUE_KEY} ELSE created_seq END, created_seq"
+PACKET_ORDER = f"""state = 'approved', state = 'queued' DESC, CASE WHEN state = 'queued' THEN updated_seq END,
+    urgent DESC, CASE WHEN state = 'approved' THEN {QUEUE_KEY} ELSE created_seq END, created_seq"""
 
 # Index a packet's own reasons for appearing in Needs you. Dependency reasons use packets_parent.
 NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)

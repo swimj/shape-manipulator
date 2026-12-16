@@ -919,6 +919,81 @@ def test_before_moves_across_priority_bands_and_preserves_approval_history(world
     assert core.store.verify() == []
 
 
+@pytest.mark.parametrize("override", [None, "urgent", "before", "before_start"])
+def test_auto_merge_continues_chain_unless_interrupted(world, override):
+    cfg, core, instance, _ = world
+    cfg.project["merge_policy"] = "auto"
+    parent, other = approve(core), approve(core)
+    child = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, child, "go")
+    if override == "before_start":
+        core.packet_prioritize(CHIEF, other, before=child)
+    store = core.store
+    gh = FakeGh()
+    pr = gh.open("feature/parent")
+    store.append("run_started", actor="dispatcher", subject=parent, payload={"merge_policy": "auto"})
+    if override == "before":
+        core.packet_prioritize(CHIEF, other, before=child)
+    elif override == "urgent":
+        core.packet_prioritize(CHIEF, other, urgent=True)
+    store.append("pr_opened", actor="dispatcher", subject=parent,
+                 payload={"branch": pr["headRefName"], "pr_url": pr["url"]})
+    expected = [other, child] if override in ("urgent", "before") else [child, other]
+    assert next_packet(store) is None
+    assert [p["id"] for p in snapshot(cfg)["packets"]] == [parent, *expected]
+    pr["state"] = "MERGED"
+    harvest_once(cfg, store, instance, cmd=gh, write_completion=Writer())
+    assert [p["id"] for p in core.status(CHIEF)["in_flight"]] == expected
+    assert [p["id"] for p in snapshot(cfg)["packets"] if p["state"] == "approved"] == expected
+    dispatch_once(cfg, store, instance, cmd=gh, run_agent=fake_implementer(gh))
+    assert [e.subject for e in store.events(kinds=["packet_queued"])] == expected[:1]
+    assert store.verify() == []
+
+
+def test_waiting_chain_order_and_run_next_across_views(world):
+    cfg, core, instance, _ = world
+    parent, other = approve(core), approve(core)
+    child = propose(core, builds_on=parent)
+    leaf = propose(core, builds_on=child)
+    for pid in (child, leaf):
+        core.packet_decide(CHIEF, pid, "go")
+    core.store.append("run_started", actor="dispatcher", subject=parent)
+    handles = {pid: core._packet(pid)["handle"] for pid in (parent, child, leaf, other)}
+    expected = [child, leaf, other]
+    queue = core.packet_prioritize(CHIEF, other, urgent=False)["queue"]
+    assert [p["handle"] for p in queue] == [handles[pid] for pid in expected]
+    assert [p["waiting_on"] for p in queue] == [handles[parent], handles[child], None]
+    assert [p["id"] for p in core.status(CHIEF)["in_flight"]] == [parent, *expected]
+    active, board = cli.board(cfg, core.store, instance).split("Approved, not dispatched yet")
+    assert f"  {handles[parent]} " in active
+    assert board.index(f"  {handles[child]} ") < board.index(f"  {handles[leaf]} ") < board.index(f"  {handles[other]} ")
+    packets = snapshot(cfg)["packets"]
+    assert [p["id"] for p in packets] == [parent, *expected]
+    assert packets[-1]["app_actions"] == ["urgent"]
+    core.store.append("pr_opened", actor="dispatcher", subject=parent, payload={"branch": "feature/parent"})
+    assert next_packet(core.store)["id"] == child
+    assert snapshot(cfg)["packets"][1]["app_actions"] == []
+    core.store.append("run_started", actor="dispatcher", subject=child)
+    core.store.append("packet_merged", actor="harvester", subject=child)
+    assert next_packet(core.store)["id"] == leaf
+
+
+def test_chain_priority_only_reorders_ordinary_handoffs(world):
+    cfg, core, _, _ = world
+    parent = approve(core)
+    attached, other = approve(core, "attached"), approve(core)
+    plan = propose(core, "attached", builds_on=parent)
+    child = propose(core, builds_on=parent)
+    for pid in (plan, child):
+        core.packet_decide(CHIEF, pid, "go")
+    core.store.append("packet_merged", actor="harvester", subject=parent)
+    assert [p["id"] for p in snapshot(cfg)["packets"] if p["state"] == "approved"] == [
+        attached, child, plan, other]
+    assert next_packet(core.store)["id"] == attached
+    assert next_packet(core.store, active={attached})["id"] == child
+    assert next_packet(core.store, active={attached}, attached_only=True)["id"] == plan
+
+
 def test_prioritized_child_waits_for_its_parent(world):
     _, core, _, _ = world
     parent = approve(core)
