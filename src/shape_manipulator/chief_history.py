@@ -101,7 +101,7 @@ def _render(records: list[tuple[int, list[tuple[str, str]]]], tokens: tuple[str,
 @dataclass(frozen=True)
 class History:
     file: BinaryIO
-    cwd: Path
+    launch_dirs: tuple[str, ...]
     session: str
     end: int
 
@@ -110,7 +110,9 @@ class History:
         """Pin the inode and exclusive end under the conversation lock, before starting Claude."""
         if not wire.is_uuid(session):
             return None
-        for cwd in (home / "chief-code", home / "chief-memory"):
+        # Claude keeps appending to the same file across shell setting changes.
+        directories = chief_usage.launch_directories(home)
+        for cwd in directories:
             for path in chief_usage.transcript_paths(cwd, f"{session}.jsonl"):
                 try:
                     if path.parent.is_symlink():
@@ -119,7 +121,7 @@ class History:
                     file = stack.enter_context(os.fdopen(fd, "rb"))
                     info = os.fstat(fd)
                     if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size:
-                        return cls(file, cwd, session, info.st_size)
+                        return cls(file, tuple(map(str, directories)), session, info.st_size)
                 except OSError:
                     continue
         return None
@@ -168,7 +170,7 @@ class History:
                 break
             row = wire.decode(data[start:end + 1], limit=chief_uploads.SDK_MESSAGE_BYTES)
             end = start - 1
-            if row.get("sessionId", self.session) == self.session and row.get("cwd", str(self.cwd)) == str(self.cwd):
+            if row.get("sessionId", self.session) == self.session and row.get("cwd", self.launch_dirs[0]) in self.launch_dirs:
                 fields = _select(row)
                 if fields and len(fields) <= MAX_FRAMES:
                     if count + len(fields) > MAX_FRAMES:

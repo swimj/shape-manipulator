@@ -23,6 +23,26 @@ def memory_dir(home: Path) -> Path:
     return current(home).parent / "memory"
 
 
+def launch_dir(home: Path, allow_bash: bool) -> Path:
+    workspace = current(home).parent
+    return workspace / ".shell" if allow_bash else workspace
+
+
+def prepare_shell(home: Path) -> None:
+    """Keep relative paths stable without giving Claude the workspace as a write root."""
+    cwd = launch_dir(home, True)
+    with locked(home, "chief-copy", wait=True):
+        _ensure_root(cwd.parent)
+        _ensure_root(cwd)
+        for target in (memory_dir(home), current(home)):
+            link = cwd / target.name
+            expected = Path("..") / target.name
+            if not link.is_symlink() and not link.exists():
+                link.symlink_to(expected, target_is_directory=True)
+            elif not link.is_symlink() or link.readlink() != expected:
+                raise ValueError(f"Unexpected chief launch path: {link}")
+
+
 def _ensure_root(root: Path) -> None:
     if root.is_symlink():
         raise ValueError(f"Chief workspace must be an instance-owned directory: {root}")

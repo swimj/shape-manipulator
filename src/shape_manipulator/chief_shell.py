@@ -32,9 +32,18 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     settings["hooks"]["PreToolUse"].append(
         {"matcher": "^(Bash|Monitor)$", "hooks": [{"type": "command", "command": guard}]})
 
-    # Claude makes its cwd and additionalDirectories writable by default.
-    # Keep the stable launch cwd (including auto memory) out of shell writes.
-    workspace = chief_copy.current(home).parent
+    # Claude grants writes to its cwd and additionalDirectories. A deny on
+    # the workspace would also override the memory grant, so launch inside
+    # a denied child and leave the workspace outside every write root.
+    memory = chief_copy.memory_dir(home)
+    workspace = memory.parent
+    directories = permissions.setdefault("additionalDirectories", [])
+    directories.append(str(memory))
+    # additionalDirectories already grants the exact directory. Never add
+    # its spelling as a sandbox pattern if it could match other instances.
+    memory_writes = [] if any(c in str(memory) for c in "*?[") else [str(memory)]
+    if cfg.project.get("repo_path"):
+        directories.append(str(chief_copy.current(home)))
     checkouts = [str(workspace / path) for path in (*chief_copy.CHECKOUT_SLOTS, "current")]
     db = str(cfg.db_path.resolve())
     log = str(home / command_log.FILENAME)
@@ -51,8 +60,11 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     state = [db, db + "-wal", db + "-shm", db + "-journal", db + ".chief-wake", log, log + ".1"]
     if cfg.service_runbook:
         state.append(str(home / "service"))
+    # The macOS runtime also prevents replacing a denied path's ancestors.
+    # Pin the memory directory itself while allowing its notes to be removed.
     protected = [
-        str(workspace), *checkouts, *private, *state, str(home / "runs"), str(home / "locks"),
+        str(chief_copy.launch_dir(home, True)), str(memory / ".claude"), *checkouts, *private, *state,
+        str(home / "runs"), str(home / "locks"),
         str(home / "shaper-code"), str(worktrees),
         "~/.claude/uploads", str(chief_reads.REX_UPLOADS), str(handin_files.root(home)),
     ]
@@ -62,6 +74,8 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
         if executable := shutil.which(tool):
             readable.extend([executable, str(Path(executable).resolve())])
     if repo := cfg.project.get("repo_path"):
+        # Keep both slots readable through current across publication switches.
+        readable.extend(checkouts)
         # Both detached clones borrow only the codeline's object store.
         checkout = Path(repo).expanduser().resolve()
         git_dir = checkout / ".git"
@@ -90,7 +104,8 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
             "deniedDomains": ["github.com", "*.github.com"],
         },
         "filesystem": {
-            "allowRead": readable, "allowWrite": [], "denyWrite": protected, "denyRead": [*private, *state],
+            "allowRead": readable, "allowWrite": memory_writes,
+            "denyWrite": protected, "denyRead": [*private, *state],
         },
     }
 

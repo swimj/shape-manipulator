@@ -18,9 +18,10 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/`.
-Trust this folder once. It contains the chief's durable `memory/` and, when sm publishes a code checkout,
-the `current/` link to that checkout. On launch, sm moves an existing `chief-memory/` into `chief-code/memory/`.
+The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
+with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
+Without Bash it starts in `<instance>/chief-code/`. Trust the launch folder once.
+On launch, sm moves an existing `chief-memory/` into `chief-code/memory/`.
 If both contain files, sm keeps the active memory index and prints the path to the imported
 tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.

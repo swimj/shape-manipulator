@@ -24,6 +24,7 @@ def instance(tmp_path, isolated_root, monkeypatch):
     home = isolated_root / "demo"
     cfg, _ = config.init(home / "config.toml", project_name="demo")
     chief_copy.prepare_memory(home)
+    chief_copy.prepare_shell(home)
     return home, cfg
 
 
@@ -161,14 +162,17 @@ def test_shell_settings_and_read_scope(instance, repo, monkeypatch):
         perms = settings["permissions"]
         assert "Bash(sm mcp-config *)" in perms["deny"]
         assert perms["blockReadsOutsideWorkingDirectories"] and perms["blockWritesOutsideWorkingDirectories"]
-        assert set(fs["allowWrite"]) == {str(scratch / name) for name in ("work", "cache", "tmp")}
+        memory = chief_copy.memory_dir(home)
+        workspace = memory.parent
+        assert set(fs["allowWrite"]) == {str(memory), *(str(scratch / name) for name in ("work", "cache", "tmp"))}
         assert str(scratch) in fs["allowRead"]
         assert str(launch.cwd) in fs["denyWrite"] and str(scratch / "work/.git") in fs["denyWrite"]
-        assert {str(launch.cwd / path) for path in (*chief_copy.CHECKOUT_SLOTS, "current")} <= set(fs["denyWrite"])
-        assert (str(launch.cwd / ".checkout-a") in fs["denyRead"]) == (not repo)
+        assert {str(workspace / path) for path in (*chief_copy.CHECKOUT_SLOTS, "current")} <= set(fs["denyWrite"])
+        assert (str(workspace / ".checkout-a") in fs["denyRead"]) == (not repo)
         if repo:
             assert {cfg.project["repo_path"], cfg.project["worktree_root"]} <= set(fs["denyWrite"])
             assert cfg.project["repo_path"] not in fs["allowRead"]
+            assert {str(workspace / path) for path in chief_copy.CHECKOUT_SLOTS} <= set(fs["allowRead"])
         else:
             assert str(home / "worktrees") in fs["denyWrite"]
         for action in ("Read", "Write"):
@@ -179,9 +183,68 @@ def test_shell_settings_and_read_scope(instance, repo, monkeypatch):
             assert denied.isdisjoint(fs["allow" + action])
         uploads = Path.home() / ".claude/uploads" / launch.session.id
         handins = home / "handins"
-        assert set(perms["additionalDirectories"]) == {str(uploads), str(rex), str(handins)}
+        grants = {uploads, rex, handins, memory}
+        if repo:
+            grants.add(workspace / "current")
+        assert set(perms["additionalDirectories"]) == set(map(str, grants))
+        assert {str(home / name) for name in ("runs", "locks", "shaper-code", "commands.jsonl.1")} <= set(fs["denyWrite"])
         assert {"~/.claude/uploads", str(chief_reads.REX_UPLOADS), str(handins)} <= set(fs["denyWrite"])
         assert f"Edit(/{handins}/**)" in perms["deny"]
+
+
+@pytest.mark.parametrize("name", [".shell", ".shell/current", ".shell/memory"])
+def test_shell_refuses_redirected_launch_paths(instance, name):
+    home, _ = instance
+    path = home / "chief-code" / name
+    path.rename(path.with_suffix(".saved"))
+    path.symlink_to(home)
+    with pytest.raises(ValueError):
+        chief_copy.prepare_shell(home)
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+@pytest.mark.parametrize("repo", [False, True])
+def test_shell_writes_only_memory_in_workspace(instance, hosted, repo):
+    home, cfg = instance
+    workspace = home / "chief-code"
+    if repo:
+        cfg.project["repo_path"] = str(home.parent / "project")
+    current = workspace / "current"
+    current.symlink_to(".checkout-a")
+    launch = cli.chief_launch_config(cfg, home, hosted=hosted)
+    fs = launch.settings["sandbox"]["filesystem"]
+    # Include Claude's implicit grants as well as the explicit ones. A write
+    # deny covers the whole subtree, even below a more specific write grant.
+    roots = [launch.cwd, *map(Path, launch.settings["permissions"]["additionalDirectories"]),
+             *map(Path, fs["allowWrite"])]
+    denied = [Path(p).expanduser() for p in fs["denyWrite"]]
+
+    def writable(path):
+        return (any(path.is_relative_to(p) for p in roots)
+                and not any(path.is_relative_to(p) for p in denied))
+
+    memory = chief_copy.memory_dir(home)
+    assert (launch.cwd / "memory").resolve() == memory
+    assert str(memory / ".claude") in fs["denyWrite"]
+    assert writable(memory / "x.md") and writable(memory / "topic/note.md")
+    assert not writable(workspace) and not writable(launch.cwd / "new")
+    for name in ("future", ".hidden", "memory-old", "current", *chief_copy.CHECKOUT_SLOTS):
+        assert not writable(workspace / name)
+        assert not writable(workspace / name / "new")
+    for slot in chief_copy.CHECKOUT_SLOTS:
+        current.unlink()
+        current.symlink_to(slot)
+        target = (launch.cwd / "current/new").resolve()
+        assert target == workspace / slot / "new" and not writable(target)
+
+
+def test_memory_grant_is_literal_for_glob_characters(instance):
+    home, cfg = instance
+    unusual = home.parent / "project[ab]"
+    launch = cli.chief_launch_config(cfg, unusual)
+    memory = str(chief_copy.memory_dir(unusual))
+    assert memory in launch.settings["permissions"]["additionalDirectories"]
+    assert memory not in launch.settings["sandbox"]["filesystem"]["allowWrite"]
 
 
 def test_main_agent_shell_and_file_hooks(instance):
@@ -196,6 +259,7 @@ def test_main_agent_shell_and_file_hooks(instance):
 
     for tool in ("Bash", "Monitor"):
         for command, decision in (
+            ("rm memory/x.md", "allow"),
             ("sm --version; ls /site-packages | grep -i shape", "allow"),
             ('cd "$SM_CHIEF_SCRATCH" && uv run pytest -q', "allow"),
             ("sm -i demo status", "allow"), ("git -C current log --graph -10", "allow"),
