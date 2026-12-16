@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 import re
 import shutil
@@ -11,9 +12,11 @@ import signal
 import subprocess
 import tarfile
 import time
+from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
+from threading import Thread
 from typing import BinaryIO
 from urllib.parse import SplitResult
 from uuid import uuid4
@@ -21,7 +24,8 @@ from uuid import uuid4
 from . import agents, launchd
 from .config import Config
 from .dispatch import CommandError, Project, run_cmd
-from .service_runbook import RELEASE, SNAPSHOT, Runbook, current, prepare, release_dir
+from .inspection import open_readonly
+from .service_runbook import RELEASE, SERVICE_LOG, SNAPSHOT, Runbook, current, prepare, release_dir
 from .store import Event, Store
 
 KEEP_RELEASES = 3
@@ -32,14 +36,17 @@ class ServiceError(RuntimeError):
     """A service operation failed. Safe to display without command lines or log contents."""
 
 
-def _latest(store: Store, *kinds: str) -> dict:
-    sql = "SELECT kind, ts, payload FROM events WHERE subject='service' AND ledger='service'"
+def _latest(store: Store, *kinds: str, manual: bool = False) -> dict:
+    sql = "SELECT seq, kind, actor, ts, payload FROM events WHERE subject='service' AND ledger='service'"
+    if manual:
+        sql += " AND actor != 'system:service'"
     if kinds:
         sql += f" AND kind IN ({','.join('?' * len(kinds))})"
     row = store.query_one(sql + " ORDER BY seq DESC LIMIT 1", kinds)
     if row is None:
         return {}
-    return {"kind": row["kind"], "ts": row["ts"], **json.loads(row["payload"])}
+    return {"seq": row["seq"], "kind": row["kind"], "actor": row["actor"], "ts": row["ts"],
+            **json.loads(row["payload"])}
 
 
 def history(store: Store) -> dict:
@@ -93,6 +100,15 @@ def _revision(project: Project, requested: str | None) -> str:
     except CommandError as exc:
         raise ServiceError(f"unknown commit or not on origin/{project.base}") from exc
     return sha
+
+
+def _subject(project: Project, sha: str) -> str:
+    try:
+        text = run_cmd(["git", "--no-replace-objects", "log", "-1", "--format=%s", sha, "--"],
+                       cwd=project.repo, timeout=5)
+        return " ".join(text.split())[:200]
+    except (CommandError, OSError, subprocess.TimeoutExpired, UnicodeError):
+        return ""  # A missing description must not change the deploy.
 
 
 def _checkout(project: Project, sha: str, release: Path) -> None:
@@ -164,15 +180,16 @@ def _reason(error: BaseException) -> str:
 
 
 class Service:
-    def __init__(self, cfg: Config, store: Store):
+    def __init__(self, cfg: Config, store: Store, *, actor: str = "human:service"):
         if not cfg.service_runbook:
             raise ValueError("No managed service. Configure [service] runbook in config.toml")
         self.cfg = cfg
         self.store = store
+        self.actor = actor
         self.runbook = cfg.service_runbook
         self.home = (cfg.instance_dir or cfg.db_path.parent).resolve()
         self.root = self.home / "service"
-        self.log = self.root / "logs" / "service.log"
+        self.log = self.home / SERVICE_LOG
         self.target = f"gui/{os.getuid()}/{launchd.job_label(self.home, 'service')}"
 
     def _job(self, timeout: float = 5) -> tuple[bool, bool]:
@@ -181,35 +198,47 @@ class Service:
         return loaded, loaded and bool(re.search(r"^\s*state = running\s*$", result.stdout or "", re.M))
 
     def status(self) -> dict:
-        status = history(self.store)
+        with self.store.transaction():
+            status = history(self.store)
+            # A failed manual rollback and its automatic recovery commit together.
+            status["last_action"] = _latest(self.store, manual=True) or None
+            target = _latest(self.store, "service_deploy_started", "service_deploy_target")
+            status["deploy_target"] = target if target.get("kind") == "service_deploy_target" else None
         active = current(self.root)
         status["current"] = active.name if active else None
         status["loaded"], status["running"] = self._job()
         return status
 
-    def logs(self, lines: int = 40) -> str:
+    def logs(self, lines: int = 40, *, max_bytes: int | None = None) -> str:
         if lines < 0:
             raise ValueError("-n must be nonnegative")
-        if not self.log.exists():
+        if not lines:
             return ""
-        if self.log.resolve() != self.log or not self.log.is_file():
-            raise ValueError("Invalid service log")
-        return subprocess.run(["tail", "-n", str(lines), str(self.log)], capture_output=True,
-                              text=True, errors="replace", check=True).stdout
+        try:
+            with open_readonly(self.log) as fd:
+                if max_bytes is None:
+                    return subprocess.run(["tail", "-n", str(lines)], stdin=fd, capture_output=True,
+                                          text=True, errors="replace", check=True).stdout
+                start = max(0, os.fstat(fd).st_size - max_bytes)
+                tail = os.pread(fd, max_bytes, start).decode("utf-8", errors="replace").splitlines(keepends=True)
+                marker = "[... log truncated ...]\n" if start and len(tail) <= lines else ""
+                return marker + "".join(tail[-lines:])
+        except FileNotFoundError:
+            return ""
 
-    def deploy(self, commit: str | None = None) -> dict:
-        return self._change("deploy", commit)
+    def deploy(self, commit: str | None = None, *, background: bool = False) -> dict:
+        return self._change("deploy", commit, background)
 
-    def restart(self) -> dict:
-        return self._change("restart")
+    def restart(self, *, background: bool = False) -> dict:
+        return self._change("restart", None, background)
 
-    def rollback(self) -> dict:
-        return self._change("rollback")
+    def rollback(self, *, background: bool = False) -> dict:
+        return self._change("rollback", None, background)
 
     def _record(self, kind: str, **payload) -> Event:
         if release := payload.get("release"):
             payload["commit"] = release.split("-")[0]
-        actor = "system:service" if payload.get("automatic") else "human:service"
+        actor = "system:service" if payload.get("automatic") else self.actor
         return self.store.append("service_" + kind, subject="service", actor=actor, payload=payload)
 
     def _kick(self) -> None:
@@ -248,13 +277,34 @@ class Service:
         except (Exception, KeyboardInterrupt) as exc:
             return "rollback_failed", {"release": old.name if old else None, "step": step, "reason": _reason(exc)}
 
-    def _change(self, action: str, commit: str | None = None) -> dict:
+    def _change(self, action: str, commit: str | None, background: bool) -> dict:
+        if not background:
+            return self._run_locked(action, commit)
+
+        # The worker owns the same nonblocking lock as the CLI for the entire
+        # operation. Acknowledge only after acquiring it and committing the start.
+        ready: Future[dict] = Future()
+
+        def run() -> None:
+            try:
+                self._run_locked(action, commit, ready)
+            except Exception as exc:
+                if not ready.done():
+                    ready.set_exception(exc)
+                elif not isinstance(exc, ServiceError):  # _failed already recorded and notified
+                    logging.getLogger(__name__).exception("Service worker failed")
+
+        Thread(target=run, name=f"service-{action}", daemon=False).start()
+        return ready.result()
+
+    def _run_locked(self, action: str, commit: str | None, ready: Future[dict] | None = None) -> dict:
         with agents.locked(self.home, "service"):
             prepare(self.root)
-            if self.log.is_symlink() or (self.log.exists() and not self.log.is_file()):
+            if self.log.is_symlink() or (self.log.exists() and (
+                    not self.log.is_file() or self.log.stat().st_nlink != 1)):
                 raise ValueError("Invalid service log")
             with self.log.open("ab", buffering=0) as log:
-                return self._apply(action, commit, log)
+                return self._apply(action, commit, log, ready)
 
     def _failed(self, action: str, release: Path | None, step: str, reason: str,
                 recovery: tuple[str, dict] | None) -> ServiceError:
@@ -273,7 +323,7 @@ class Service:
         agents.notify(self.cfg, f"{self.cfg.name}: service needs you", message)
         return ServiceError(message)
 
-    def _apply(self, action: str, commit: str | None, log: BinaryIO) -> dict:
+    def _apply(self, action: str, commit: str | None, log: BinaryIO, ready: Future[dict] | None) -> dict:
         old = release = None
         previous = None
         switched = False
@@ -282,6 +332,10 @@ class Service:
         if action == "deploy":
             requested = commit if commit and COMMIT.fullmatch(commit) else None
             started = self._record("deploy_started", requested_commit=requested)
+        elif ready is not None:
+            started = self._record(action + "_started")
+        if ready is not None:
+            ready.set_result({"state": "started", "action": action, "seq": started.seq})
         try:
             old = current(self.root)
             active = _latest(self.store, "service_deploy_succeeded", "service_rolled_back")
@@ -304,6 +358,8 @@ class Service:
                 step = "commit"
                 project = Project.from_config(self.cfg, self.home)
                 sha = _revision(project, commit)
+                if ready is not None:
+                    self._record("deploy_target", commit=sha, commit_subject=_subject(project, sha))
                 step = "checkout"
                 candidate = self.root / "releases" / f"{sha}-{started.seq}"
                 candidate.mkdir(mode=0o700)

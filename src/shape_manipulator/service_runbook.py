@@ -13,6 +13,7 @@ from urllib.parse import SplitResult, urlsplit
 # Each attempt has a permanent path, even for a rebuild of the same commit.
 RELEASE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})-[1-9][0-9]*")
 SNAPSHOT = ".sm-runbook.toml"
+SERVICE_LOG = Path("service/logs/service.log")
 
 
 def prepare(root: Path) -> None:

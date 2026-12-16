@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import subprocess
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -125,6 +126,26 @@ def event_page(store: Store, kinds: list[str], subject: str | None, after: int, 
             event["payload"] = json.loads(raw)
         events.append(event)
     return {"events": events, "next_after": events[-1]["seq"] if len(rows) > limit else None}
+
+
+@contextmanager
+def open_readonly(path: Path, *, directory: bool = False):
+    """Pin a permitted absolute path even if a worker replaces components during open."""
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("Expected an absolute path without ..")
+    with ExitStack() as stack:
+        fd = None
+        for index, part in enumerate(path.parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if directory or index < len(path.parts) - 1:
+                flags |= os.O_DIRECTORY
+            fd = os.open(part, flags, dir_fd=fd)
+            stack.callback(os.close, fd)
+        if not directory:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Expected a regular file with a single link.")
+        yield fd
 
 
 def _read_artifact(directory: int, run_id: str, suffix: str, *,
