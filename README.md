@@ -18,20 +18,20 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-`sm -i <project> chief` starts in `<instance>/chief-code/`. Trust this folder
-once. It contains the chief's durable `memory/` and, when sm publishes a code checkout,
+The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/`.
+Trust this folder once. It contains the chief's durable `memory/` and, when sm publishes a code checkout,
 the `current/` link to that checkout. On launch, sm moves an existing `chief-memory/` into `chief-code/memory/`.
 If both contain files, sm keeps the active memory index and prints the path to the imported
 tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.
 
-Both the terminal chief and the Chief tab can run tests, builds, project CLIs,
+Both the terminal chief and the chief host can run tests, builds, project CLIs,
 Git reads and pipelines without approval. Bash and Monitor require Claude Code's
 sandbox. Each launch gets a private `$SM_CHIEF_SCRATCH` directory with a detached
 copy of the published commit, or an empty directory if there's no repo. For
 example, the chief can run `cd "$SM_CHIEF_SCRATCH" && uv run pytest`. Refreshing
-`current/` leaves the test copy pinned. Closing the host or exiting the terminal
-session removes scratch and its caches. A resume starts clean.
+`current/` leaves the test copy pinned. Stopping the chief host or exiting the
+terminal chief removes scratch and its caches. A resume starts clean.
 
 The chief leaves source code alone, even in scratch. Code changes go through
 packets. The shell can't write to the project, packet worktrees, published copies,
@@ -343,20 +343,24 @@ Once a parent starts, its hand-off children run ahead of unrelated ordinary hand
 
 **Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
 
-**Chief** is an experimental chat for the selected project. Stay signed in to the mini's
-desktop and sign Claude Code in to a subscription there. The mini's
-`sm -i <project> install-launchd` or `sm upgrade` installs an on-demand Chief job.
-The job runs in that desktop login so Claude Code can use the login Keychain.
+**Chief** opens the Mac app's experimental chat view for the selected project.
+On the mini, the project's chief host (`sm chief-host`) runs Claude and keeps the
+conversation live even if the app disconnects. Install its on-demand LaunchAgent
+with `sm -i <project> install-launchd` or `sm upgrade`. Stay signed in to the
+mini's desktop so Claude Code can use the login Keychain. Sign Claude Code in to
+a subscription there.
 
-Open **Chief** to connect to the project's chat. The tab reattaches to a running
-host. If the host has stopped, the app resumes the conversation it saved for
-that SSH host and project, even after a relaunch. With nothing saved, it resumes
-the tab host's last conversation or starts a new one. Starting a separate terminal
-chief leaves the tab's choice alone. A second attachment takes over and disconnects the first.
-If the resumed chat is empty, the tab loads the last six messages from the mini.
+When you open **Chief**, the Mac app reattaches to the running chief host.
+The app saves the conversation ID for each SSH host and project, even across
+app launches. If the chief host has stopped, the app uses that ID to resume the
+conversation. Without a valid saved ID, it resumes the chief host's last conversation
+or starts a new one. Starting a separate terminal chief leaves the app's choice
+alone. A second attachment takes over and disconnects the first.
+
+If the resumed chat is empty, the app loads the last six messages from the mini.
 Scroll to the top or click **Load earlier messages** to read further back.
 Switching tabs or projects keeps each chat and draft in memory.
-When you return, the tab shows the conversation immediately and asks the mini for
+When you return, the app shows the conversation immediately and asks the mini for
 missed events. Closing the window or sleeping the laptop also leaves the chat
 running on the mini.
 
@@ -364,27 +368,29 @@ You can select and copy text in Markdown messages. Expand a tool summary to see
 each call. For a pending approval, read the reason and check the command before
 choosing **Allow** or **Deny**.
 
-When `sm upgrade` installs a release, an idle Chief chat picks up the new code,
-prompt and tools automatically. The tab resumes the same conversation right away
-if connected, or when it reconnects to that chat. The messages already on screen
+When `sm upgrade` installs a release, it asks the chief host to stop if idle.
+The Mac app resumes the same conversation with the new code, prompt and tools
+right away if connected, or when it reconnects. The messages already on screen
 stay in place. If a turn is running or an approval is pending, the upgrade says
-why the chat stayed on the old version. To switch after the turn finishes, use
-**Stop** and then **Reconnect**. This also works for a host that lacks upgrade support.
+why the chief host stayed on the old version. To switch after the turn finishes,
+use **Stop** and then **Reconnect**. This also works for a chief host that lacks
+upgrade support.
 
-**Interrupt** stops a turn. **Stop** ends the session and denies pending requests.
-The app asks for confirmation during a turn. The tab stays stopped until you click
-**Reconnect** or reopen the tab. To start fresh while stopped, choose **Start a
-new conversation…** from the **More** menu and confirm. If the tab reports an
-incompatible protocol, check for updates to both the app and `sm` on the mini.
+**Interrupt** stops a turn. **Stop** shuts down the chief host and denies pending
+requests. The app asks for confirmation during a turn. The chat stays stopped until
+you click **Reconnect** or reopen the tab. To start fresh while stopped, choose
+**Start a new conversation…** from the **More** menu and confirm. If the app
+reports an incompatible chief host protocol, check for updates to both the app
+and `sm` on the mini.
 
 To continue in a terminal, press **Stop**. On the mini, find the stopped chat's
 `session` in `sm -i <project> chief-host --status`, then run
 `sm -i <project> chief --resume <id>` with that value.
 Exit the terminal chief before resuming in the app. Use the terminal for live channel notices.
 
-Run `sm -i <project> chief-host --status` to check the running host's sm version,
+Run `sm -i <project> chief-host --status` to check the chief host's sm version,
 conversation ID, attachment, pending requests and detached idle time.
-A detached chat times out after 12 hours
+A detached chief host times out after 12 hours
 idle or waiting for permission. A working turn can continue. To set a two-hour
 timeout starting with the next launch, run
 `sm -i <project> config policy.chief_idle_seconds 7200`.

@@ -176,9 +176,9 @@ def install(cfg: Config, home: Path, render_only: Path | None = None, *, upgradi
                         except agents.LockBusy:
                             if not upgrading or role != "chief-host":
                                 raise
-                            # The shared launcher is already current. Do not boot
-                            # out a chat or wait for its lifetime lock on upgrade.
-                            print(f"{home.name}: Chief tab job definition deferred. Run install-launchd when stopped.")
+                            # The shared launcher is current. Leave the chief host
+                            # running without waiting for its lifetime lock.
+                            print(f"{home.name}: chief host job definition deferred. Run install-launchd once the host stops.")
                             continue
                         subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], check=True)
                         loaded = False

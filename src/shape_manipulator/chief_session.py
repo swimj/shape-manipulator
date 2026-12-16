@@ -1,4 +1,4 @@
-"""One launchd-owned Chief tab session, independent of its SSH clients."""
+"""The per-instance chief host runs under launchd independently of its SSH clients."""
 
 from __future__ import annotations
 
@@ -75,14 +75,14 @@ class Session:
         self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason}
         if self.reason == "upgrade":
             if code:
-                self.end["text"] = "Chief failed to shut down for upgrade. Resume manually."
+                self.end["text"] = "Chief host failed to shut down for upgrade. Resume manually."
             else:
-                self.end.update(reason="upgrade", text="Chief stopped for upgrade.")
+                self.end.update(reason="upgrade", text="Chief host stopped for upgrade.")
         try:
             launchd._replace_file(self.home / wire.LAST_END, wire.encode(self.end))
         except OSError:
             if self.end.pop("reason", None):
-                self.end["text"] = "Could not record the Chief upgrade. Resume manually."
+                self.end["text"] = "Could not record the chief host upgrade. Resume manually."
 
     def matches(self, hello: dict) -> bool:
         stream = hello["stream"]
@@ -110,8 +110,8 @@ class Session:
         self.check_idle()
         if self.idle_since is None:
             return
-        self.stop("Chief timed out while detached." if not self.pending else
-                  "Chief timed out while detached. Pending permissions denied.")
+        self.stop("Chief host timed out while detached." if not self.pending else
+                  "Chief host timed out while detached. Pending permissions denied.")
 
     def status(self):
         idle = self.loop.time() - self.idle_since if self.idle_since is not None else 0
@@ -240,7 +240,7 @@ class Session:
             # SSH may have dropped the first attached frame of the new launch.
             after = 0 if stream and stream == self.continued_from else hello["after"]
             if after > self.sequence:
-                writer.write(wire.encode({"type": "error", "text": "Invalid Chief session cursor."}))
+                writer.write(wire.encode({"type": "error", "text": "Invalid chief host session cursor."}))
                 return
             if not self.started.is_set():
                 (self.home / wire.LAST_END).unlink(missing_ok=True)
@@ -248,11 +248,11 @@ class Session:
                 self.conversation_id = hello["resume"]
                 self.started.set()
             elif hello["resume"] and hello["resume"] != self.conversation_id:
-                writer.write(wire.encode({"type": "error", "text": "Another Chief tab conversation is running."}))
+                writer.write(wire.encode({"type": "error", "text": "The chief host is running another conversation."}))
                 return
             if old := self.writer:
                 with suppress(OSError):
-                    old.write(wire.encode({"type": "taken_over", "text": "Another client took over this Chief session."}))
+                    old.write(wire.encode({"type": "taken_over", "text": "Another client took over this chief host session."}))
                 old.close()
             self.writer, self.live = writer, False
             self.check_idle()
@@ -267,7 +267,7 @@ class Session:
                 if not wire.valid_request(request, history_end=self.history.end if self.history else 0):
                     return
                 if request["type"] == "stop":
-                    self.stop("Chief stopped.")
+                    self.stop("Chief host stopped.")
                     await self.closed.wait()
                     return
                 if not self.client:

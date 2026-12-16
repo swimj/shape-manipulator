@@ -914,67 +914,67 @@ A requested `--restart` waits without a deadline for active work to finish. A fa
 restart leaves the saved batch in place. Chief settings wait for the next launch or
 resume, and launchd timers need a LaunchAgent refresh.
 
-The experimental **Chief** tab presents one chat per host and instance. It keeps
-conversation and stream IDs internal. Opening the tab runs
+The Mac app's experimental **Chief** chat view presents one chat per SSH host and
+instance. The app keeps conversation and stream IDs internal. Opening the view runs
 `sm -i <instance> chief-host --reattach` in a dedicated SSH process with the same
-host validation, quoting and pinned installation as snapshots. If the chief is
-absent, the tab checks `--status`. A running host gets another reattachment attempt.
-Otherwise the tab uses `--attach --resume` with the conversation UUID it saved
-for this SSH host and instance. If that value is missing or invalid, it uses
-`session` from the tab host's last end record. With neither, it starts a new
-conversation with `--attach`. Terminal transcript activity never affects this choice.
-A failed lookup or resume leaves the tab disconnected.
+host validation, quoting and pinned installation as snapshots. If the chief host
+is absent, the app checks `--status`. A running chief host gets another reattachment
+attempt. Otherwise the app uses `--attach --resume` with the conversation UUID it
+saved for this SSH host and instance. If that value is missing or invalid, the app
+uses `session` from the chief host's last end record in `chief-end.json`. With
+neither, it starts a new conversation with `--attach`. Activity in the terminal
+chief never affects this choice. A failed lookup or resume leaves the chat disconnected.
 
-The tab saves the UUID in user defaults when the host reports it in `attached`,
+The app saves the UUID in user defaults when the chief host reports it in `attached`,
 `caught_up` or `ready`. Confirming a fresh start clears the saved UUID for that
-project. The host supplies the new UUID.
+project. The chief host supplies the new UUID.
 
-If replay leaves a resumed tab without messages, the tab asks for the last six
+If replay leaves a resumed chat empty, the app asks for the last six
 user or assistant messages and their tool calls. Scrolling to the top loads
 earlier pages. **Load earlier messages** also works when the page fits without
-scrolling. The tab keeps the visible message in place as it prepends a page,
+scrolling. The app keeps the visible message in place as it prepends a page,
 and follows streaming replies while at the bottom. When replay already filled
-the tab, earlier pages are available on demand.
+the chat view, earlier pages are available on demand.
 
 The header shows Connecting, Ready, Working or Stopping while connected or
 connecting. User and chief messages render as selectable Markdown.
-The tab appends blocks for messages, tool groups and notices. Streaming text updates
+The chat view adds blocks for messages, tool groups and notices. Streaming text updates
 only the current message. Consecutive tool calls within a turn share a compact count
 and summary that expands to list each call. The approval panel shows the reason
 above the command. Allow and Deny apply to one request. Interrupt stops the turn.
-Stop ends the host and asks for confirmation during a turn. The tab stays
-Stopped with a Reconnect button that resumes the same conversation. The More
-menu offers a confirmed fresh start while stopped. Reopening the tab connects
-to the project's chief again.
+Stop shuts down the chief host. During a turn, the app asks for confirmation first.
+The chat stays Stopped with a Reconnect button that resumes the same conversation.
+The More menu offers a confirmed fresh start while stopped. Reopening the tab
+connects to the project's chief host again.
 
 Leaving the tab, switching projects, closing the window and sleep close the relay.
 The window keeps the transcript, draft and stream cursor in memory for
 each host and instance. Hidden chats make no requests. Returning immediately shows
-the cached blocks and requests only missed events. If the host has no matching
-stream or end record, the tab tries discovery once without the cursor. A new
+the cached blocks and requests only missed events. If the chief host has no matching
+stream or end record, the app tries discovery once without the cursor. A new
 unrelated stream starts its own transcript. While the tab is open, wake and
 network changes replace the relay. A lost connection retries
-with backoff up to 15 seconds. Reattachment uses the host run's UUID and the last
-complete event sequence. The tab renders each sequenced event once, including the
+with backoff up to 15 seconds. Reattachment uses the chief host's stream UUID and the last
+complete event sequence. The app renders each sequenced event once, including the
 host's echo of an accepted user message. It commits a reset and its cursor together
 at `caught_up` and enables input after catch-up and subscription confirmation. It never resubmits a
 message or permission decision on reconnect. A takeover ends automatic retries.
-If a send races an upgrade and receives no user echo, the tab puts the text
+If a send races an upgrade and receives no user echo, the app puts the text
 back in the composer if it is empty.
 
 During a live chat or a transport retry, only an `ended` or `absent` with
-`reason="upgrade"` for the tab's stream and conversation triggers a resume.
-The tab immediately calls
+`reason="upgrade"` for the app's stream and conversation triggers a resume.
+The app immediately calls
 `--attach --resume <session> --stream <old-stream>`, including on wake.
-An explicit Stop in progress takes precedence. The tab keeps the displayed transcript
+An explicit Stop in progress takes precedence. The app keeps the displayed transcript
 when `attached` confirms the old stream in `continued_from` and the same conversation
 on a new stream. It starts the new sequence at zero and omits the repeated connection
-line. A subsequent reset replaces only the part from this launch. The tab keeps
+line. A subsequent reset replaces only the part from this launch. The app keeps
 both the earlier blocks and their history cursor across the handover.
 
 The relay checks the first socket reply before forwarding replay. A rejected
 handshake, incompatible protocol version, malformed complete frame or unknown
-event type ends automatic retries and shows an error in the tab. A broken SSH
+event type ends automatic retries and shows an error in the chat view. A broken SSH
 connection can still retry from the last complete event.
 The app sends a blank line every 15 seconds with `--keepalive`. The relay consumes
 those lines and detaches after 60 seconds of silence from the app, even if sshd
@@ -1132,7 +1132,7 @@ the chief checks which value was saved and reports the failure separately.
 
 | When edits take effect | Settings |
 | --- | --- |
-| Next fresh or resumed chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the detached Chief tab timeout. |
+| Next fresh or resumed chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
@@ -1267,12 +1267,13 @@ runs `policy.notify_command`. Project output stays in the service log.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script for sm jobs and `service/launch` for the optional project server. Each script sets the install-time tool `PATH` and executes the installed Python. The installer atomically replaces a script when either path changes. `--render-only <dir>` previews the plists without updating launchers or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes all its active runs and releases its lock. New packets, replies, PR feedback and conflict turns wait for the new dispatcher. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
 - The new release runs `sm upgrade --finish`, which also sets the marks when invoked directly. Each poll round tries every unfinished instance. It refreshes the LaunchAgents once and retries a busy refresh or restart on the next round. When all six role locks are free, sm holds them through the server restart with `launchctl kickstart -k`. It then clears that instance's mark and kicks its dispatcher, so approved work can start while other instances are still waiting.
-- Once each instance is ready, upgrade asks its Chief tab host to end if idle. It never waits for a turn, denies an approval or force-restarts a host. A running chat can defer a changed Chief job definition until `install-launchd` runs with the chat stopped. The shared launcher still updates. A plain server restart leaves the chat alone.
+- Once each instance is ready, upgrade asks its chief host to stop if idle. It never waits for a turn, denies an approval or force-restarts a host. A running chief host can defer a changed job definition until `install-launchd` runs with the host stopped. The shared launcher still updates. A plain server restart leaves the chief host running.
 - Timers pick up the new launcher on their next firing. A changed job definition is reloaded under its role locks. A loaded legacy plist that already specifies the right interpreter, tool path and job settings stays in place until it needs a reload.
 
-### Detached Chief tab sessions
+### Chief host sessions
 
-`sm -i <project> chief-host --attach` connects to the live job or asks launchd to
+The chief host runs Claude on the mini and owns the instance's live conversation.
+`sm -i <project> chief-host --attach` connects to the chief host or asks launchd to
 start it. The first valid attachment selects a new conversation or supplies a resume
 UUID. The job exits after 30 seconds if no attachment arrives. A request to resume
 a different conversation while the host is running fails without taking over.
@@ -1339,25 +1340,26 @@ become `user`, `text` and `tool` frames. Each uses the live conversation's role
 and token redaction. Tool inputs, results, thinking, internal messages and
 subagent transcripts stay on the mini.
 
-The tab allows one history request at a time. It commits a complete page and
+The Mac app allows one history request at a time. It commits a complete page and
 its back cursor together, continuing through empty windows. A lost page can be
 requested again after catch-up. History never enters the live event sequence,
 changes turn or approval state, or advances `--after`. A reset keeps the loaded
-prefix. A confirmed upgrade continues from the tab's existing back cursor so
+prefix. A confirmed upgrade continues from the app's existing back cursor so
 the previous host's live turns cannot also arrive as history.
 
 EOF or loss of the relay detaches. A detached host starts the idle clock when
 no turn is running or a permission is waiting. Reattaching cancels that deadline.
 A working turn has no timeout. A `stop` frame, Claude exit or error, or idle expiry
 ends the host. It denies pending approvals, closes the SDK, releases the conversation
-lock and launch resources, removes the socket and reports `ended`. The last stream
-and conversation UUIDs and a public explanation remain in `chief-end.json` for
-status and reconnect. After a crash the next lock holder can replace the stale
-socket. The anonymous wire transcript disappears with the host.
+lock and launch resources, removes the socket and reports `ended`. For status
+and reconnect, the chief host writes the last stream and conversation UUIDs
+and a public explanation to `chief-end.json`. After a crash the next lock
+holder can replace the stale socket. The anonymous wire transcript disappears
+with the host.
 
 Only a clean upgrade shutdown adds `reason="upgrade"` to the private end record.
-The host publishes it atomically after releasing the conversation lock and before
-removing the socket. The upgrade caller and attached tab receive the same `ended`
+The chief host publishes it atomically after releasing the conversation lock and before
+removing the socket. The upgrade caller and attached Mac app receive the same `ended`
 frame. A later `--reattach` for that stream sees the record in `absent`. Neither
 discovery without a stream nor a different stream gets this authorization.
 For an upgrade handover the relay checks the record before kickstart and the
@@ -1382,18 +1384,18 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
 - Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/` workspace under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces one `run_recorded` event with role `chief`. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
 - `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the chief workspace includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
-- `sm chief` connects to one instance with its chief token. It launches in
+- The terminal chief (`sm chief`) connects to one instance with its chief token. It launches in
   `<instance>/chief-code/`. When `project.repo_path` is set, sm fetches
   `origin/<base_branch>` at launch and publishes it at `current/`. A SessionStart hook gives the chief the commit and UTC check time.
   `sm upgrade`, the first harvest and each newly harvested merge also refresh the copy.
   Upgrade prepares `shaper-code/` at the same commit under the shaper lock.
   A failed fetch leaves the published revision available. Harvest retries on its next
   pass. Startup reports a refresh failure and exits.
-- `sm chief-host` uses the same launch preparation, working directory, strict MCP file,
+- The chief host (`sm chief-host`) uses the same launch preparation, working directory, strict MCP file,
   empty settings sources, hooks, shell socket, agent definitions, tool grants and model
   as `sm chief`. It passes the installed Claude executable to the Python Agent SDK and
-  appends the chief guidance to the `claude_code` preset. The terminal remains the
-  primary surface. The SDK host requests the development channel. A connected MCP
+  appends the chief guidance to the `claude_code` preset. The terminal chief remains the
+  primary interface. The chief host requests the development channel. A connected MCP
   server alone does not establish that idle notices work.
 - The host strips `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`
   and `CLAUDE_CODE_OAUTH_TOKEN` before launching any Claude process. It logs only
@@ -1484,8 +1486,8 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   An explicit built-in tool list permits code reading, memory edits and
   questions for Justin. A PreToolUse hook checks the destination of every Edit and Write against
   the memory directory.
-- With the shell enabled, only the main chief has Bash and Monitor. The terminal
-  and Chief tab use the same required Claude Code sandbox. `failIfUnavailable`
+- With the shell enabled, only the main chief has Bash and Monitor. The terminal chief
+  and the chief host use the same required Claude Code sandbox. `failIfUnavailable`
   is on. There are no excluded commands or unsandboxed retries. The launch
   sets `permissions.defaultMode` to `default` and `autoAllowBashIfSandboxed` to
   true. The PreToolUse hook grants contained commands for both tools, including

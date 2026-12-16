@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-// Only the visible tab owns a relay. Keep its model in the window across view changes.
+// Only the visible chat view owns a relay. Keep its model in the window across view changes.
 @MainActor
 final class ChiefChats {
     private var chats: [Connection: ChiefChat] = [:]
@@ -249,7 +249,7 @@ final class ChiefChat: ObservableObject {
         connect(args)
     }
 
-    // Only opening the tab or clicking Reconnect can get here. A transport
+    // Only opening the chat view or clicking Reconnect can get here. A transport
     // retry after attachment must never restart a stopped or failed host.
     private func findConversation() {
         closeRelay()
@@ -274,7 +274,7 @@ final class ChiefChat: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 detach()
-                line("Could not check the project's Chief conversation. Try reconnecting.")
+                line("Could not check the project's chief host status. Try reconnecting.")
             }
         }
     }
@@ -284,7 +284,7 @@ final class ChiefChat: ObservableObject {
         if let id {
             guard UUID(uuidString: id) != nil else {
                 detach()
-                line("Could not identify the project's last Chief conversation.")
+                line("Could not identify the last conversation on the chief host.")
                 return
             }
             args += ["--resume", id]
@@ -354,14 +354,14 @@ final class ChiefChat: ObservableObject {
             }
         } catch {
             detach()
-            line("Could not start chief. " + error.localizedDescription)
+            line("Could not connect to the chief host. " + error.localizedDescription)
         }
     }
 
     private func incompatible(_ ssh: Process) {
         guard process === ssh else { return }
         detach()
-        line("Incompatible Chief tab protocol. Update the app and sm on the mini.")
+        line("Incompatible chief host protocol. Update the app and sm on the mini.")
     }
 
     private func lost(_ ssh: Process) {
@@ -555,7 +555,7 @@ final class ChiefChat: ObservableObject {
                 sequence = 0
             }
             if let text = event.text { line(text) }
-            else if wasConnected { line("Chief session is no longer running.") }
+            else if wasConnected { line("The chief host session has ended.") }
             return false
         case .ready:
             guard let id = event.session, !continued || id == session else {
@@ -603,7 +603,7 @@ final class ChiefChat: ObservableObject {
             if !pending.contains(where: { $0.id == event.id }) { pending.append(event) }
         case .resolved: pending.removeAll { $0.id == event.id }
         case .error:
-            line(event.text ?? "Chief error.")
+            line(event.text ?? "Chief host error.")
             if event.seq == nil && resetTranscript == nil {
                 detach()
                 return false

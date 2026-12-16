@@ -1,4 +1,4 @@
-"""The SSH side of the Chief tab. This command never starts or probes Claude."""
+"""SSH relay between the Mac app and the chief host. This command never starts or probes Claude."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ SOCKET = "chief.sock"
 LAST_END = "chief-end.json"
 FRAME_LIMIT = 1024 * 1024
 PROTOCOL = 2
-PROTOCOL_ERROR = "Incompatible Chief tab protocol. Update the app and sm on the mini."
+PROTOCOL_ERROR = "Incompatible chief host protocol. Update the app and sm on the mini."
 
 
 def encode(frame: dict) -> bytes:
@@ -250,7 +250,7 @@ def run(args) -> int:
         if not valid_attach(hello):
             raise ValueError
     except ValueError:
-        print(json.dumps({"type": "error", "text": "Invalid chief attach options or conversation UUID."}))
+        print(json.dumps({"type": "error", "text": "Invalid chief host attachment options or conversation UUID."}))
         return 2
 
     try:
@@ -281,5 +281,5 @@ def run(args) -> int:
                     pass
         return 0
     except (OSError, subprocess.SubprocessError):
-        print(json.dumps({"type": "error", "text": "Cannot reach the Chief tab. Check the mini’s login and install-launchd."}))
+        print(json.dumps({"type": "error", "text": "Cannot reach the chief host. Check the mini’s login and install-launchd."}))
         return 1

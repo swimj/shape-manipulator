@@ -166,8 +166,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools.
   The server limits the tools each role may call. Outside threads submit briefs through the CLI.
-- **Agents are roles, not processes.** The MCP server stays running. A Chief tab conversation
-  can outlive its client. Each headless role rebuilds its context from the store, does one job and exits.
+- **Agents are roles, not processes.** The MCP server stays running. The chief host keeps a
+  conversation live when the Mac app disconnects. Each headless role rebuilds its context
+  from the store, does one job and exits.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **The implementer gets a brief, not a process.** The coding agent receives the packet's title,
   body and Justin's note. The hand-off kickoff names the selected PR target and who merges its PR.
@@ -213,7 +214,7 @@ src/shape_manipulator/
   chief_host.py          # Claude Agent SDK, authentication, redaction and permission decisions
   chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
   chief_history.py       # bounded pages from a resumed chief's Claude transcript
-  chief_attach.py        # private socket protocol and the Chief tab's SSH relay
+  chief_attach.py        # private socket protocol and the Mac app's SSH relay
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
@@ -262,17 +263,17 @@ routes under the config lock before one atomic write. The app keeps rejected dra
 and displays the CLI error. Chief settings take effect on launch. Timers and other
 policy outside the CLI edit list stay read-only.
 
-The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline.
-`macos/ChiefChat.swift` keeps one chat per host and instance. Opening the tab tries
-`chief-host --reattach` first. The tab saves the conversation UUID in user defaults
-per SSH host and instance. If `--status` confirms the host is absent, the tab
-resumes that UUID or falls back to the host's last `session` if the saved value
-is missing or invalid. With neither it uses `--attach`. Stop leaves Reconnect for
-the same conversation. While stopped, confirming a fresh start in the More menu
-replaces the saved UUID. The draft, transcript blocks and stream cursor stay in
-memory. IDs stay hidden. Switching tabs or projects, closing the window and sleep
-detach. Hidden chats do no polling.
-On return, wake or connection loss the tab reconnects with its stream UUID and
+The Mac app's experimental **Chief** chat view opens a dedicated SSH relay with
+no turn deadline. `macos/ChiefChat.swift` keeps one chat per SSH host and instance.
+The app tries `chief-host --reattach` first. It saves the conversation UUID in user
+defaults per SSH host and instance. If `--status` confirms the chief host is absent,
+the app uses that UUID to resume the conversation. If the saved value is missing
+or invalid, the app uses the chief host's last `session`. With neither it uses
+`--attach`. Stop leaves Reconnect for the same conversation. While stopped,
+confirming a fresh start in the More menu replaces the saved UUID. The draft,
+transcript blocks and stream cursor stay in memory. IDs stay hidden. Switching
+tabs or projects, closing the window and sleep detach. Hidden chats do no polling.
+On return, wake or connection loss the app reconnects with its stream UUID and
 last complete sequence. If replay leaves a resumed chat empty, it loads the last
 six messages. Scroll to the top or use Load earlier messages to go further back.
 History has its own cursor and survives resets and confirmed handovers.
@@ -284,7 +285,7 @@ The app passes the old stream and conversation UUIDs to
 host confirms `continued_from`. A reset replaces only the current stream's part.
 An incompatible handshake or unknown frame stops retries with a visible diagnostic.
 Stop requires confirmation during a turn. A takeover leaves the old client disconnected.
-The terminal remains the primary chief.
+The terminal chief remains the primary interface.
 
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
@@ -506,7 +507,7 @@ message. Justin can give further feedback on the open PR.
 
 ## Chief and shaper sessions
 
-- **`sm -i <project> chief`** launches the interactive chief on Opus at medium effort with
+- **`sm -i <project> chief`** launches the terminal chief on Opus at medium effort with
   `prompts/chief.md` and the instance's chief MCP token. With a repo, the chief reads
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
   refresh it from `origin/<base_branch>`. Upgrade also prepares the shaper checkout at that commit.
@@ -529,10 +530,11 @@ message. Justin can give further feedback on the open PR.
   bypass the chief arguments, hooks and tools. An inconclusive check lets the launch proceed.
 - **`sm -i <project> chief-host --attach [--resume <uuid>]`** connects to the
   instance's private `chief.sock` or kickstarts its `chief-host --serve` LaunchAgent
-  in `gui/<uid>`. Only that job holds the live chat across SSH disconnects and server
-  restarts. `--status` includes the host's launch-time `sm_version`. With no host,
-  the SSH relay reports the last end record if present. The tab ignores transcript
-  modification times. The terminal's `sm chief --continue` uses them.
+  in `gui/<uid>`. The chief host runs Claude and keeps the conversation live across
+  SSH disconnects and server restarts. `--status` includes the chief host's launch-time
+  `sm_version`. With no chief host, the SSH relay reports the last end record if present.
+  The Mac app ignores transcript modification times. The terminal chief uses them
+  for `sm chief --continue`.
   `--reattach --stream <uuid> --after <seq>` never launches Claude. It can reach
   the same stream or its running upgrade continuation if the first reply was lost.
   The owner-only socket accepts a separate `upgrade` request. Check for a turn
@@ -553,8 +555,8 @@ message. Justin can give further feedback on the open PR.
   frame, Claude exit or error, or idle timeout ends the host and denies pending
   requests. The timeout applies after `policy.chief_idle_seconds` (default 43200)
   detached and idle or waiting for permission. A working turn has no deadline.
-- The Python Agent SDK host shares preparation, the session check and a per-UUID
-  lock with `sm chief`. It appends the same guidance to the `claude_code` preset.
+- The chief host uses the Python Agent SDK and shares preparation, the session check
+  and a per-UUID lock with the terminal chief. It appends the same guidance to the `claude_code` preset.
   Keep stdout for JSON lines. Strip Anthropic key, token, endpoint and Claude OAuth
   overrides before any Claude probes. Require the first-party subscription and
   `apiKeySource=none` checks. Use the `session` from `chief-host --status` for sequential
@@ -585,7 +587,7 @@ message. Justin can give further feedback on the open PR.
 - **Chief shell.** Bash and Monitor are on by default. Set `sm -i <project> config policy.chief_shell false`
   to turn both off from the next launch. `--no-bash` and `--allow-bash` override the setting for
   one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.
-  The terminal and Chief tab run tests, builds, project CLIs, Git reads, diagnostics,
+  The terminal chief and the chief host run tests, builds, project CLIs, Git reads, diagnostics,
   pipelines and command chains without approval in the required Claude Code sandbox.
   Each launch gives the chief a private `$SM_CHIEF_SCRATCH` checkout of the published
   commit, or an empty directory without a repo. Use `cd "$SM_CHIEF_SCRATCH" && uv run pytest`
@@ -682,8 +684,8 @@ dispatcher finishes all its active runs and leaves new packets and blocked-run r
 new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
 an instance's LaunchAgents are refreshed and all six role locks are free, it restarts the
 server under those locks, clears that instance's mark and kicks its dispatcher.
-It asks the Chief tab host once to end if idle and reports why a chat stays on the
-old version. Never force-restart the host or wait for a turn or permission.
+It asks the chief host once to stop if idle and reports why it stays on the old
+version. Never force-restart the host or wait for a turn or permission.
 `sm status` shows the pause. Dispatch ignores marks from exited upgrade processes
 and marks older than 24 hours.
 

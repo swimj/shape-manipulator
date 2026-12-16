@@ -34,13 +34,13 @@ def _restart(home: Path, prepare: Callable[[], int] | None) -> int:
 
 
 def _upgrade_chief(home: Path) -> None:
-    """Ask once after the new server is in place. A chat never holds up the upgrade."""
+    """Ask once after the new server is in place. The chief host never holds up the upgrade."""
     try:
         reply = chief_attach.query(home, "upgrade")
         if reply is None:
             return
         if reply.get("type") == "ended" and reply.get("reason") == "upgrade":
-            print(f"{home.name}: idle Chief tab chat will resume on the new version", flush=True)
+            print(f"{home.name}: idle chief host stopped. The Mac app will resume the conversation on the new version.", flush=True)
             return
         reason = reply.get("reason")
         if (reply.get("type") != "refused"
@@ -49,7 +49,7 @@ def _upgrade_chief(home: Path) -> None:
             # Status is diagnostic only. Never follow it with a Stop.
             status = chief_attach.query(home, "status")
             if not status or not status.get("running"):
-                print(f"{home.name}: could not confirm Chief tab handover. Check chief-host --status.", flush=True)
+                print(f"{home.name}: could not confirm chief host handover. Check chief-host --status.", flush=True)
                 return
             reason = "host does not support upgrade handover"
             if status.get("pending"):
@@ -57,9 +57,9 @@ def _upgrade_chief(home: Path) -> None:
             elif status.get("busy"):
                 reason += ", turn running"
     except OSError:
-        print(f"{home.name}: could not reach the Chief tab for upgrade. Check chief-host --status.", flush=True)
+        print(f"{home.name}: could not reach the chief host for upgrade. Check chief-host --status.", flush=True)
         return
-    print(f"{home.name}: Chief tab chat is still on the old version ({reason})", flush=True)
+    print(f"{home.name}: chief host is still on the old version ({reason})", flush=True)
 
 
 def restart_servers(managed: list[Path], *, refresh_jobs: bool = False,
