@@ -189,6 +189,7 @@ src/shape_manipulator/
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
   settings_view.py       # public config rows and timing notes shared with sm config help
+  settings_batch.py      # public batch parsing and validation under the config lock
   command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
   research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
@@ -246,11 +247,15 @@ Opening Settings also reads `config --json --catalog` separately. Reloads reuse 
 public Codex choices. Implementer and route menus narrow by model and flag conflicting
 efforts or tiers before confirmation. Missing catalog choices leave text entry available.
 Merge policy, lanes, chief shell and idle settings, implementer defaults and overrides,
-and named routes accept confirmed changes. The tab sends one `sm config` command with
-`--if-current` to check the displayed public revision under the config lock.
-It shows validation errors and reloads. On managed instances, Apply now requests
-`--restart` for hand-off, implementer and route changes. Chief settings take effect
-on launch. Timers and other policy outside the CLI edit list stay read-only.
+and named routes share one in-memory draft per SSH host and instance. Edits show
+old and proposed values. Model menus use draft values. Reloads keep the original
+revision and draft. Discard restores the loaded values. Save confirms all edits
+and offers one server restart for the marked rows on managed instances.
+The app sends one `sm config --if-current REVISION --batch JSON` command.
+The CLI checks the revision and validates the final policy, pins, overrides and
+routes under the config lock before one atomic write. The app keeps rejected drafts
+and displays the CLI error. Chief settings take effect on launch. Timers and other
+policy outside the CLI edit list stay read-only.
 
 The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline.
 `macos/ChiefChat.swift` keeps one chat per host and instance. Opening the tab tries
@@ -404,7 +409,7 @@ run settings. A hand-off turn runs until the agent finishes or stops, or the har
 This also applies when Codex resumes for a reply, PR feedback or a rebase conflict.
 Set `policy.handoff_lanes` to a positive integer (default 1).
 Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
-to `auto`. An unjoined hand-off occupies a lane during eligible startup and while running.
+to `auto` or in the same batch. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
 replies in reply order, then PR feedback and rebase conflicts, then eligible approvals in urgent-first queue order.

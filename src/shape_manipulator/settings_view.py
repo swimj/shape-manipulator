@@ -50,10 +50,14 @@ def validation_message(cfg: config.Config, error: ValueError) -> str:
     for token in cfg.tokens.values():
         if token:
             detail = detail.replace(token, "[redacted]")
+    identifiers = []
     for key in config.IMPLEMENTER_KEYS:
-        for value in (cfg.implementer.get(key), cfg.implementer.get("overrides", {}).get(key, {}).get("value")):
-            if value and inspection.public_identifier(cfg, value) == "[redacted]":
-                detail = detail.replace(repr(value), "'[redacted]'").replace(value, "[redacted]")
+        identifiers.extend((cfg.implementer.get(key), cfg.implementer.get("overrides", {}).get(key, {}).get("value")))
+    for name, route in cfg.routes.items():
+        identifiers.extend((name, *route.values()))
+    for value in identifiers:
+        if value and inspection.public_identifier(cfg, value) == "[redacted]":
+            detail = detail.replace(repr(value), "'[redacted]'").replace(value, "[redacted]")
     return re.sub(inspection.TOKEN_PATTERN, "[redacted]", detail)
 
 

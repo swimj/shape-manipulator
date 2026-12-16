@@ -1,0 +1,121 @@
+"""Stage a public Settings draft in the caller's locked TOML document."""
+
+import json
+from pathlib import Path
+
+import tomlkit
+
+from . import agents, codex_app, config, implementer, inspection
+
+
+def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        edits = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(edits, dict) or not edits:
+            raise ValueError
+    except (ValueError, RecursionError):
+        raise ValueError("--batch requires a nonempty JSON object with unique keys") from None
+
+    rows = {row["key"]: row for group in view["groups"] for row in group["rows"]}
+    for key, edit in edits.items():
+        section, _, name = key.partition(".")
+        row = rows.get(key)
+        if section == "routes":
+            if not config.valid_route_name(name) or inspection.public_identifier(cfg, name) != name:
+                raise ValueError("Invalid or reserved route name")
+            if name not in cfg.routes:
+                row = rows["routes.NAME"]
+        if not row or not row.get("editable"):
+            raise ValueError("The batch contains a setting that is not publicly editable")
+        if not isinstance(edit, dict):
+            raise ValueError(f"{key} requires an edit object")
+        if edit.get("clear") is True and len(edit) == 1:
+            if (section == "routes" and name in cfg.routes) or row.get("until"):
+                continue
+            raise ValueError(f"{key} has no route or override to clear")
+        allowed = {"value"}
+        if section == "routes":
+            allowed.add("effort")
+        elif section == "implementer":
+            allowed.add("until")
+        if "value" not in edit or edit.keys() - allowed or not all(isinstance(v, str) for v in edit.values()):
+            raise ValueError(f"Invalid edit for {key}. Supply a string value and only supported options.")
+        if section in ("routes", "implementer"):
+            for field in ("value", "effort"):
+                if field in edit and inspection.public_identifier(cfg, edit[field]) == "[redacted]":
+                    raise ValueError(f"{key} requires a public identifier")
+    return edits
+
+
+def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict[str, dict]) -> None:
+    deadlines = []
+    routes = {}
+    pin_defaults = False
+    for key, edit in edits.items():
+        section, name = key.split(".", 1)
+        value = edit.get("value")
+        if section == "routes":
+            if name == "light":
+                doc.get("policy", {}).pop("light_implementers", None)
+            if value is None:
+                doc.get("routes", {}).pop(name, None)
+            else:
+                routes[name] = edit
+        elif section == "implementer":
+            until = config.parse_until(edit["until"]) if "until" in edit else None
+            if until:
+                deadlines.append(until)
+            elif value is not None:
+                doc.setdefault("implementer", {})[name] = value
+            implementer.set_override(doc, name, value, until)
+            pin_defaults |= value is not None
+        else:
+            if name == "chief_shell":
+                if value not in ("true", "false"):
+                    raise ValueError("policy.chief_shell must be true or false")
+                value = value == "true"
+            elif name in ("chief_idle_seconds", "handoff_lanes"):
+                if not value.isdecimal():
+                    raise ValueError(f"{key} must be a positive integer")
+                value = int(value)
+            doc.setdefault(section, {})[name] = value
+
+    # Validate interdependent policy fields only after both edits are present.
+    staged = config.from_document(home / "config.toml", doc.unwrap())
+    table = staged.implementer
+    settings = config.ImplementerSettings(table)
+    if not (settings.values or routes or staged.routes):
+        return
+    if routes and not agents.is_app_server(cfg):
+        raise ValueError("packet implementer settings require a Codex app-server hand-off")
+    config.validate_identifiers(settings.pins)
+    try:
+        catalog, defaults = implementer.read_catalog(staged, home, require_pins=True)
+    except (OSError, codex_app.AppServerError, ValueError):
+        # Provider diagnostics may include private command lines.
+        raise ValueError("Could not validate settings against the Codex catalog on the mini.") from None
+    if any(inspection.public_identifier(cfg, v) == "[redacted]" for v in defaults.values()):
+        raise ValueError("Codex returned a private default. Set public implementer pins before saving.")
+    if pin_defaults and defaults:
+        doc.setdefault("implementer", {}).update(defaults)
+    for name, edit in routes.items():
+        model = edit["value"]
+        try:
+            effort = edit.get("effort") or codex_app.catalog_default_effort(catalog, model)
+        except codex_app.AppServerError as exc:
+            raise ValueError(str(exc)) from None
+        if inspection.public_identifier(cfg, effort) == "[redacted]":
+            raise ValueError("The catalog default effort is not public. Choose an explicit effort.")
+        doc.setdefault("routes", {})[name] = {"model": model, "reasoning_effort": effort}
+
+    # Include discovered defaults in validation even for route-only edits, without pinning them.
+    table.update(defaults)
+    implementer.validate_batch_choices(catalog, table, config.configured_routes(doc))
+    if deadlines and min(deadlines) <= config.implementer_now():
+        raise ValueError("--until must be in the future")

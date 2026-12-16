@@ -2,14 +2,22 @@ import SwiftUI
 
 struct ProjectSettings: View {
     let connection: Connection
+    @Binding var drafts: [Connection: SettingsDraft]
     let refreshSnapshot: () -> Void
     @ViewState private var settings: InstanceSettings?
-    @ViewState private var selected: Setting?
+    @ViewState private var selected: SettingEdit?
+    @ViewState private var confirming = false
     @ViewState private var failure: String?
     @ViewState private var attempt = 0
     @ViewState private var catalog: ModelCatalog?
     @ViewState private var loadingCatalog = true
     @ViewState private var catalogAttempt = 0
+
+    private var draft: SettingsDraft? { drafts[connection] }
+    private var stale: Bool {
+        guard let draft, let settings else { return false }
+        return draft.isStale(comparedTo: settings)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,48 +31,41 @@ struct ProjectSettings: View {
                     Button("Retry catalog") { catalogAttempt += 1 }
                 }
                 Button("Reload settings", systemImage: "arrow.clockwise") { attempt += 1 }
-                    .disabled(settings == nil && failure == nil)
+                    .disabled((settings == nil && failure == nil) || draft?.saving == true)
             }.padding()
             Divider()
-            if let settings {
-                List {
-                    ForEach(settings.groups, id: \.title) { group in
-                        Section(group.title) {
-                            ForEach(group.rows) { row in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(verbatim: row.title).fontWeight(.medium)
-                                        if !row.adding {
-                                            Text(verbatim: row.displayed).monospacedDigit().textSelection(.enabled)
-                                        }
-                                        Text(verbatim: row.note).font(.caption).foregroundStyle(.secondary)
-                                    }.help(row.key)
-                                    Spacer()
-                                    if row.editable == true {
-                                        Button(row.adding ? "Add…" : "Edit…") { selected = row }
-                                            .disabled(loadingCatalog && (row.implementer || row.isRoute))
-                                            .accessibilityLabel("Edit \(row.title)")
-                                    }
-                                }.padding(.vertical, 4)
-                            }
-                        }
+            if let draft {
+                HStack {
+                    if draft.saving {
+                        ProgressView("Saving…").controlSize(.small)
+                    } else {
+                        Text("Unsaved changes (\(draft.edits.count))").fontWeight(.semibold)
                     }
+                    Spacer()
+                    Button("Discard") { drafts[connection] = nil }
+                    Button("Save…") { confirming = true }
+                        .buttonStyle(.borderedProminent).disabled(stale || settings == nil)
+                }.padding().disabled(draft.saving)
+                if stale {
+                    Text("Settings changed on the mini. Discard this draft to review the reloaded values.")
+                        .foregroundStyle(.orange).padding(.horizontal)
                 }
-                .sheet(item: $selected) { row in
-                    ConfirmSetting(connection: connection, settings: settings, catalog: catalog, row: row) {
-                        attempt += 1
-                        refreshSnapshot()
-                    }
-                }
-            } else if let failure {
+                Divider()
+            }
+            if draft?.failure != nil || failure != nil {
                 ScrollView {
-                    Text(verbatim: failure).foregroundStyle(.red).textSelection(.enabled).padding()
-                }
-            } else {
+                    VStack {
+                        if let error = draft?.failure { Text(verbatim: error) }
+                        if let failure { Text(verbatim: failure) }
+                    }.foregroundStyle(.red).textSelection(.enabled).padding()
+                }.frame(maxHeight: 100)
+            }
+            if let base = draft?.base ?? settings {
+                settingsList(draft ?? SettingsDraft(base))
+            } else if failure == nil {
                 ProgressView("Reading settings…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // Keep this request independent of Reload settings and the reload after each save.
         .task(id: catalogAttempt) {
             loadingCatalog = true
             let result = try? await connection.modelCatalog()
@@ -72,11 +73,16 @@ struct ProjectSettings: View {
             catalog = result?.names.isEmpty == false ? result : nil
             loadingCatalog = false
         }
-        .task(id: attempt) {
+        // A save can outlive this tab. Reload on completion even if Justin has
+        // switched projects and returned while the restart is still waiting.
+        .task(id: draft?.saving == true ? nil : attempt) {
+            guard draft?.saving != true else { return }
             settings = nil
             failure = nil
             do {
-                settings = try await connection.settings()
+                let result = try await connection.settings()
+                guard !Task.isCancelled else { return }
+                settings = result
             } catch {
                 guard !Task.isCancelled else { return }
                 let detail = error.localizedDescription
@@ -85,41 +91,166 @@ struct ProjectSettings: View {
             }
         }
     }
+
+    private func settingsList(_ current: SettingsDraft) -> some View {
+        List {
+            if !current.edits.isEmpty {
+                Section("Draft") {
+                    ForEach(current.edits) { edit in
+                        HStack {
+                            ChangeSummary(edit: edit)
+                            Spacer()
+                            Button("Undo") {
+                                var updated = current
+                                updated.remove(edit.key)
+                                update(updated)
+                            }
+                            Button("Edit…") { selected = edit }
+                        }.buttonStyle(.borderless).padding(.vertical, 4)
+                    }
+                }
+            }
+            ForEach(current.base.groups, id: \.title) { group in
+                Section(group.title) {
+                    ForEach(group.rows) { row in
+                        let change = current.edit(for: row.key)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(verbatim: row.title).fontWeight(.medium)
+                                    if change != nil {
+                                        Text("Unsaved").font(.caption).foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                if !row.adding {
+                                    Text(verbatim: change?.proposed ?? row.displayed).monospacedDigit().textSelection(.enabled)
+                                }
+                                Text(verbatim: row.note).font(.caption).foregroundStyle(.secondary)
+                            }.help(row.key)
+                            Spacer()
+                            if row.editable == true {
+                                Button(row.adding ? "Add…" : "Edit…") { selected = change ?? SettingEdit(row) }
+                                    .disabled(loadingCatalog && (row.implementer || row.isRoute))
+                                    .accessibilityLabel("Edit \(row.title)")
+                            }
+                        }.padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .disabled(current.saving)
+        .sheet(item: $selected) { edit in
+            EditSetting(instance: connection.instance, draft: current, catalog: catalog, initial: edit) { result in
+                var updated = current
+                updated.stage(result, replacing: edit.key)
+                update(updated)
+            }
+        }
+        .sheet(isPresented: $confirming) {
+            ConfirmSettings(instance: connection.instance, draft: current) { restart in
+                save(current, restart: restart)
+            }
+        }
+    }
+
+    private func update(_ updated: SettingsDraft) {
+        drafts[connection] = updated.edits.isEmpty ? nil : updated
+    }
+
+    private func save(_ current: SettingsDraft, restart: Bool) {
+        guard draft?.saving == false, !stale else { return }
+        confirming = false
+        drafts[connection]?.saving = true
+        drafts[connection]?.failure = nil
+        Task { @MainActor [connection] in
+            do {
+                try await connection.save(current, restart: restart)
+            } catch {
+                let message = error.localizedDescription
+                drafts[connection]?.saving = false
+                drafts[connection]?.failure = message
+                return
+            }
+            drafts[connection] = nil
+            refreshSnapshot()
+        }
+    }
 }
 
-private struct ConfirmSetting: View {
-    let connection: Connection
-    let settings: InstanceSettings
+private struct ChangeSummary: View {
+    let edit: SettingEdit
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: edit.key).fontWeight(.medium)
+            Text(verbatim: "\(edit.setting.displayed) → \(edit.proposed)").textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct ConfirmSettings: View {
+    let instance: String
+    let draft: SettingsDraft
+    let save: (Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var restart = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Save changes to \(instance)?").font(.title2)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(draft.edits) { ChangeSummary(edit: $0) }
+                    if !draft.restartKeys.isEmpty {
+                        Divider()
+                        Toggle("Restart the server after saving", isOn: $restart)
+                        Text("Applies to \(draft.restartKeys.joined(separator: ", ")). Active work finishes before restart. New dispatches wait.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 320)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save(restart) }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width: 480)
+    }
+}
+
+private struct EditSetting: View {
+    let instance: String
+    let draft: SettingsDraft
     let catalog: ModelCatalog?
-    let reload: () -> Void
+    let initial: SettingEdit
+    let stage: (SettingEdit) -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var edit: SettingEdit
-    @ViewState private var submitting = false
-    @ViewState private var failure: String?
 
-    init(connection: Connection, settings: InstanceSettings, catalog: ModelCatalog?, row: Setting,
-         reload: @escaping () -> Void) {
-        self.connection = connection
-        self.settings = settings
+    init(instance: String, draft: SettingsDraft, catalog: ModelCatalog?, initial: SettingEdit,
+         stage: @escaping (SettingEdit) -> Void) {
+        self.instance = instance
+        self.draft = draft
         self.catalog = catalog
-        self.reload = reload
-        _edit = ViewState(initialValue: SettingEdit(row))
+        self.initial = initial
+        self.stage = stage
+        _edit = ViewState(initialValue: initial)
     }
 
     private var row: Setting { edit.setting }
     private var selection: ModelSelection? {
         guard row.isRoute || row.implementer, let catalog else { return nil }
-        return ModelSelection(edit: edit, settings: settings, catalog: catalog)
+        return ModelSelection(edit: edit, draft: draft, catalog: catalog)
     }
     private var duplicate: Bool {
-        row.adding && settings.groups.contains { $0.rows.contains { $0.key == edit.key } }
+        row.adding && edit.key != initial.key && draft.contains(edit.key)
     }
 
     var body: some View {
         let selection = selection
         VStack(alignment: .leading, spacing: 14) {
             Text(verbatim: row.title).font(.title2)
-            Text(verbatim: "\(connection.instance) · \(edit.key)").foregroundStyle(.secondary)
+            Text(verbatim: "\(instance) · \(edit.key)").foregroundStyle(.secondary)
             Form {
                 if row.adding {
                     TextField("Route name", text: $edit.name)
@@ -166,39 +297,21 @@ private struct ConfirmSetting: View {
                         Text(verbatim: conflict).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if row.restart == true {
-                    Toggle("Apply now", isOn: $edit.restart)
-                    Text("Also restart the server after active work finishes. New dispatches wait.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }.disabled(submitting || failure != nil)
+            }
             Divider()
-            Text(verbatim: "\(row.displayed) → \(edit.proposed)").fontWeight(.medium).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            ChangeSummary(edit: edit)
             Text(verbatim: row.note).foregroundStyle(.secondary)
-            if let failure {
-                ScrollView { Text(verbatim: failure).foregroundStyle(.red).textSelection(.enabled) }
-                    .frame(maxHeight: 100)
-            }
             HStack {
-                if submitting {
-                    ProgressView().controlSize(.small)
-                    Text(edit.restart ? "Saving and waiting for restart…" : "Saving…")
-                }
                 Spacer()
-                Button(failure == nil ? "Cancel" : "Close") {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Update draft") {
+                    stage(edit)
                     dismiss()
-                    if failure != nil { reload() }
-                }.keyboardShortcut(.cancelAction).disabled(submitting)
-                if failure == nil {
-                    Button("Confirm", action: submit).keyboardShortcut(.defaultAction)
-                        .disabled(submitting || duplicate || selection?.conflict != nil || (row.adding && edit.name.isEmpty)
-                                  || (!edit.clear && edit.value.isEmpty) || row.displayed == edit.proposed)
-                }
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(duplicate || (row.adding && edit.name.isEmpty) || (!edit.clear && edit.value.isEmpty)
+                              || (draft.edit(for: initial.key) == nil && edit.proposed == row.displayed))
             }
-        }
-        .padding(24).frame(width: 460)
-        .interactiveDismissDisabled(submitting || failure != nil)
+        }.padding(24).frame(width: 460)
     }
 
     private func menu(_ label: String, value: Binding<String>, choices: [String],
@@ -212,20 +325,5 @@ private struct ConfirmSetting: View {
             }
             ForEach(choices, id: \.self) { Text(verbatim: $0).tag($0) }
         }.pickerStyle(.menu)
-    }
-
-    private func submit() {
-        guard !submitting, failure == nil else { return }
-        submitting = true
-        Task { @MainActor [connection, edit] in
-            do {
-                try await connection.save(edit, revision: settings.revision)
-                dismiss()
-                reload()
-            } catch {
-                failure = error.localizedDescription
-                submitting = false
-            }
-        }
     }
 }
