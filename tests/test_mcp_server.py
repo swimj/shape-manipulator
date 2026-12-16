@@ -329,6 +329,64 @@ def test_chief_schedules_holds_skips_and_moves_syncs(tmp_path):
     core.store.close()
 
 
+@pytest.mark.parametrize(("kind", "payload", "expected"), [
+    ("service_deploy_started", {}, None),
+    ("service_deploy_target", {"commit": "a" * 40, "commit_subject": "private"}, None),
+    ("service_restart_started", {}, None),
+    ("service_rollback_started", {}, None),
+    ("service_deploy_succeeded", {"commit": "a" * 40}, "deployed: aaaaaaa, healthy."),
+    ("service_restarted", {"release": "b" * 40 + "-12"}, "restarted: bbbbbbb, healthy."),
+    ("service_rolled_back", {"commit": "c" * 40}, "rolled back to ccccccc."),
+    ("service_deploy_failed", {"step": "pre_deploy[2]", "commit": "a" * 40, "reason": "private"},
+     "deploy failed at pre_deploy[2] (aaaaaaa). See service_status."),
+    ("service_restart_failed", {"step": "restart", "reason": "private"},
+     "restart failed at restart. See service_status."),
+    ("service_rollback_failed", {"step": "prepare", "reason": "private"},
+     "rollback failed at prepare. See service_status."),
+    ("service_deploy_failed", {"step": "build\nprivate", "release": "private text"},
+     "deploy failed. See service_status."),
+])
+def test_service_notice_matches_wake(kind, payload, expected):
+    store = Store(":memory:")
+    try:
+        event = store.append(kind, actor="human:service", subject="service", payload=payload)
+        assert chief_events.wakes_chief(kind, payload) == bool(expected)
+        messages = [f"sm event. Service {expected}"] if expected else []
+        assert chief_events.notices(store, 0, event.seq) == messages
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(("kind", "payload", "outcome"), [
+    ("service_rolled_back", {"commit": "b" * 40}, "Automatically rolled back to bbbbbbb."),
+    ("service_rolled_back", {"release": None}, "Automatic rollback stopped the app (no prior release)."),
+    ("service_rollback_failed", {"step": "restart", "commit": "b" * 40, "reason": "private"},
+     "Automatic rollback failed at restart (bbbbbbb)."),
+])
+def test_service_notice_combines_only_automatic_recovery(kind, payload, outcome):
+    store = Store(":memory:")
+    try:
+        with store.transaction():
+            failed = store.append("service_deploy_failed", actor="human:chief", subject="service",
+                                  payload={"step": "health", "commit": "a" * 40, "reason": "private"})
+            recovery = store.append(kind, actor="system:service", subject="service",
+                                    payload={**payload, "automatic": True})
+        store.append("service_restart_failed", actor="human:service", subject="service", payload={"step": "restart"})
+        store.append("service_rolled_back", actor="human:service", subject="service", payload={"commit": "c" * 40})
+        assert chief_events.notices(store, 0, store.max_seq()) == [
+            f"sm event. Service deploy failed at health (aaaaaaa). {outcome} See service_status.",
+            "sm event. Service restart failed at restart. See service_status.",
+            "sm event. Service rolled back to ccccccc.",
+        ]
+        assert chief_events.wakes_chief(kind, recovery.payload)
+        suffix = " See service_status." if kind == "service_rollback_failed" else ""
+        assert chief_events.notices(store, failed.seq, recovery.seq) == [
+            f"sm event. Service {outcome.lower()}{suffix}"
+        ]
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("stop_payload", [{}, {"stop_reason": "parent_closed"}])
 def test_attached_stop_without_plan_does_not_notify_chief(stop_payload):
     store = Store(":memory:")

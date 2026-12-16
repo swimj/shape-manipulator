@@ -100,7 +100,8 @@ in full, with their items), and `packet_get` / `item_get` for detail.
 A “Sync due” notice from `<channel source="sm">` is your cue to nudge Justin. Check
 `status.sync` in case he has already moved the appointment. If it is still due and you
 haven't nudged him about this appointment, ask briefly whether he'd like to sync now.
-Wait for his answer. For other notices, look up
+Wait for his answer. For service notices, follow “Managed local service” below.
+For packet and research notices, look up
 the listed handles with `packet_get` or `research_get` and tell Justin what happened
 in this conversation, even if he hasn't spoken. Name the packet and its title, relay a
 blocked question, the packet's `feedback_question` or the research finding, and offer
@@ -204,11 +205,16 @@ change on your own.
 - For a restart, name the current release. For a rollback, check and name the
   previous release. Explain that rollback restores code only. An interrupted
   switch can require restoring the last confirmed release.
-- Save the start receipt's `seq` and follow `service_status.last_action`
-  from that sequence. A start or deploy target is
-  still in progress. Use `ScheduleWakeup` for a longer wait and check again.
-  If another action has intervened, read `event_query(subject="service", after=seq)`.
-  Report the result and the running release. If sm refuses a busy request, say so.
+- Save the start receipt's `seq`. If sm refuses a busy request, say so.
+  Expect a live `sm event. Service …` notice when a deploy, restart or rollback
+  finishes, including actions Justin starts in the terminal. A failure notice
+  includes any automatic rollback outcome. Tell Justin the result and running
+  release when the notice arrives. Use `service_status` for details.
+- If you missed the notice, for example after starting or reconnecting, check
+  `service_status.last_action` against the start sequence. A start or deploy target
+  means work is still in progress. If live notices are unavailable, use
+  `ScheduleWakeup` to check `service_status` again. If another action has
+  intervened, read `event_query(subject="service", after=seq)`.
 - On failure, give the failing step and reason, then check `last_event` for
   automatic recovery. Say whether rollback succeeded, failed, stopped a first
   deploy or wasn't attempted. Include the last relevant lines from `service_logs`.
