@@ -61,6 +61,8 @@ final class ChiefTranscript: ObservableObject {
     @Published private(set) var blocks: [ChiefBlock] = []
     enum Update { case live, initialHistory }
     let extended = PassthroughSubject<Update, Never>()
+    // Keep the reading position with this transcript, including across detaches.
+    var readingBlock: ChiefBlock.ID?
     private var tail: ChiefBlock?
 
     init(prefix: ArraySlice<ChiefBlock> = []) {
@@ -189,6 +191,7 @@ final class ChiefChat: ObservableObject {
     @Published var confirmStop = false
     @Published private(set) var stopping = false
     @Published private(set) var takenOver = false
+    @Published private(set) var noConversation = false
     private var opening = false
     private var stoppedSession: String?
     private var lookup: Task<Void, Never>?
@@ -221,14 +224,16 @@ final class ChiefChat: ObservableObject {
         guard !running else { return }
         defaults.removeObject(forKey: connection.chiefSessionKey)
         session = nil
-        launch(nil)
+        stream = nil
+        sequence = 0
+        connect(["--attach"])
     }
 
     func reconnect() {
         guard !running else { return }
         if let stoppedSession {
             // A competing conversation is rejected by the host without taking it over.
-            launch(stoppedSession)
+            resume(stoppedSession)
         } else {
             reattach()
         }
@@ -275,7 +280,12 @@ final class ChiefChat: ObservableObject {
                 } else {
                     let saved = defaults.string(forKey: connection.chiefSessionKey)
                         .flatMap(UUID.init(uuidString:))
-                    launch(saved?.uuidString.lowercased() ?? status.session)
+                    guard let id = saved?.uuidString.lowercased() ?? status.session else {
+                        detach()
+                        noConversation = true
+                        return
+                    }
+                    resume(id)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -285,23 +295,20 @@ final class ChiefChat: ObservableObject {
         }
     }
 
-    private func launch(_ id: String?) {
-        var args = ["--attach"]
-        if let id {
-            guard UUID(uuidString: id) != nil else {
-                detach()
-                line("Could not identify the last conversation on the chief host.")
-                return
-            }
-            args += ["--resume", id]
+    private func resume(_ id: String) {
+        guard UUID(uuidString: id) != nil else {
+            detach()
+            line("Could not identify the last conversation on the chief host.")
+            return
         }
         stream = nil
         sequence = 0
-        connect(args, resuming: id)
+        connect(["--attach", "--resume", id], resuming: id)
     }
 
     private func connect(_ arguments: [String], resuming id: String? = nil, handover: Bool = false) {
         closeRelay()
+        noConversation = false
         do {
             let ssh = try makeProcess(connection, arguments + ["--keepalive"])
             let stdin = Pipe()
@@ -747,7 +754,11 @@ final class ChiefChat: ObservableObject {
 
     var stateLabel: String {
         if stopping { return "Stopping…" }
-        if !running { return takenOver ? "Connected elsewhere" : "Stopped" }
+        if noConversation { return "No previous conversation" }
+        if !running {
+            if takenOver { return "Connected elsewhere" }
+            return stoppedSession == nil ? "Disconnected" : "Stopped"
+        }
         if !ready { return "Connecting…" }
         if uploading { return "Uploading…" }
         return busy ? "Working…" : "Ready"
@@ -759,7 +770,14 @@ private struct ChiefTranscriptView: View {
     @ObservedObject var transcript: ChiefTranscript
     @ViewState private var visibleBlock: ChiefBlock.ID?
     @ViewState private var atTop = true
-    @ViewState private var atBottom = true
+    @ViewState private var atBottom: Bool
+
+    init(chat: ChiefChat, transcript: ChiefTranscript) {
+        self.chat = chat
+        self.transcript = transcript
+        _visibleBlock = ViewState(initialValue: transcript.readingBlock)
+        _atBottom = ViewState(initialValue: transcript.readingBlock == nil)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -791,6 +809,7 @@ private struct ChiefTranscriptView: View {
             // Stable block identities anchor the viewport when older blocks
             // are inserted. Only follow the live tail when already reading it.
             .scrollPosition(id: $visibleBlock, anchor: .top)
+            .onDisappear { transcript.readingBlock = atBottom ? nil : visibleBlock }
             .onChange(of: transcript.blocks.last?.id, initial: true) {
                 if atBottom { proxy.scrollTo("bottom") }
             }
@@ -1012,8 +1031,12 @@ struct ChiefView: View {
                     Button("Interrupt") { chat.interrupt() }.disabled(!chat.ready || !chat.busy)
                     Button("Stop") { chat.requestStop() }.disabled(!chat.ready)
                 } else {
-                    Button("Reconnect") { chat.reconnect() }
-                    if !chat.takenOver {
+                    if chat.noConversation {
+                        Button("Start a new conversation") { chat.startNewConversation() }
+                    } else {
+                        Button(chat.transcript.blocks.isEmpty ? "Connect" : "Reconnect") { chat.reconnect() }
+                    }
+                    if !chat.takenOver && !chat.noConversation {
                         Menu {
                             Button("Start a new conversation…") { chat.confirmNew = true }
                         } label: {
@@ -1048,13 +1071,9 @@ struct ChiefView: View {
                     }
                 }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            if chat.running {
-                ChiefComposer(chat: chat, heightLimit: composerLimit)
-            }
+            ChiefComposer(chat: chat, heightLimit: composerLimit)
         }.padding()
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerLimit = $0 * 0.4 }
-        .onAppear { chat.reattach() }
-        .onDisappear { chat.detach() }
         .alert("Stop this Chief session?", isPresented: $chat.confirmStop) {
             Button("Stop", role: .destructive) { chat.stop() }
             Button("Cancel", role: .cancel) {}

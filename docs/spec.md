@@ -971,19 +971,21 @@ Development and release builds copy the committed `macos/Tangram.icns` into `Con
 
 The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
 
-The app keeps each host and instance’s last successful snapshot and fetch time in memory. Switching projects immediately displays that snapshot and its “Updated” time while a fresh snapshot loads. A project without cached data shows the loading indicator. If the selected read fails, the error appears alongside any cached snapshot.
+The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1) and Work (⌘2). More views and the View menu open Backlog (⌘4), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work keeps its scroll fraction and expanded sections, packets, questions, runs and completions in memory per connection.
 
-Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. A slider beside Refresh selects 15 seconds, 1 minute, 5 minutes or 20 minutes and remembers the choice across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. The view shows elapsed wait time after five seconds and timestamps read errors. The app retries a failed refresh of the selected project after 15 seconds.
+Chief and Project Settings open independently of the first snapshot. Snapshot failures and SSH wait times appear only in the views that use the snapshot. The app keeps each host and instance’s last successful snapshot and fetch time in memory. Switching projects immediately displays that snapshot and its “Updated” time while a fresh snapshot loads. A project without cached data shows the loading indicator. If the selected read fails, the error appears alongside any cached snapshot.
+
+Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. The view shows elapsed wait time after five seconds and timestamps read errors. The app retries a failed refresh of the selected project after 15 seconds.
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
-The **Settings** tab reads `sm -i <instance> config --json` on opening, on project
+**Project Settings** reads `sm -i <instance> config --json` on opening, on project
 switch and on Reload settings. This separate SSH read uses the same public view as
 `config_view`. It never queries the Codex catalog or writes pins. Missing pins appear as
 unpinned. Each row includes a timing note. The editable keys share their timing table
 with `sm config --help`. The response includes no role credentials, MCP configuration,
 notification command or agent command lines. A mini without this command leaves Settings
-unavailable. The other tabs use their usual protocols.
+unavailable. The other views use their usual protocols.
 
 The app shows the groups from `settings_view.py` in order. **Hand-offs and implementers**,
 **Chief**, **Shaper**, **Managed service**, **Wiki**, **Lessons and research**,
@@ -993,12 +995,12 @@ and timers last in the part they serve. The shaper and harvest intervals use the
 policy rows. Temporary overrides appear on the corresponding defaults. Grouping
 and display text stay outside the revision.
 
-Opening Settings starts a separate `sm -i <instance> config --json --catalog` read.
+Opening Project Settings starts a separate `sm -i <instance> config --json --catalog` read.
 It uses the project's Codex app-server and the same model, effort and tier choices
 as edit validation. The optional `models` map lists public IDs with `reasoning_effort`,
 `default_effort` when available and `service_tier` when Codex lists tiers. For missing
 pins an ephemeral thread can supply public `defaults` without a turn or config write.
-The app reuses the result across settings reloads in that tab. An older mini or a
+The app reuses the result across settings reloads in that view. An older mini or a
 failed catalog read leaves text entry available with a notice and a retry button.
 When a model has no tier metadata, its tier accepts text under the CLI's syntax check.
 
@@ -1011,10 +1013,10 @@ Justin can edit merge policy, hand-off lanes, chief shell access and idle timeou
 the project context folder, the runbook path under **Managed service**, implementer pins and temporary overrides,
 and named routes. Other settings, including
 launchd timers, sync interval and the hold revisit interval, are read-only.
-**Update draft** keeps the edits in memory per SSH host and instance. The tab marks
+**Update draft** keeps the edits in memory per SSH host and instance. The view marks
 changed rows and lists each old and proposed value. Justin can edit or undo a change,
 or discard the draft. Reloading or switching projects preserves the original draft
-and its revision. When the loaded revision differs, the tab blocks Save and offers
+and its revision. When the loaded revision differs, the view blocks Save and offers
 Discard to show the latest saved values.
 
 **Save…** opens one confirmation with the instance and every change. On a managed
@@ -1023,7 +1025,10 @@ if that list is nonempty. Confirmation sends one `sm config --batch` command wit
 `--if-current` and the original revision. The revision covers the instance name and
 public view, including active overrides. The selected directory name must match the
 full instance name from the picker. The app shows the CLI’s redacted error verbatim
-and retains a rejected draft. It reloads the saved settings after the attempt and
+and retains a rejected draft. The project picker flags projects with drafts.
+More views indicates unsaved edits, a pending save or a failure. Saves use the
+original connection and draft revision even after a project switch. The app
+reloads the saved settings after the attempt and
 never retries a write or falls back to individual edits on an older mini.
 
 A requested `--restart` waits without a deadline for active work to finish. A failed
@@ -1032,14 +1037,17 @@ settings automatically when idle. Terminal chiefs use them at launch or resume.
 Timer changes need a LaunchAgent refresh.
 
 The Mac app's experimental **Chief** chat view presents one chat per SSH host and
-instance. The app keeps conversation and stream IDs internal. Opening the view runs
+instance. The app keeps conversation and stream IDs internal. Launch and project
+switches restore the view passively, with the draft and cached transcript available.
+Choosing Chief explicitly, pressing ⌘1 or clicking Connect runs
 `sm -i <instance> chief-host --reattach` in a dedicated SSH process with the same
 host validation, quoting and pinned installation as snapshots. If the chief host
 is absent, the app checks `--status`. A running chief host gets another reattachment
 attempt. Otherwise the app uses `--attach --resume` with the conversation UUID it
 saved for this SSH host and instance. If that value is missing or invalid, the app
 uses `session` from the chief host's last end record in `chief-end.json`. With
-neither, it starts a new conversation with `--attach`. Activity in the terminal
+neither, it offers **Start a new conversation**. Only an explicit fresh start
+runs `--attach` without a resume ID. Activity in the terminal
 chief never affects this choice. A failed lookup or resume leaves the chat disconnected.
 
 The app saves the UUID in user defaults when the chief host reports it in `attached`,
@@ -1061,7 +1069,7 @@ and summary that expands to list each call. The approval panel shows the reason
 above the command. Allow and Deny apply to one request. Interrupt stops the turn.
 Stop shuts down the chief host. During a turn, the app asks for confirmation first.
 The chat stays Stopped with a Reconnect button that resumes the same conversation.
-The More menu offers a confirmed fresh start while stopped. Reopening the tab
+The More menu offers a confirmed fresh start while stopped. Explicitly reopening Chief
 connects to the project's chief host again.
 
 The Chief composer accepts multiline plain text, files and images. Return sends
@@ -1080,12 +1088,12 @@ selection with the draft. It checks a maximum of 10 files, 10 MiB each and
 Until the chief host echoes the message, the composer keeps the text and files
 together. On rejection or a reconnect with no echo, Justin can retry manually.
 
-Leaving the tab, switching projects, closing the window and sleep close the relay.
-The window keeps the transcript, draft and stream cursor in memory for
-each host and instance. Hidden chats make no requests. Returning immediately shows
-the cached blocks and requests only missed events. If the chief host has no matching
+Leaving Chief, switching projects, closing the window and sleep close the relay.
+The window keeps the transcript, visible message, draft and stream cursor in memory for
+each host and instance. Hidden chats make no requests. Reconnecting requests
+only missed events. If the chief host has no matching
 stream or end record, the app tries discovery once without the cursor. A new
-unrelated stream starts its own transcript. While the tab is open, wake and
+unrelated stream starts its own transcript. While connected, wake and
 network changes replace the relay. A lost connection retries
 with backoff up to 15 seconds. Reattachment uses the chief host's stream UUID and the last
 complete event sequence. The app renders each sequenced event once, including the
@@ -1118,7 +1126,7 @@ Each SSH read has a 30-second wall-clock deadline that includes sleep. On cancel
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 
-Work displays Needs you, Open questions, In progress, Queued, Deferred, Recently merged and Recent activity in that order. The Deferred section starts collapsed and uses the packet's `deferred` state from snapshot version 1. It also has its own group in `sm status`. Work hides empty packet groups and hides Open questions when there are no open tensions.
+Work displays Needs you, Open questions, In progress, Queued, Deferred and Recently merged in that order. The Deferred section starts collapsed and uses the packet's `deferred` state from snapshot version 1. It also has its own group in `sm status`. Work hides empty packet groups and hides Open questions when there are no open tensions.
 
 Work rows show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted rows offer Run next to mark a packet urgent. The snapshot omits Run next when the first such packet in queue order is ready, regardless of the hand-off lane count. If it is waiting on a parent, Run next stays available on the approvals behind it so you can interrupt the chain. Urgent approvals show an Urgent marker and always offer Clear urgent. An unjoined hand-off with a recorded open PR offers Rebase PR only when the packet is `merge_blocked`, restacking needs Justin’s attention, or harvest observed a conflict. A pending rebase or PR feedback job hides the button. The snapshot reads the optional `pr_conflicting` flag from the packet index. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the row without buttons.
 
@@ -1132,7 +1140,7 @@ Follow implementer turns in the sm Mac app’s Work view. It shows elapsed time 
 
 For running Codex hand-offs, `sm status` and the snapshot include the effective `model`, `reasoning_effort` and `service_tier` recorded on `run_started`. Work displays the model and effort under the packet title and adds the tier for speeds other than `default`. Older events and snapshots can omit these fields.
 
-The run log and activity feed distinguish Justin’s guidance via the chief from the shaper’s steers and show their delivery outcomes. `sm status`, the snapshot and Work’s Recent activity list the author, message and delivery state of the 20 most recently updated steers on open packets. Failed packets remain open. Merging, dismissing, abandoning or rejecting a packet removes its steers from this list.
+The run log and activity feed distinguish Justin’s guidance via the chief from the shaper’s steers and show their delivery outcomes. `sm status`, the snapshot and Recent activity list the author, message and delivery state of the 20 most recently updated steers on open packets. Failed packets remain open. Merging, dismissing, abandoning or rejecting a packet removes its steers from this list.
 
 Recent activity also shows up to 40 snapshot events, newest first. The snapshot excludes `run_steering_opened` and `run_steering_closed` before applying that limit. Steer requests, sends and results count toward the limit.
 
@@ -1148,7 +1156,7 @@ The laptop app runs the pinned mini installation’s `sm -i <instance> snapshot`
 
 While Wiki is visible, the app runs `sm -i <instance> snapshot --wiki` if its in-memory cache for that SSH host and instance is missing or stale. This separate, cancellable SSH read returns compact JSON with `wiki_seq`, `wiki`, `diffs` and `rebuild`. The marker and contents come from the same SQLite read transaction. A live refresh can proceed during the fetch. Leaving Wiki or switching projects cancels its in-flight read. Reopening Wiki reuses the cached response until the live snapshot observes a newer wiki event. Each snapshot reads SQLite in one read-only transaction, preserves role cursors and skips CLI command history.
 
-Work groups packets by who needs to act and shows open tensions, recent events and run costs. Work and `sm status` display connected open PRs together in parent-first order, such as `k7 → m2 → q9`. Sibling branches have separate paths. A waiting packet names its parent. Snapshot version 1 supplies optional `builds_on`, `waiting_on` (parent handle), `dependency_issue` (the stopped parent's state), `pr_stacks` (chain labels and ordered packet ids), `restack_note`, and `restack_attention`. Recent restack events include a readable `detail`.
+Work groups packets by who needs to act and shows open tensions. Recent activity shows recent events and run costs. Work and `sm status` display connected open PRs together in parent-first order, such as `k7 → m2 → q9`. Sibling branches have separate paths. A waiting packet names its parent. Snapshot version 1 supplies optional `builds_on`, `waiting_on` (parent handle), `dependency_issue` (the stopped parent's state), `pr_stacks` (chain labels and ordered packet ids), `restack_note`, and `restack_attention`. Recent restack events include a readable `detail`.
 
 Wiki shows pages, the latest five compactions with their summaries when available, and the most recent independent comparison. Opening a compaction or comparison displays all its page diffs. Each page diff can be collapsed individually. Agent-written text renders as markdown. Diffs show raw text with additions in green, deletions in red, and hunk headers in blue.
 
@@ -1181,7 +1189,7 @@ runs the CLI against the full instance name and directory.
 
 Every `vX.Y.Z` release publishes a Python wheel. The release also publishes a Mac ZIP and updates the signed Sparkle feed for the first app, or when `macos/` or the snapshot and heartbeat producers (`overview.py` and the snapshot's activity reader in `activity.py`) differ from the tag currently offered by the feed. A wheel-only release leaves that app available. Set `SM_FORCE_APP=1` on the release command to publish an app for a change outside those paths. The mini serves the feed and ZIP over private HTTPS.
 
-The laptop app probes the signed feed at launch and every four hours while running. When Sparkle finds a newer eligible app, an **Update available** button appears beside the refresh controls. An up-to-date app or a failed probe leaves the button hidden. Background probes are silent and fetch only update information. The button and the **Shape Manipulator → Check for Updates…** menu item open Sparkle's standard flow, where Justin chooses whether to download and install the update.
+The laptop app probes the signed feed at launch and every four hours while running. When Sparkle finds a newer eligible app, an **Update available** button appears in the toolbar. An up-to-date app or a failed probe leaves the button hidden. Background probes are silent and fetch only update information. The button and the **Shape Manipulator → Check for Updates…** menu item open Sparkle's standard flow, where Justin chooses whether to download and install the update.
 
 App and server release numbers advance independently. An app that accepts snapshot version N works with any server emitting N, provided changes to the snapshot and heartbeat only add optional fields. The app currently accepts version 1. For a breaking change to either response, bump the snapshot version and publish the matching app before upgrading any server to emit the new version.
 

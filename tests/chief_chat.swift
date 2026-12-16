@@ -116,6 +116,9 @@ let chat = ChiefChat(connection, defaults: defaults) { target, args in
 }
 chat.reattach()
 precondition(chat.stateLabel == "Connecting…")
+try await eventually { !chat.running }
+precondition(chat.noConversation && !first.isRunning && attempts.first?.0 == ["--attach"])
+chat.startNewConversation()
 try await eventually { chat.ready }
 precondition(chat.stateLabel == "Ready")
 precondition(defaults.string(forKey: connection.chiefSessionKey) == sid)
@@ -266,7 +269,6 @@ let stopped = #"{"type":"status","running":false,"session":"\#(sid)","latest_ses
 for (response, expected) in [
     (#"{"type":"status","running":false,"session":"\#(next)","latest_session":"\#(old)"}"#, ordinaryResume),
     (stopped, ordinaryResume),
-    (#"{"type":"status","running":false,"latest_session":"\#(next)"}"#, ["--attach"]),
     (#"{"type":"status","running":true,"session":"\#(sid)"}"#, discoverArgs)
 ] {
     var steps = [(discoverArgs, absent), (["--status"], "echo '\(response)'"),
@@ -282,6 +284,18 @@ for (response, expected) in [
     opened.detach()
     defaults.removeObject(forKey: connection.chiefSessionKey)
 }
+
+// An older mini's latest terminal transcript is never a hosted conversation.
+var noHost = [(discoverArgs, absent),
+              (["--status"], #"echo '{"type":"status","running":false,"latest_session":"\#(next)"}'"#)]
+let unstarted = ChiefChat(connection, defaults: defaults) { _, args in
+    let (expected, script) = noHost.removeFirst()
+    precondition(args == relayArgs(expected))
+    return fixture(script)
+}
+unstarted.reattach()
+try await eventually { !unstarted.running }
+precondition(noHost.isEmpty && unstarted.noConversation && unstarted.session == nil)
 
 // Resume into an empty chat view. The back cursor survives a live reply, a lost
 // page, an upgrade with a larger transcript, and a reset of the new stream.
@@ -691,11 +705,18 @@ let chats = ChiefChats(defaults: defaults) { target, args in
     precondition(target == expectedTarget && args == expectedArgs + ["--keepalive"])
     return fixture(script + "\nread -r request || exit 0")
 }
+// Restoring Chief for a project only reads its cached model. Even with a saved
+// session, launch and cycling leave all relay fixtures untouched until explicit use.
+let pendingConnections = switches.count
 let a = chats.chat(for: connection)
+_ = chats.chat(for: other)
+_ = chats.chat(for: connection)
+precondition(!a.running && switches.count == pendingConnections)
 a.reattach()
 try await eventually { a.ready }
 a.draft = "keep this"
 let original = a.transcript.blocks
+a.transcript.readingBlock = original[1].id
 a.detach()
 let b = chats.chat(for: other)
 b.reattach()
@@ -708,6 +729,7 @@ precondition(defaults.string(forKey: elsewhere.chiefSessionKey) == nil)
 b.detach()
 let returned = chats.chat(for: connection)
 precondition(returned === a && returned.screen == before && returned.session == sid && returned.draft == "keep this")
+precondition(returned.transcript.readingBlock == original[1].id)
 returned.reattach()
 try await eventually { returned.ready }
 let group = returned.transcript.blocks.last!

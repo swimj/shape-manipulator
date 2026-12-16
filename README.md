@@ -68,7 +68,7 @@ same conversation. Startup and reload use the same chief prompt and server instr
 If a chief tool was added, removed or changed, the chief asks you to exit and run
 `sm -i <project> chief --continue` to reopen the conversation with the current tools.
 A terminal session whose chief tool descriptions lack a version stamp also needs
-this command. The Chief tab in the Mac app handles reloads automatically.
+this command. The Chief view in the Mac app handles reloads automatically.
 
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
@@ -311,7 +311,7 @@ Download the Mac app ZIP from the most recent GitHub Release that includes it, u
 
 Development and release builds copy the full icon from `macos/Tangram.icns`. To change the icon, edit `macos/Tangram.swift`, run `macos/make_icon.py` on a Mac and commit both files.
 
-The app checks for updates over the tailnet at launch and every four hours. When **Update available** appears beside the refresh controls, click it to review the update. Sparkle downloads and installs it only if you choose to proceed. You can also use **Shape Manipulator → Check for Updates…**.
+The app checks for updates over the tailnet at launch and every four hours. When **Update available** appears in the toolbar, click it to review the update. Sparkle downloads and installs it only if you choose to proceed. You can also use **Shape Manipulator → Check for Updates…**.
 
 In a laptop terminal, connect to the mini once using your normal SSH host or alias and verify its host key. The app uses that SSH configuration and key-based login. With `sm` 0.8 installed on the mini, check the backend from the laptop with:
 
@@ -319,33 +319,42 @@ In a laptop terminal, connect to the mini once using your normal SSH host or ali
 ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 ```
 
-Open Connection Settings in the app, enter the same SSH host, and connect. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order. When you switch to a project with a cached snapshot, its latest data and “Updated” time appear immediately while the app refreshes. If the refresh fails, the snapshot stays visible alongside the error.
+Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. When you switch to a project with a cached snapshot, its latest data and “Updated” time appear immediately while the app refreshes. If the refresh fails, the snapshot stays visible alongside the error.
 
-While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use the slider beside Refresh to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
+Use the toolbar or **⌘1** for Chief and **⌘2** for Work. Each fills the window.
+The **More views** menu (•••) opens Backlog (⌘4), Wiki, Recent activity and
+Project Settings. Press Esc or click the back arrow to return to the primary view.
+The app remembers the last view for each host and project across launches.
+New projects open in Work. The window keeps Work’s
+expanded rows and scroll position, Chief drafts and the place you were reading.
+Chief and Project Settings work independently of the snapshot, even if it fails.
+
+While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **Auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
 
 Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. After five seconds it shows how long it has been waiting. If that refresh fails, the app displays the error time and retries after 15 seconds. Role tokens stay on the mini.
 
-Open **Settings** to see the selected instance’s public configuration. **Reload settings**
+Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes,
 chief shell access or idle timeout, the project context folder, the runbook path, implementer defaults or a named route. You can also
 add or remove routes and set or clear temporary overrides. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
 for one change or **Discard** for the whole draft. Switching projects and reloading
-keep the draft for that host and project while the window is open.
+keep the draft for that host and project while the window is open. The project
+picker marks projects with drafts. More views shows unsaved changes or a failed save.
 
 Choose **Save…** to review all changes together. The sheet offers one optional
 server restart when applicable and lists the settings it applies to. Confirm with
 **Save**. If validation fails, correct the draft and save again. If settings changed
 on the mini, discard the stale draft to see the reloaded values.
 
-Settings loads the mini’s Codex model catalog separately when the tab opens.
+Project Settings loads the mini’s Codex model catalog separately when it opens.
 Choose a model to see its supported efforts and service tiers. Routes inherit the
 implementer tier. You can stage a model and its compatible effort and tier together.
 When the catalog is unavailable, use **Retry catalog** or type the values. The mini
 still validates each save. A model without a tier list accepts a typed tier.
 
 Each row says when the change takes effect. A requested restart waits for active work
-to finish. The Chief tab picks up shell and idle timeout changes automatically
+to finish. The Chief view picks up shell and idle timeout changes automatically
 when the conversation is idle. Timers,
 sync frequency, hold defaults and other settings outside the `sm config` edit list
 are read-only. Run `sm -i <project> config --json` on the mini for the same public view.
@@ -370,7 +379,7 @@ To put one approval immediately ahead of another, ask the chief to “run hx bef
 
 Once a parent starts, its hand-off children run ahead of unrelated ordinary hand-offs as soon as they are ready. Work and `sm status` show waiting children in their expected queue positions and name the parent. To interrupt a chain, use **Run next** or move another approval before the child after the parent starts.
 
-**Work** shows packets and open questions, with activity and run costs under a disclosure. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
+**Work** shows packets and open questions, with run details under each running packet. Open **Recent activity** for events, hand-off steers and run costs. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
 
 **Chief** opens the Mac app's experimental chat view for the selected project.
 On the mini, the project's chief host (`sm chief-host`) runs Claude and keeps the
@@ -379,19 +388,20 @@ with `sm -i <project> install-launchd` or `sm upgrade`. Stay signed in to the
 mini's desktop so Claude Code can use the login Keychain. Sign Claude Code in to
 a subscription there.
 
-When you open **Chief**, the Mac app reattaches to the running chief host.
+When launch or a project switch restores Chief, you see any cached chat without
+connecting. Click **Connect** or **Reconnect**, press ⌘1 or switch
+from Work to Chief to reattach to the running chief host.
 The app saves the conversation ID for each SSH host and project, even across
 app launches. If the chief host has stopped, the app uses that ID to resume the
-conversation. Without a valid saved ID, it resumes the chief host's last conversation
-or starts a new one. Starting a separate terminal chief leaves the app's choice
-alone. A second attachment takes over and disconnects the first.
+conversation. Without a valid saved ID, it tries the chief host's last conversation.
+If neither exists, click **Start a new conversation** to begin. Starting a separate
+terminal chief leaves the app's choice alone. A second attachment takes over and disconnects the first.
 
 If the resumed chat is empty, the app loads the last six messages from the mini.
 Scroll to the top or click **Load earlier messages** to read further back.
-Switching tabs or projects keeps each chat and draft in memory.
-When you return, the app shows the conversation immediately and asks the mini for
-missed events. Closing the window or sleeping the laptop also leaves the chat
-running on the mini.
+Switching views or projects keeps each chat and draft in memory.
+When you reconnect, the app asks the mini for missed events. Closing the window or
+sleeping the laptop also leaves the chat running on the mini.
 
 Press Return to send a message. Shift-Return and Option-Return insert a line
 break. Pasting keeps paragraph breaks. The message field grows to about 15 lines
@@ -417,7 +427,7 @@ or saving unrelated settings leaves the chat running if the launch is unchanged.
 
 **Interrupt** stops a turn. **Stop** shuts down the chief host and denies pending
 requests. The app asks for confirmation during a turn. The chat stays stopped until
-you click **Reconnect** or reopen the tab. To start fresh while stopped, choose
+you click **Reconnect** or explicitly open Chief again. To start fresh while stopped, choose
 **Start a new conversation…** from the **More** menu and confirm. If the app
 reports an incompatible chief host protocol, check for updates to both the app
 and `sm` on the mini.
