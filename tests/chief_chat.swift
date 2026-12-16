@@ -37,7 +37,7 @@ let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
 let connection = Connection(host: "mini", instance: "demo")
 let absent = #"echo '{"type":"absent","running":false}'"#
 let first = fixture(#"""
-echo '{"type":"attached","protocol":2,"stream":"stream-one"}'
+echo '{"type":"attached","protocol":3,"stream":"stream-one"}'
 echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
 echo '{"seq":1,"type":"ready","session":"\#(sid)","plan":"Claude Pro"}'
 read -r request
@@ -48,7 +48,7 @@ echo 'lo"}'
 printf '%s' '{"seq":4,"type":"text","text":"incomplete'
 """#)
 let reconnect = fixture(#"""
-echo '{"type":"attached","protocol":2,"stream":"stream-one"}'
+echo '{"type":"attached","protocol":3,"stream":"stream-one"}'
 echo '{"seq":3,"type":"text","text":"hello"}'
 echo '{"seq":4,"type":"text","text":" again"}'
 echo '{"seq":5,"type":"permission","id":"p1","tool":"Bash","text":"date","reason":"needs approval"}'
@@ -65,7 +65,7 @@ echo '{"seq":9,"type":"permission","id":"p2","tool":"Bash","text":"date","reason
 read -r request && exit 1 || exit 0
 """#)
 let wake = fixture(#"""
-echo '{"type":"attached","protocol":2,"stream":"stream-one"}'
+echo '{"type":"attached","protocol":3,"stream":"stream-one"}'
 echo '{"type":"permission","id":"p2","tool":"Bash","text":"date","reason":"again"}'
 echo '{"type":"caught_up","through":9,"ready":true,"busy":true}'
 read -r answer
@@ -78,7 +78,7 @@ echo '{"seq":12,"type":"end"}'
 read -r request && exit 1 || exit 0
 """#)
 let reset = fixture(#"""
-echo '{"type":"attached","protocol":2,"stream":"stream-one"}'
+echo '{"type":"attached","protocol":3,"stream":"stream-one"}'
 echo '{"type":"reset"}'
 echo '{"type":"ready","session":"\#(sid)","plan":"Claude Pro"}'
 echo '{"type":"user","text":"from history"}'
@@ -90,7 +90,7 @@ echo "$request" | grep -q 'stop'
 echo '{"type":"ended","text":"Chief host stopped."}'
 """#)
 let resume = fixture(#"""
-echo '{"type":"attached","protocol":2,"stream":"stream-two"}'
+echo '{"type":"attached","protocol":3,"stream":"stream-two"}'
 echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
 echo '{"seq":1,"type":"ready","session":"\#(sid)","plan":"Claude Pro"}'
 echo '{"type":"taken_over","text":"Another client took over."}'
@@ -243,7 +243,7 @@ let next = "a5730ef1-6c5e-431e-8721-179db00951d6"
 let before = "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nold answer"
 let after = before + "\n\nYou\nsecond\n\nChief\nnew answer"
 let oldChat = """
-echo '{"type":"attached","protocol":2,"stream":"\(old)"}'
+echo '{"type":"attached","protocol":3,"stream":"\(old)"}'
 echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
 echo '{"seq":2,"type":"user","text":"first"}'
 echo '{"seq":3,"type":"text","text":"old answer"}'
@@ -252,7 +252,7 @@ echo '{"type":"caught_up","through":4,"ready":true,"busy":false,"session":"\(sid
 
 """
 let nextHello = """
-echo '{"type":"attached","protocol":2,"stream":"\(next)","continued_from":"\(old)","session":"\(sid)"}'
+echo '{"type":"attached","protocol":3,"stream":"\(next)","continued_from":"\(old)","session":"\(sid)"}'
 
 """
 let oldCursor = ["--reattach", "--after", "4", "--stream", old]
@@ -294,7 +294,7 @@ func expectHistory(_ before: Int) -> String {
     """
 }
 let resumedHello = """
-echo '{"type":"attached","protocol":2,"stream":"\(old)","session":"\(sid)"}'
+echo '{"type":"attached","protocol":3,"stream":"\(old)","session":"\(sid)"}'
 
 """
 let liveCursor = ["--reattach", "--after", "5", "--stream", old]
@@ -427,12 +427,12 @@ var freshSteps = [
     (discoverArgs, absent),
     (["--status"], "echo '\(stopped)'"),
     (ordinaryResume, """
-    echo '{"type":"attached","protocol":2,"stream":"\(old)","session":"\(sid)"}'
+    echo '{"type":"attached","protocol":3,"stream":"\(old)","session":"\(sid)"}'
     echo '{"type":"caught_up","through":0,"ready":true,"busy":false}'
     echo '{"type":"ended"}'
     """),
     (["--attach"], """
-    echo '{"type":"attached","protocol":2,"stream":"\(next)"}'
+    echo '{"type":"attached","protocol":3,"stream":"\(next)"}'
     echo '{"type":"caught_up","through":0,"ready":true,"busy":false,"session":"\(next)"}'
     echo '{"type":"ended"}'
     """)
@@ -454,7 +454,7 @@ defaults.removeObject(forKey: connection.chiefSessionKey)
 var mismatch = [
     (discoverArgs, absent),
     (["--status"], #"echo '{"type":"status","running":false,"session":"\#(sid)"}'"#),
-    (ordinaryResume, #"echo '{"type":"attached","protocol":2,"stream":"\#(old)","session":"\#(next)"}'"#)
+    (ordinaryResume, #"echo '{"type":"attached","protocol":3,"stream":"\#(old)","session":"\#(next)"}'"#)
 ]
 let rejected = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = mismatch.removeFirst()
@@ -582,7 +582,7 @@ for response in [
 var interrupted = [
     (discoverArgs, oldChat + "read -r request || exit 0"),
     (oldCursor, """
-    echo '{"type":"attached","protocol":2,"stream":"\(old)"}'
+    echo '{"type":"attached","protocol":3,"stream":"\(old)"}'
     echo '{"type":"reset"}'
     echo '{"type":"user","text":"partial replay"}'
     echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
@@ -633,8 +633,8 @@ for script in [
     "exit 2",
     #"echo '{"type":"attached","stream":"unversioned"}'"#,
     #"echo '{"type":"attached","protocol":1,"stream":"old"}'"#,
-    #"echo '{"type":"attached","protocol":2,"stream":"incomplete"}'"#,
-    #"echo '{"type":"attached","protocol":3,"stream":"other"}'"#,
+    #"echo '{"type":"attached","protocol":3,"stream":"incomplete"}'"#,
+    #"echo '{"type":"attached","protocol":2,"stream":"other"}'"#,
     oldChat + #"echo '{"seq":5,"type":"future_event"}'"#,
     oldChat + #"echo '{"seq":5,"type":"text"}'"#,
     oldChat + #"echo '{"seq":5,"type":"tool","tool":7}'"#,
@@ -659,13 +659,13 @@ for script in [
 let other = Connection(host: connection.host, instance: "another")
 let elsewhere = Connection(host: "second-mini", instance: connection.instance)
 let tools = """
-echo '{"type":"attached","protocol":2,"stream":"\(old)"}'
+echo '{"type":"attached","protocol":3,"stream":"\(old)"}'
 echo '{"seq":5,"type":"tool","tool":"mcp__sm__packet_get"}'
 echo '{"seq":6,"type":"tool","tool":"mcp__sm__packet_get"}'
 echo '{"type":"caught_up","through":6,"session":"\(sid)","ready":true,"busy":true}'
 """
 let more = """
-echo '{"type":"attached","protocol":2,"stream":"\(old)"}'
+echo '{"type":"attached","protocol":3,"stream":"\(old)"}'
 echo '{"seq":7,"type":"tool","tool":"mcp__sm__packet_get"}'
 echo '{"seq":8,"type":"end"}'
 echo '{"seq":9,"type":"tool","tool":"Read"}'
@@ -674,7 +674,7 @@ echo '{"seq":11,"type":"text","text":"** and `code`"}'
 echo '{"type":"caught_up","through":11,"session":"\(sid)","ready":true,"busy":true}'
 """
 let another = """
-echo '{"type":"attached","protocol":2,"stream":"\(next)"}'
+echo '{"type":"attached","protocol":3,"stream":"\(next)"}'
 echo '{"seq":1,"type":"ready","session":"\(next)","plan":"Claude Pro"}'
 echo '{"type":"caught_up","through":1,"session":"\(next)","ready":true,"busy":false}'
 """
@@ -738,3 +738,133 @@ precondition(spans.contains { $0.inlinePresentationIntent?.contains(.code) == tr
 precondition(formatted.blocks[1].marker == "•" && formatted.blocks[2].marker == "•")
 precondition(formatted.blocks[2].text.runs.first?.link?.host == "example.org")
 precondition(formatted.blocks[3].code && String(formatted.blocks[3].text.characters) == "let n = 1")
+
+// Exercise AppKit's paste/drop entry point even without a pasteboard service.
+@MainActor
+private func pasteIntoComposer(_ chat: ChiefChat, _ items: [NSPasteboardItem]) {
+    let host = NSHostingView(rootView: ChiefComposer(chat: chat, heightLimit: 300).frame(width: 360))
+    host.setFrameSize(host.fittingSize)
+    host.layoutSubtreeIfNeeded()
+    func find(_ view: NSView) -> ChiefDraftView? {
+        if let editor = view as? ChiefDraftView { return editor }
+        for child in view.subviews {
+            if let editor = find(child) { return editor }
+        }
+        return nil
+    }
+    let editor = find(host)!
+    guard let type = items.first!.types.first else { fatalError("No item types") }
+    precondition(editor.readablePasteboardTypes.contains(type))
+    precondition(editor.acceptableDragTypes.contains(type))
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    if board.writeObjects(items) {
+        precondition(editor.readSelection(from: board, type: type))
+    } else {
+        precondition(editor.readAttachments(items))
+    }
+}
+
+@MainActor
+func checkAttachments() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let note = folder.appending(path: "my note.md")
+    try Data("hello".utf8).write(to: note)
+    let huge = folder.appending(path: "huge.txt")
+    try Data(count: ChiefAttachment.fileLimit + 1).write(to: huge)
+    let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { bounds in
+        NSColor.orange.drawSwatch(in: bounds)
+        return true
+    }
+    let png = NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+    let process = fixture(oldChat + """
+    read -r header
+    echo "$header" | grep -q '"type":"upload"'
+    echo "$header" | grep -q '"text":""'
+    echo "$header" | grep -q 'my note.md'
+    test "$(dd bs=1 count=5 2>/dev/null)" = hello
+    echo '{"seq":5,"type":"user","text":"my note.md"}'
+    echo '{"seq":6,"type":"end"}'
+    read -r header
+    echo "$header" | grep -q 'picture'
+    echo "$header" | grep -q 'Pasted image.png'
+    dd bs=1 count=\(png.count) 2>/dev/null | base64 | grep -Fq '\(png.base64EncodedString())'
+    echo '{"seq":7,"type":"error","busy":false,"text":"Cannot open these attachments."}'
+    read -r request || exit 0
+    """)
+    let chat = ChiefChat(connection, defaults: defaults) { _, _ in process }
+    chat.reattach()
+    try await eventually { chat.ready }
+    chat.attach([.file(huge)])
+    try await eventually { !chat.preparing }
+    precondition(!chat.canSubmit && chat.attachmentError?.contains("10 MiB") == true)
+    chat.attach(Array(repeating: .file(note), count: 11))
+    precondition(chat.attachmentError?.contains("10 files") == true)
+    let full = Data(count: ChiefAttachment.fileLimit)
+    chat.attach([.image(full, .png), .image(full, .png), .file(note)])
+    try await eventually { !chat.preparing }
+    precondition(chat.attachments.isEmpty && chat.attachmentError?.contains("20 MiB") == true)
+
+    let files = (0..<2).map { _ in
+        let file = NSPasteboardItem()
+        file.setString(note.absoluteString, forType: .fileURL)
+        file.setString("wrong representation", forType: .string)
+        return file
+    }
+    pasteIntoComposer(chat, files)
+    try await eventually { !chat.preparing }
+    precondition(chat.attachments.count == 2 && chat.draft.isEmpty && chat.attachmentError == nil)
+    chat.removeAttachment(chat.attachments[0].id)
+    try FileManager.default.removeItem(at: note)
+    precondition(chat.attachments.count == 1 && chat.canSubmit)
+    chat.submit()
+    precondition(chat.uploading && !chat.canSubmit)
+    try await eventually { !chat.busy && chat.screen.contains("my note.md") }
+    precondition(chat.attachments.isEmpty && !chat.uploading)
+    let item = NSPasteboardItem()
+    item.setData(png, forType: .png)
+    chat.draft = "picture"
+    pasteIntoComposer(chat, [item])
+    try await eventually { !chat.preparing }
+    precondition(chat.attachments.first?.thumbnail != nil && chat.canSubmit)
+    chat.submit()
+    try await eventually { !chat.busy && chat.screen.contains("Cannot open") }
+    precondition(chat.draft == "picture" && chat.attachments.first?.data == png && chat.canSubmit)
+    chat.detach()
+}
+try await checkAttachments()
+
+// A lost upload has no user echo. Reattach must keep it editable without resending anything.
+var dropped = [
+    (discoverArgs, oldChat + """
+    read -r header
+    echo "$header" | grep -q 'upload'
+    dd bs=1 count=3 >/dev/null 2>&1
+    """),
+    (oldCursor, """
+    echo '{"type":"attached","protocol":3,"stream":"\(old)","session":"\(sid)"}'
+    echo '{"type":"caught_up","through":4,"ready":true,"busy":false,"session":"\(sid)"}'
+    read -r request
+    echo "$request" | grep -q 'stop'
+    echo '{"type":"ended","text":"Stopped."}'
+    """)
+]
+let interruptedUpload = ChiefChat(connection, defaults: defaults) { _, args in
+    let (expected, script) = dropped.removeFirst()
+    precondition(args == relayArgs(expected))
+    return fixture(script)
+}
+interruptedUpload.reattach()
+try await eventually { interruptedUpload.ready }
+interruptedUpload.draft = "unsent"
+interruptedUpload.attach([.image(Data([0, 1, 2]), .png)])
+try await eventually { !interruptedUpload.preparing }
+interruptedUpload.submit()
+try await eventually { dropped.isEmpty && interruptedUpload.canSubmit }
+precondition(interruptedUpload.draft == "unsent" && interruptedUpload.attachments.count == 1)
+precondition(interruptedUpload.attachmentError != nil && interruptedUpload.screen == before)
+interruptedUpload.stop()
+try await eventually { !interruptedUpload.running }
+precondition(interruptedUpload.screen.hasSuffix("Stopped."))
