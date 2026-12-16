@@ -27,6 +27,7 @@ def test_background_tool_list_and_prompt(instance):
     _, chief, _ = cli.chief_command(cfg, home)
     interactive = json.loads(chief[chief.index("--agents") + 1])["investigator"]
     assert set(definition["tools"]) == set(interactive["tools"]) | {"mcp__sm__research_report"}
+    assert {t for t in definition["tools"] if t.startswith("mcp__sm__context_")} == {"mcp__sm__context_read"}
     assert definition["prompt"].startswith(interactive["prompt"])
     assert definition["omitClaudeMd"] and argv[argv.index("--agent") + 1] == "investigator"
     settings = json.loads(argv[argv.index("--settings") + 1])

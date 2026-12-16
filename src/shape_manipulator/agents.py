@@ -71,6 +71,8 @@ class RunPlan:
     revision_note: str | None = None
     turn_timeout: int | None = None
     mcp_servers: dict[str, Any] | None = field(default=None, repr=False)
+    base_commit: str | None = None
+    context_version: int | None = None
 
 
 @dataclass
@@ -166,7 +168,7 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
     result = core.call(caller, name, **kwargs)
     if not HANDLES[name].writes or name in (
         "open_research_thread", "close_research_thread", "research_ask", "research_report",
-        "sync_schedule", "sync_set_interval", "service_deploy", "service_restart", "service_rollback",
+        "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
     ):
         return result
     try:
@@ -502,6 +504,8 @@ def record(store: Store, plan: RunPlan, result: RunResult) -> None:
         payload={
             "run_id": plan.run_id,
             "role": plan.role,
+            **({"base_commit": plan.base_commit} if plan.base_commit else {}),
+            **({"context_version": plan.context_version} if plan.context_version is not None else {}),
             **({"thread_id": result.thread_id} if result.thread_id else {}),
             "exit_code": result.exit_code,
             "duration_s": result.duration_s,

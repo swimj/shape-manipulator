@@ -837,7 +837,8 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
          "timer_seconds.compactor", "timer_seconds.wiki-rebuild"],
         ["agents.reviewer", "policy.lesson_issue_repo", "timer_seconds.reviewer", "timer_seconds.research"],
         ["agents.completion", "policy.harvest_interval_seconds"],
-        ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root"],
+        ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
+         "project.context_path"],
         ["server.host", "server.port", "server.db_path", "policy.notify_command_configured"],
     ]
 
@@ -852,7 +853,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
-                "service.runbook", "routes.NAME", *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)}
+                "service.runbook", "project.context_path", "routes.NAME", *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)}
     assert set(EDITABLE) == expected == {key for key, row in rows.items() if row.get("editable")}
     for key, note in EDITABLE.items():
         assert note and note in help_text and rows[key]["note"] == note
@@ -860,6 +861,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     assert all(row["note"] for row in rows.values())
     assert rows["project.merge_policy"]["restart"] and not rows["policy.chief_shell"]["restart"]
     assert not rows["service.runbook"]["restart"]
+    assert not rows["project.context_path"]["restart"]
     assert rows["policy.sync_interval_days"]["value"] == "7"
     assert rows["policy.hold_revisit_days"]["value"] == "10"
     assert rows["policy.harvest_interval_seconds"]["value"] == "60"

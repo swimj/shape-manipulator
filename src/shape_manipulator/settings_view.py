@@ -13,6 +13,8 @@ CHIEF = "The Mac app's chief reloads automatically when idle."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 EDITABLE = {
     "project.merge_policy": "At the next hand-off kickoff.",
+    "project.context_path": ("Absolute path outside the instance and checkout. Defaults to <repo_path>-context. "
+                             "Saving publishes there and updates an existing binding immediately."),
     "service.runbook": ("Path from the repository root. The server reads it on next use. "
                         "The Mac chief reloads tools when idle. Relaunch terminal chiefs. "
                         "Run sm install-launchd to add or retire the job."),
@@ -117,7 +119,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
         if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned")):
             result["editable"] = True
-            result["restart"] = managed and key != "service.runbook" and not key.startswith("policy.chief_")
+            result["restart"] = (managed and key not in ("service.runbook", "project.context_path")
+                                 and not key.startswith("policy.chief_"))
         return result
 
     def group(title, description, *rows):
@@ -191,12 +194,13 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         ),
         group(
             "Project",
-            "These settings identify the project and its checkout. Restart sm serve to apply changes.",
+            "The context folder updates on save. Restart sm serve for changes to the checkout or project identity.",
             row("project.name", "Project name", restart),
             row("project.repo_path", "Local repository path", restart),
             row("project.github", "GitHub repository", restart),
             row("project.base_branch", "Base branch", restart),
             row("project.worktree_root", "Worktree folder", restart),
+            row("project.context_path", "Project context folder"),
         ),
         group(
             "Server and notifications",

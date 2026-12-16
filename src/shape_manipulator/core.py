@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import command_log, handin_files, inspection, lessons
+from . import command_log, handin_files, inspection, lessons, project_context
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
@@ -985,6 +985,8 @@ class Core:
             result["research"] = questions
         if service_status is not None:
             result["service"] = service_status
+        if caller.role == "chief" and (context := project_context.status(self.store, settings.project or self.project)):
+            result["project_context"] = context
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
@@ -1371,6 +1373,7 @@ class Core:
             conn.execute("INSERT OR IGNORE INTO shaper_intake_reads (actor, through_seq, created_cutoff)"
                          " VALUES (?, ?, ?)", (caller.actor, through, cutoff))
             held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at > ?", (now,))[0]
+            background = project_context.overview(self.store)
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
                 AND e.ledger NOT IN ('inbox', 'research', 'sync', 'service') AND e.actor NOT GLOB 'research:*'
                 AND e.kind != 'shaper_input_measured' AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
@@ -1392,6 +1395,8 @@ class Core:
                 entry["payload"] = {"lesson_id": event.seq}  # The full text lives in active_lessons.
             elif event.kind == "lesson_edited":
                 entry["payload"] = {"lesson_id": event.payload.get("lesson_id")}
+            elif event.ledger == "context":
+                entry["payload"] = {}  # Only the current digest and index belong in the pass.
             elif event.kind == "wiki_compacted":
                 entry["payload"] = {"changed_pages": [p["path"] for p in event.payload.get("pages", [])]}
             elif event.kind == "rebuild_diffed":
@@ -1438,6 +1443,8 @@ class Core:
                 "may_propose": awaiting < policy["max_pending_proposals"],
             },
         }
+        if background is not None:
+            context["project_context"] = background
         self._measure_shaper_input(caller, context["wiki_index"], items=len(items), events=len(events),
                                    packets=len(context["packets"]), tensions=len(context["open_tensions"]))
         return context
@@ -1803,6 +1810,68 @@ class Core:
             " FROM runs GROUP BY role"
         ))
         return {"recent": recent, "totals_by_role": totals}
+
+    # -- project context ------------------------------------------------------
+
+    @handle("chief", writes=True)
+    def context_bind(self, caller: Caller, enabled: bool = True) -> dict[str, Any]:
+        _require(type(enabled) is bool, "enabled must be a boolean")
+        try:
+            project_context.sync(self.store, self.instance_dir, self.project, "bind" if enabled else "unbind")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise HandleError(str(exc)) from exc
+        return {"bound": enabled}
+
+    @handle(*ALL_ROLES)
+    def context_read(self, caller: Caller, path: str | None = None, history: bool = False) -> dict[str, Any]:
+        _require(type(history) is bool, "history must be a boolean")
+        try:
+            return project_context.read(self.store, project_context.INDEX if path is None else path, history)
+        except ValueError as exc:
+            raise HandleError(str(exc)) from exc
+
+    @handle("chief", writes=True)
+    def context_write(self, caller: Caller, path: str, content: str, description: str | None = None,
+                      provenance: str | None = None) -> dict[str, Any]:
+        return self._change_context(caller, path, _nonempty(content, "content"), description, provenance)
+
+    @handle("chief", writes=True)
+    def context_delete(self, caller: Caller, path: str, provenance: str | None = None) -> dict[str, Any]:
+        return self._change_context(caller, path, None, None, provenance)
+
+    def _change_context(self, caller: Caller, path: str, content: str | None, description: str | None,
+                        provenance: str | None) -> dict[str, Any]:
+        try:
+            project_context.validate_path(path)
+        except ValueError as exc:
+            raise HandleError(str(exc)) from exc
+        payload = {}
+        if provenance is not None:
+            payload["provenance"] = _nonempty(provenance, "provenance")
+        with self.store.transaction():
+            docs = project_context.documents(self.store)
+            if content is None:
+                _require(path in docs, "No such context document")
+                kind = "context_deleted"
+            else:
+                _require(all(p == path or p.lower() != path.lower() for p in docs),
+                         "A context document already uses that path with different capitalization")
+                if description is None:
+                    description = docs.get(path, {}).get("description")
+                    if path == project_context.DIGEST and description is None:
+                        description = project_context.DIGEST_DESCRIPTION
+                description = _nonempty(description, "description (what it covers and when to read it)")
+                _require(description.isprintable(), "description must fit on one line")
+                payload.update(content=content, description=description)
+                kind = "context_written"
+            event = self.store.append(kind, actor=caller.actor, subject=path, payload=payload)
+        result = {"path": path, "version": event.seq, "seq": event.seq}
+        # Publication is deliberately outside the event transaction.
+        try:
+            project_context.sync(self.store, self.instance_dir, self.project)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as exc:
+            result["publication_error"] = f"Recorded, but publication failed. Retry with sm context publish. {exc}"
+        return result
 
     # -- wiki -----------------------------------------------------------------
 

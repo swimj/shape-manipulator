@@ -24,7 +24,7 @@ from uuid import UUID
 
 import tomlkit
 
-from . import chief_config, command_log, config, handin_files, lessons, upgrade_pending
+from . import chief_config, command_log, config, handin_files, lessons, project_context, upgrade_pending
 from .core import (
     APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, available_handles,
     observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
@@ -207,6 +207,12 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     out.extend([f"Next sync: {timing}" + (" (due)" if sync["due"] else ""), ""])
     if paused:
         out.extend([upgrade_pending.PAUSED, ""])
+    if context := project_context.status(store, cfg.project):
+        state = "bound" if context["bound"] else "unbound"
+        out.append(f"Project context · {state} · version {context['version']}")
+        if "hint" in context:
+            out.append(f"  Bind this clone with {context['hint']}")
+        out.append("")
     if cfg.service_runbook:
         from .service import describe, history
 
@@ -902,11 +908,15 @@ def cmd_runs(args: argparse.Namespace) -> int:
         tokens = sum(r[k] or 0 for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
         cost = f"${r['cost_usd']:.4f}" if r["cost_usd"] is not None else "-"
         reads = f"  code reads {r['code_reads']}" if r["code_reads"] is not None else ""
+        context = ""
+        if r["context_version"]:
+            base = f"  base {r['base_commit'][:12]}" if r["base_commit"] else ""
+            context = f"{base}  context {r['context_version']}"
         exit_code = r["exit_code"] if r["exit_code"] is not None else "-"
         turns = r["num_turns"] if r["num_turns"] is not None else "-"
         print(f"{r['run_id']}  {r['role']:<12} {r['subject'] or '-':<32} exit {exit_code}  "
               f"{r['duration_s'] or 0:>6.0f}s  {cost:>9}  in {tokens:>8}  out {r['output_tokens'] or 0:>6}  "
-              f"turns {turns}{reads}")
+              f"turns {turns}{reads}{context}")
     total = store.query_one("SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 4) FROM runs")
     print(f"{total[0]} runs, ${total[1] or 0} total")
     return 0
@@ -942,6 +952,20 @@ def cmd_record_chief(args: argparse.Namespace) -> int:
         print(str(exc))
         return 0
     print(f"Recorded {count} chief usage runs")
+    return 0
+
+
+def cmd_context(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    try:
+        with closing(_store(cfg)) as store:
+            folder = project_context.sync(store, cfg.instance_dir, cfg.project, args.action)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        return _failure(args, 1, exc, "Project context: ", "Could not update project context")
+    if folder is None:
+        print("Project context unbound")
+    else:
+        print(f"Project context {'bound to' if args.action == 'bind' else 'published at'} {folder}")
     return 0
 
 
@@ -1046,6 +1070,13 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     if key == "routes" or key.startswith("routes."):
         return _route_config(home, args, doc)
     path = home / "config.toml"
+    if key == "project.context_path":
+        old = str(config.context_folder(config.load(path).project) or "(unset)")
+        if doc is None:
+            return old, old
+        config.set_context_path(doc, value)
+        staged = config.from_document(path, doc.unwrap())
+        return old, str(config.context_folder(staged.project) or "(unset)")
     if key == "service.runbook":
         cfg = config.load(path)
         old = cfg.service_runbook or "(unset)"
@@ -1102,31 +1133,43 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     return old_policy, policy
 
 
-def _restart_config_servers(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
+def _apply_config_changes(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
     from . import chief_attach
 
+    result = 0
     for home in changed:
         chief_attach.notify(home)
+        if args.key == "project.context_path" or "project.context_path" in getattr(args, "_edits", {}):
+            try:
+                cfg = config.load(home / "config.toml")
+                with closing(_store(cfg)) as store:
+                    project_context.sync(store, home, cfg.project, "settings")
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, sqlite3.Error):
+                print(f"{home.name}: Settings saved. Could not publish project context or refresh the binding. "
+                      "Retry with sm context publish.", file=sys.stderr)
+                result = 1
     if not args.restart:
-        return 0
+        return result
 
     from . import launchd, server_restart
 
     if not changed:
         print("Nothing changed. Restarting to apply the saved settings.", flush=True)
     managed = []
-    result = 0
+    restart_result = 0
     # Directory aliases share a serve job. Separate homes can share just the config file.
     for home in dict.fromkeys(home.resolve() for home in changed or homes):
         if launchd.job_installed(home, "serve"):
             managed.append(home)
         else:
             print(f"{home.name}: not managed by launchd; restart `sm serve` yourself", file=sys.stderr)
-            result = 1
-    result |= server_restart.restart_servers(managed)
-    if result:
+            restart_result = 1
+    restart_result |= server_restart.restart_servers(managed)
+    if restart_result:
         args._error = "Could not restart every requested server"
-    return result
+        if args.if_current:
+            print("Settings were saved, but the server restart failed.", file=sys.stderr)
+    return result | restart_result
 
 
 def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
@@ -1139,6 +1182,8 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
     args._log_homes = list(dict.fromkeys(home.resolve() for home in homes))
     if not homes:
         raise config.InstanceError(f"no instances under {config.root()}")
+    if len(homes) > 1 and args.key == "project.context_path" and args.value is not None:
+        raise ValueError("Each project needs its own context folder. Set project.context_path per instance.")
     paths = {home: (home / "config.toml").resolve() for home in homes}
     editing = args.value is not None or args.clear_override or args.clear
     reports = {}
@@ -1176,7 +1221,7 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
         else:
             print(f"{home.name}: {args.key} {old} -> {new}")
     changed = [home for home, path in paths.items() if reports[path][0] != reports[path][1]]
-    return _restart_config_servers(args, homes, changed)
+    return _apply_config_changes(args, homes, changed)
 
 
 def _public_config(args: argparse.Namespace, home: Path, until: datetime | None) -> int:
@@ -1228,10 +1273,7 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     except (Exception, SystemExit):
         return _failure(args, 1, "Could not update settings. Check config.toml on the mini.")
     # Do not echo unfiltered CLI labels, including pins exposed by clearing an override.
-    result = _restart_config_servers(args, [home], [home] if old != new else [])
-    if result:
-        print("Settings were saved, but the server restart failed.", file=sys.stderr)
-    return result
+    return _apply_config_changes(args, [home], [home] if old != new else [])
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -1250,8 +1292,8 @@ def cmd_config(args: argparse.Namespace) -> int:
             return _failure(args, 2, "--batch requires --if-current and accepts only --restart", "error: ")
     elif args.restart and args.key is None:
         return _failure(args, 2, "--restart requires a config key", "error: ")
-    if args.clear and (args.value is not None or not (route_key or args.key == "service.runbook")):
-        return _failure(args, 2, "--clear requires routes.NAME or service.runbook without a value", "error: ")
+    if args.clear and (args.value is not None or not (route_key or args.key in ("service.runbook", "project.context_path"))):
+        return _failure(args, 2, "--clear requires routes.NAME, service.runbook or project.context_path without a value", "error: ")
     if args.key in ("routes", "routes.default") and (args.value is not None or args.clear):
         return _failure(args, 2, "set or clear routes.NAME, or use implementer keys to edit the default", "error: ")
     if args.effort is not None and not (route_key and args.value is not None):
@@ -1280,7 +1322,7 @@ def cmd_config(args: argparse.Namespace) -> int:
                 old, new = _config_value(home, args, None)
             label = "project.merge_policy" if args.key == "merge_policy" else args.key
             print(f"{label} = {new}")
-            return _restart_config_servers(args, [home], [home] if old != new else [])
+            return _apply_config_changes(args, [home], [home] if old != new else [])
         cfg = config.load(home / "config.toml")
         key = args.key.removeprefix("implementer.") if args.key else None
         edit_key = key if args.value is not None or args.clear_override else None
@@ -1309,7 +1351,7 @@ def cmd_config(args: argparse.Namespace) -> int:
                 line += "  (Codex omits tier choices, so only identifier syntax is checked)"
         print(line)
     changed = args.restart and config.ImplementerSettings(cfg.implementer, settings.now).label(key) != settings.label(key)
-    return _restart_config_servers(args, [home], [home] if changed else [])
+    return _apply_config_changes(args, [home], [home] if changed else [])
 
 
 def cmd_wiki_rebuild(args: argparse.Namespace) -> int:
@@ -1588,7 +1630,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
-                        "policy.chief_idle_seconds, service.runbook, implementer.KEY, routes or routes.NAME")
+                        "policy.chief_idle_seconds, project.context_path, service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
@@ -1600,7 +1642,7 @@ def build_parser() -> argparse.ArgumentParser:
                           help="override an implementer pin until local HH:MM today or an ISO datetime")
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
-    override.add_argument("--clear", action="store_true", help="remove the named route or service declaration")
+    override.add_argument("--clear", action="store_true", help="remove a named route, service declaration or context path setting")
     p.add_argument("--effort", metavar="EFFORT", help="effort for routes.NAME MODEL (catalog default if omitted, required offline)")
     p.add_argument("--restart", action="store_true",
                    help="with any key, restart managed servers after active work finishes")
@@ -1621,6 +1663,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("serve", "one instance", "run the MCP server (streamable HTTP, localhost only)")
     p.add_argument("--port", type=int, help="override the configured port")
     p.set_defaults(func=cmd_serve)
+
+    p = command("context", "one instance", "publish project context or bind or unbind the local clone")
+    p.add_argument("action", choices=("bind", "unbind", "publish"))
+    p.set_defaults(func=cmd_context)
 
     p = command("service", "one instance", "manage the project's local server declared in [service]")
     actions = p.add_subparsers(dest="action", required=True)
