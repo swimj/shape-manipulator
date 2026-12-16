@@ -9,7 +9,7 @@ from typing import Any
 
 from . import agents
 from .config import Config
-from .core import HANDLES
+from .core import available_handles
 from .store import dumps
 
 
@@ -17,11 +17,12 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(dumps(value).encode()).hexdigest()
 
 
-def _tools_version() -> str:
+def tools_version(service_runbook: str | None) -> str:
     from .mcp_server import registered_tools
 
+    handles = available_handles(service_runbook)
     return _digest({tool.name: [tool.description, tool.parameters, tool.output_schema]
-                    for tool in registered_tools() if "chief" in HANDLES[tool.name].roles})
+                    for tool in registered_tools() if tool.name in handles and "chief" in handles[tool.name].roles})
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,7 @@ class Guidance:
         return f"The chief's MCP tool definitions have changed. To load them, {resume}"
 
 
-def build(project: dict[str, Any]) -> Guidance:
+def build(project: dict[str, Any], service_runbook: str | None = None) -> Guidance:
     from .mcp_server import INSTRUCTIONS
 
     cfg = Config(project=project)
@@ -53,4 +54,4 @@ def build(project: dict[str, Any]) -> Guidance:
     server_text_stamp = f"sm server text version: {_digest(INSTRUCTIONS)}"
     return Guidance(prompt=f"{body}\n{server_text_stamp}\nsm chief guidance version: {version}\n",
                     instructions=f"{INSTRUCTIONS}\n\n{server_text_stamp}",
-                    version=version, tools_version=_tools_version())
+                    version=version, tools_version=tools_version(service_runbook))

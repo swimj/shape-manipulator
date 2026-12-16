@@ -132,6 +132,11 @@ class ReadScope:
         tool = event["tool_name"]
         if tool == "mcp__sm__pr_read":
             return None if agent == "investigator" else "Only the investigator can call pr_read."
+        # The interactive investigator shares the chief's role token.
+        if tool.startswith("mcp__sm__service_"):
+            if agent == "chief" or (agent == "investigator" and tool == "mcp__sm__service_logs"):
+                return None
+            return "Only the main chief can operate the service. Investigators can read service_logs."
         if agent not in ("chief", "investigator"):
             return "Only the main chief and the investigator can use file tools."
         if tool not in ("Read", "Grep", "Glob"):

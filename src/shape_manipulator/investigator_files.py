@@ -1,10 +1,10 @@
-"""Read-only stdio file tools connected only to the chief's investigator."""
+"""Read-only stdio file tools for the chief's investigator and background researcher."""
 
 import os
 import sqlite3
 import stat
 import sys
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 
@@ -12,45 +12,44 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .chief_reads import active_worktree_path, relative_glob
+from .config import load_for_server
+from .inspection import open_readonly
+from .service_runbook import SERVICE_LOG
 
 
 @contextmanager
-def _open_path(db: Path, path: str, *, directory: bool):
-    # The packet agent can replace any checked component between resolve() and open().
+def _open_path(db: Path, path: str, *, directory: bool, service_home: Path | None = None):
     try:
-        target = active_worktree_path(db, Path(path))
-        if target is None:
-            raise ToolError("Path outside a recorded in-flight packet worktree.")
-        with ExitStack() as stack:
-            fd = None
-            for index, part in enumerate(target.parts):
-                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                if directory or index < len(target.parts) - 1:
-                    flags |= os.O_DIRECTORY
-                fd = os.open(part, flags, dir_fd=fd)
-                stack.callback(os.close, fd)
-            if not directory and not _regular_file(os.fstat(fd)):
-                raise ToolError("Expected a regular worktree file with a single link.")
+        if service_home and not directory and Path(path) in (SERVICE_LOG, service_home / SERVICE_LOG):
+            cfg = load_for_server(service_home)
+            if not cfg or not cfg.service_runbook:
+                raise ToolError("No managed service declared for this instance.")
+            target = service_home / SERVICE_LOG
+        else:
+            target = active_worktree_path(db, Path(path))
+            if target is None:
+                raise ToolError("Path outside a recorded in-flight packet worktree.")
+        with open_readonly(target, directory=directory) as fd:
             yield fd
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     except (OSError, RuntimeError, sqlite3.Error) as exc:
-        raise ToolError("Could not read the requested path in an active worktree.") from exc
+        raise ToolError("Could not read the requested path.") from exc
 
 
 def _regular_file(info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
-def server(db: Path) -> MCPServer:
+def server(db: Path, service_home: Path | None = None) -> MCPServer:
     mcp = MCPServer("packet-files")
 
     @mcp.tool()
     def read(file_path: str, offset: int = 0) -> dict[str, str | int | None]:
-        """Read a page of worktree text. Pass next_offset to continue a longer file."""
+        """Read a page of worktree text or service/logs/service.log. Pass next_offset to continue."""
         if offset < 0:
             raise ToolError("Use a nonnegative byte offset.")
-        with _open_path(db, file_path, directory=False) as fd:
+        with _open_path(db, file_path, directory=False, service_home=service_home) as fd:
             with open(fd, encoding="utf-8", errors="replace", newline="\n", closefd=False) as stream:
                 stream.seek(offset)
                 content = stream.read(16000)
@@ -99,4 +98,4 @@ def _matches(directory_fd: int, pattern: str, text: str | None):
 
 
 if __name__ == "__main__":
-    server(Path(sys.argv[1])).run()
+    server(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None).run()

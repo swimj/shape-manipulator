@@ -685,11 +685,13 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     assert investigator["model"] == "inherit" and str(copy / "current") in investigator["prompt"]
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
     reads -= {"chief_launch", "chief_refresh", "chief_reload", "research_get"}  # Reserved for the main chief.
+    reads -= {"service_logs", "service_status"}  # No managed service.
     assert set(investigator["tools"]) == {
         "Read", "Grep", "Glob", "WebFetch", "WebSearch", *packet_files, *("mcp__sm__" + h for h in reads),
     }
     assert "mcp__sm__pr_read" in investigator["tools"]
     chief_handles = {f"mcp__sm__{h}" for h, spec in HANDLES.items() if "chief" in spec.roles and h != "pr_read"}
+    chief_handles -= {"mcp__sm__service_" + name for name in ("status", "logs", "deploy", "restart", "rollback")}
     assert set(definitions["chief"]["tools"]) == ((builtins - {"Agent"}) | chief_handles |
                                                   {"Agent(investigator)", "mcp__chief_settings__change"})
     assert set(investigator["mcpServers"][0]) == {"packet_files"}
@@ -956,6 +958,7 @@ def chief_read_check(cfg, home):
     guard = shlex.split(hook["hooks"][0]["command"])
 
     def check(agent, name, allowed, *, session_id=None, agent_id=None, **args):
+        assert re.fullmatch(hook["matcher"], name)
         event = {"agent_type": agent, "cwd": str(cwd), "tool_name": name, "tool_input": args}
         if session_id is not None:
             event["session_id"] = session_id
@@ -968,6 +971,19 @@ def chief_read_check(cfg, home):
         return result.stderr
 
     return check
+
+
+def test_service_guard_reserves_changes_for_the_main_chief(sm_home):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    cfg.service_runbook = "ops/service.toml"
+    check = chief_read_check(cfg, sm_home)
+    for action in ("status", "deploy", "restart", "rollback", "logs"):
+        tool = "mcp__sm__service_" + action
+        check("chief", tool, True)
+        check("investigator", tool, action == "logs")
+        check("chief", tool, False, agent_id="subagent")
 
 
 def test_chief_session_uploads(sm_home):

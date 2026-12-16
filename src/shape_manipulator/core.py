@@ -11,7 +11,8 @@ import functools
 import json
 import re
 import sqlite3
-from contextlib import ExitStack
+import subprocess
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -103,6 +104,13 @@ class HandleSpec:
 
 
 HANDLES: dict[str, HandleSpec] = {}
+
+
+def available_handles(service_runbook: str | None) -> dict[str, HandleSpec]:
+    """Discovery and agent grants. Calls still check the role and live declaration."""
+    if service_runbook:
+        return HANDLES
+    return {name: spec for name, spec in HANDLES.items() if not name.startswith("service_")}
 
 
 def handle(*roles: str, writes: bool = False) -> Callable:
@@ -622,6 +630,52 @@ class Core:
                  f"lines must be between 1 and {inspection.MAX_LINES}")
         return inspection.handoff_run(self.store, self.instance_dir, self._packet(id), lines)
 
+    @contextmanager
+    def _service(self, caller: Caller):
+        from .service import Service
+
+        cfg = self._settings()
+        _require(bool(cfg.service_runbook), "No managed service declared for this instance")
+        try:
+            yield Service(cfg, self.store, actor=caller.actor)
+        except LockBusy as exc:
+            raise HandleError("A service operation is already running for this instance") from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HandleError("Could not access the managed service or its log") from exc
+        except ValueError as exc:
+            raise HandleError(str(exc)) from exc
+
+    @handle("chief")
+    def service_status(self, caller: Caller) -> dict[str, Any]:
+        with self._service(caller) as service:
+            return service.status()
+
+    @handle("chief", "research")
+    def service_logs(self, caller: Caller, lines: int = 40) -> dict[str, str]:
+        with self._service(caller) as service:
+            _require(type(lines) is int and 1 <= lines <= inspection.MAX_LINES,
+                     f"lines must be between 1 and {inspection.MAX_LINES}")
+            return {"log_tail": service.logs(lines, max_bytes=inspection.ARTIFACT_BYTES)}
+
+    @handle("chief", writes=True)
+    def service_deploy(self, caller: Caller, commit: str | None = None) -> dict[str, Any]:
+        from .service import COMMIT
+
+        with self._service(caller) as service:
+            _require(commit is None or (isinstance(commit, str) and bool(COMMIT.fullmatch(commit))),
+                     "commit must be a commit SHA")
+            return service.deploy(commit, background=True)
+
+    @handle("chief", writes=True)
+    def service_restart(self, caller: Caller) -> dict[str, Any]:
+        with self._service(caller) as service:
+            return service.restart(background=True)
+
+    @handle("chief", writes=True)
+    def service_rollback(self, caller: Caller) -> dict[str, Any]:
+        with self._service(caller) as service:
+            return service.rollback(background=True)
+
     @handle("chief", "research")
     def pr_read(self, caller: Caller, id: str, path: str | None = None, diff: bool = True) -> dict[str, Any]:
         packet = self._packet(id)
@@ -685,7 +739,7 @@ class Core:
     def chief_reload(self, caller: Caller, tools_version: str = "") -> dict[str, Any]:
         from . import chief_guidance
 
-        guidance = chief_guidance.build(self.project)
+        guidance = chief_guidance.build(self.project, self._settings().service_runbook)
         result = {
             "notice": "These chief instructions supersede the chief prompt and sm server instructions "
                       "you started with, and any earlier reload, wherever they conflict.",
@@ -933,7 +987,7 @@ class Core:
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
-            guidance = chief_guidance.build(self.project)
+            guidance = chief_guidance.build(self.project, settings.service_runbook)
             if notice := guidance.restart_notice(self.instance_dir.name, tools_version or ""):
                 result["chief_guidance_stale"] = notice
             elif guidance_version != guidance.version:

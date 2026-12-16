@@ -25,7 +25,7 @@ import tomlkit
 
 from . import chief_config, command_log, config, handin_files, lessons, upgrade_pending
 from .core import (
-    APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError,
+    APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, available_handles,
     observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
@@ -107,7 +107,8 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    text_key = {"event_query": "subject", "handoff_run": "id", "pr_read": "id", "pr_rebase": "id", "pr_feedback": "id",
+    text_key = {"event_query": "subject", "service_deploy": "commit", "handoff_run": "id", "pr_read": "id",
+                "pr_rebase": "id", "pr_feedback": "id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
     verbatim = {"pr_feedback": "message", "pr_read": "path", "research_ask": "question", "open_research_thread": "topic"}
     kwargs = json.loads(args.json) if args.json else _parse_kv(
@@ -492,7 +493,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [
             {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]},
-            {"matcher": "^(Read|Grep|Glob|mcp__sm__pr_read)$", "hooks": [{"type": "command", "command": read_guard}]},
+            {"matcher": "^(Read|Grep|Glob|mcp__sm__pr_read|mcp__sm__service_.*)$",
+             "hooks": [{"type": "command", "command": read_guard}]},
         ]},
     }
     facts = []
@@ -534,7 +536,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         tools.extend(["Bash", "Monitor"])
         shell_guard = read_guard + " --scratch-shell"
         chief_shell.configure(settings, cfg, instance_dir, shell_guard, read_socket, scratch)
-    chief_tools = [f"mcp__sm__{name}" for name, spec in HANDLES.items() if "chief" in spec.roles and name != "pr_read"]
+    chief_tools = [f"mcp__sm__{name}" for name, spec in available_handles(cfg.service_runbook).items()
+                   if "chief" in spec.roles and name != "pr_read"]
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
         "chief": {"description": "Interactive chief of staff", "prompt": "",
@@ -542,8 +545,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "investigator": {"description": "Research a focused question about code, public facts or sm state.",
                          "prompt": research.investigator_prompt(code),
                          "model": "inherit", "omitClaudeMd": True,
-                         "mcpServers": [{"packet_files": research.packet_file_server(cfg.db_path)}],
-                         "tools": research.investigator_tools()},
+                         "mcpServers": [{"packet_files": research.packet_file_server(cfg)}],
+                         "tools": research.investigator_tools(cfg)},
     }
     if allow_bash:
         definitions["chief"]["tools"].append(chief_config.CHANGE_TOOL)
@@ -557,7 +560,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
              "agent": "chief"}
     return ChiefLaunch(memory.parent, session, mcp_path, settings, ["Agent", *tools],
                        ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS],
-                       chief_guidance.build(cfg.project).prompt, flags)
+                       chief_guidance.build(cfg.project, cfg.service_runbook).prompt, flags)
 
 
 def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:

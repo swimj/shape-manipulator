@@ -97,10 +97,16 @@ def test_unauthenticated_requests_get_401(server):
     assert httpx.post(cfg.mcp_url, json=body, headers=bad).status_code == 401
 
 
-def test_lists_every_handle(server):
-    cfg, _ = server
+def test_undeclared_service_tools_are_hidden_and_refused(server):
+    cfg, core = server
+    service = {"service_status", "service_logs", "service_deploy", "service_restart", "service_rollback"}
     tools = call(cfg, "shaper", "__list__")
-    assert {t.name for t in tools.tools} == set(HANDLES)
+    assert {t.name for t in tools.tools} == set(HANDLES) - service
+    before = core.store.max_seq()
+    for name in service:
+        result = call(cfg, "chief", name)
+        assert result.is_error and "No managed service" in result.content[0].text
+    assert core.store.max_seq() == before and not (cfg.instance_dir / "service").exists()
 
 
 def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):

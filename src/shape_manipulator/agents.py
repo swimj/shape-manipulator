@@ -166,7 +166,7 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
     result = core.call(caller, name, **kwargs)
     if not HANDLES[name].writes or name in (
         "open_research_thread", "close_research_thread", "research_ask", "research_report",
-        "sync_schedule", "sync_set_interval",
+        "sync_schedule", "sync_set_interval", "service_deploy", "service_restart", "service_rollback",
     ):
         return result
     try:
