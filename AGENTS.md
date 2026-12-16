@@ -36,10 +36,15 @@ project codebases ("codelines") and manages the work that flows into them:
   Status lists pending briefs, attachment counts and arrivals since the chief's last look.
   The chief uses `handin_get` and opens the files as untrusted evidence for review with Justin.
   On his word, `handin_accept` creates a linked intake item with the full body and keeps
-  the files accessible through `item_get`. `handin_dismiss` records his reason and sets
-  `attachment_cleanup_at` to 30 days after dismissal. Even when he folds a note into
-  another brief, its files remain readable with the original ID until the minute
-  `sm check-shaper` job removes expired copies. `handin_get` then marks them removed.
+  the files accessible through `item_get`. On his word `handin_reference` files a private
+  source with an optional note without creating intake or publishing context.
+  `handin_dismiss` records his reason. Chief status lists sources separately. The chief
+  and research roles use `reference_list` for files, pins and citing context revisions.
+  Only the chief on Justin's word can pin or unpin any hand-in with `handin_pin`.
+  A pin or any citation in context history keeps files indefinitely. Otherwise a
+  dismissal or reference with files gets an `attachment_cleanup_at` 30 days from
+  review or unpinning. The minute `sm check-shaper` job removes expired copies.
+  `handin_get` then marks them removed.
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
   (questions, contradictions, research). It has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
@@ -130,7 +135,9 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Project context** holds Justin's product intent, including audience, principles,
   attitudes, feel, architecture direction and release vision. Only the chief on his word
   publishes agent-safe Markdown with `context_write` and `context_delete`. Each change
-  advances the context version to its event sequence. The shaper receives the digest
+  advances the context version to its event sequence. Both tools accept a private
+  provenance note and `source_ids` naming reference hand-ins. Documents must stand
+  on their own even if a source disappears. The shaper receives the digest
   and index. Every sm role can use `context_read` for more detail or history.
   `sm -i <project> context bind` or the chief's `context_bind` sets clone-local
   `sm.context` for every worktree. The read-only folder defaults to `<repo_path>-context`.
