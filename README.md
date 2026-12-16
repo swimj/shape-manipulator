@@ -307,7 +307,8 @@ host. If the host has stopped, the app resumes the conversation it saved for
 that SSH host and project, even after a relaunch. With nothing saved, it resumes
 the tab host's last conversation or starts a new one. Starting a separate terminal
 chief leaves the tab's choice alone. A second attachment takes over and disconnects the first.
-A resumed chat shows messages from this launch onward.
+If the resumed chat is empty, the tab loads the last six messages from the mini.
+Scroll to the top or click **Load earlier messages** to read further back.
 Switching tabs or projects keeps each chat and draft in memory.
 When you return, the tab shows the conversation immediately and asks the mini for
 missed events. Closing the window or sleeping the laptop also leaves the chat

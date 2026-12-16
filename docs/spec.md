@@ -909,6 +909,13 @@ The tab saves the UUID in user defaults when the host reports it in `attached`,
 `caught_up` or `ready`. Confirming a fresh start clears the saved UUID for that
 project. The host supplies the new UUID.
 
+If replay leaves a resumed tab without messages, the tab asks for the last six
+user or assistant messages and their tool calls. Scrolling to the top loads
+earlier pages. **Load earlier messages** also works when the page fits without
+scrolling. The tab keeps the visible message in place as it prepends a page,
+and follows streaming replies while at the bottom. When replay already filled
+the tab, earlier pages are available on demand.
+
 The header shows Connecting, Ready, Working or Stopping while connected or
 connecting. User and chief messages render as selectable Markdown.
 The tab appends blocks for messages, tool groups and notices. Streaming text updates
@@ -942,8 +949,8 @@ The tab immediately calls
 An explicit Stop in progress takes precedence. The tab keeps the displayed transcript
 when `attached` confirms the old stream in `continued_from` and the same conversation
 on a new stream. It starts the new sequence at zero and omits the repeated connection
-line. A subsequent reset replaces only the part from this launch. Earlier launches
-survive only in the tab's memory.
+line. A subsequent reset replaces only the part from this launch. The tab keeps
+both the earlier blocks and their history cursor across the handover.
 
 The relay checks the first socket reply before forwarding replay. A rejected
 handshake, incompatible protocol version, malformed complete frame or unknown
@@ -1172,8 +1179,9 @@ JSON object of at most 1 MiB. The host rejects duplicate keys, unexpected fields
 invalid IDs and wrong value types. A malformed request disconnects only its sender.
 The attachment passes no executable, path, tool input, settings or credentials.
 After a successful handshake, a new client receives control and the old client
-receives `taken_over` and disconnects. The `attached` frame declares `protocol=1`.
-An unversioned v1 handshake is also valid for ordinary attachments.
+receives `taken_over` and disconnects. The socket's `attach` and `attached`
+frames both require `protocol=2`. The relay and app reject an unversioned or
+incompatible attachment before processing replay.
 
 The exact request `{"type":"upgrade"}` uses its own connection. The host checks
 pending permissions and turn activity and sets its stop flag without yielding
@@ -1199,6 +1207,32 @@ missing from the replay by request ID. The `caught_up` frame supplies the sequen
 through which the display is current and the ready and busy states. Live events
 continue from there. A slow or disconnected relay can fall behind without blocking Claude.
 
+On `--resume`, under the conversation lock and before starting the SDK, the host
+opens only that UUID's main Claude JSONL transcript in the instance's chief
+workspace or legacy chief-memory project. It pins the open file and its byte
+length for this launch. The `ready` frame advertises that length as `before`
+when history is available. All live turns start beyond this exclusive boundary.
+A missing or unreadable transcript leaves live chat and replay available.
+
+The attached client sends `{"type":"history","before":N}` with a positive byte
+offset at most the pinned length. The host replies only to that attachment
+with one unsequenced `history` object containing `before`, `next_before` and
+`frames` in chronological order. The next cursor strictly decreases. Zero
+ends paging. The host reads at most 512 KiB backwards off the SDK event loop
+per request. It stops after six messages with text or 64 display frames and
+keeps the entire reply within the 1 MiB frame limit. It skips incomplete,
+invalid and oversized records. Only user text, assistant text and tool names
+become `user`, `text` and `tool` frames. Each uses the live conversation's role
+and token redaction. Tool inputs, results, thinking, internal messages and
+subagent transcripts stay on the mini.
+
+The tab allows one history request at a time. It commits a complete page and
+its back cursor together, continuing through empty windows. A lost page can be
+requested again after catch-up. History never enters the live event sequence,
+changes turn or approval state, or advances `--after`. A reset keeps the loaded
+prefix. A confirmed upgrade continues from the tab's existing back cursor so
+the previous host's live turns cannot also arrive as history.
+
 EOF or loss of the relay detaches. A detached host starts the idle clock when
 no turn is running or a permission is waiting. Reattaching cancels that deadline.
 A working turn has no timeout. A `stop` frame, Claude exit or error, or idle expiry
@@ -1206,7 +1240,7 @@ ends the host. It denies pending approvals, closes the SDK, releases the convers
 lock and launch resources, removes the socket and reports `ended`. The last stream
 and conversation UUIDs and a public explanation remain in `chief-end.json` for
 status and reconnect. After a crash the next lock holder can replace the stale
-socket. The transcript disappears with the host.
+socket. The anonymous wire transcript disappears with the host.
 
 Only a clean upgrade shutdown adds `reason="upgrade"` to the private end record.
 The host publishes it atomically after releasing the conversation lock and before

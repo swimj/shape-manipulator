@@ -58,7 +58,8 @@ final class ChiefBlock: ObservableObject, Identifiable {
 @MainActor
 final class ChiefTranscript: ObservableObject {
     @Published private(set) var blocks: [ChiefBlock] = []
-    let extended = PassthroughSubject<Void, Never>()
+    enum Update { case live, initialHistory }
+    let extended = PassthroughSubject<Update, Never>()
     private var tail: ChiefBlock?
 
     init(prefix: ArraySlice<ChiefBlock> = []) {
@@ -68,10 +69,10 @@ final class ChiefTranscript: ObservableObject {
     func append(_ kind: ChiefBlock.Kind, _ value: String) {
         if kind == .chief, let tail, tail.kind == .chief {
             tail.text.append(value)
-            extended.send()
+            extended.send(.live)
         } else if kind == .tools, let tail, tail.kind == .tools {
             tail.tools.append(value)
-            extended.send()
+            extended.send(.live)
         } else {
             let block = kind == .tools ? ChiefBlock(kind, tools: [value]) : ChiefBlock(kind, text: value)
             blocks.append(block)
@@ -80,13 +81,31 @@ final class ChiefTranscript: ObservableObject {
     }
 
     func endTurn() { tail = nil }
+
+    var hasMessages: Bool { blocks.contains { $0.kind != .notice } }
+
+    func prepend(_ page: ChiefTranscript) {
+        // Keep the live tail, including a reply still streaming into it.
+        let initial = !hasMessages
+        blocks.insert(contentsOf: page.blocks, at: 0)
+        if initial { extended.send(.initialHistory) }
+    }
 }
 
 @MainActor
 final class ChiefChat: ObservableObject {
+    private static let protocolVersion = 2
+
+    struct HistoryFrame: Decodable {
+        enum Kind: String, Decodable { case user, text, tool }
+        let type: Kind
+        let text: String?
+        let tool: String?
+    }
+
     struct Event: Decodable {
         enum Kind: String, Decodable {
-            case attached, reset, absent, ended, ready, user, text, tool, permission, resolved, error, end
+            case attached, reset, absent, ended, ready, history, user, text, tool, permission, resolved, error, end
             case initialized = "init", caughtUp = "caught_up", takenOver = "taken_over"
         }
         let type: Kind
@@ -101,6 +120,9 @@ final class ChiefChat: ObservableObject {
         var stream: String?
         var seq: Int?
         var through: Int?
+        var before: Int?
+        var nextBefore: Int?
+        var frames: [HistoryFrame]?
         var ready: Bool?
         var busy: Bool?
 
@@ -110,7 +132,11 @@ final class ChiefChat: ObservableObject {
             switch type {
             case .user, .text: return displayEvent && text != nil
             case .tool: return displayEvent && tool?.isEmpty == false
-            case .ready: return displayEvent && session?.isEmpty == false
+            case .ready: return displayEvent && session?.isEmpty == false && (before ?? 0) >= 0
+            case .history:
+                guard seq == nil, !resetting, let before, let nextBefore, nextBefore >= 0, nextBefore < before,
+                      let frames, frames.count <= 64 else { return false }
+                return frames.allSatisfy { $0.type == .tool ? $0.tool?.isEmpty == false : $0.text != nil }
             case .end: return displayEvent
             // The host can refresh an outstanding request without a new sequence.
             case .permission: return id?.isEmpty == false && tool != nil && text != nil && reason != nil
@@ -127,6 +153,7 @@ final class ChiefChat: ObservableObject {
         var text: String?
         var id: String?
         var allow: Bool?
+        var before: Int?
     }
 
     private struct Status: Decodable {
@@ -141,6 +168,9 @@ final class ChiefChat: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var ready = false
     @Published private(set) var busy = false
+    @Published private(set) var loadingHistory = false
+    @Published private var historyBefore: Int?
+    var hasEarlier: Bool { (historyBefore ?? 0) > 0 }
     private(set) var session: String? {
         didSet {
             if let session, session != oldValue, UUID(uuidString: session) != nil {
@@ -164,7 +194,8 @@ final class ChiefChat: ObservableObject {
     private var stream: String?
     private var sequence = 0
     private var attached = false
-    private var priorCount: Int?
+    private var continued = false
+    private var prefixCount = 0  // Loaded history plus any retained launches.
     private var unacknowledged: String?
     private var caughtUp = false
     private var resetTranscript: ChiefTranscript?
@@ -391,7 +422,10 @@ final class ChiefChat: ObservableObject {
     private func clearTranscript() {
         stream = nil
         sequence = 0
-        priorCount = nil
+        continued = false
+        prefixCount = 0
+        historyBefore = nil
+        loadingHistory = false
         unacknowledged = nil
         transcript = ChiefTranscript()
         takenOver = false
@@ -408,7 +442,8 @@ final class ChiefChat: ObservableObject {
 
     private func receive(_ event: Event, from ssh: Process, handover: Bool) -> Bool {
         guard process === ssh else { return false }
-        guard (event.protocol ?? 1) == 1, event.validPayload(resetting: resetTranscript != nil),
+        guard event.protocol == nil || event.protocol == Self.protocolVersion,
+              event.validPayload(resetting: resetTranscript != nil),
               attached || [.attached, .absent, .error].contains(event.type) else {
             incompatible(ssh)
             return false
@@ -426,7 +461,7 @@ final class ChiefChat: ObservableObject {
         case .attached:
             opening = false
             stoppedSession = nil
-            guard !attached, let next = event.stream, !next.isEmpty else {
+            guard event.protocol == Self.protocolVersion, !attached, let next = event.stream, !next.isEmpty else {
                 incompatible(ssh)
                 return false
             }
@@ -438,7 +473,9 @@ final class ChiefChat: ObservableObject {
                     incompatible(ssh)
                     return false
                 }
-                priorCount = transcript.blocks.count
+                continued = true
+                prefixCount = transcript.blocks.count
+                if !transcript.hasMessages { historyBefore = nil }
                 sequence = 0
                 transcript.endTurn()
             } else if handover {
@@ -458,13 +495,13 @@ final class ChiefChat: ObservableObject {
             }
             // Keep the last complete display if an upgrade interrupts this reset.
             // Commit both text and cursor at caught_up.
-            resetTranscript = ChiefTranscript(prefix: transcript.blocks.prefix(priorCount ?? 0))
+            resetTranscript = ChiefTranscript(prefix: transcript.blocks.prefix(prefixCount))
             pending = []
         case .caughtUp:
             guard !caughtUp, let through = event.through, through >= 0,
                   let working = event.busy, let available = event.ready,
                   resetTranscript != nil || through == sequence,
-                  priorCount == nil || event.session == session else {
+                  !continued || event.session == session else {
                 incompatible(ssh)
                 return false
             }
@@ -521,13 +558,39 @@ final class ChiefChat: ObservableObject {
             else if wasConnected { line("Chief session is no longer running.") }
             return false
         case .ready:
-            guard let id = event.session, priorCount == nil || id == session else {
+            guard let id = event.session, !continued || id == session else {
                 incompatible(ssh)
                 return false
             }
             session = id
             ready = caughtUp && !stopping
-            if priorCount == nil { line("Connected · " + (event.plan ?? "Claude")) }
+            if !continued { line("Connected · " + (event.plan ?? "Claude")) }
+            // An upgrade's new end includes the previous live stream. Keep
+            // paging from the oldest displayed page, never from that new end.
+            let end = event.before ?? 0
+            if historyBefore == nil { historyBefore = end }
+            if let historyBefore, historyBefore > end {
+                self.historyBefore = 0
+                loadingHistory = false
+            }
+        case .history:
+            guard caughtUp, loadingHistory, event.before == historyBefore, let frames = event.frames else {
+                incompatible(ssh)
+                return false
+            }
+            let page = ChiefTranscript()
+            for frame in frames {
+                switch frame.type {
+                case .user: page.append(.user, frame.text ?? "")
+                case .text: page.append(.chief, frame.text ?? "")
+                case .tool: page.append(.tools, frame.tool ?? "")
+                }
+            }
+            historyBefore = event.nextBefore
+            loadingHistory = false
+            prefixCount += page.blocks.count
+            if frames.isEmpty { loadEarlier() } // A byte window of tool results or internal entries.
+            else { transcript.prepend(page) }
         case .initialized: break
         case .user:
             unacknowledged = nil
@@ -550,7 +613,19 @@ final class ChiefChat: ObservableObject {
             pending = []
             busy = false
         }
+        // Wait for both subscription and replay. A lost page is retried with
+        // its uncommitted cursor even if a turn arrived in the meantime.
+        if ready, event.type == .ready || event.type == .caughtUp, loadingHistory || !transcript.hasMessages {
+            loadingHistory = false
+            loadEarlier()
+        }
         return true
+    }
+
+    func loadEarlier() {
+        guard ready, hasEarlier, !loadingHistory else { return }
+        loadingHistory = true
+        send(Request(type: "history", before: historyBefore))
     }
 
     private func write(_ data: Data) {
@@ -600,20 +675,48 @@ final class ChiefChat: ObservableObject {
 }
 
 private struct ChiefTranscriptView: View {
+    @ObservedObject var chat: ChiefChat
     @ObservedObject var transcript: ChiefTranscript
+    @ViewState private var visibleBlock: ChiefBlock.ID?
+    @ViewState private var atTop = true
+    @ViewState private var atBottom = true
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
+                // Keep the paging control outside the targets so the first
+                // visible message stays anchored even at the very top.
+                if chat.hasEarlier {
+                    Button(chat.loadingHistory ? "Loading…" : "Load earlier messages") { chat.loadEarlier() }
+                        .buttonStyle(.link).disabled(!chat.ready || chat.loadingHistory)
+                        .padding(.bottom, 14)
+                }
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(transcript.blocks) { block in
                         ChiefBlockView(block: block)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
+                .scrollTargetLayout()
+                .onGeometryChange(for: Bool.self) { geometry in
+                    (geometry.bounds(of: .scrollView)?.minY ?? 0) <= 1
+                } action: { reachedTop in
+                    if reachedTop && !atTop { chat.loadEarlier() }
+                    atTop = reachedTop
+                }
+                .onGeometryChange(for: Bool.self) { geometry in
+                    (geometry.bounds(of: .scrollView)?.maxY ?? geometry.size.height) >= geometry.size.height - 1
+                } action: { atBottom = $0 }
             }
-            .onChange(of: transcript.blocks.count, initial: true) { proxy.scrollTo("bottom") }
-            .onReceive(transcript.extended.receive(on: RunLoop.main)) { proxy.scrollTo("bottom") }
+            // Stable block identities anchor the viewport when older blocks
+            // are inserted. Only follow the live tail when already reading it.
+            .scrollPosition(id: $visibleBlock, anchor: .top)
+            .onChange(of: transcript.blocks.last?.id, initial: true) {
+                if atBottom { proxy.scrollTo("bottom") }
+            }
+            .onReceive(transcript.extended.receive(on: RunLoop.main)) { update in
+                if update == .initialHistory || atBottom { proxy.scrollTo("bottom") }
+            }
         }
     }
 }
@@ -678,7 +781,7 @@ struct ChiefView: View {
                 }
             }
             Divider()
-            ChiefTranscriptView(transcript: chat.transcript)
+            ChiefTranscriptView(chat: chat, transcript: chat.transcript)
                 .id(ObjectIdentifier(chat.transcript))
             if chat.ready, let request = chat.pending.first {
                 VStack(alignment: .leading, spacing: 6) {

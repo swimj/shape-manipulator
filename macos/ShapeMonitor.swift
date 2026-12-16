@@ -53,9 +53,6 @@ private final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 }
 #endif
 
-// Use the property wrapper on Command Line Tools installations without SwiftUI macros.
-typealias ViewState<Value> = SwiftUI.State<Value>
-
 private enum RefreshInterval: Int, CaseIterable {
     case fifteenSeconds = 15, oneMinute = 60, fiveMinutes = 300, twentyMinutes = 1200
 

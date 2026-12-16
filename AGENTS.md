@@ -206,6 +206,7 @@ src/shape_manipulator/
   chief_launch.py        # immutable diagnostics for each interactive chief boot
   chief_host.py          # Claude Agent SDK, authentication, redaction and permission decisions
   chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
+  chief_history.py       # bounded pages from a resumed chief's Claude transcript
   chief_attach.py        # private socket protocol and the Chief tab's SSH relay
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
@@ -259,7 +260,10 @@ replaces the saved UUID. The draft, transcript blocks and stream cursor stay in
 memory. IDs stay hidden. Switching tabs or projects, closing the window and sleep
 detach. Hidden chats do no polling.
 On return, wake or connection loss the tab reconnects with its stream UUID and
-last complete sequence. Messages use selectable Markdown. Consecutive calls in
+last complete sequence. If replay leaves a resumed chat empty, it loads the last
+six messages. Scroll to the top or use Load earlier messages to go further back.
+History has its own cursor and survives resets and confirmed handovers.
+Messages use selectable Markdown. Consecutive calls in
 a turn share one expandable row. Approvals show the rule reason above the command.
 Only a matching `upgrade` end for that stream permits a live handover.
 The app passes the old stream and conversation UUIDs to
@@ -493,6 +497,11 @@ message. Justin can give further feedback on the open PR.
   `chief-end.json` before removing the socket. Verify that record under the host lock
   for `--attach --resume <uuid> --stream <old-uuid>`. Consume it on launch.
   A new attachment takes over.
+  The attach handshake requires protocol 2. On resume, pin that UUID's main
+  transcript and byte length before starting Claude. Advertise the exclusive
+  end in `ready.before`. Each `history` request reads up to 512 KiB backwards
+  off the event loop. Return only redacted user text, assistant text and tool
+  names in an unsequenced page with a decreasing `next_before` cursor.
   Redact before buffering. A matching cursor gets only missing events, even
   beyond the memory buffer. The anonymous transcript has a sparse index for
   those reads. Discovery can stream a reset. Restore pending requests after
