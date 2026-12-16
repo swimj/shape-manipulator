@@ -1064,12 +1064,21 @@ The chat stays Stopped with a Reconnect button that resumes the same conversatio
 The More menu offers a confirmed fresh start while stopped. Reopening the tab
 connects to the project's chief host again.
 
-The Chief composer accepts multiline plain text. Return sends a nonblank draft
-when the chief is ready and idle. During input method composition, Return goes
-to the input method. Shift-Return and Option-Return insert a newline at the
+The Chief composer accepts multiline plain text, files and images. Return sends
+nonblank text or at least one attachment when the chief is ready and idle.
+During composition, Return goes to the input method.
+Shift-Return and Option-Return insert a newline at the
 selection. Sending preserves whitespace and pasted paragraph breaks. The field
 grows from one line to the smaller of 15 lines and 40% of the chat height,
 counting wrapped lines. It then scrolls internally and shrinks after sending.
+
+Use the paperclip to select multiple files, drop them on the message field or
+paste files or a screenshot. Each removable chip shows the name, size and an
+image thumbnail when available. The app keeps a private in-memory copy of each
+selection with the draft. It checks a maximum of 10 files, 10 MiB each and
+20 MiB combined before uploading. The app sends the copies only on submission.
+Until the chief host echoes the message, the composer keeps the text and files
+together. On rejection or a reconnect with no echo, Justin can retry manually.
 
 Leaving the tab, switching projects, closing the window and sleep close the relay.
 The window keeps the transcript, draft and stream cursor in memory for
@@ -1465,11 +1474,35 @@ instance directory. Both sides check the kernel's peer UID. The listener accepts
 status query, reconcile or upgrade request, or attachment handshake within five seconds. Each line is a UTF-8
 JSON object of at most 1 MiB. The host rejects duplicate keys, unexpected fields,
 invalid IDs and wrong value types. A malformed request disconnects only its sender.
-The attachment passes no executable, path, tool input, settings or credentials.
+The handshake passes no executable, path, tool input, settings or credentials.
 After a successful handshake, a new client receives control and the old client
 receives `taken_over` and disconnects. The socket's `attach` and `attached`
-frames both require `protocol=2`. The relay and app reject an unversioned or
+frames both require `protocol=3`. The relay and app reject an unversioned or
 incompatible attachment before processing replay.
+
+For a message with files, the app writes an `upload` JSON line to the same SSH
+process with the text and a `files` array of names and byte lengths. Exactly
+those bytes follow in order. The relay consumes the binary data itself and
+checks the limits before buffering. A partial transfer creates no files.
+The relay checks the host's current stream and gets the conversation UUID
+from its status. It writes each file exclusively with mode 0600 under the
+launch-created, owner-only `~/.claude/uploads/<session-id>/` directory. Names
+use `sm-<32 random hex digits>-` followed by a sanitised basename.
+
+The socket receives only a `message` with text and optional `attachments`
+listing those relative names. The host requires its launch grant and checks
+the names, count, actual sizes and combined limit independently. It opens each
+file relative to the pinned directory without following links. Missing files,
+symlinks, hard links, foreign owners and non-regular files fail the whole message
+before the user echo. A text-only message still requires nonblank text.
+
+The SDK receives a single user message. Verified PNG, JPEG, GIF and WebP images
+up to 8000 pixels per side and 10 MB after base64 encoding go in image blocks.
+For other files, including unsupported or larger images, the SDK text lists
+the local paths for Read. Live and historical user messages show attachment
+names without those paths or inline image bytes. The hourly `sm record-chief`
+job removes sm's upload copies after 30 days, including for stopped conversations
+recorded by this instance. It leaves terminal uploads and Claude transcripts alone.
 
 The host fingerprints the launch it gives the SDK. The fingerprint includes the sm,
 rendered guidance and chief tool versions, model and effort, agent definitions,
@@ -1533,8 +1566,10 @@ The attached client sends `{"type":"history","before":N}` with a positive byte
 offset at most the pinned length. The host replies only to that attachment
 with one unsequenced `history` object containing `before`, `next_before` and
 `frames` in chronological order. The next cursor strictly decreases. Zero
-ends paging. The host reads at most 512 KiB backwards off the SDK event loop
-per request. It stops after six messages with text or 64 display frames and
+ends paging. The host reads backwards off the SDK event loop in 512 KiB windows.
+An attachment label at the end of a single oversized row permits further reads
+up to the 32 MiB SDK message bound so the host can validate the row and omit
+the inline images. It stops after six messages with text or 64 display frames and
 keeps the entire reply within the 1 MiB frame limit. It skips incomplete,
 invalid and oversized records. Only user text, assistant text and tool names
 become `user`, `text` and `tool` frames. Each uses the live conversation's role
@@ -1608,8 +1643,9 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - Each line is a JSON object with a `type`. The host sends `ready` with the session UUID
   and plan, `init` with the key source, a `user` echo in detached sessions, `text` deltas, `tool` summaries, `permission`
   with a request ID, tool, description or command and reason, `resolved` with that ID,
-  `end` and `error`. It accepts `message` with text, `permission` with the matching ID
-  and a Boolean `allow`, `interrupt` and `stop`. The input reader remains active while the
+  `end` and `error`. It accepts `message` with text and optional upload names,
+  `permission` with the matching ID and a Boolean `allow`, `interrupt` and `stop`.
+  The input reader remains active while the
   SDK waits for permission. Interrupt cancels outstanding approvals. Detach preserves them.
 - For a settings approval the host displays the proposed `sm config` command
   with each argument shell-quoted. Other approval requests show the command
@@ -1749,7 +1785,9 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   `permissions.additionalDirectories`. It also grants `~/Library/Application Support/rex/uploads/`
   when that directory exists at launch and its path has no symlink components. SessionStart
   lists the granted directories. The hook checks the main chief's identity, the requested path
-  and, for Claude Code attachments, the live session ID. Edit rules and the write hook protect
+  and, for Claude Code and Mac chat attachments, the live session ID. For hosted
+  chat it rejects symlinks and hard-linked or non-regular files, including in
+  searched trees. The investigator has no chat upload grant. Edit rules and the write hook protect
   granted uploads. A Bash-enabled launch also denies sandbox writes there. The host
   detects a new Rex grant automatically. A terminal chief picks it up with `sm chief --continue`.
 - Chief launch prepares `<instance>/handins/` and grants that directory to the main
