@@ -951,8 +951,8 @@ def test_chief_memory_and_write_guard_are_per_instance(sm_home, tmp_path):
             assert result.returncode == (0 if allowed else 2)
 
 
-def chief_read_check(cfg, home):
-    cwd, argv, _ = cli.chief_command(cfg, home)
+def chief_read_check(cfg, home, *, hosted=False):
+    cwd, argv, _ = cli.chief_command(cfg, home, hosted=hosted)
     rules = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"]
     hook, = [r for r in rules if re.fullmatch(r["matcher"], "Read") and re.fullmatch(r["matcher"], "mcp__sm__pr_read")]
     guard = shlex.split(hook["hooks"][0]["command"])
@@ -984,6 +984,33 @@ def test_service_guard_reserves_changes_for_the_main_chief(sm_home):
         check("chief", tool, True)
         check("investigator", tool, action == "logs")
         check("chief", tool, False, agent_id="subagent")
+
+
+def test_hosted_chief_reads_only_its_own_regular_uploads(sm_home):
+    from shape_manipulator import chief_reads, chief_uploads, config
+
+    check = chief_read_check(config.load(), sm_home, hosted=True)
+    sid = str(uuid4())
+    root = chief_reads.session_uploads(sid, prepare=True)
+    ref, = chief_uploads.save(sid, [{"name": "note.md", "size": 4}], b"note")
+    note = root / ref
+    check("chief", "Read", True, session_id=sid, file_path=str(note))
+    check("chief", "Read", False, session_id=str(uuid4()), file_path=str(note))
+    check("investigator", "Read", False, session_id=sid, file_path=str(note))
+    check("chief", "Read", False, session_id=sid, agent_id="child", file_path=str(note))
+    outside = root.parent / "other.md"
+    outside.write_text("private")
+    (root / "alias").symlink_to(note)
+    (root / "escape").symlink_to(outside)
+    for path in (outside, root / ".." / outside.name, root / "alias", root / "escape"):
+        check("chief", "Read", False, session_id=sid, file_path=str(path))
+    (root / "alias").unlink()
+    (root / "escape").unlink()
+    link = root / "hardlink"
+    link.hardlink_to(outside)
+    assert "hard link" in check("chief", "Read", False, session_id=sid, file_path=str(link))
+    for tool in ("Grep", "Glob"):
+        assert "hard link" in check("chief", tool, False, session_id=sid, path=str(root), pattern="*")
 
 
 def test_chief_session_uploads(sm_home):

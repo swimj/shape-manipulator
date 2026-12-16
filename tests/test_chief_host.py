@@ -1,6 +1,8 @@
 """Exercise the installed Python SDK against a local Claude protocol fixture."""
 
 import asyncio
+import base64
+import io
 import json
 import os
 import re
@@ -19,10 +21,11 @@ from tempfile import TemporaryFile
 from uuid import uuid4
 
 import pytest
+from PIL import Image
 
 from shape_manipulator import (
-    agents, chief_attach, chief_guidance, chief_host, chief_launch, chief_session, cli, config, implementer, launchd,
-    server_restart, upgrade,
+    agents, chief_attach, chief_guidance, chief_host, chief_launch, chief_session, chief_uploads, cli, config,
+    implementer, launchd, server_restart, upgrade,
 )
 from shape_manipulator.core import Caller
 
@@ -149,6 +152,11 @@ for line in sys.stdin:
     elif frame["type"] == "user":
         send(type="system", subtype="init", session_id=sid, apiKeySource=os.environ.get("TEST_SOURCE", "none"))
         text = frame["message"]["content"]
+        if isinstance(text, list):
+            Path(__file__).with_name("content").write_text(json.dumps(text))
+            send(type="result", subtype="success", is_error=False, duration_ms=1, duration_api_ms=1,
+                 num_turns=1, session_id=sid)
+            continue
         if text == "wait":
             for _ in range(1000):
                 if Path(__file__).with_name("go").exists():
@@ -876,6 +884,7 @@ def test_message_racing_upgrade(detached, instance, binary, message_first):
 
 
 @pytest.mark.parametrize("response", [None, {"type": "future"}, {"type": "attached", "stream": str(uuid4())},
+                                      {"type": "attached", "stream": str(uuid4()), "protocol": 2},
                                       {"type": "attached", "stream": str(uuid4()), "protocol": 1},
                                       {"type": "attached", "stream": str(uuid4()), "protocol": chief_attach.PROTOCOL + 1}])
 def test_relay_reports_incompatible_handshake(response, capsys):
@@ -950,6 +959,7 @@ def test_private_socket_rejects_bad_frames(detached, instance):
     for bad in (b'{"type":"stop"}\n', b'{"type":"attach","after":true}\n',
                 b'{"type":"attach","existing":true,"resume":null,"stream":null,"after":0}\n',
                 b'{"type":"attach","protocol":1,"existing":true,"resume":null,"stream":null,"after":0}\n',
+                b'{"type":"attach","protocol":2,"existing":true,"resume":null,"stream":null,"after":0}\n',
                 b'{"type":"upgrade","path":"/tmp"}\n', b'{"type":"upgrade","type":"upgrade"}\n',
                 b'{"type":"status","type":"status"}\n', b'bad\n', b'\xff\n'):
         with socket.socket(socket.AF_UNIX) as sock:
@@ -1062,3 +1072,91 @@ def test_detached_auth_failure_ends_host(detached, instance, monkeypatch, bad_ac
 ], ids=["partial", "command", "path", "surrogate", "blank", "invalid-id", "non-bool", "oversize"])
 def test_invalid_chief_requests(line):
     assert not chief_attach.valid_request(chief_attach.decode(line))
+
+
+def test_upload_over_relay_to_sdk(detached, instance, binary):
+    _, home = instance
+    start, _ = detached
+    host, client = start("--keepalive")
+    sid = client.read("ready")["session"]
+    root = home.parent / ".claude/uploads" / sid
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    screenshot = io.BytesIO()
+    Image.new("RGB", (32, 24), "gold").save(screenshot, "PNG")
+    png = screenshot.getvalue()
+    # Opaque data exceeds a frame and even contains what looks like a stop request.
+    note = b'\n{"type":"stop"}\n' + b"ab\0\xff" * (chief_attach.FRAME_LIMIT // 4)
+    files = [{"name": "screen.png", "size": len(png)}, {"name": "notes.md", "size": len(note)}]
+    client.send("upload", text="what's in this?", files=files)
+    client.proc.stdin.write(png[:3])
+    client.proc.stdin.write(png[3:] + note + b"\n")
+    user = client.read("user")
+    assert all(value in user["text"] for value in ("what's in this?", "screen.png", "notes.md"))
+    assert sid not in user["text"] and "base64" not in user["text"]
+    client.through("end")
+    image, text = json.loads(binary.with_name("content").read_text())
+    assert image == {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                 "data": base64.b64encode(png).decode()}}
+    assert text["type"] == "text" and chief_uploads.display_text(text["text"]) == user["text"]
+    path, = root.glob("*notes.md")
+    assert str(path) in text["text"] and path.read_bytes() == note
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # Empty files and an empty prompt are valid. A repeated name cannot clobber the first.
+    client.send("upload", text="", files=[{"name": "notes.md", "size": 0}])
+    assert "notes.md" in client.read("user")["text"]
+    client.through("end")
+    assert sorted(p.stat().st_size for p in root.glob("*notes.md")) == [0, len(note)]
+    client.send("stop")
+    assert host.wait(timeout=10) == 0
+
+
+def test_incomplete_upload_on_disconnect(detached, instance):
+    _, home = instance
+    start, spawn = detached
+    host, client = start()
+    sid = client.read("ready")["session"]
+    client.send("upload", text="ignore", files=[{"name": "test", "size": 999}])
+    client.proc.stdin.write(b'\n{"type":"stop"}\n')
+    client.proc.stdin.close()
+    assert client.proc.wait(timeout=5) == 0
+    assert not list((home.parent / ".claude/uploads" / sid).iterdir())
+    resumed = Client(spawn("--reattach"))
+    assert [frame["type"] for frame in resumed.through("caught_up")] == ["ready", "caught_up"]
+    resumed.send("stop")
+    assert host.wait(timeout=10) == 0
+
+
+def test_host_rechecks_references_and_keeps_chat_usable(detached, instance, binary):
+    _, home = instance
+    start, spawn = detached
+    host, client = start()
+    sid = client.read("ready")["session"]
+    root = home.parent / ".claude/uploads" / sid
+    outside = root.parent / chief_uploads.filename("outside.md")
+    outside.write_text("no grant")
+    # A direct client bypasses the SSH upload header.
+    for ref in [str(outside), "../" + outside.name, "sub/" + outside.name]:
+        client.send("message", text="escape", attachments=[ref])
+        assert client.proc.wait(timeout=5) == 0
+        client = Client(spawn("--reattach"))
+        client.through("caught_up")
+    for kind in ("missing", "symlink", "hardlink", "directory", "fifo", "oversize"):
+        item = root / chief_uploads.filename(kind)
+        if kind == "symlink":
+            item.symlink_to(outside)
+        elif kind == "hardlink":
+            item.hardlink_to(outside)
+        elif kind == "directory":
+            item.mkdir()
+        elif kind == "fifo":
+            os.mkfifo(item)
+        elif kind == "oversize":
+            with item.open("wb") as out:
+                out.truncate(chief_uploads.MAX_FILE_BYTES + 1)
+        client.send("message", text="", attachments=[item.name])
+        assert client.read("error")["busy"] is False
+    assert not binary.with_name("content").exists()
+    client.send("upload", text="", files=[{"name": "ok.md", "size": 0}])
+    client.through("end")
+    client.send("stop")
+    assert host.wait(timeout=10) == 0

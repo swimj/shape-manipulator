@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from . import chief_attach as wire, chief_host, chief_usage
+from . import chief_attach as wire, chief_host, chief_uploads, chief_usage
 
 READ_BYTES = 512 * 1024
 MESSAGES = 6
@@ -93,7 +93,7 @@ def _render(records: list[tuple[int, list[tuple[str, str]]]], tokens: tuple[str,
                 if kind == "tool":
                     emit("tool", tool=chat.clean(value))
                 else:
-                    emit("user", text=chat.clean(value))
+                    emit("user", text=chat.clean(chief_uploads.display_text(value)))
     chat.text("", flush=True)
     return frames
 
@@ -124,18 +124,37 @@ class History:
                     continue
         return None
 
+    def _window(self, before: int) -> bytes:
+        """The SDK can persist inline images in one large JSONL row ending in the attachment labels."""
+        parts = []
+        offset = before
+        while offset > 0 and before - offset < chief_uploads.SDK_MESSAGE_BYTES:
+            size = min(offset, READ_BYTES)
+            offset -= size
+            part = os.pread(self.file.fileno(), size, offset)
+            if len(part) != size:
+                raise OSError  # Pruned or truncated. Live replay remains usable.
+            if not parts:
+                # Ordinary rows (including oversized tool results) keep the normal page budget.
+                if (not part.endswith(b"\n") or b"\n" in part[:-1]
+                        or ("📎".encode() not in part and b"\\ud83d\\udcce" not in part)):
+                    return part
+            elif (boundary := part.rfind(b"\n")) >= 0:
+                parts.append(part[boundary:])
+                break
+            parts.append(part)
+        return b"".join(reversed(parts))
+
     def page(self, before: int, tokens: tuple[str, ...]) -> dict:
         """Cursors are exclusive byte offsets. Commit a whole JSONL row or leave it for the next page."""
         reply = {"type": "history", "before": before, "next_before": 0, "frames": []}
         if not 0 < before <= self.end:
             return reply
-        base = max(0, before - READ_BYTES)
         try:
-            data = os.pread(self.file.fileno(), before - base, base)
+            data = self._window(before)
         except (OSError, ValueError):
             return reply
-        if len(data) != before - base:
-            return reply  # Pruned or truncated. Live replay remains usable.
+        base = before - len(data)
 
         # Ignore an unterminated tail. If the first line crosses the left edge,
         # retry it whole. A line bigger than the window must still make progress.
@@ -147,7 +166,7 @@ class History:
             start = data.rfind(b"\n", 0, end) + 1
             if start == 0 and base:
                 break
-            row = wire.decode(data[start:end + 1])
+            row = wire.decode(data[start:end + 1], limit=chief_uploads.SDK_MESSAGE_BYTES)
             end = start - 1
             if row.get("sessionId", self.session) == self.session and row.get("cwd", str(self.cwd)) == str(self.cwd):
                 fields = _select(row)

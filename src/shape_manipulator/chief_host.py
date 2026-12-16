@@ -21,7 +21,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import StreamEvent
 
-from . import chief_config, config, inspection
+from . import chief_config, chief_reads, chief_uploads, config, inspection
 from .chief_attach import FRAME_LIMIT, decode, valid_request
 
 if TYPE_CHECKING:
@@ -99,7 +99,8 @@ def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
         setting_sources=[], strict_mcp_config=True, mcp_servers=launch.mcp_path,
         settings=json.dumps(launch.settings), tools=launch.tools, allowed_tools=launch.allowed,
         extra_args=launch.flags, **config.JUDGMENT, include_partial_messages=True, can_use_tool=permission,
-        stderr=lambda line: None,
+        # Claude may return image content, e.g. in Read results. The public socket stays at 1 MiB.
+        max_buffer_size=chief_uploads.SDK_MESSAGE_BYTES, stderr=lambda line: None,
     )
 
 
@@ -107,6 +108,7 @@ class Conversation:
     def __init__(self, tokens, publish=emit):
         self.emit = publish
         self.tokens = tuple(t for t in tokens if t)
+        self.upload_session: str | None = None
         self.pending: dict[str, asyncio.Future] = {}
         self.initialized = asyncio.Event()
         self.busy = False
@@ -171,12 +173,28 @@ class Conversation:
         kind = item["type"]
         if kind == "message":
             if self.busy:
-                self.emit("error", text="Wait for this turn to finish or interrupt it.")
+                self.emit("error", text="Wait for this turn to finish or interrupt it.", busy=True)
                 return
             self.busy = True
+            display = prompt = item["text"]
+            if refs := item.get("attachments"):
+                try:
+                    if not self.upload_session:
+                        raise ValueError
+                    display, content = await asyncio.to_thread(chief_uploads.message, self.upload_session, refs, display)
+                except (ValueError, OSError):
+                    self.busy = False
+                    self.emit("error", text="Cannot open these attachments. Check the files and try again.", busy=False)
+                    return
+
+                async def multimodal():
+                    yield {"type": "user", "message": {"role": "user", "content": content},
+                           "parent_tool_use_id": None}
+
+                prompt = multimodal()
             if echo_user:
-                self.emit("user", text=self.clean(item["text"]))
-            await client.query(item["text"])
+                self.emit("user", text=self.clean(display))
+            await client.query(prompt)
         elif kind == "permission":
             answer = self.pending.get(item["id"])
             if answer and not answer.done():
@@ -229,6 +247,9 @@ class Conversation:
 
 
 async def serve(launch: ChiefLaunch, conversation: Conversation, inputs):
+    uploads = chief_reads.session_uploads(launch.session.id)
+    if uploads and str(uploads) in launch.settings["permissions"].get("additionalDirectories", ()):
+        conversation.upload_session = launch.session.id
     async with ClaudeSDKClient(options=options(launch, conversation.permission)) as client:
         info = await client.get_server_info()
         account = (info or {}).get("account") or {}
