@@ -87,7 +87,7 @@ echo '{"type":"caught_up","through":5000,"ready":true,"busy":false}'
 echo '{"seq":5001,"type":"end"}'
 read -r request
 echo "$request" | grep -q 'stop'
-echo '{"type":"ended","text":"Chief stopped."}'
+echo '{"type":"ended","text":"Chief host stopped."}'
 """#)
 let resume = fixture(#"""
 echo '{"type":"attached","protocol":2,"stream":"stream-two"}'
@@ -149,7 +149,7 @@ precondition(chat.screen.contains("fresh answer") && !chat.screen.contains("appr
 chat.requestStop()
 precondition(chat.stateLabel == "Stopping…")
 try await eventually { !chat.running }
-precondition(chat.screen.contains("Chief stopped.") && chat.session == sid)
+precondition(chat.screen.contains("Chief host stopped.") && chat.session == sid)
 precondition(chat.stateLabel == "Stopped")
 chat.wake()
 chat.reconnect()
@@ -202,7 +202,7 @@ for (response, expected) in [
     defaults.removeObject(forKey: connection.chiefSessionKey)
 }
 
-// Resume into an empty tab. The back cursor survives a live reply, a lost
+// Resume into an empty chat view. The back cursor survives a live reply, a lost
 // page, an upgrade with a larger transcript, and a reset of the new stream.
 func expectHistory(_ before: Int) -> String {
     """
@@ -297,7 +297,7 @@ try await eventually { paged.ready }
 precondition(pages.isEmpty && !paged.hasEarlier && paged.screen == all + "\n\nYou\nafter upgrade")
 paged.detach()
 
-// A running host replays live messages before deciding whether to request history.
+// The Mac app waits for replay from the chief host before deciding whether to request history.
 let replayed = ChiefChat(connection, defaults: defaults) { _, args in
     precondition(args == relayArgs(discoverArgs))
     return fixture(resumedHello + """
@@ -313,7 +313,7 @@ precondition(!replayed.loadingHistory && replayed.hasEarlier && replayed.screen 
 replayed.detach()
 defaults.removeObject(forKey: connection.chiefSessionKey)
 
-// The previous host can end before a detached tab receives any of its turns.
+// The previous chief host can exit before the Mac app receives any of its turns.
 var emptyUpgrade = [
     (discoverArgs, resumedHello + """
     echo '{"seq":1,"type":"ready","session":"\(sid)"}'
@@ -448,7 +448,7 @@ for asleep in [false, true] {
     echo '{"type":"caught_up","through":3000,"ready":true,"busy":false,"session":"\(sid)"}'
     read -r request
     echo "$request" | grep -q 'stop'
-    echo '{"type":"ended","text":"Chief stopped.","stream":"\(next)","session":"\(sid)"}'
+    echo '{"type":"ended","text":"Chief host stopped.","stream":"\(next)","session":"\(sid)"}'
     """))
     let upgraded = ChiefChat(connection, defaults: defaults) { _, args in
         let (expected, script) = steps.removeFirst()
@@ -473,15 +473,15 @@ for asleep in [false, true] {
     precondition(upgraded.screen == after)
     upgraded.requestStop()
     try await eventually { !upgraded.running }
-    precondition(steps.isEmpty && upgraded.screen == after + "\n\nChief stopped.")
+    precondition(steps.isEmpty && upgraded.screen == after + "\n\nChief host stopped.")
 }
 
 // Only the upgrade marker for this exact stream and conversation permits a resume.
 for response in [
-    #"{"type":"absent","text":"Chief timed out while detached.","stream":"\#(old)","session":"\#(sid)"}"#,
+    #"{"type":"absent","text":"Chief host timed out while detached.","stream":"\#(old)","session":"\#(sid)"}"#,
     #"{"type":"absent","reason":"upgrade","stream":"\#(next)","session":"\#(sid)"}"#,
     #"{"type":"absent","reason":"upgrade","stream":"\#(old)","session":"\#(next)"}"#,
-    #"{"type":"error","text":"Incompatible Chief tab protocol."}"#
+    #"{"type":"error","text":"Incompatible chief host protocol."}"#
 ] {
     var calls = 0
     let stopped = ChiefChat(connection, defaults: defaults) { _, args in
@@ -531,7 +531,7 @@ var race = [
     echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(sid)"}'
     read -r request
     echo "$request" | grep -q 'stop'
-    echo '{"type":"ended","text":"Chief stopped."}'
+    echo '{"type":"ended","text":"Chief host stopped."}'
     """)
 ]
 let raced = ChiefChat(connection, defaults: defaults) { _, args in
@@ -570,7 +570,7 @@ for script in [
     incompatible.reattach()
     try await eventually { !incompatible.running }
     incompatible.wake()
-    precondition(!incompatible.running && incompatible.screen.contains("Incompatible Chief tab protocol"))
+    precondition(!incompatible.running && incompatible.screen.contains("Incompatible chief host protocol"))
     if script.hasPrefix(oldChat) { precondition(incompatible.screen.hasPrefix(before)) }
 }
 

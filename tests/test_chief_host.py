@@ -402,7 +402,7 @@ def test_detached_stop_denies_and_unlocks(detached, instance, binary):
     refused = subprocess.run(command, env=env, capture_output=True, timeout=10)
     assert refused.returncode == 1 and b"already running" in refused.stderr
     attached.send("stop")
-    assert attached.through("ended")[-1]["text"] == "Chief stopped."
+    assert attached.through("ended")[-1]["text"] == "Chief host stopped."
     assert host.wait(timeout=10) == 0
     assert binary.with_name("answer").read_text() == "deny"
     assert not (home / chief_attach.SOCKET).exists()
@@ -541,7 +541,7 @@ def test_upgrade_leaves_working_chief_unchanged(detached, instance, binary, pend
     output = capsys.readouterr().out
     assert "server restarted on sm 99.0.0" in output
     why = "approval pending" if pending else "turn running"
-    assert f"demo: Chief tab chat is still on the old version ({why})" in output
+    assert f"demo: chief host is still on the old version ({why})" in output
     assert status() == before and before["sm_version"] == version("shape-manipulator")
     assert not binary.with_name("answer").exists() and not (home / chief_attach.LAST_END).exists()
     if not pending:
@@ -623,7 +623,7 @@ def test_relay_reports_incompatible_handshake(response, capsys):
         host.shutdown(socket.SHUT_WR)
         assert not chief_attach.handshake(relay, {"type": "attach"})
     error = json.loads(capsys.readouterr().out)
-    assert error["type"] == "error" and "Incompatible Chief tab protocol" in error["text"]
+    assert error["type"] == "error" and "Incompatible chief host protocol" in error["text"]
 
 
 @pytest.mark.parametrize("pending", [True, False])
