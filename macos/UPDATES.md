@@ -36,4 +36,4 @@ With the sandboxed macOS Tailscale client, serve the directory with a loopback s
 
 To install the first updater-enabled release, download the ZIP from its GitHub Release, quit any older app, and move the extracted app to Applications.
 
-At launch and every four hours, the running app quietly asks Sparkle to check the feed. A newer eligible release shows an **Update available** button beside the refresh controls. If the feed is unreachable or the app is current, the button stays hidden. Click the button to review the release and choose whether to download and install it. To check manually, choose **Shape Manipulator → Check for Updates…** while on the tailnet.
+At launch and every four hours, the running app quietly asks Sparkle to check the feed. A newer eligible release shows an **Update available** button in the toolbar. If the feed is unreachable or the app is current, the button stays hidden. Click the button to review the release and choose whether to download and install it. To check manually, choose **Shape Manipulator → Check for Updates…** while on the tailnet.

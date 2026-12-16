@@ -75,5 +75,5 @@ with the new instance name.
    - [ ] Run `sm -i my-project chief` if needed. Ask “How were you launched?”
      Have the chief check `chief_launch` for this session and confirm read access
      to `chief-code/current/` at the published commit for the configured base.
-   - [ ] Have Justin read `index.md` in the Mac app's **Wiki** tab or show him
+   - [ ] Have Justin read `index.md` in the Mac app's **Wiki** view or show him
      the content from `sm -i my-project call wiki_read`.

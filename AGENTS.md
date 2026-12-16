@@ -258,7 +258,16 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
-The toolbar picker and the **Project** menu share the same selection and snapshot refresh.
+The workspace shows one full-width view at a time. Chief (⌘1) and Work (⌘2)
+share the toolbar picker. More views opens Backlog (⌘4), Wiki, Recent activity
+and Project Settings. Esc returns to the primary view. Keep editing keys and
+sheet cancellation local. `macos/Workspace.swift` remembers the last view and
+primary view per SSH host and instance in user defaults, defaulting to Work.
+Work keeps its scroll fraction and disclosure state in memory. Preferences (⌘,)
+holds the SSH host and auto-refresh interval. Snapshot errors and freshness
+belong to snapshot views. Chief and Project Settings can open before any snapshot.
+
+The toolbar project picker and the **Project** menu share the same selection and snapshot refresh.
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
 While the window is open, the app refreshes the other discovered projects on the current
 host one at a time at the chosen interval. Background reads update each project's in-memory
@@ -273,13 +282,13 @@ entries identify the instance. Each command logs its kind, duration, outcome and
 remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
-The **Settings** tab reads `sm -i <project> config --json` on demand. It shows the
+**Project Settings** reads `sm -i <project> config --json` on demand. It shows the
 chief’s redacted public settings, including unpinned defaults, without writing pins.
 Keep each public setting in one section of the ordered layout in `settings_view.py`.
 The app shows each section’s purpose and timing above its rows. Put models first
 and timers last with the part they serve. Check coverage against `inspection.public_settings`.
 
-Opening Settings also reads `config --json --catalog` separately. Reloads reuse those
+Opening Project Settings also reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Implementer and route menus narrow by model and flag conflicting
 efforts or tiers before confirmation. Missing catalog choices leave text entry available.
 Merge policy, lanes, chief shell and idle settings, the runbook path, project context folder, implementer defaults and overrides,
@@ -290,28 +299,31 @@ and offers one server restart for the marked rows on managed instances.
 The app sends one `sm config --if-current REVISION --batch JSON` command.
 The CLI checks the revision and validates the final policy, pins, overrides and
 routes under the config lock before one atomic write. The app keeps rejected drafts
-and displays the CLI error. The chief host reloads changed launch settings automatically
+and displays the CLI error. The project picker flags drafts and More views
+shows the selected project's save status. The chief host reloads changed launch settings automatically
 when idle. Terminal chiefs pick them up on launch or resume. Timers and other
 policy outside the CLI edit list stay read-only.
 
 The Mac app's experimental **Chief** chat view opens a dedicated SSH relay with
 no turn deadline. `macos/ChiefChat.swift` keeps one chat per SSH host and instance.
-The app tries `chief-host --reattach` first. It saves the conversation UUID in user
+Restoring Chief on launch or project selection shows cached content without
+connecting. Explicit navigation
+to Chief or Connect tries `chief-host --reattach` first. It saves the conversation UUID in user
 defaults per SSH host and instance. If `--status` confirms the chief host is absent,
 the app uses that UUID to resume the conversation. If the saved value is missing
-or invalid, the app uses the chief host's last `session`. With neither it uses
-`--attach`. Stop leaves Reconnect for the same conversation. While stopped,
+or invalid, the app uses the chief host's last `session`. With neither it offers Start a new conversation.
+Only an explicit fresh start uses `--attach` without `--resume`. Stop leaves Reconnect for the same conversation. While stopped,
 confirming a fresh start in the More menu replaces the saved UUID. The draft,
-transcript blocks and stream cursor stay in memory. IDs stay hidden. Switching
-tabs or projects, closing the window and sleep detach. Hidden chats do no polling.
-On return, wake or connection loss the app reconnects with its stream UUID and
+transcript blocks, reading position and stream cursor stay in memory. IDs stay hidden. Switching
+views or projects, closing the window and sleep detach. Hidden chats do no polling.
+On explicit return, wake or connection loss the app reconnects with its stream UUID and
 last complete sequence. If replay leaves a resumed chat empty, it loads the last
 six messages. Scroll to the top or use Load earlier messages to go further back.
 History has its own cursor and survives resets and confirmed handovers.
 Messages use selectable Markdown. Consecutive calls in
 a turn share one expandable row. Approvals show the rule reason above the command.
 Only a matching `upgrade` end for that stream permits a live handover. This wire
-reason covers every automatic reload, including changes from the Settings tab.
+reason covers every automatic reload, including changes from Project Settings.
 The app passes the old stream and conversation UUIDs to
 `--attach --resume` and keeps the displayed transcript as a prefix when the new
 host confirms `continued_from`. A reset replaces only the current stream's part.
@@ -328,7 +340,7 @@ Use the paperclip, drop files on the field or paste files or images.
 bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
 20 MiB total before sending. Keep the draft until the host echoes an upload.
 
-The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
+The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki view reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
 rebuild comparison in memory per host and instance. A change in the live snapshot’s
 `wiki_seq` marks that copy stale. Plain `sm snapshot` returns the full version 1
@@ -372,7 +384,7 @@ Use the first rule that matches the diff.
    `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
 2. If the diff changes what `sm snapshot` or `sm heartbeat` returns, run only `macos/check.sh`.
    It type-checks the app's Swift sources for the host architecture and exercises settings commands, wiki loading,
-   cache reuse and background refresh scheduling.
+   cache reuse, background refresh scheduling, workspace navigation and Chief chat.
 3. For all other diffs, skip Mac app checks.
 
 Stick to these commands. Skip ad hoc builds for extra architectures and throwaway test windows.
