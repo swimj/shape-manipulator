@@ -41,7 +41,7 @@ echo '{"type":"attached","protocol":2,"stream":"stream-one"}'
 echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
 echo '{"seq":1,"type":"ready","session":"\#(sid)","plan":"Claude Pro"}'
 read -r request
-echo "$request" | grep -q 'first'
+printf '%s' "$request" | grep -Fq '"text":" first\n\nsecond\n\nthird\n"'
 echo '{"seq":2,"type":"user","text":"first"}'
 printf '%s' '{"seq":3,"type":"text","text":"hel'
 echo 'lo"}'
@@ -119,8 +119,89 @@ precondition(chat.stateLabel == "Connecting…")
 try await eventually { chat.ready }
 precondition(chat.stateLabel == "Ready")
 precondition(defaults.string(forKey: connection.chiefSessionKey) == sid)
-chat.draft = "first"
-chat.submit()
+
+// Exercise the composer without a window or the user's clipboard.
+@MainActor
+func checkComposer(_ chat: ChiefChat) {
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: ChiefComposer(chat: chat, heightLimit: 300).frame(width: 360))
+    func findEditor(_ view: NSView) -> ChiefDraftView? {
+        if let editor = view as? ChiefDraftView { return editor }
+        for child in view.subviews {
+            if let editor = findEditor(child) { return editor }
+        }
+        return nil
+    }
+    host.setFrameSize(host.fittingSize)
+    host.layoutSubtreeIfNeeded()
+    let editor = findEditor(host)!
+    let scroll = editor.enclosingScrollView!
+    func height() -> CGFloat {
+        host.layoutSubtreeIfNeeded()
+        return scroll.contentSize.height
+    }
+    let line = height()
+    func replace(_ text: String) {
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+    }
+    func pressReturn(_ flags: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                     timestamp: 0, windowNumber: 0, context: nil, characters: "\r",
+                                     charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: UInt16(kVK_Return))!
+        editor.keyDown(with: event)
+    }
+    replace("  \n ")
+    pressReturn()
+    precondition(!chat.busy && chat.draft == "  \n ")
+
+    replace("a")
+    editor.setMarkedText("候", selectedRange: NSRange(location: 1, length: 0),
+                         replacementRange: editor.selectedRange())
+    precondition(editor.hasMarkedText())
+    pressReturn()
+    precondition(!chat.busy)
+    editor.unmarkText()
+
+    replace("ab")
+    editor.setSelectedRange(NSRange(location: 1, length: 0))
+    pressReturn(.shift)
+    pressReturn(.option)
+    precondition(chat.draft == "a\n\nb" && !chat.busy)
+    precondition(height() == 3 * line)
+    replace(String(repeating: "x", count: 100))
+    precondition(height() > line)
+    for count in [5, 6, 15, 30] {
+        replace(String(repeating: "x\n", count: count - 1))
+        let actual = height()
+        precondition(actual == CGFloat(min(count, 15)) * line, "Expected \(count) lines up to cap, got \(actual)")
+    }
+    precondition(editor.frame.height > scroll.contentSize.height)
+    host.rootView = ChiefComposer(chat: chat, heightLimit: 8 * line).frame(width: 360)
+    precondition(height() == 8 * line)
+
+    let paragraphs = " first\n\nsecond\n\nthird\n"
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    pasteboard.declareTypes([.string], owner: nil)
+    if pasteboard.setString(paragraphs, forType: .string) {
+        editor.selectAll(nil)
+        precondition(editor.readSelection(from: pasteboard, type: .string))
+    } else {
+        // Sandboxed checks may have no pasteboard service.
+        print("Pasteboard unavailable. Checking multiline insertion directly.")
+        replace(paragraphs)
+    }
+    precondition(chat.draft == paragraphs)
+    pressReturn()
+    precondition(height() == line && editor.string.isEmpty)
+    precondition(chat.busy && chat.draft.isEmpty)
+    replace("next")
+    pressReturn()
+    precondition(chat.draft == "next")
+}
+checkComposer(chat)
+
 precondition(chat.stateLabel == "Working…")
 try await eventually { chat.ready && chat.pending.first?.reason == "needs approval" }
 precondition(chat.busy && chat.screen == "Connected · Claude Pro\n\nYou\nfirst\n\nChief\nhello again")

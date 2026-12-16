@@ -1064,6 +1064,13 @@ The chat stays Stopped with a Reconnect button that resumes the same conversatio
 The More menu offers a confirmed fresh start while stopped. Reopening the tab
 connects to the project's chief host again.
 
+The Chief composer accepts multiline plain text. Return sends a nonblank draft
+when the chief is ready and idle. During input method composition, Return goes
+to the input method. Shift-Return and Option-Return insert a newline at the
+selection. Sending preserves whitespace and pasted paragraph breaks. The field
+grows from one line to the smaller of 15 lines and 40% of the chat height,
+counting wrapped lines. It then scrolls internally and shrinks after sending.
+
 Leaving the tab, switching projects, closing the window and sleep close the relay.
 The window keeps the transcript, draft and stream cursor in memory for
 each host and instance. Hidden chats make no requests. Returning immediately shows

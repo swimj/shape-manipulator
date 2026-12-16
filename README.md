@@ -392,6 +392,10 @@ When you return, the app shows the conversation immediately and asks the mini fo
 missed events. Closing the window or sleeping the laptop also leaves the chat
 running on the mini.
 
+Press Return to send a message. Shift-Return and Option-Return insert a line
+break. Pasting keeps paragraph breaks. The message field grows to about 15 lines
+or 40% of the window height, whichever comes first, then scrolls inside.
+
 You can select and copy text in Markdown messages. Expand a tool summary to see
 each call. For a pending approval, read the reason and check the command before
 choosing **Allow** or **Deny**.
