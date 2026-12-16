@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS packets (
     restack_attention INTEGER NOT NULL DEFAULT 0,
     base_branch   TEXT,                  -- current PR target
     base_commit   TEXT,                  -- inherited history of a stacked checkout
+    start_commit  TEXT,                  -- original checkout, including unstacked runs
+    context_version INTEGER,             -- context at run start, independent of later restacks
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
     execution     TEXT NOT NULL,         -- handoff | attached
     merge_policy  TEXT,                  -- policy delivered at hand-off kickoff
@@ -185,6 +187,12 @@ CREATE TABLE IF NOT EXISTS packet_amendments (
     answer      TEXT NOT NULL,
     reply       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS context_documents (
+    path        TEXT PRIMARY KEY,
+    content     TEXT,                    -- null after deletion, retaining the version
+    description TEXT,
+    updated_seq INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS wiki_pages (
     path        TEXT PRIMARY KEY,
     content     TEXT NOT NULL,
@@ -215,6 +223,8 @@ CREATE TABLE IF NOT EXISTS runs (
     run_id        TEXT PRIMARY KEY,
     role          TEXT NOT NULL,
     subject       TEXT NOT NULL,         -- the packet for an implementer run, else ''
+    base_commit   TEXT,
+    context_version INTEGER,
     exit_code     INTEGER,
     duration_s    REAL,
     cost_usd      REAL,
@@ -259,7 +269,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 35
+INDEX_VERSION = 36
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -271,6 +281,7 @@ INDEX_TABLES: dict[str, str] = {
     "tensions": "id",
     "packet_amendments": "seq",
     "run_steers": "seq",
+    "context_documents": "path",
     "wiki_pages": "path",
     "wiki_diffs": "seq",
     "pending_deltas": "seq",
@@ -718,8 +729,9 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
 
     conn.execute(
         "INSERT OR REPLACE INTO runs (run_id, role, subject, exit_code, duration_s, cost_usd,"
-        " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, code_reads, recorded_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, code_reads,"
+        " base_commit, context_version, recorded_seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             _str(p.get("run_id")) or f"seq{e.seq}",
             _str(p.get("role")),
@@ -733,6 +745,8 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
             num("cache_write_tokens", int),
             num("num_turns", int),
             num("code_reads", int),
+            _str(p.get("base_commit")) or None,
+            num("context_version", int),
             e.seq,
         ),
     )
@@ -753,7 +767,10 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(
         conn, e, state="running", run_id=_str(p.get("run_id")) or None, run_started_at=e.ts,
         merge_policy=_str(p.get("merge_policy")) or None,
-        base_branch=_str(p.get("base_branch")) or None, base_commit=_str(p.get("base_commit")) or None,
+        base_branch=_str(p.get("base_branch")) or None,
+        base_commit=None if p.get("stacked") is False else _str(p.get("base_commit")) or None,
+        start_commit=_str(p.get("base_commit")) or None,
+        context_version=0 if p.get("context_version") == 0 else _seq(p.get("context_version")),
         branch=_str(p.get("branch")) or None, harness=_str(p.get("harness")) or "codex", joined=0, **settings,
     )
     for col in ("thread_id", "worktree"):
@@ -883,6 +900,16 @@ def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
             _json(p.get("completion") if isinstance(p.get("completion"), dict) else {}),
             _json(_list(p.get("wiki_delta"))),
         ),
+    )
+
+
+@_on("context_written", "context_deleted")
+def _context_document(conn: sqlite3.Connection, e: Event) -> None:
+    written = e.kind == "context_written"
+    conn.execute(
+        "INSERT OR REPLACE INTO context_documents (path, content, description, updated_seq) VALUES (?, ?, ?, ?)",
+        (e.subject, _str(e.payload.get("content")) if written else None,
+         _str(e.payload.get("description")) if written else None, e.seq),
     )
 
 

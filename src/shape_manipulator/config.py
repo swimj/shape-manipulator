@@ -445,6 +445,44 @@ def validate_sync_interval(days: int) -> None:
         raise ValueError("policy.sync_interval_days must be a positive whole number")
 
 
+def context_folder(project: dict) -> Path | None:
+    """Keep the final component stable across atomic publication switches."""
+    if "context_path" in project:
+        value = project["context_path"]
+        if not isinstance(value, str) or not value.isprintable() or ".." in Path(value).parts:
+            raise ValueError("project.context_path must be an absolute directory path without '..'")
+        try:
+            path = Path(value).expanduser()
+        except RuntimeError as exc:
+            raise ValueError("Could not expand project.context_path") from exc
+        if not path.is_absolute() or not path.name:
+            raise ValueError("project.context_path must be an absolute directory path")
+        return path
+    if repo := project.get("repo_path"):
+        return Path(str(Path(repo).expanduser().absolute()) + "-context")
+    return None
+
+
+def validate_context_folder(project: dict, home: Path) -> Path:
+    path = context_folder(project)
+    if path is None:
+        raise ValueError("Set project.repo_path or project.context_path to publish project context")
+    target = path.parent.resolve() / path.name
+    if target.is_relative_to(home.resolve()):
+        raise ValueError("project.context_path must be outside the instance directory")
+    if repo := project.get("repo_path"):
+        if target.is_relative_to(Path(repo).expanduser().resolve()):
+            raise ValueError("project.context_path must be outside the repository")
+    return path
+
+
+def set_context_path(doc: tomlkit.TOMLDocument, value: str | None) -> None:
+    if value is None:
+        doc.get("project", {}).pop("context_path", None)
+    else:
+        doc.setdefault("project", {})["context_path"] = value
+
+
 def validate_service_runbook(value: Any) -> str:
     if (not isinstance(value, str) or not value.strip() or "\0" in value
             or Path(value).is_absolute() or not Path(value).parts or ".." in Path(value).parts):
@@ -476,6 +514,8 @@ def from_document(path: Path, data: dict) -> Config:
     server = data.get("server", {})
     project = dict(data.get("project", {}))
     project.pop("transition", None)
+    if "context_path" in project:
+        validate_context_folder(project, path.parent)
     runbook = None
     if "service" in data:
         service = data["service"]

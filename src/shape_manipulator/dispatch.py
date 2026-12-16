@@ -1,8 +1,8 @@
 """The dispatcher: approved packet -> implementer -> pull request(s).
 
 Blocked hand-offs free the lane. Queued replies claim the next free lane before
-fresh hand-offs, including urgent ones. The implementer gets the packet as a plain brief and
-nothing from the control plane; the codeline's own guidance governs how it works
+fresh hand-offs, including urgent ones. The implementer gets a self-contained brief.
+The codeline's own guidance covers project context and governs how it works
 and delivers PRs. sm knows the run's worktree (it makes one for app-server threads;
 other harnesses make their own, found by comparing `git worktree list`), and finds
 the packet's PRs from the branches made in it. A run that ends without a PR needs
@@ -31,7 +31,7 @@ from threading import Lock
 from typing import Any, Callable
 from uuid import uuid4
 
-from . import agents, config, implementer, launchd, upgrade_pending
+from . import agents, config, implementer, launchd, project_context, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import Config
@@ -478,11 +478,21 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                     if packet["base_branch"]:
                         proj = replace(proj, base=packet["base_branch"])
                     if packet["state"] == "blocked":
+                        amendment["context_version"] = project_context.version(store)
                         store.append("run_resumed", actor=actor, subject=packet["id"],
-                                     payload={"run_id": amendment["run_id"]})
+                                     payload={"run_id": amendment["run_id"], "base_commit": packet["start_commit"],
+                                              "context_version": amendment["context_version"]})
+                    else:
+                        # Recovery can find a delivered reply and skip the thread-start callback.
+                        previous = store.query_one(
+                            "SELECT json_extract(payload,'$.context_version') FROM events WHERE subject=?"
+                            " AND kind='run_resumed' AND json_extract(payload,'$.run_id')=? ORDER BY seq DESC LIMIT 1",
+                            (packet["id"], amendment["run_id"]))
+                        amendment["context_version"] = previous[0] if previous else None
                     return DispatchClaim(packet, proj, amendment)
                 from .restack import pending
                 job = {**pr_turn["restack_job"], "stage": "agent"}
+                job.setdefault("context_version", project_context.version(store))
                 if job.get("kind") == "feedback":
                     job.setdefault("started_at", now_iso())
                     note = "Revising PR · Justin's feedback"
@@ -614,6 +624,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                     cwd = prepare_worktree(proj, packet["id"], cmd, revision=revision, trust=app_server)
                 else:
                     cwd = proj.repo
+                    revision = cmd(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd).strip()
                 if not app_server:
                     # A harness making its own worktree inherits the launch checkout's base.
                     before = worktrees(proj.repo, cmd)
@@ -632,6 +643,9 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 and store.query_one("SELECT execution FROM packets WHERE id=?", (packet["builds_on"],))[0] == "handoff"):
             packet["owned_branch"] = f"sm/stack-{uuid4().hex[:16]}"
     plan = agents.plan_implementer(cfg, instance_dir, packet, cwd, amendment)
+    plan.base_commit = packet["start_commit"] if amendment else revision
+    if amendment:
+        plan.context_version = amendment["context_version"]
 
     trace = plan.log_path.with_suffix(".worktrees")
 
@@ -639,7 +653,8 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
     def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> None:
         nonlocal queued_seq
-        payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name, **(effective or {})}
+        payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name,
+                                   "base_commit": plan.base_commit, **(effective or {})}
         if amendment:
             # A retry before turn/start can reopen the thread for this same reply.
             if effective and packet["run_id"] == plan.run_id and all(packet[k] == v for k, v in effective.items()):
@@ -649,8 +664,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
             if kickoff_settings:
                 payload.update(applied_route=kickoff_settings.applied_route, requested_implementer=kickoff_settings.requested)
             payload["base_branch"] = packet["base_branch"]
-            if packet["base_commit"]:
-                payload["base_commit"] = packet["base_commit"]
+            payload["stacked"] = bool(packet["base_commit"])
             if packet["execution"] == "handoff":
                 payload["merge_policy"] = cfg.merge_policy
         if before is None:  # sm prepared this worktree; other harnesses create theirs during the run
@@ -665,6 +679,9 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 trace.parent.mkdir(parents=True, exist_ok=True)
                 trace.write_text(json.dumps(sorted(before)) + "\n")
                 plan.env["GIT_TRACE_SETUP"] = str(trace.resolve())
+            if not amendment:
+                plan.context_version = project_context.version(store)
+            payload["context_version"] = plan.context_version
             store.append("run_started", actor=actor, subject=packet["id"], payload=payload)
             queued_seq = None
         if not amendment and packet.get("owned_branch"):

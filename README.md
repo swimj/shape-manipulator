@@ -72,13 +72,20 @@ this command. The Chief tab in the Mac app handles reloads automatically.
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
 conversation. It delegates questions about open PRs and active packet worktrees.
-With `project.repo_path` set, the chief and shaper use the wiki for orientation and intent
+With `project.repo_path` set, the chief and shaper use the wiki for orientation and project context for intent
 and read the published base for precise details. The chief reads `current/` and the shaper
 gets a checkout pinned for each pass. Both report missing project facts for the wiki.
 Investigator usage appears under `chief` with subject `investigator` in `sm runs`. Use
 `sm -i <project> chief --dry-run` to inspect the agent definitions and tool lists.
 
-Ask the chief to record your standing principles, attitudes and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.
+Give every agent the same product background by approving a short `DIGEST.md` with the chief.
+Keep release vision, architecture direction and feel in separate documents as needed.
+sm publishes these and an index to a read-only folder beside the checkout.
+Follow the [optional binding step](docs/onboarding.md) to make it discoverable from
+the clone and all its worktrees. `sm -i <project> context publish` regenerates the
+folder from state. See [project context](docs/spec.md#project-context) for details.
+
+Ask the chief to record your preferences for working with sm and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.
 
 `sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. Only the chief can edit `direction.md` on your word.
 
@@ -316,7 +323,7 @@ Refresh and ⌘R start a fresh read for the selected project, including during a
 
 Open **Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes,
-chief shell access or idle timeout, the runbook path, implementer defaults or a named route. You can also
+chief shell access or idle timeout, the project context folder, the runbook path, implementer defaults or a named route. You can also
 add or remove routes and set or clear temporary overrides. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
 for one change or **Discard** for the whole draft. Switching projects and reloading

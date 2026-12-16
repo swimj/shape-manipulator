@@ -468,6 +468,8 @@ class Restack:
             feedback = job.get("kind") == "feedback"
             prompt = self.turn_prompt(p, job)
             plan = agents.plan_implementer(cfg, self.home, p, wt, {"reply": prompt, "run_id": job["run_id"]})
+            plan.context_version = job.get("context_version")
+            plan.base_commit = job.get("base_commit") or p["start_commit"]
             try:
                 if not feedback and not job.get("previous_turn"):
                     pr = self.view(p)

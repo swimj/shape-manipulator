@@ -75,6 +75,7 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
     policy["notify_command_configured"] = bool(cfg.policy.get("notify_command"))
     policy["lesson_issue_repo"] = public_text(cfg.policy["lesson_issue_repo"], repo_slug)
     settings = config.ImplementerSettings(cfg.implementer)
+    context_folder = config.context_folder(cfg.project)
     return {
         "server": {"host": public_text(cfg.host, r"[\w.:\[\]-]+"), "port": cfg.port,
                    "db_path": public_text(str(cfg.db_path), LOCAL_PATH)},
@@ -82,6 +83,7 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
                     "base_branch": public_text(cfg.base_branch),
                     "github": public_text(cfg.project.get("github"), repo_slug),
                     "repo_path": public_text(cfg.project.get("repo_path"), LOCAL_PATH),
+                    "context_path": public_text(str(context_folder) if context_folder else None, LOCAL_PATH),
                     "worktree_root": public_text(cfg.project.get("worktree_root") or str(home / "worktrees"), LOCAL_PATH)},
         "service": {"runbook": public_text(cfg.service_runbook, LOCAL_PATH)},
         "agents": agents,

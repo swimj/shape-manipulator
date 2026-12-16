@@ -88,6 +88,40 @@ def payload(result) -> object:
     return json.loads(result.content[0].text)
 
 
+def test_context_tools_and_startup_publication(tmp_path):
+    home = tmp_path / "demo"
+    folder = tmp_path / "docs"
+    cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=home, db_path=home / "state.db",
+                 project={"context_path": str(folder)})
+    cfg.policy["shape_on_request"] = False
+    core = cli._core(cfg)
+    args = {"path": "DIGEST.md", "content": "For gardeners"}
+    with serving(cfg, core):
+        for role in ("shaper", "compactor"):
+            assert call(cfg, role, "context_write", args).is_error
+        assert not core.store.events()
+        first = payload(call(cfg, "chief", "context_write", args))
+        assert first["version"] == 1
+        assert payload(call(cfg, "shaper", "context_read", {"path": "DIGEST.md"}))["content"] == args["content"]
+        assert "DIGEST.md" in payload(call(cfg, "compactor", "context_read"))["content"]
+        assert call(cfg, "compactor", "context_delete", {"path": args["path"]}).is_error
+        args["content"] = "For community gardens"
+        payload(call(cfg, "chief", "context_write", args))
+        assert args["content"] in (folder / args["path"]).read_text()
+        payload(call(cfg, "chief", "context_delete", {"path": args["path"]}))
+        assert not (folder / args["path"]).exists()
+        folder.unlink()
+        folder.write_text("unrelated file")
+        failure = payload(call(cfg, "chief", "context_write", args))
+        assert "publication_error" in failure
+        assert folder.read_text() == "unrelated file"
+        folder.unlink()
+    with serving(cfg, core):
+        assert args["content"] in (folder / args["path"]).read_text()
+        assert payload(call(cfg, "chief", "context_read"))["version"] == failure["version"]
+    core.store.close()
+
+
 def test_unauthenticated_requests_get_401(server):
     cfg, _ = server
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}

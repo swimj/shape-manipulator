@@ -1452,6 +1452,35 @@ def test_dispatch_overlaps_attached_plans_and_handoff(world, monkeypatch):
     assert core._packet(handoff)["state"] == "blocked"
 
 
+@pytest.mark.parametrize("execution", ["handoff", "attached"])
+def test_dispatch_records_context_with_checkout(world, execution, capsys):
+    cfg, core, instance, repo = app_world(world)
+    pid = approve(core, execution=execution)
+    receipt = core.context_write(CHIEF, "DIGEST.md", "Background for every agent")
+    assert cli.main(["context", "bind"]) == 0
+
+    def run(cfg, plan):
+        assert "Background for every agent" not in plan.task
+        folder = Path(git("config", "sm.context", cwd=plan.cwd).strip())
+        assert "Background for every agent" in (folder / "DIGEST.md").read_text()
+        event, = core.store.events(kinds=["run_started"])
+        assert event.payload["context_version"] == receipt["version"]
+        assert event.payload["base_commit"] == git("rev-parse", "HEAD", cwd=plan.cwd).strip()
+        core.context_write(CHIEF, "DIGEST.md", "New direction")
+        return agents.RunResult(plan.run_id, 0, "A question", 1.0)
+
+    dispatch_once(cfg, core.store, instance, cmd=FakeGh(), run_agent=run)
+    core.store.rebuild_index()
+    packet = core.packet_get(CHIEF, pid)
+    assert packet["context_version"] == receipt["version"]
+    assert packet["start_commit"] == git("rev-parse", "HEAD", cwd=repo).strip()
+    run = core.status(CHIEF)["runs"]["recent"][0]
+    assert run["base_commit"] == packet["start_commit"] and run["context_version"] == receipt["version"]
+    assert cli.main(["runs"]) == 0
+    assert f"base {run['base_commit'][:12]}  context {receipt['version']}" in capsys.readouterr().out
+    assert core.store.verify() == []
+
+
 def test_dispatch_starts_next_handoff_from_base_while_first_pr_is_open(world, monkeypatch, capsys):
     _, core, _, repo = app_world(world)
     first, second = approve(core), approve(core)
@@ -2317,6 +2346,7 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
         core.tension_resolve(CHIEF, tension, text)
         core.run_reply(SHAPER, tension, context)
 
+    resume_version = core.context_write(CHIEF, "DIGEST.md", "Background at reply")["version"]
     answer("Blue", "Keep existing sizes.")
     attempts = []
     def crash(c, plan):
@@ -2330,8 +2360,11 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
     with pytest.raises(RuntimeError, match="timer stopped"):
         dispatch(crash)
 
+    core.context_write(CHIEF, "DIGEST.md", "Changed during recovery")
+
     def recover(c, plan):
         assert plan.run_id == attempts[0] == plan.reply.client_id
+        assert plan.context_version == resume_version
         core.store.append("run_steering_opened", actor="dispatcher", subject=pid,
                           payload={"run_id": plan.run_id, "turn_id": "second"})
         steer = core.chief_steer(CHIEF, pid, "  Add a dark palette too.\n")
@@ -2341,6 +2374,8 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
         return agents.RunResult(plan.run_id, 0, "Contrast?", 1, thread_id="same", turn_id="second")
 
     assert "Contrast?" in dispatch(recover)
+    assert core._packet(pid)["context_version"] == 0
+    assert core.store.query_one("SELECT context_version FROM runs WHERE run_id=?", (attempts[0],))[0] == resume_version
     assert dispatch(recover) == "nothing to dispatch"
     assert len(core.store.events(kinds=["run_resumed"])) == 1
     answer("Use white.", "")

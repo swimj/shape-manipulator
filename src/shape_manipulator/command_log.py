@@ -26,6 +26,7 @@ REDACTED = "[redacted]"
 # These fields have choices enforced by the CLI parser.
 CHOICE_FIELDS = {
     "service": {"action"},
+    "context": {"action"},
     "research-thread": {"action"}, "decide": {"action"}, "call": {"handle", "role"}, "config": {"key"}, "mcp-config": {"role"}, "spend": {"by"},
 }
 PUBLIC_SETTINGS = {
