@@ -111,7 +111,7 @@ struct ProjectSettings: View {
                 }
             }
             ForEach(current.base.groups, id: \.title) { group in
-                Section(group.title) {
+                Section {
                     ForEach(group.rows) { row in
                         let change = current.edit(for: row.key)
                         HStack {
@@ -135,6 +135,15 @@ struct ProjectSettings: View {
                             }
                         }.padding(.vertical, 4)
                     }
+                } header: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: group.title)
+                        if let description = group.description {
+                            Text(verbatim: description)
+                                .font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.textCase(nil)
                 }
             }
         }

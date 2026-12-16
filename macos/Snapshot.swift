@@ -335,6 +335,7 @@ enum ConnectionError: LocalizedError {
 struct InstanceSettings: Decodable {
     struct Group: Decodable {
         let title: String
+        let description: String?
         let rows: [Setting]
     }
     let revision: String

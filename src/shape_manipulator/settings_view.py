@@ -95,68 +95,116 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
     public = inspection.public_settings(cfg, home)
     revision = hashlib.sha256(json.dumps([home.name, public], sort_keys=True).encode()).hexdigest()
     managed = job_installed(home, "serve")
-    groups = {}
 
-    def add(group, key, title, value, note=None, **fields):
-        canonical = "routes.NAME" if key.startswith("routes.") and key != "routes.default" else key
-        editable = canonical in EDITABLE
-        if editable:
+    def row(key, title, note=None, **fields):
+        section, name = key.split(".", 1)
+        canonical = "routes.NAME" if section == "routes" and name != "default" else key
+        value = None if key == "routes.NAME" else public[section][name]
+        if section == "agents":
+            value = " · ".join(str(v) for v in value.values())
+            note = "At the next agent launch."
+        elif section == "implementer":
+            fields.update(public["implementer_overrides"].get(name, {}))
+        elif section == "routes" and value is not None:
+            fields["effort"] = value.get("reasoning_effort")
+            value = value.get("model")
+        if canonical in EDITABLE:
             note = EDITABLE[canonical]
             if key == "service.runbook" and (warning := runbook_warning(cfg, cfg.service_runbook)):
                 note = f"{warning} {note}"
         if isinstance(value, bool):
             value = str(value).lower()
-        row = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
-        if editable and "[redacted]" not in (title, value, fields.get("effort"), fields.get("pinned")):
-            row["editable"] = True
-            row["restart"] = managed and key != "service.runbook" and not key.startswith("policy.chief_")
-        groups.setdefault(group, []).append(row)
+        result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
+        if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned")):
+            result["editable"] = True
+            result["restart"] = managed and key != "service.runbook" and not key.startswith("policy.chief_")
+        return result
 
-    policy = public["policy"]
-    add("Hand-offs", "project.merge_policy", "Merge policy", public["project"]["merge_policy"],
-        choices=["review", "auto"])
-    add("Hand-offs", "policy.handoff_lanes", "Hand-off lanes", policy["handoff_lanes"])
-    for key, value in public["implementer"].items():
-        override = public["implementer_overrides"].get(key, {})
-        add("Implementer defaults", f"implementer.{key}", key.replace("_", " ").capitalize(), value, **override)
-    for name, pair in public["routes"].items():
-        add("Routes", f"routes.{name}", name, pair.get("model"),
-            "Uses the implementer defaults at kickoff." if name == "default" else None,
-            effort=pair.get("reasoning_effort"))
-    add("Routes", "routes.NAME", "Add route", None)
-    add("Chief", "policy.chief_shell", "Shell access", policy["chief_shell"], choices=["true", "false"])
-    add("Chief", "policy.chief_idle_seconds", "Idle timeout (seconds)", policy["chief_idle_seconds"])
+    def group(title, description, *rows):
+        return {"title": title, "description": description, "rows": list(rows)}
 
-    add("Managed service", "service.runbook", "Runbook path", public["service"]["runbook"])
-
-    for key, title, note in (
-        ("sync_interval_days", "Sync interval (days)", "When a sync is next held or skipped."),
-        ("hold_revisit_days", "Hold revisit (days)", "On the next hold or re-hold."),
-        ("max_pending_proposals", "Proposal limit", "On the next shaping pass or proposal."),
-        ("build_bias_hours", "Build bias (hours)", "On the next shaping pass."),
-        ("shape_on_request", "Check after writes", "On the next server write."),
-        ("shaper_quiet_minutes", "Intake age (minutes)", "On the next shaping check."),
-        ("shaper_min_spacing_minutes", "Run spacing (minutes)", "On the next shaping check."),
-        ("compactor_interval_hours", "Compaction interval (hours)", "On the next compactor check."),
-        ("compactor_pending_threshold", "Pending delta threshold", "On the next compactor check."),
-        ("lesson_issue_repo", "Lesson issue repository", "On the next preview or approval."),
-        ("notify_command_configured", "Notifications configured", "When a worker next starts."),
-    ):
-        add("Policy", f"policy.{key}", title, policy[key], note)
-    add("Timers", "policy.shaper_custodial_interval_hours", "Custodial shaping (hours)",
-        policy["shaper_custodial_interval_hours"], LAUNCHD)
-    add("Timers", "policy.harvest_interval_seconds", "Harvest (seconds)", policy["harvest_interval_seconds"], LAUNCHD)
-    for role, seconds in public["timer_seconds"].items():
-        if role in ("shaper", "harvester"):
-            continue
-        add("Timers", f"timer_seconds.{role}", role.replace("-", " ").capitalize() + " (seconds)", seconds, LAUNCHD)
-    for role, agent in public["agents"].items():
-        details = " · ".join(str(v) for v in agent.values())
-        add("Agents", f"agents.{role}", role.capitalize(), details, "At the next agent launch.")
-    for section in ("project", "server"):
-        for key, value in public[section].items():
-            if key == "merge_policy":
-                continue
-            add("Project and server", f"{section}.{key}", key.replace("_", " ").capitalize(), value,
-                "Restart sm serve after changing this setting.")
-    return {"revision": revision, "groups": [{"title": title, "rows": rows} for title, rows in groups.items()]}
+    restart = "Restart sm serve after changing this setting."
+    groups = [
+        group(
+            "Hand-offs and implementers",
+            "Dispatch starts approved work with the settings in effect at kickoff.",
+            row("implementer.model", "Default model"),
+            row("implementer.reasoning_effort", "Default reasoning effort"),
+            row("implementer.service_tier", "Default service tier"),
+            row("agents.implementer", "Implementer tool"),
+            row("project.merge_policy", "Merge policy", choices=["review", "auto"]),
+            row("policy.handoff_lanes", "Hand-off lanes"),
+            row("routes.default", "Default route", "Uses the implementer defaults at kickoff."),
+            *(row(f"routes.{name}", f"Route · {name}") for name in public["routes"] if name != "default"),
+            row("routes.NAME", "Add route"),
+            row("timer_seconds.dispatcher", "Dispatch interval (seconds)", LAUNCHD),
+        ),
+        group(
+            "Chief",
+            "The chief helps you plan work. It reloads when idle in the app or on launch in Terminal.",
+            row("agents.chief", "Chief model"),
+            row("policy.chief_shell", "Shell access", choices=["true", "false"]),
+            row("policy.chief_idle_seconds", "Idle timeout (seconds)"),
+            row("policy.sync_interval_days", "Time between syncs (days)", "When a sync is next held or skipped."),
+            row("policy.hold_revisit_days", "Time until hold review (days)", "On the next hold or re-hold."),
+            row("timer_seconds.chief-usage", "Usage recording interval (seconds)", LAUNCHD),
+        ),
+        group(
+            "Shaper",
+            "The shaper turns intake into proposals. It reads the rules at each check or run.",
+            row("agents.shaper", "Shaper model"),
+            row("policy.max_pending_proposals", "Proposal limit", "On the next shaping pass or proposal."),
+            row("policy.build_bias_hours", "Build bias (hours)", "On the next shaping pass."),
+            row("policy.shape_on_request", "Check after writes", "On the next server write."),
+            row("policy.shaper_quiet_minutes", "Intake age before shaping (minutes)", "On the next shaping check."),
+            row("policy.shaper_min_spacing_minutes", "Minimum time between runs (minutes)", "On the next shaping check."),
+            row("policy.shaper_custodial_interval_hours", "Custodial run interval (hours)", LAUNCHD),
+            row("timer_seconds.shaper-check", "Shaping check interval (seconds)", LAUNCHD),
+        ),
+        group(
+            "Managed service",
+            "The runbook tells sm how to deploy and run the project. The server reads it on next use.",
+            row("service.runbook", "Runbook path"),
+        ),
+        group(
+            "Wiki",
+            "The compactor updates the wiki after merges. It reads the rules at each check.",
+            row("agents.compactor", "Compactor model"),
+            row("policy.compactor_pending_threshold", "Pending changes before compaction", "On the next compactor check."),
+            row("policy.compactor_interval_hours", "Compaction interval (hours)", "On the next compactor check."),
+            row("timer_seconds.compactor", "Compaction check interval (seconds)", LAUNCHD),
+            row("timer_seconds.wiki-rebuild", "Wiki rebuild comparison interval (seconds)", LAUNCHD),
+        ),
+        group(
+            "Lessons and research",
+            "Workers use the latest settings when they review lessons or answer queued questions.",
+            row("agents.reviewer", "Lesson reviewer model"),
+            row("policy.lesson_issue_repo", "Lesson issue repository", "On the next preview or approval."),
+            row("timer_seconds.reviewer", "Lesson review interval (seconds)", LAUNCHD),
+            row("timer_seconds.research", "Research queue check interval (seconds)", LAUNCHD),
+        ),
+        group(
+            "Harvest and dispatch",
+            "Harvest checks PRs and records merges. Refresh LaunchAgents to change the schedule.",
+            row("agents.completion", "Completion record model"),
+            row("policy.harvest_interval_seconds", "Harvest interval (seconds)", LAUNCHD),
+        ),
+        group(
+            "Project",
+            "These settings identify the project and its checkout. Restart sm serve to apply changes.",
+            row("project.name", "Project name", restart),
+            row("project.repo_path", "Local repository path", restart),
+            row("project.github", "GitHub repository", restart),
+            row("project.base_branch", "Base branch", restart),
+            row("project.worktree_root", "Worktree folder", restart),
+        ),
+        group(
+            "Server and notifications",
+            "Restart sm serve to change its address or database. Workers read alert settings on launch.",
+            row("server.host", "Server host", restart),
+            row("server.port", "Server port", restart),
+            row("server.db_path", "Database path", restart),
+            row("policy.notify_command_configured", "Notifications configured", "When a worker next starts."),
+        ),
+    ]
+    return {"revision": revision, "groups": groups}

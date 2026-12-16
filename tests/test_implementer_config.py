@@ -1,5 +1,6 @@
 """The config CLI validates a whole edit before pinning anything."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -794,6 +795,51 @@ def test_public_config_read_only_and_redacted(catalog, capsys):
     assert rows["implementer.service_tier"]["value"] is None
     assert path.read_bytes() == before
     factory.assert_not_called()
+
+
+def test_settings_groups_cover_each_public_key_once(catalog, capsys):
+    path, _, _ = catalog
+    with config.edit_config(path) as doc:
+        doc["routes"] = {"small": {"model": "first", "reasoning_effort": "low"}}
+    public = inspection.public_config(path.parent)
+    assert cli.main(["config", "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    digest = json.dumps([path.parent.name, public], sort_keys=True).encode()
+    assert view["revision"] == hashlib.sha256(digest).hexdigest()
+
+    groups = view["groups"]
+    assert [group["title"] for group in groups] == [
+        "Hand-offs and implementers", "Chief", "Shaper", "Managed service", "Wiki",
+        "Lessons and research", "Harvest and dispatch", "Project", "Server and notifications",
+    ]
+    for group in groups:
+        assert group["description"].strip() and len(group["description"].splitlines()) == 1
+
+    # Derive coverage independently of the layout so an unplaced public setting fails here.
+    # Overrides decorate pins and these two launchd intervals already have policy rows.
+    expected = {f"{section}.{key}" for section, values in public.items()
+                if section != "implementer_overrides" for key in values}
+    expected -= {"timer_seconds.shaper", "timer_seconds.harvester"}
+    expected.add("routes.NAME")
+    keys = [[row["key"] for row in group["rows"]] for group in groups]
+    assert sorted(key for group in keys for key in group) == sorted(expected)
+    assert keys == [
+        ["implementer.model", "implementer.reasoning_effort", "implementer.service_tier",
+         "agents.implementer", "project.merge_policy", "policy.handoff_lanes",
+         "routes.default", "routes.small", "routes.NAME", "timer_seconds.dispatcher"],
+        ["agents.chief", "policy.chief_shell", "policy.chief_idle_seconds", "policy.sync_interval_days",
+         "policy.hold_revisit_days", "timer_seconds.chief-usage"],
+        ["agents.shaper", "policy.max_pending_proposals", "policy.build_bias_hours", "policy.shape_on_request",
+         "policy.shaper_quiet_minutes", "policy.shaper_min_spacing_minutes", "policy.shaper_custodial_interval_hours",
+         "timer_seconds.shaper-check"],
+        ["service.runbook"],
+        ["agents.compactor", "policy.compactor_pending_threshold", "policy.compactor_interval_hours",
+         "timer_seconds.compactor", "timer_seconds.wiki-rebuild"],
+        ["agents.reviewer", "policy.lesson_issue_repo", "timer_seconds.reviewer", "timer_seconds.research"],
+        ["agents.completion", "policy.harvest_interval_seconds"],
+        ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root"],
+        ["server.host", "server.port", "server.db_path", "policy.notify_command_configured"],
+    ]
 
 
 def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys):
