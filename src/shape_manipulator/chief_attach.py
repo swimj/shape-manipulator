@@ -16,13 +16,13 @@ from contextlib import chdir, closing
 from pathlib import Path
 from uuid import UUID
 
-from . import config, launchd
+from . import chief_uploads, config, launchd
 from .store import open_reader
 
 SOCKET = "chief.sock"
 LAST_END = "chief-end.json"
 FRAME_LIMIT = 1024 * 1024
-PROTOCOL = 2
+PROTOCOL = 3
 PROTOCOL_ERROR = "Incompatible chief host protocol. Update the app and sm on the mini."
 
 
@@ -30,7 +30,7 @@ def encode(frame: dict) -> bytes:
     return json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
 
 
-def decode(line: bytes) -> dict:
+def decode(line: bytes, *, limit: int = FRAME_LIMIT) -> dict:
     """Reject ambiguous, truncated and non-UTF-8 requests, including escaped surrogates."""
     def unique(pairs):
         result = dict(pairs)
@@ -38,7 +38,7 @@ def decode(line: bytes) -> dict:
             raise ValueError
         return result
 
-    if len(line) > FRAME_LIMIT or not line.endswith(b"\n"):
+    if len(line) > limit or not line.endswith(b"\n"):
         return {}
     try:
         frame = json.loads(line.decode(), object_pairs_hook=unique)
@@ -66,6 +66,10 @@ def valid_request(frame: dict, *, history_end: int = 0) -> bool:
                 and 0 < frame["before"] <= history_end)
     if kind == "message":
         text = frame.get("text")
+        if "attachments" in frame:
+            return (frame.keys() == {"type", "text", "attachments"} and isinstance(text, str)
+                    and chief_uploads.valid_refs(frame["attachments"])
+                    and len(encode(frame)) <= FRAME_LIMIT - 128)
         # Reserve space for the sequence and envelope of the echoed user event.
         return (frame.keys() == {"type", "text"} and isinstance(text, str) and bool(text.strip())
                 and len(encode(frame)) <= FRAME_LIMIT - 128)
@@ -193,7 +197,7 @@ def _launch_version(home: Path, session: str) -> str:
     return "unknown"
 
 
-def handshake(sock: socket.socket, hello: dict) -> bool:
+def handshake(sock: socket.socket, hello: dict) -> str | None:
     # Do not read ahead into replay. A rejected hello (including silent EOF)
     # is a terminal error, not an SSH disconnect for the app to retry.
     try:
@@ -210,13 +214,14 @@ def handshake(sock: socket.socket, hello: dict) -> bool:
         first = {"type": "error", "text": PROTOCOL_ERROR}
     sys.stdout.buffer.write(encode(first))
     sys.stdout.buffer.flush()
-    return first["type"] == "attached"
+    return first["stream"] if first["type"] == "attached" else None
 
 
-def relay(sock: socket.socket, keepalive: bool) -> None:
+def relay(sock: socket.socket, keepalive: bool, home: Path, stream: str) -> None:
     # No input thread left holding SSH open when the host closes or a client takes over.
     deadline = time.monotonic() + 60
     buf = bytearray()
+    upload = None
     while True:
         remaining = deadline - time.monotonic()
         if keepalive and remaining <= 0:
@@ -233,17 +238,46 @@ def relay(sock: socket.socket, keepalive: bool) -> None:
             if not data:
                 return
             buf.extend(data)
-            while (end := buf.find(b"\n")) >= 0:
+            deadline = time.monotonic() + 60
+            while True:
+                if upload is not None:
+                    # File bytes are opaque, including newlines and apparent commands.
+                    # Continue draining the host while waiting for the complete batch.
+                    if len(buf) < size:
+                        break
+                    current = query(home, "status")
+                    if not current or current.get("stream") != stream or not is_uuid(current.get("session")):
+                        return
+                    try:
+                        refs = chief_uploads.save(current["session"], upload["files"], buf[:size])
+                    except (ValueError, OSError):
+                        return  # Reattach without an echo leaves the draft editable.
+                    sock.sendall(encode({"type": "message", "text": upload["text"], "attachments": refs}))
+                    del buf[:size]
+                    upload = None
+                end = buf.find(b"\n")
+                if end < 0:
+                    if len(buf) >= FRAME_LIMIT:
+                        return
+                    break
                 if end >= FRAME_LIMIT:
                     return
+                header = decode(buf[:end + 1])
+                if header.get("type") == "upload":
+                    # Reserve space for up to ten generated names in the socket frame.
+                    if (header.keys() != {"type", "text", "files"} or not isinstance(header["text"], str)
+                            or end >= FRAME_LIMIT - 4096):
+                        return
+                    try:
+                        size = chief_uploads.upload_size(header["files"])
+                    except ValueError:
+                        return
+                    upload = header
                 # SSH may stay half-open while the laptop sleeps. The transport's
                 # blank keepalives never reach the session's command parser.
-                if not keepalive or end:
+                elif not keepalive or end:
                     sock.sendall(buf[:end + 1])
                 del buf[:end + 1]
-                deadline = time.monotonic() + 60
-            if len(buf) >= FRAME_LIMIT:
-                return
 
 
 def run(args) -> int:
@@ -280,9 +314,9 @@ def run(args) -> int:
                 start = handover(last_end(home), args.stream, hello["resume"])
             if not connect(home, sock, start):
                 print(json.dumps(absent(home, args.stream)))
-            elif handshake(sock, hello):
+            elif stream := handshake(sock, hello):
                 try:
-                    relay(sock, args.keepalive)
+                    relay(sock, args.keepalive, home, stream)
                 except (ConnectionError, TimeoutError):
                     # A write can race the host's final close. Treat a lost
                     # established socket as EOF so reattach checks its end.

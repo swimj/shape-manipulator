@@ -240,6 +240,7 @@ src/shape_manipulator/
   chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
   chief_history.py       # bounded pages from a resumed chief's Claude transcript
   chief_attach.py        # private socket protocol and the Mac app's SSH relay
+  chief_uploads.py       # hosted chat copies, attachment validation, image blocks and expiry
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for interactive chiefs
   chief_reads.py         # per-agent scope for file and PR reads in chief sessions
@@ -318,10 +319,14 @@ An incompatible handshake or unknown frame stops retries with a visible diagnost
 Stop requires confirmation during a turn. A takeover leaves the old client disconnected.
 The terminal chief remains the primary interface.
 
-The Chief composer sends a nonblank draft with Return unless an input method
+The Chief composer sends nonblank text or attachments with Return unless an input method
 is composing text. Shift-Return and Option-Return insert newlines. Preserve
 pasted line breaks through `chat.submit()`. The field grows up to 15 lines or
 40% of the chat height, then scrolls. Sending resets it to one line.
+Use the paperclip, drop files on the field or paste files or images.
+`macos/ChiefAttachments.swift` prepares removable chips and keeps the selected
+bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
+20 MiB total before sending. Keep the draft until the host echoes an upload.
 
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
@@ -609,11 +614,13 @@ message. Justin can give further feedback on the open PR.
   `chief-end.json` before removing the socket. Verify that record under the host lock
   for `--attach --resume <uuid> --stream <old-uuid>`. Consume it on launch.
   A new attachment takes over.
-  The attach handshake requires protocol 2. On resume, pin that UUID's main
+  The attach handshake requires protocol 3. On resume, pin that UUID's main
   transcript and byte length before starting Claude. Advertise the exclusive
-  end in `ready.before`. Each `history` request reads up to 512 KiB backwards
-  off the event loop. Return only redacted user text, assistant text and tool
-  names in an unsequenced page with a decreasing `next_before` cursor.
+  end in `ready.before`. Each `history` request reads backwards in 512 KiB
+  windows off the event loop. A single attachment row can span windows up
+  to the SDK's 32 MiB buffer. Return only redacted user text and attachment
+  names, assistant text and tool names in an unsequenced page with a decreasing
+  `next_before` cursor.
   Redact before buffering. A matching cursor gets only missing events, even
   beyond the memory buffer. The anonymous transcript has a sparse index for
   those reads. Discovery can stream a reset. Restore pending requests after
@@ -621,6 +628,15 @@ message. Justin can give further feedback on the open PR.
   frame, Claude exit or error, or idle timeout ends the host and denies pending
   requests. The timeout applies after `policy.chief_idle_seconds` (default 43200)
   detached and idle or waiting for permission. A working turn has no deadline.
+- **Chief chat uploads.** The app's `upload` header and length-delimited bytes
+  share the chat SSH process. The relay uses the attached stream's conversation
+  UUID from host status and writes unique `sm-<random hex>-<safe name>` files
+  with exclusive creation and mode 0600 in `~/.claude/uploads/<session-id>/`.
+  Only relative names travel in the socket message's `attachments` list.
+  The host checks its launch grant, names, actual sizes and regular files
+  without links. It sends supported images as SDK image blocks and other
+  files by path for Read. The hourly `sm record-chief` job removes these copies
+  after 30 days. Preserve Claude's other uploads.
 - The chief host uses the Python Agent SDK and shares preparation, the session check
   and a per-UUID lock with the terminal chief. It appends the hosted guidance to the
   `claude_code` preset. Its private `mcp-chief-host.json` supplies `X-SM-Surface: hosted`
@@ -650,7 +666,9 @@ message. Justin can give further feedback on the open PR.
   directory and grants Rex uploads when its directory exists with no symlink components.
   The host detects new Rex grants. Terminal users pick them up with `sm chief --continue`.
   The hook reserves uploads for the main chief and checks the live session ID
-  for Claude Code attachments.
+  for Claude Code and Mac chat attachments. Hosted chat reads and searches
+  reject symlinks, hard links and non-regular files. The main chief's grant
+  covers only its own conversation under `~/.claude/uploads/`.
   The chief and its investigator can read `<instance>/handins/` with Read, Grep and Glob.
   The chief shell shares that read scope. The write hook and sandbox protect the files.
   Read refusals explain the agent's scope and identify a readable code copy or in-flight

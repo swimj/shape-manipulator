@@ -77,19 +77,19 @@ def _upload_refusal(path: Path, root: Path, pattern: str | None) -> str | None:
     return None
 
 
-def _handin_refusal(path: Path, search: bool) -> str | None:
+def _attachment_refusal(path: Path, search: bool) -> str | None:
     # Only directories and private regular files belong here. Check search
     # descendants too, since a hard link has no symlink target to resolve.
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode):
-        return "The hand-in attachment path contains a symlink."
+        return "The attachment path contains a symlink."
     if stat.S_ISDIR(info.st_mode):
         if search:
             for child in path.iterdir():
-                if reason := _handin_refusal(child, True):
+                if reason := _attachment_refusal(child, True):
                     return reason
     elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        return "Hand-in attachments must be regular files without hard links."
+        return "Attachments must be regular files without hard links."
     return None
 
 
@@ -178,7 +178,7 @@ class ReadScope:
                     "Check the handins directory and relaunch with sm chief --continue.")
             if path.resolve() != path or (pattern and (path / pattern).resolve() != path / pattern):
                 return "The hand-in attachment path or pattern contains a symlink."
-            return _handin_refusal(path, tool in ("Grep", "Glob"))
+            return _attachment_refusal(path, tool in ("Grep", "Glob"))
 
         rex = REX_UPLOADS.expanduser()
         if path.is_relative_to(rex):
@@ -197,6 +197,10 @@ class ReadScope:
             uploads = session_uploads(event.get("session_id"))
             if uploads is None or not path.is_relative_to(uploads):
                 return "Claude Code uploads must be under this session's own symlink-free attachment folder."
+            if self.hosted:
+                if path.resolve() != path or (pattern and (path / pattern).resolve() != path / pattern):
+                    return "The chat attachment path or pattern contains a symlink."
+                return _attachment_refusal(path, tool in ("Grep", "Glob"))
             return _upload_refusal(path, uploads, pattern)
 
         if agent == "chief":

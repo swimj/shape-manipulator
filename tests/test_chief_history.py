@@ -150,3 +150,16 @@ def test_only_bounded_history_requests_on_resumed_host():
     assert not wire.valid_request(dict(request, session=str(uuid4())), history_end=10)
     for value in (None, False, True, -1, 0, 11, 10.0, "1"):
         assert not wire.valid_request(dict(request, before=value), history_end=10)
+
+
+def test_attachment_names_survive_large_inline_image_without_showing_paths(transcript):
+    path, capture = transcript
+    ref = "sm-" + "0" * 32 + "-notes.md"
+    display = "question\n\n📎 `Pasted image.png`\n\n📎 `notes.md`"
+    prompt = display + "\n\nLocal attachment paths for Read:\n/Users/test/.claude/uploads/session/" + ref
+    content = [{"type": "image", "source": {"data": "X" * (wire.FRAME_LIMIT * 2)}},
+               {"type": "text", "text": prompt}]
+    path.write_bytes(user("earlier") + user(content, isSidechain=True) + user(content) + user("later"))
+    history = list(pages(capture()))
+    assert [frame for page in reversed(history) for frame in page] == [
+        {"type": "user", "text": t} for t in ("earlier", display, "later")]

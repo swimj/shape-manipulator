@@ -95,7 +95,7 @@ final class ChiefTranscript: ObservableObject {
 
 @MainActor
 final class ChiefChat: ObservableObject {
-    private static let protocolVersion = 2
+    private static let protocolVersion = 3
 
     struct HistoryFrame: Decodable {
         enum Kind: String, Decodable { case user, text, tool }
@@ -152,6 +152,7 @@ final class ChiefChat: ObservableObject {
     struct Request: Encodable {
         let type: String
         var text: String?
+        var files: [ChiefAttachment.Header]?
         var id: String?
         var allow: Bool?
         var before: Int?
@@ -180,6 +181,10 @@ final class ChiefChat: ObservableObject {
         }
     }
     @Published var draft = ""
+    @Published private(set) var attachments: [ChiefAttachment] = []
+    @Published private(set) var preparing = false
+    @Published private(set) var uploading = false
+    @Published var attachmentError: String?
     @Published var confirmNew = false
     @Published var confirmStop = false
     @Published private(set) var stopping = false
@@ -401,12 +406,19 @@ final class ChiefChat: ObservableObject {
 
     func detach() {
         closeRelay()
+        recoverUpload()
         opening = false
         stoppedSession = nil
         running = false
         stopping = false
         busy = false
         delay = 1
+    }
+
+    private func recoverUpload() {
+        guard uploading else { return }
+        uploading = false
+        attachmentError = "The chief didn’t confirm this upload. Check the chat before sending again."
     }
 
     func requestStop() {
@@ -483,6 +495,7 @@ final class ChiefChat: ObservableObject {
                 incompatible(ssh)
                 return false
             } else if stream == nil {
+                recoverUpload()
                 clearTranscript()
                 session = nil
             }
@@ -511,6 +524,7 @@ final class ChiefChat: ObservableObject {
                 self.resetTranscript = nil
             }
             sequence = through
+            recoverUpload()
             session = event.session ?? session
             busy = working
             caughtUp = true
@@ -528,6 +542,7 @@ final class ChiefChat: ObservableObject {
                 // editable, never replay it into the resumed conversation.
                 if let unacknowledged, draft.isEmpty { draft = unacknowledged }
                 unacknowledged = nil
+                recoverUpload()
                 connect(["--attach", "--resume", id, "--stream", stream], resuming: id, handover: true)
                 return false
             }
@@ -594,6 +609,11 @@ final class ChiefChat: ObservableObject {
             else { transcript.prepend(page) }
         case .initialized: break
         case .user:
+            if uploading {
+                uploading = false
+                draft = ""
+                attachments.removeAll()
+            }
             unacknowledged = nil
             display.append(.user, event.text ?? "")
         case .text:
@@ -604,6 +624,10 @@ final class ChiefChat: ObservableObject {
             if !pending.contains(where: { $0.id == event.id }) { pending.append(event) }
         case .resolved: pending.removeAll { $0.id == event.id }
         case .error:
+            if let working = event.busy {
+                busy = working
+                uploading = false
+            }
             line(event.text ?? "Chief host error.")
             if event.seq == nil && resetTranscript == nil {
                 detach()
@@ -629,11 +653,13 @@ final class ChiefChat: ObservableObject {
         send(Request(type: "history", before: historyBefore))
     }
 
-    private func write(_ data: Data) {
+    private func write(_ data: Data, files: [Data] = []) {
         guard let input, let ssh = process else { return }
         writes.async {
             do {
                 try input.write(contentsOf: data)
+                // A single queue entry keeps keepalives and commands out of the payload.
+                for file in files { try input.write(contentsOf: file) }
             } catch {
                 Task { @MainActor in self.lost(ssh) }
             }
@@ -645,14 +671,66 @@ final class ChiefChat: ObservableObject {
         write(data + Data([10]))
     }
 
+    func attach(_ sources: [ChiefAttachment.Source]) {
+        guard !uploading, !sources.isEmpty else { return }
+        guard !preparing else {
+            attachmentError = "Wait for the current files to load, then attach more."
+            return
+        }
+        guard sources.count + attachments.count <= ChiefAttachment.maxFiles else {
+            attachmentError = "Attach up to 10 files per message."
+            return
+        }
+        attachmentError = nil
+        preparing = true
+        let available = ChiefAttachment.totalLimit - attachments.reduce(0) { $0 + $1.data.count }
+        Task {
+            defer { preparing = false }
+            do {
+                let additions = try await Task.detached {
+                    var remaining = available
+                    return try sources.map { source in
+                        let file = try ChiefAttachment(source, remaining: remaining)
+                        remaining -= file.data.count
+                        return file
+                    }
+                }.value
+                attachments.append(contentsOf: additions)
+            } catch {
+                attachmentError = error.localizedDescription
+            }
+        }
+    }
+
+    func removeAttachment(_ id: UUID) {
+        guard !uploading else { return }
+        attachments.removeAll { $0.id == id }
+        attachmentError = nil
+    }
+
+    var canSubmit: Bool {
+        ready && !busy && !preparing && !uploading &&
+            (!attachments.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     func submit() {
-        guard ready, !busy, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let request = Request(type: "message", text: draft)
-        guard let data = try? JSONEncoder().encode(request), data.count < 1024 * 1024 - 128 else {
+        guard canSubmit else { return }
+        let hasFiles = !attachments.isEmpty
+        let request = Request(type: hasFiles ? "upload" : "message", text: draft,
+                              files: hasFiles ? attachments.map(\.header) : nil)
+        let limit = 1024 * 1024 - (hasFiles ? 4096 : 128)
+        guard let data = try? JSONEncoder().encode(request), data.count < limit else {
             line("Message exceeds the 1 MiB limit.")
             return
         }
         busy = true
+        attachmentError = nil
+        if hasFiles {
+            // Leave the bytes and text in the composer until the host echoes acceptance.
+            uploading = true
+            write(data + Data([10]), files: attachments.map(\.data))
+            return
+        }
         // Only the host's redacted user event enters the transcript, even after a lost acknowledgement.
         unacknowledged = draft
         write(data + Data([10]))
@@ -671,6 +749,7 @@ final class ChiefChat: ObservableObject {
         if stopping { return "Stopping…" }
         if !running { return takenOver ? "Connected elsewhere" : "Stopped" }
         if !ready { return "Connecting…" }
+        if uploading { return "Uploading…" }
         return busy ? "Working…" : "Ready"
     }
 }
@@ -753,6 +832,34 @@ private struct ChiefBlockView: View {
 private final class ChiefDraftView: NSTextView {
     var onEdit: (String) -> Void = { _ in }
     var onSubmit: () -> Void = {}
+    var onAttach: ([ChiefAttachment.Source]) -> Void = { _ in }
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        ChiefAttachment.pasteTypes + super.readablePasteboardTypes
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        ChiefAttachment.pasteTypes + super.acceptableDragTypes
+    }
+
+    // Keep normal text insertion, selection and undo entirely with the plain-text editor.
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let items = sender.draggingPasteboard.pasteboardItems, readAttachments(items) { return true }
+        return super.performDragOperation(sender)
+    }
+
+    override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if let items = board.pasteboardItems, readAttachments(items) { return true }
+        return super.readSelection(from: board, type: type)
+    }
+
+    func readAttachments(_ items: [NSPasteboardItem]) -> Bool {
+        guard isEditable else { return false }
+        let sources = ChiefAttachment.sources(from: items)
+        guard !sources.isEmpty else { return false }
+        onAttach(sources)
+        return true
+    }
 
     override func didChangeText() {
         super.didChangeText()
@@ -780,6 +887,7 @@ private struct ChiefDraftField: NSViewRepresentable {
     @Binding var text: String
     let heightLimit: CGFloat
     let submit: () -> Void
+    let attach: ([ChiefAttachment.Source]) -> Void
 
     private static let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
 
@@ -809,6 +917,10 @@ private struct ChiefDraftField: NSViewRepresentable {
         let editor = scroll.documentView as! ChiefDraftView
         editor.onEdit = { text = $0 }
         editor.onSubmit = submit
+        editor.onAttach = attach
+        if editor.isEditable != context.environment.isEnabled {
+            editor.isEditable = context.environment.isEnabled
+        }
         // Model changes clear a sent draft or restore an unacknowledged one.
         // Never replace the selection or marked text on ordinary view updates.
         if editor.string != text && !editor.hasMarkedText() {
@@ -842,20 +954,47 @@ private struct ChiefComposer: View {
     let heightLimit: CGFloat
 
     var body: some View {
-        HStack(alignment: .bottom) {
-            ChiefDraftField(text: $chat.draft, heightLimit: heightLimit, submit: chat.submit)
-                .overlay(alignment: .topLeading) {
-                    if chat.draft.isEmpty {
-                        Text("Message the chief").foregroundStyle(.placeholder)
-                            .padding(.leading, 5).allowsHitTesting(false).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+            if !chat.attachments.isEmpty {
+                ChiefAttachmentStrip(chat: chat)
+            }
+            if let error = chat.attachmentError {
+                HStack {
+                    Text(verbatim: error).font(.callout).foregroundStyle(.red)
+                    Button("Dismiss") { chat.attachmentError = nil }.buttonStyle(.link)
+                }
+            }
+            HStack(alignment: .bottom) {
+                Button {
+                    let panel = NSOpenPanel()
+                    panel.allowsMultipleSelection = true
+                    panel.canChooseDirectories = false
+                    panel.prompt = "Attach"
+                    panel.begin { result in
+                        if result == .OK { chat.attach(panel.urls.map(ChiefAttachment.Source.file)) }
+                    }
+                } label: {
+                    if chat.preparing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "paperclip")
                     }
                 }
-                .padding(.vertical, 4)
-                .background(.background, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator).allowsHitTesting(false))
-            Button("Send") { chat.submit() }
-                .disabled(!chat.ready || chat.busy || chat.draft.isEmpty)
+                .disabled(chat.preparing).help("Attach files or images").accessibilityLabel("Attach files")
+                ChiefDraftField(text: $chat.draft, heightLimit: heightLimit, submit: chat.submit, attach: chat.attach)
+                    .overlay(alignment: .topLeading) {
+                        if chat.draft.isEmpty {
+                            Text("Message the chief").foregroundStyle(.placeholder)
+                                .padding(.leading, 5).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator).allowsHitTesting(false))
+                Button("Send") { chat.submit() }.disabled(!chat.canSubmit)
+            }
         }
+        .disabled(chat.uploading)
     }
 }
 

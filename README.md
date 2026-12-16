@@ -396,6 +396,12 @@ Press Return to send a message. Shift-Return and Option-Return insert a line
 break. Pasting keeps paragraph breaks. The message field grows to about 15 lines
 or 40% of the window height, whichever comes first, then scrolls inside.
 
+Use the paperclip to choose files, drop them on the message field or paste a
+screenshot or files. Click the × on a chip to remove it. You can send attachments
+with or without text. Each message can include up to 10 files, 10 MiB each and
+20 MiB total. The chief sees supported images directly and can open other files
+with Read. The mini keeps the uploaded copies for 30 days.
+
 You can select and copy text in Markdown messages. Expand a tool summary to see
 each call. For a pending approval, read the reason and check the command before
 choosing **Allow** or **Deny**.

@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from . import agents, chief_copy
+from . import agents, chief_copy, chief_uploads
 from .ids import new_id
 from .store import Store
 
@@ -244,6 +244,7 @@ def record(store: Store, home: Path) -> int:
     code = chief_copy.current(home)
     runs = 0
     with agents.locked(home, "chief-usage"):
+        chief_uploads.cleanup(store)
         for cwd in (code.parent, home.resolve() / "chief-memory"):
             transcripts = [(path, "") for path in sorted(transcript_paths(cwd, "*.jsonl"))]
             for meta in sorted(transcript_paths(cwd, "*/subagents/agent-*.meta.json")):
