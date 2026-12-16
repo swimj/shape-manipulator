@@ -37,14 +37,13 @@ def _tool_path() -> str:
     return os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
 
 
-def _install_launcher(home: Path) -> None:
+def _install_launcher(launcher: Path, command: str) -> None:
     # Resolving the Python symlink would lose the venv. launchd also needs
     # the installing shell's absolute tool directories to find Claude, Codex and gh.
     content = os.fsencode(
         f"export PATH={shlex.quote(_tool_path())}\n"
-        f'exec {shlex.quote(sys.executable)} -m shape_manipulator.cli "$@"\n'
+        f"exec {shlex.quote(sys.executable)} {command}\n"
     )
-    launcher = home / _LAUNCHER
     if not launcher.exists() or launcher.read_bytes() != content:
         _replace_file(launcher, content)
 
@@ -108,7 +107,33 @@ def definitions(cfg: Config, home: Path) -> dict[str, bytes]:
         if role in ("chief-usage", "chief-host") and (claude_dir := os.environ.get("CLAUDE_CONFIG_DIR")):
             job["EnvironmentVariables"]["CLAUDE_CONFIG_DIR"] = str(Path(claude_dir).expanduser().resolve())
         result[label] = plistlib.dumps(job)
+    if cfg.service_runbook:
+        root = home / "service"
+        label = job_label(home, "service")
+        log = str(root / "logs" / "service.log")
+        result[label] = plistlib.dumps({
+            "Label": label,
+            "ProgramArguments": ["/bin/sh", str(root / "launch")],
+            "WorkingDirectory": str(root),
+            "KeepAlive": {"PathState": {str(root / "current"): True}},
+            "StandardOutPath": log, "StandardErrorPath": log,
+        })
     return result
+
+
+def _retire_service(home: Path, directory: Path, domain: str) -> None:
+    """Remove a formerly declared job on reinstall, keeping the entire install root."""
+    label = job_label(home, "service")
+    path = directory / f"{label}.plist"
+    if not path.is_file():
+        return
+    with agents.locked(home, "service"):
+        target = f"{domain}/{label}"
+        if subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            subprocess.run(["launchctl", "bootout", target], check=True)
+        path.unlink()
+        print(f"Retired {label}")
 
 
 def install(cfg: Config, home: Path, render_only: Path | None = None, *, upgrading: bool = False) -> None:
@@ -119,22 +144,31 @@ def install(cfg: Config, home: Path, render_only: Path | None = None, *, upgradi
     with agents.locked(home, "install-launchd"):
         if render_only is None:
             ensure_reviewer_token(cfg, home, wait=False)
-            _install_launcher(home)
+            _install_launcher(home / _LAUNCHER, '-m shape_manipulator.cli "$@"')
+            if not cfg.service_runbook:
+                _retire_service(home, directory, domain)
         for label, content in jobs.items():
+            role = label.rsplit(".", 1)[1]
             path = directory / f"{label}.plist"
             installed = path.read_bytes() if path.exists() else None
             changed = installed != content
             loaded = False
             with ExitStack() as locks:
                 if render_only is None:
+                    if role == "service":
+                        from .service_runbook import prepare
+
+                        locks.enter_context(agents.locked(home, role))
+                        root = home / "service"
+                        prepare(root)
+                        _install_launcher(root / "launch", "-I -m shape_manipulator.service_runbook")
                     loaded = subprocess.run(["launchctl", "print", f"{domain}/{label}"],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-                    if loaded and changed and installed == _legacy_plist(content):
+                    if role != "service" and loaded and changed and installed == _legacy_plist(content):
                         changed = False
                     if changed and loaded:
-                        role = label.rsplit(".", 1)[1]
                         # A shaper tick may still be delivering work under the dispatcher lock.
-                        roles = {"serve": SERVER_LOCKS,
+                        roles = {"serve": SERVER_LOCKS, "service": [],
                                  "shaper": ["shaper", "dispatcher"], "wiki-rebuild": ["compactor"]}.get(role, [role])
                         try:
                             for lock in roles:

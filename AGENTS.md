@@ -112,6 +112,8 @@ project codebases ("codelines") and manages the work that flows into them:
   list and cannot be joined again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records.
+- **Managed service**: an instance can opt into one local project server on the mini.
+  Justin deploys a merged version explicitly from the terminal. See [the runbook guide](docs/service.md).
 - **The lesson reviewer** considers local intervention lessons weekly. It drafts an
   upstream sm issue, a project intake item or a reason to drop a lesson. Only the chief
   records Justin's decision. On his explicit word, the chief can revise an active lesson's wording
@@ -146,8 +148,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 ## Principles (from `docs/spec.md`, "Scope and principles")
 
 - **Control plane vs data plane.** This repo and its store are the control plane. Codelines are
-  the data plane. They meet only through two pipes: dispatch (approved packet out) and harvest
-  (merged PR back). The investigator reads a published copy of the fetched base and the
+  the data plane. Work flows through dispatch (approved packet out) and harvest
+  (merged PR back). An optional service runbook is the project-owned interface
+  for local deploys. The investigator reads a published copy of the fetched base and the
   recorded worktrees of running, blocked, pr_open and merge_blocked packets. Its PR reads
   are scoped to PRs recorded on the instance's packets in the project repository. The chief delegates
   worktree and open-PR questions. With `project.repo_path` configured, the chief reads the
@@ -200,6 +203,8 @@ src/shape_manipulator/
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
   harvest.py             # harvester: PR state, merges, follow-ups
+  service.py             # local deploys, health checks, rollback and service history
+  service_runbook.py     # versioned project commands and LaunchAgent entry point
   pr_feedback.py         # feedback requests, PR identity and verified revision outcomes
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
@@ -389,6 +394,37 @@ selected instances when nothing changed. For `policy.harvest_interval_seconds` a
 `policy.shaper_custodial_interval_hours`, refresh the LaunchAgent plists with
 `sm -i <project> install-launchd` or `sm upgrade --finish`. A server restart alone
 leaves the timers unchanged.
+
+## Managed project service
+
+An optional `[service]` table in the instance config has one key,
+`runbook = "ops/service.toml"`, relative to the configured project root.
+`install-launchd` and `sm upgrade --finish` install or refresh a separate
+KeepAlive job. Removing the declaration retires that job at the next refresh
+and preserves the service directory. Leave service locks out of the `sm serve` restart sequence.
+No merge or timer deploys the app.
+
+The project's TOML runbook has `version = 1`, `build` and `start` argument
+arrays, optional string `env` entries and `[health]` with a `command` array or
+loopback HTTP `url` and a positive `timeout_seconds` (default 15). Optional
+`[[pre_deploy]]` entries run their `command` in order after the build. A failure
+blocks the switch unless `blocking = false`. The project manages migrations
+and backups while the old app is live. Rollback restores only the code.
+
+`sm -i <project> service deploy [--commit SHA]` fetches the project base and
+requires the selected commit to be reachable from its tip. Each attempt gets
+its own `service/releases/<sha>-<start-seq>/`. After the build and steps sm
+atomically switches `service/current`, restarts the job and checks health.
+Failure after the switch restores and checks the prior release when available.
+Keep three releases including current and previous. Never prune the persistent
+`service/data/` and `service/logs/` directories. Commands get `SM_SERVICE_DATA_DIR`,
+`SM_SERVICE_LOG_DIR` and `SM_SERVICE_COMMIT`.
+
+`sm service status` reports the job state and last deploy. `sm service logs [-n N]`
+tails the combined log. `sm service restart` and `sm service rollback` health-check
+the result and share the nonblocking deploy lock. Service events have no index
+tables or shaping signals. Chief status and `sm status` include their latest
+outcomes on declared instances. Failures also use `notify_command`.
 
 ## Execution modes
 

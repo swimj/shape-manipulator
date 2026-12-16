@@ -171,6 +171,40 @@ under `[policy]` in the instance's `config.toml` to override it. If filing fails
 shows the approved proposal and error. The chief can retry the same approval after the
 problem is resolved.
 
+### Run a local project server
+
+For one personal app on the mini, set `repo_path` and `base_branch` under
+`[project]` and add this optional section to the instance's `config.toml`.
+
+```toml
+[service]
+runbook = "ops/service.toml"
+```
+
+Commit the [version 1 runbook](docs/service.md) to the project's base branch.
+It gives `build` and `start` as argument arrays, optional string values in `env`
+and a `[health]` command or local HTTP URL with `timeout_seconds`. Ordered
+`[[pre_deploy]]` commands block on failure unless marked `blocking = false`.
+The project owns backups and migrations. The old server stays live through
+those steps. Rollback restores code only.
+
+```sh
+sm -i demo install-launchd
+sm -i demo service deploy                  # latest fetched origin/<base_branch>
+sm -i demo service deploy --commit 71a224d # a specific commit on that branch
+sm -i demo service status
+sm -i demo service logs -n 80
+sm -i demo service restart
+sm -i demo service rollback
+```
+
+Deploys are manual. A failed build or blocking step leaves the current process
+alone. A failed start or health check restores the previous server when available
+and appears under **Needs you** in `sm status`. The service job runs independently
+of `sm serve`. Use `SM_SERVICE_DATA_DIR` and `SM_SERVICE_LOG_DIR` for persistent
+files outside the three retained releases. Omitting `[service]` leaves the
+instance without an app job.
+
 ### Hand-off merges
 
 The harvester checks for merges every minute by default. To change the interval, set
