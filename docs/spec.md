@@ -553,7 +553,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `chief_launch(launch_id?)` | chief | Read the boot identified by SessionStart. Omit the ID for the instance's latest attempt. The result links to the previous boot of the same Claude conversation. |
 | `sync_schedule(at?, outcome?)` | chief | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"`. Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. |
 | `sync_set_interval(days)` | chief | Set Justin's chosen recurrence in the instance config. The next held or skipped sync uses it. |
-| `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
+| `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
 | `pr_feedback(id, message)` | chief | Queue Justin’s exact words for the original thread to revise its open hand-off PR. Accepts a handle or full id. |
@@ -902,7 +902,8 @@ inherits the draft’s implementer tier. The editor flags conflicts and lets Jus
 stage a model before choosing its compatible effort and tier.
 
 Justin can edit merge policy, hand-off lanes, chief shell access and idle timeout,
-implementer pins and temporary overrides, and named routes. Other settings, including
+the runbook path under **Managed service**, implementer pins and temporary overrides,
+and named routes. Other settings, including
 launchd timers, sync interval and the hold revisit interval, are read-only.
 **Update draft** keeps the edits in memory per SSH host and instance. The tab marks
 changed rows and lists each old and proposed value. Justin can edit or undo a change,
@@ -1144,6 +1145,7 @@ the chief checks which value was saved and reports the failure separately.
 | When edits take effect | Settings |
 | --- | --- |
 | Automatic reload when the chief host is idle, or the next terminal chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
+| Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. The hosted chief reloads when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
@@ -1172,7 +1174,7 @@ the chief checks which value was saved and reports the failure separately.
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` returns effective values in `implementer` and the active keys' `until` and `pinned` fields in `implementer_overrides`.
 - A plain set replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell and idle settings, merge policy, hand-off lane count, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell and idle settings, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Saving a settings batch
@@ -1189,7 +1191,8 @@ The JSON object maps each edited public key to one operation. It must be nonempt
 and contain unique keys. Each set has a string `value`. Implementer keys also
 accept a string `until` with the same syntax as `--until`. For `routes.NAME`,
 `value` is the model and optional `effort` defaults to the model’s catalog choice.
-Use `{"clear":true}` alone to remove a named route or restore an active override’s pin.
+Use `{"clear":true}` alone to remove a service declaration or named route, or to restore
+an active override’s pin.
 Read-only and redacted rows, private identifiers, offline edits and multi-instance
 batches are refused. The single-key forms remain available.
 
@@ -1205,8 +1208,21 @@ Mac saves.
 
 ### Managed project service
 
-An instance opts in with `[service]` in its private configuration. The project
-commits the [runbook](service.md) to the configured base branch. An instance
+The chief captures a normal project packet for the [runbook](service.md) and
+retirement of any self-managed launcher. After merge, on Justin's explicit word,
+it requests approval to set `service.runbook`. The CLI equivalent is
+`sm -i <project> config service.runbook ops/service.toml`. Omit the path to read
+the setting or use `--clear` to remove the entire `[service]` table.
+
+Config load and edits require a nonempty relative file path without `..`
+components. Edits and the Settings view warn if sm cannot verify a regular
+file at that path in the configured checkout's last fetched `origin/<base>`
+or, without that ref, its local base branch. Verification never fetches or
+blocks an otherwise valid save. The settings revision includes the path.
+
+Justin runs `sm -i <project> install-launchd` on the mini to install or retire
+the job. Before offering the first deploy the chief checks that the job is
+loaded and confirms retirement of the old launcher with Justin. An instance
 without a declaration has no service job, status section, checks or service
 tools in discovery. Calls from a stale client return “No managed service”
 without running commands or recording events. Dispatch and harvest never

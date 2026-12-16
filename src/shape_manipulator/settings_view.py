@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 
 from . import config, inspection
@@ -12,6 +13,9 @@ CHIEF = "The Mac app's chief reloads automatically when idle."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 EDITABLE = {
     "project.merge_policy": "At the next hand-off kickoff.",
+    "service.runbook": ("Path from the repository root. The server reads it on next use. "
+                        "The Mac chief reloads tools when idle. Relaunch terminal chiefs. "
+                        "Run sm install-launchd to add or retire the job."),
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
     "policy.chief_shell": CHIEF + " Terminal chiefs pick up changes at launch or resume.",
     "policy.chief_idle_seconds": CHIEF,
@@ -61,6 +65,29 @@ def validation_message(cfg: config.Config, error: ValueError) -> str:
     return re.sub(inspection.TOKEN_PATTERN, "[redacted]", detail)
 
 
+def runbook_warning(cfg: config.Config, value: str | None) -> str:
+    """Inspect committed files without fetching or relying on the working tree."""
+    if not value:
+        return ""
+    repo = cfg.project.get("repo_path")
+    if not isinstance(repo, str) or not repo:
+        return "Warning: Set project.repo_path to verify the runbook on the base branch."
+    try:
+        for prefix in ("refs/remotes/origin/", "refs/heads/"):
+            result = subprocess.run(
+                ["git", "--literal-pathspecs", "ls-tree", "--full-tree", "-z",
+                 prefix + cfg.base_branch, "--", str(Path(value))],
+                cwd=Path(repo).expanduser(), capture_output=True, timeout=3,
+            )
+            if result.returncode == 0:
+                if result.stdout.startswith((b"100644 blob ", b"100755 blob ")):
+                    return ""
+                return "Warning: No regular file at this path on the last known base branch. Check the merge and path."
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return "Warning: Could not verify the runbook. Check project.repo_path and fetch the base branch."
+
+
 def settings_view(cfg: config.Config, home: Path) -> dict:
     from .launchd import job_installed
 
@@ -75,12 +102,14 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         editable = canonical in EDITABLE
         if editable:
             note = EDITABLE[canonical]
+            if key == "service.runbook" and (warning := runbook_warning(cfg, cfg.service_runbook)):
+                note = f"{warning} {note}"
         if isinstance(value, bool):
             value = str(value).lower()
         row = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
         if editable and "[redacted]" not in (title, value, fields.get("effort"), fields.get("pinned")):
             row["editable"] = True
-            row["restart"] = managed and not key.startswith("policy.chief_")
+            row["restart"] = managed and key != "service.runbook" and not key.startswith("policy.chief_")
         groups.setdefault(group, []).append(row)
 
     policy = public["policy"]
@@ -97,6 +126,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
     add("Routes", "routes.NAME", "Add route", None)
     add("Chief", "policy.chief_shell", "Shell access", policy["chief_shell"], choices=["true", "false"])
     add("Chief", "policy.chief_idle_seconds", "Idle timeout (seconds)", policy["chief_idle_seconds"])
+
+    add("Managed service", "service.runbook", "Runbook path", public["service"]["runbook"])
 
     for key, title, note in (
         ("sync_interval_days", "Sync interval (days)", "When a sync is next held or skipped."),

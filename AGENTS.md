@@ -256,7 +256,7 @@ chief’s redacted public settings, including unpinned defaults, without writing
 Opening Settings also reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Implementer and route menus narrow by model and flag conflicting
 efforts or tiers before confirmation. Missing catalog choices leave text entry available.
-Merge policy, lanes, chief shell and idle settings, implementer defaults and overrides,
+Merge policy, lanes, chief shell and idle settings, the runbook path, implementer defaults and overrides,
 and named routes share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits
@@ -373,7 +373,7 @@ sync or Justin's decision to skip schedules the next one that many days from now
 
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
 It accepts the chief shell and idle settings, merge policy, hand-off lane count,
-named routes and public implementer keys. Each instance validates an edit
+the service runbook, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
 For an implementer key, add `--until 23:59` for local time today or supply a future ISO
@@ -407,11 +407,18 @@ leaves the timers unchanged.
 
 ## Managed project service
 
-An optional `[service]` table in the instance config has one key,
-`runbook = "ops/service.toml"`, relative to the configured project root.
+The chief files a project packet for the runbook and retirement of any existing
+launcher. After merge, declare it through the approved chief settings tool,
+**Settings → Managed service** or `sm -i <project> config service.runbook ops/service.toml`.
+Use a nonempty repository-relative path without `..`. sm warns if it can't verify
+a regular file on the last known base. The optional `[service]` table has only
+`runbook`. Use `sm -i <project> config service.runbook --clear` to remove the table.
+The server reads it on next use. Service tools change on idle host reload or
+terminal relaunch with `sm -i <project> chief --continue`.
 `install-launchd` and `sm upgrade --finish` install or refresh a separate
 KeepAlive job. Removing the declaration retires that job at the next refresh
-and preserves the service directory. Leave service locks out of the `sm serve` restart sequence.
+and preserves the service directory. The chief guides Justin through the separate
+installation step on the mini before offering to ship. Leave service locks out of the `sm serve` restart sequence.
 No merge or timer deploys the app.
 
 The project's TOML runbook has `version = 1`, `build` and `start` argument

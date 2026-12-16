@@ -36,7 +36,7 @@ def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
         if not isinstance(edit, dict):
             raise ValueError(f"{key} requires an edit object")
         if edit.get("clear") is True and len(edit) == 1:
-            if (section == "routes" and name in cfg.routes) or row.get("until"):
+            if key == "service.runbook" or (section == "routes" and name in cfg.routes) or row.get("until"):
                 continue
             raise ValueError(f"{key} has no route or override to clear")
         allowed = {"value"}
@@ -60,7 +60,11 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     for key, edit in edits.items():
         section, name = key.split(".", 1)
         value = edit.get("value")
-        if section == "routes":
+        if key == "service.runbook":
+            config.set_service_runbook(doc, value)
+            if inspection.public_identifier(cfg, value, inspection.LOCAL_PATH) == "[redacted]":
+                raise ValueError("service.runbook requires a path that can be shown in public settings")
+        elif section == "routes":
             if name == "light":
                 doc.get("policy", {}).pop("light_implementers", None)
             if value is None:

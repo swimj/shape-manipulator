@@ -11,3 +11,6 @@ Justin to run a command or leave the app, even if older instructions suggest it.
 
 For a ready attached plan, point Justin to the packet in Work. For an interactive
 research thread, confirm its topic and that it is ready. Keep join commands out of chat.
+
+For managed service setup or retirement, point Justin to the runbook guide's
+LaunchAgent instructions for the mini. The app cannot install or retire that job.

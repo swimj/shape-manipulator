@@ -47,6 +47,10 @@ with the new instance name.
    - Agree on a first sync time with Justin. The chief records it with
      `sync_schedule(at=...)`, including the UTC offset.
    - Ask the chief to capture Justin's first idea with `intake_add`.
+   - For a [managed local app](service.md), ask the chief for a project packet
+     covering the runbook and retirement of any existing launcher. After merge,
+     approve the `service.runbook` setting and repeat `sm -i my-project install-launchd`
+     to install the service job. Confirm the cutover before saying “ship it”.
 
 6. **Verify the instance.**
    - [ ] `sm -i my-project verify` reports that the index matches event replay.

@@ -255,12 +255,16 @@ private struct EditSetting: View {
                 if row.adding {
                     TextField("Route name", text: $edit.name)
                     if duplicate { Text("That route exists. Edit it from the list.").foregroundStyle(.red) }
+                } else if row.isRunbook && row.value != nil {
+                    Toggle("Clear managed service", isOn: $edit.clear)
                 } else if row.isRoute || row.until != nil {
                     Toggle(row.isRoute ? "Remove this route" : "Restore permanent pin", isOn: $edit.clear)
                 }
                 if !edit.clear {
                     if let values = selection?.values {
                         menu(row.isRoute ? "Model" : row.title, value: $edit.value, choices: values)
+                    } else if row.isRunbook {
+                        TextField("Runbook path", text: $edit.value, prompt: Text("ops/service.toml"))
                     } else if let choices = row.choices {
                         Picker("New value", selection: $edit.value) {
                             ForEach(choices, id: \.self) { Text(verbatim: $0).tag($0) }

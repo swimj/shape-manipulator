@@ -341,11 +341,45 @@ def test_upgrade_refreshes_job_independently_of_serve(app, monkeypatch):
     assert app.process is old and old.poll() is None
 
 
+def test_config_runbook_checks_fetched_base_and_preserves_handwritten_table(app, capsys):
+    path = app.home / "config.toml"
+    path.write_text(path.read_text().replace('runbook = "ops/app.toml"', "runbook = 'ops/app.toml'  # keep"))
+    original = path.read_bytes()
+    assert cli.main(["config", "service.runbook"]) == 0
+    assert capsys.readouterr().out == "service.runbook = ops/app.toml\n"
+    git(app.repo, "switch", "-c", "feature")
+    (app.repo / "ops/app.toml").rename(app.repo / "ops/other.toml")
+    git(app.repo, "add", ".")
+    git(app.repo, "commit", "-m", "unmerged rename")
+    assert cli.main(["config", "service.runbook", "ops/app.toml"]) == 0
+    assert not capsys.readouterr().err
+    assert path.read_bytes() == original
+    assert cli.main(["config", "service.runbook", "ops/other.toml"]) == 0
+    assert "base branch" in capsys.readouterr().err
+    assert config.load(path).service_runbook == "ops/other.toml"
+    assert cli.main(["config", "service.runbook", "--clear"]) == 0
+    assert config.load(path).service_runbook is None
+    assert cli.main(["config", "service.runbook", "ops/app.toml"]) == 0
+    assert not capsys.readouterr().err
+    assert config.load(path).service_runbook == "ops/app.toml"
+    assert not app.actions
+
+
+@pytest.mark.parametrize("value", ["", "  ", ".", "/ops/book", "ops/../book", "ops/\0book"])
+def test_invalid_runbook_edit_leaves_config_intact(value, capsys):
+    path = config.root() / "demo/config.toml"
+    config.init(path, project_name="demo")
+    original = path.read_bytes()
+    assert cli.main(["config", "service.runbook", value]) == 1
+    assert "relative file path inside the repository" in capsys.readouterr().err
+    assert path.read_bytes() == original
+
+
 def test_removing_declaration_retires_the_job_on_reinstall(app, tmp_path):
     app.service.deploy()
     old, release = app.process, app.current.resolve()
-    with config.edit_config(app.home / "config.toml") as doc:
-        del doc["service"]
+    assert cli.main(["config", "service.runbook", "--clear"]) == 0
+    assert "[service]" not in (app.home / "config.toml").read_text()
     assert cli.main(["install-launchd", "--render-only", str(tmp_path / "plists")]) == 0
     assert app.plist.exists() and old.poll() is None
     assert cli.main(["install-launchd"]) == 0

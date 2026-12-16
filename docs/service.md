@@ -6,6 +6,11 @@ readiness check and data safety procedures.
 
 ## 1. Commit a runbook
 
+Ask the chief to file a packet in the project for the runbook. Include
+retirement of any existing LaunchAgent, installer or other launcher. Document
+how to preserve the app's data and stop the old job before the first managed
+deploy so two processes can't compete for the same port.
+
 For example, add `ops/service.toml` and the executable scripts it calls to the
 project's base branch. Replace the example commands and port with the app's.
 
@@ -56,16 +61,25 @@ blocking = true
 
 ## 2. Enable the job
 
-Set `[project]`'s `repo_path` and `base_branch` in the instance's private
-`config.toml`. Add the path relative to the repository root.
+Check the [project checkout and base branch](onboarding.md). After the
+runbook merges, tell the chief to set `service.runbook` and approve the edit.
+You can also set **Settings → Managed service → Runbook path** or run
 
-```toml
-[service]
-runbook = "ops/service.toml"
+```sh
+sm -i demo config service.runbook ops/service.toml
 ```
 
-Use the pinned installation from the mini's desktop login. For an instance
-called `demo`, run
+Use a nonempty path relative to the repository root with no `..` components.
+sm warns if it can't verify a regular file on the last fetched base branch
+or its local fallback. If warned, check the path and refresh the base before
+deploying. The setting is saved even if verification fails.
+
+The server reads the setting on next use. The chief needs a reload for the
+service tools. The Mac chief reloads when idle. For the terminal chief, exit
+and run `sm -i demo chief --continue`.
+
+Installing the job is a separate step outside the chief's tools. From the
+mini's desktop login, use the pinned installation to run
 
 ```sh
 sm -i demo install-launchd
@@ -119,5 +133,7 @@ previous. It never prunes `service/data/` or `service/logs/`.
 
 If an interrupted switch leaves an unconfirmed release, ask the chief to roll back or run
 `sm -i demo service rollback` to return to the last confirmed version.
-To retire the server, remove `[service]` and run `sm -i demo install-launchd`.
-This stops and removes the job while keeping the service directory intact.
+To retire the server, ask the chief to clear the runbook, clear it in
+Settings or run `sm -i demo config service.runbook --clear`. This removes
+the entire `[service]` table. Run `sm -i demo install-launchd` to stop and
+remove the job while keeping the service directory intact.

@@ -175,22 +175,22 @@ problem is resolved.
 
 ### Run a local project server
 
-For one personal app on the mini, set `repo_path` and `base_branch` under
-`[project]` and add this optional section to the instance's `config.toml`.
+Tell the chief you want sm to manage an app on the mini. It files a project
+packet for the [version 1 runbook](docs/service.md) and retirement of any
+existing launcher. Once the packet merges into the configured base branch,
+approve the chief's setting change, use **Settings → Managed service** or run
+`sm -i demo config service.runbook ops/service.toml` with the committed path.
 
-```toml
-[service]
-runbook = "ops/service.toml"
-```
-
-Commit the [version 1 runbook](docs/service.md) to the project's base branch.
-It gives `build` and `start` as argument arrays, optional string values in `env`
+The runbook gives `build` and `start` as argument arrays, optional string values in `env`
 and a `[health]` command or local HTTP URL with `timeout_seconds`. Ordered
 `[[pre_deploy]]` commands block on failure unless marked `blocking = false`.
 The project owns backups and migrations. The old server stays live through
 those steps. Rollback restores code only.
 
-Run `sm -i demo install-launchd` to install the job. Then tell the chief
+Run `sm -i demo install-launchd` in the mini's desktop session to install the job.
+The server reads the setting on next use. The Mac chief reloads its tools when
+idle. For a terminal chief, exit and run `sm -i demo chief --continue`.
+Once the old launcher is retired and the job is loaded, tell the chief
 “ship it” to deploy the latest merged code, or give it a specific commit.
 After a merge the chief offers to ship and waits for your answer. Only your
 explicit request authorizes `service_deploy`, `service_restart` or
@@ -217,8 +217,8 @@ A failed build or blocking step leaves the current process
 alone. A failed start or health check restores the previous server when available
 and appears under **Needs you** in `sm status`. The service job runs independently
 of `sm serve`. Use `SM_SERVICE_DATA_DIR` and `SM_SERVICE_LOG_DIR` for persistent
-files outside the three retained releases. Omitting `[service]` leaves the
-instance without an app job.
+files outside the three retained releases. To retire the job, run
+`sm -i demo config service.runbook --clear` followed by `sm -i demo install-launchd`.
 
 ### Hand-off merges
 
@@ -316,7 +316,7 @@ Refresh and ⌘R start a fresh read for the selected project, including during a
 
 Open **Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes,
-chief shell access or idle timeout, implementer defaults or a named route. You can also
+chief shell access or idle timeout, the runbook path, implementer defaults or a named route. You can also
 add or remove routes and set or clear temporary overrides. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
 for one change or **Discard** for the whole draft. Switching projects and reloading
