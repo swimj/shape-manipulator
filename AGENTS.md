@@ -318,6 +318,11 @@ An incompatible handshake or unknown frame stops retries with a visible diagnost
 Stop requires confirmation during a turn. A takeover leaves the old client disconnected.
 The terminal chief remains the primary interface.
 
+The Chief composer sends a nonblank draft with Return unless an input method
+is composing text. Shift-Return and Option-Return insert newlines. Preserve
+pasted line breaks through `chat.submit()`. The field grows up to 15 lines or
+40% of the chat height, then scrolls. Sending resets it to one line.
+
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki tab reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
 rebuild comparison in memory per host and instance. A change in the live snapshot’s

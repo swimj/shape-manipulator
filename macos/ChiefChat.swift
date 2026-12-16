@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Combine
 import SwiftUI
 
@@ -749,7 +750,117 @@ private struct ChiefBlockView: View {
     }
 }
 
+private final class ChiefDraftView: NSTextView {
+    var onEdit: (String) -> Void = { _ in }
+    var onSubmit: () -> Void = {}
+
+    override func didChangeText() {
+        super.didChangeText()
+        onEdit(string)
+    }
+
+    override func insertTab(_ sender: Any?) { window?.selectNextKeyView(self) }
+    override func insertBacktab(_ sender: Any?) { window?.selectPreviousKeyView(self) }
+
+    override func keyDown(with event: NSEvent) {
+        // Let the input method consume Return while choosing a candidate.
+        guard !hasMarkedText(), event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.modifierFlags.intersection([.shift, .option, .command, .control]) {
+        case []: onSubmit()
+        case .shift, .option: insertNewline(nil)
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+private struct ChiefDraftField: NSViewRepresentable {
+    @Binding var text: String
+    let heightLimit: CGFloat
+    let submit: () -> Void
+
+    private static let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+
+        let editor = ChiefDraftView(frame: scroll.contentView.bounds)
+        editor.isRichText = false
+        editor.importsGraphics = false
+        editor.smartInsertDeleteEnabled = false
+        editor.allowsUndo = true
+        editor.font = Self.font
+        editor.drawsBackground = false
+        editor.isVerticallyResizable = true
+        editor.isHorizontallyResizable = false
+        editor.autoresizingMask = [.width]
+        editor.textContainer?.widthTracksTextView = true
+        editor.setAccessibilityLabel("Message the chief")
+        scroll.documentView = editor
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let editor = scroll.documentView as! ChiefDraftView
+        editor.onEdit = { text = $0 }
+        editor.onSubmit = submit
+        // Model changes clear a sent draft or restore an unacknowledged one.
+        // Never replace the selection or marked text on ordinary view updates.
+        if editor.string != text && !editor.hasMarkedText() {
+            editor.undoManager?.removeAllActions(withTarget: editor)
+            editor.string = text
+            editor.scrollRangeToVisible(editor.selectedRange())
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        let layout = NSLayoutManager()
+        let line = layout.defaultLineHeight(for: Self.font)
+        let cap = max(line, min(15 * line, heightLimit))
+        if text.isEmpty || width == 0 { return CGSize(width: width, height: line) }
+
+        // SwiftUI probes multiple widths. Measure without reflowing the live editor.
+        let storage = NSTextStorage(string: text, attributes: [.font: Self.font])
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(forBoundingRect: CGRect(x: 0, y: 0, width: width, height: cap), in: container)
+        // The empty line after a final newline has no glyphs.
+        let bottom = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
+        return CGSize(width: width, height: min(cap, max(line, ceil(bottom))))
+    }
+}
+
+private struct ChiefComposer: View {
+    @ObservedObject var chat: ChiefChat
+    let heightLimit: CGFloat
+
+    var body: some View {
+        HStack(alignment: .bottom) {
+            ChiefDraftField(text: $chat.draft, heightLimit: heightLimit, submit: chat.submit)
+                .overlay(alignment: .topLeading) {
+                    if chat.draft.isEmpty {
+                        Text("Message the chief").foregroundStyle(.placeholder)
+                            .padding(.leading, 5).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .padding(.vertical, 4)
+                .background(.background, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.separator).allowsHitTesting(false))
+            Button("Send") { chat.submit() }
+                .disabled(!chat.ready || chat.busy || chat.draft.isEmpty)
+        }
+    }
+}
+
 struct ChiefView: View {
+    @ViewState private var composerLimit: CGFloat = .infinity
     @ObservedObject var chat: ChiefChat
 
     var body: some View {
@@ -799,15 +910,10 @@ struct ChiefView: View {
                 }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
             if chat.running {
-                HStack {
-                    TextField("Message the chief", text: $chat.draft, axis: .vertical)
-                        .lineLimit(1...5)
-                        .onSubmit { chat.submit() }
-                    Button("Send") { chat.submit() }
-                        .disabled(!chat.ready || chat.busy || chat.draft.isEmpty)
-                }
+                ChiefComposer(chat: chat, heightLimit: composerLimit)
             }
         }.padding()
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerLimit = $0 * 0.4 }
         .onAppear { chat.reattach() }
         .onDisappear { chat.detach() }
         .alert("Stop this Chief session?", isPresented: $chat.confirmStop) {
