@@ -16,6 +16,7 @@ from tempfile import TemporaryFile
 from uuid import uuid4
 
 from . import chief_attach as wire, chief_host, launchd
+from .chief_history import History
 
 INDEX_STRIDE = 256
 REPLAY_EVENTS = 2048
@@ -42,6 +43,7 @@ class Session:
         self.reason = ""
         self.conversation_id = None
         self.chat: chief_host.Conversation | None = None
+        self.history: History | None = None
         self.client = None
         self.loop = asyncio.get_running_loop()
         self.idle_since: float | None = None
@@ -120,6 +122,8 @@ class Session:
 
     def publish(self, kind: str, **fields):
         """The SDK adapter has already selected and redacted these fields."""
+        if kind == "ready" and self.history:
+            fields["before"] = self.history.end
         event = {"type": kind, **fields}
         line = wire.encode({"seq": self.sequence + 1, **event})
         if len(line) > wire.FRAME_LIMIT:
@@ -260,7 +264,7 @@ class Session:
                     await self.closed.wait()
                     return
                 request = wire.decode(line)
-                if not wire.valid_request(request):
+                if not wire.valid_request(request, history_end=self.history.end if self.history else 0):
                     return
                 if request["type"] == "stop":
                     self.stop("Chief stopped.")
@@ -268,6 +272,18 @@ class Session:
                     return
                 if not self.client:
                     return
+                if request["type"] == "history":
+                    # Keep the SDK reader live. Only this attachment can receive
+                    # the page, and it never enters the forward replay log.
+                    page = await asyncio.to_thread(self.history.page, request["before"], self.chat.tokens)
+                    if self.writer is not writer:
+                        return
+                    if self.stopped.is_set():
+                        await self.closed.wait()
+                        return
+                    writer.write(wire.encode(page))
+                    await asyncio.wait_for(writer.drain(), 10)
+                    continue
                 try:
                     await self.chat.request(self.client, request, echo_user=True)
                 except Exception:
@@ -299,6 +315,8 @@ class Session:
                 self.conversation_id = launch.session.id
                 self.timeout = cfg.policy["chief_idle_seconds"]
                 self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish)
+                if args.resume:
+                    self.history = await asyncio.to_thread(History.capture, stack, self.home, launch.session.id)
                 if not self.stopped.is_set():
                     await chief_host.serve(launch, self.chat, self.drive)
             return 0

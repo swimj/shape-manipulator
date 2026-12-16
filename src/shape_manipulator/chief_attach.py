@@ -22,7 +22,7 @@ from .store import open_reader
 SOCKET = "chief.sock"
 LAST_END = "chief-end.json"
 FRAME_LIMIT = 1024 * 1024
-PROTOCOL = 1
+PROTOCOL = 2
 PROTOCOL_ERROR = "Incompatible Chief tab protocol. Update the app and sm on the mini."
 
 
@@ -59,8 +59,11 @@ def is_uuid(value) -> bool:
         return False
 
 
-def valid_request(frame: dict) -> bool:
+def valid_request(frame: dict, *, history_end: int = 0) -> bool:
     kind = frame.get("type")
+    if kind == "history":
+        return (frame.keys() == {"type", "before"} and type(frame["before"]) is int
+                and 0 < frame["before"] <= history_end)
     if kind == "message":
         text = frame.get("text")
         # Reserve space for the sequence and envelope of the echoed user event.
@@ -73,7 +76,8 @@ def valid_request(frame: dict) -> bool:
 
 
 def valid_attach(frame: dict) -> bool:
-    if (frame.keys() != {"type", "existing", "resume", "stream", "after"} or frame["type"] != "attach"
+    if (frame.keys() != {"type", "protocol", "existing", "resume", "stream", "after"} or frame["type"] != "attach"
+            or type(frame["protocol"]) is not int or frame["protocol"] != PROTOCOL
             or type(frame["existing"]) is not bool or type(frame["after"]) is not int
             or not 0 <= frame["after"] < 2**63):
         return False
@@ -191,9 +195,7 @@ def handshake(sock: socket.socket, hello: dict) -> bool:
     except (ConnectionError, TimeoutError):
         first = {}
     kind = first.get("type")
-    # Ordinary v1 attachments predate the explicit version. Keep them available
-    # for chats left running on a host without upgrade support.
-    protocol = first.get("protocol", 1)
+    protocol = first.get("protocol") if kind == "attached" else first.get("protocol", PROTOCOL)
     if (type(protocol) is not int or protocol != PROTOCOL
             or kind not in ("attached", "absent", "error")
             or (kind == "attached" and not is_uuid(first.get("stream")))):
@@ -243,7 +245,7 @@ def run(args) -> int:
             raise ValueError
         if args.status and (args.resume or args.after or args.stream or args.keepalive):
             raise ValueError
-        hello = {"type": "attach", "existing": args.reattach, "after": args.after,
+        hello = {"type": "attach", "protocol": PROTOCOL, "existing": args.reattach, "after": args.after,
                  "resume": str(UUID(args.resume)) if args.resume is not None else None, "stream": args.stream}
         if not valid_attach(hello):
             raise ValueError
