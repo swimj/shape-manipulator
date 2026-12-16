@@ -15,3 +15,7 @@ returned join command. To continue either kind of thread in the Codex desktop
 or phone app, he types `/app` in that session, then exits terminal Codex to
 release control. If a thread is missing on another device, sending one message
 in it on the mini can make it appear.
+
+For managed service setup or retirement, give Justin
+`sm -i {project} install-launchd` to run as the mini's desktop user after
+the setting is saved. Resume the chief as above to refresh its tools.
