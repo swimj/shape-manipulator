@@ -22,6 +22,7 @@ MAX_EVENTS = 50
 PAYLOAD_BYTES = 2048
 MAX_LINES = 200
 ARTIFACT_BYTES = 16 * 1024
+LOCAL_PATH = r"[\w ./+~()-]+"
 TOKEN_PATTERN = r"(?<!\w)(?:gh[pousr]_|github_pat_|sk[-_]|xox[baprs]-|AKIA)[A-Za-z0-9_-]{12,}"
 
 
@@ -63,7 +64,6 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
                 result[field] = public_text(value if sep else argv[i + 1])
         return result
 
-    local_path = r"[\w ./+~()-]+"
     repo_slug = r"[\w.-]+/[\w.-]+"
     agents = {role: agent(cfg.agents[role]) for role in config.DEFAULT_AGENTS}
     agents["chief"] = agent(["claude", *config.JUDGMENT_MODEL])
@@ -77,12 +77,13 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
     settings = config.ImplementerSettings(cfg.implementer)
     return {
         "server": {"host": public_text(cfg.host, r"[\w.:\[\]-]+"), "port": cfg.port,
-                   "db_path": public_text(str(cfg.db_path), local_path)},
-        "project": {"name": public_text(cfg.name, local_path), "merge_policy": cfg.merge_policy,
+                   "db_path": public_text(str(cfg.db_path), LOCAL_PATH)},
+        "project": {"name": public_text(cfg.name, LOCAL_PATH), "merge_policy": cfg.merge_policy,
                     "base_branch": public_text(cfg.base_branch),
                     "github": public_text(cfg.project.get("github"), repo_slug),
-                    "repo_path": public_text(cfg.project.get("repo_path"), local_path),
-                    "worktree_root": public_text(cfg.project.get("worktree_root") or str(home / "worktrees"), local_path)},
+                    "repo_path": public_text(cfg.project.get("repo_path"), LOCAL_PATH),
+                    "worktree_root": public_text(cfg.project.get("worktree_root") or str(home / "worktrees"), LOCAL_PATH)},
+        "service": {"runbook": public_text(cfg.service_runbook, LOCAL_PATH)},
         "agents": agents,
         "implementer": {key: public_text(settings.values.get(key)) for key in config.IMPLEMENTER_KEYS},
         "implementer_overrides": {

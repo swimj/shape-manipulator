@@ -477,6 +477,34 @@ def test_broken_chief_wake_pipe_does_not_fail_a_commit(tmp_path):
     store.close()
 
 
+def test_runbook_setting_changes_live_chief_tools_and_restart_notice(monkeypatch, tmp_path):
+    home = tmp_path / "demo"
+    monkeypatch.setenv("SM_HOME", str(home))
+    cfg, _ = config.init(home / "config.toml", project_name="demo", port=free_port())
+
+    def discovery():
+        tools = {tool.name: tool.description for tool in call(cfg, "chief", "__list__").tools}
+        version = re.search(r"tools_version=([0-9a-f]{64})", tools["chief_reload"]).group(1)
+        return version, "service_deploy" in tools
+
+    with serving(cfg, cli._core(cfg)):
+        initial, declared = discovery()
+        assert not declared
+        assert cli.main(["config", "service.runbook", "ops/app.toml"]) == 0
+        assert payload(call(cfg, "chief", "config_view"))["service"]["runbook"] == "ops/app.toml"
+        current, declared = discovery()
+        assert declared and current != initial
+        loaded = payload(call(cfg, "chief", "chief_reload", {"tools_version": initial}))
+        args = {"guidance_version": loaded["guidance_version"], "tools_version": initial}
+        notice = payload(call(cfg, "chief", "status", args))["chief_guidance_stale"]
+        assert notice == loaded["tools_require_restart"]
+        assert "sm -i demo chief --continue" in notice
+        assert cli.main(["config", "service.runbook", "--clear"]) == 0
+        assert discovery() == (initial, False)
+        loaded = payload(call(cfg, "chief", "chief_reload", {"tools_version": current}))
+        assert "chief --continue" in loaded["tools_require_restart"]
+
+
 def test_missing_tools_version_requires_restart(server):
     cfg, _ = server
     loaded = payload(call(cfg, "chief", "chief_reload"))

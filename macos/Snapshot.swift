@@ -364,6 +364,7 @@ struct Setting: Decodable, Identifiable {
 
     var id: String { key }
     var isRoute: Bool { key.hasPrefix("routes.") }
+    var isRunbook: Bool { key == "service.runbook" }
     var adding: Bool { key == "routes.NAME" }
     var implementer: Bool { key.hasPrefix("implementer.") }
     var displayed: String {
@@ -393,6 +394,7 @@ struct SettingEdit: Identifiable {
 
     var key: String { setting.adding ? "routes." + name : setting.key }
     var proposed: String {
+        if clear && setting.isRunbook { return "(unset)" }
         if clear { return setting.isRoute ? "(removed)" : setting.pinned ?? "(unpinned)" }
         if setting.isRoute { return value + " · " + (effort.isEmpty ? "catalog default" : effort) }
         if !until.isEmpty { return "\(value) (until \(until), then \(setting.pinned ?? setting.value ?? "unpinned"))" }

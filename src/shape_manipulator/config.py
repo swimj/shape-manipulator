@@ -445,6 +445,20 @@ def validate_sync_interval(days: int) -> None:
         raise ValueError("policy.sync_interval_days must be a positive whole number")
 
 
+def validate_service_runbook(value: Any) -> str:
+    if (not isinstance(value, str) or not value.strip() or "\0" in value
+            or Path(value).is_absolute() or not Path(value).parts or ".." in Path(value).parts):
+        raise ValueError("service.runbook must be a relative file path inside the repository")
+    return value
+
+
+def set_service_runbook(doc: tomlkit.TOMLDocument, value: str | None) -> None:
+    if value is None:
+        doc.pop("service", None)
+    elif validate_service_runbook(value) != doc.get("service", {}).get("runbook"):
+        doc.setdefault("service", {})["runbook"] = value
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.exists():
@@ -467,10 +481,7 @@ def from_document(path: Path, data: dict) -> Config:
         service = data["service"]
         if not isinstance(service, dict) or set(service) != {"runbook"}:
             raise ValueError("[service] requires exactly one key, runbook")
-        runbook = service["runbook"]
-        if (not isinstance(runbook, str) or not runbook.strip() or "\0" in runbook
-                or Path(runbook).is_absolute() or not Path(runbook).parts or ".." in Path(runbook).parts):
-            raise ValueError("service.runbook must be a relative file path inside the repository")
+        runbook = validate_service_runbook(service["runbook"])
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):

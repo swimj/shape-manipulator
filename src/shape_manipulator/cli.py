@@ -30,7 +30,7 @@ from .core import (
     observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
-from .settings_view import EDITABLE, catalog_view, settings_view, validation_message
+from .settings_view import EDITABLE, catalog_view, runbook_warning, settings_view, validation_message
 from .store import Store, dumps
 
 if TYPE_CHECKING:
@@ -1046,6 +1046,15 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     if key == "routes" or key.startswith("routes."):
         return _route_config(home, args, doc)
     path = home / "config.toml"
+    if key == "service.runbook":
+        cfg = config.load(path)
+        old = cfg.service_runbook or "(unset)"
+        if doc is None:
+            return old, old
+        config.set_service_runbook(doc, value)
+        if warning := runbook_warning(cfg, value):
+            print(f"{home.name}: {warning}", file=sys.stderr)
+        return old, value or "(unset)"
     if key == "policy.chief_idle_seconds":
         old = str(config.load(path).policy["chief_idle_seconds"])
         if doc is None:
@@ -1207,6 +1216,8 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
                     args._edits = parse_batch(args.batch, cfg, view)
                     old = doc.as_string()
                     stage_batch(doc, cfg, home, args._edits)
+                    if warning := runbook_warning(cfg, args._edits.get("service.runbook", {}).get("value")):
+                        print(warning, file=sys.stderr)
                     new = doc.as_string()
                 else:
                     old, new = _config_value(home, args, doc, until)
@@ -1239,8 +1250,8 @@ def cmd_config(args: argparse.Namespace) -> int:
             return _failure(args, 2, "--batch requires --if-current and accepts only --restart", "error: ")
     elif args.restart and args.key is None:
         return _failure(args, 2, "--restart requires a config key", "error: ")
-    if args.clear and (not route_key or args.value is not None):
-        return _failure(args, 2, "--clear requires routes.NAME without a model", "error: ")
+    if args.clear and (args.value is not None or not (route_key or args.key == "service.runbook")):
+        return _failure(args, 2, "--clear requires routes.NAME or service.runbook without a value", "error: ")
     if args.key in ("routes", "routes.default") and (args.value is not None or args.clear):
         return _failure(args, 2, "set or clear routes.NAME, or use implementer keys to edit the default", "error: ")
     if args.effort is not None and not (route_key and args.value is not None):
@@ -1577,7 +1588,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
-                        "policy.chief_idle_seconds, implementer.KEY, routes or routes.NAME")
+                        "policy.chief_idle_seconds, service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",
@@ -1589,7 +1600,7 @@ def build_parser() -> argparse.ArgumentParser:
                           help="override an implementer pin until local HH:MM today or an ISO datetime")
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
-    override.add_argument("--clear", action="store_true", help="remove the named route")
+    override.add_argument("--clear", action="store_true", help="remove the named route or service declaration")
     p.add_argument("--effort", metavar="EFFORT", help="effort for routes.NAME MODEL (catalog default if omitted, required offline)")
     p.add_argument("--restart", action="store_true",
                    help="with any key, restart managed servers after active work finishes")

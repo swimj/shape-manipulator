@@ -806,13 +806,14 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
-                "routes.NAME", *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)}
+                "service.runbook", "routes.NAME", *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)}
     assert set(EDITABLE) == expected == {key for key, row in rows.items() if row.get("editable")}
     for key, note in EDITABLE.items():
         assert note and note in help_text and rows[key]["note"] == note
         assert cli._config_key(key.replace("NAME", "small"))
     assert all(row["note"] for row in rows.values())
     assert rows["project.merge_policy"]["restart"] and not rows["policy.chief_shell"]["restart"]
+    assert not rows["service.runbook"]["restart"]
     assert rows["policy.sync_interval_days"]["value"] == "7"
     assert rows["policy.hold_revisit_days"]["value"] == "10"
     assert rows["policy.harvest_interval_seconds"]["value"] == "60"
@@ -901,6 +902,32 @@ def test_app_settings_refuse_project_mismatch(catalog, monkeypatch, capsys):
 def batch(revision, edits, *flags):
     raw = edits if isinstance(edits, str) else json.dumps(edits)
     return cli.main(["-i", "demo", "config", "--if-current=" + revision, "--batch=" + raw, *flags])
+
+
+def test_batch_service_runbook(catalog, capsys):
+    path, _, _ = catalog
+    key = "service.runbook"
+    revision, rows = public_rows(capsys)
+    assert rows[key]["value"] is None
+    original = path.read_bytes()
+    assert batch(revision, {key: {"value": "../book"}, "policy.handoff_lanes": {"value": "2"}}) == 1
+    assert "relative file path" in capsys.readouterr().err
+    assert path.read_bytes() == original
+    token = config.load(path).tokens["chief"]
+    assert batch(revision, {key: {"value": f"ops/{token}.toml"}}) == 1
+    error = capsys.readouterr().err
+    assert "public settings" in error and token not in error
+    assert path.read_bytes() == original
+    assert batch(revision, {key: {"value": "ops/my app.toml"}}) == 0
+    assert "Warning" in capsys.readouterr().err
+    changed, rows = public_rows(capsys)
+    assert changed != revision and rows[key]["value"] == "ops/my app.toml"
+    assert "Warning" in rows[key]["note"]
+    assert batch(revision, {key: {"clear": True}}) == 1
+    assert "Settings changed" in capsys.readouterr().err
+    assert batch(changed, {key: {"clear": True}}) == 0
+    assert "[service]" not in path.read_text()
+    assert public_rows(capsys)[0] == revision
 
 
 def test_batch_atomic_policy_restart_and_stale_revision(catalog, launchctl, monkeypatch, capsys):

@@ -258,7 +258,8 @@ def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monk
             assert "chief shell" in sm(*args, code=2)
         # Even a direct client of the only socket available to arbitrary programs can only read.
         before = (home / "config.toml").read_bytes()
-        for args in (["config", "routes.light", "--clear"], ["config", "policy.chief_shell", "--restart"],
+        for args in (["config", "service.runbook", "--clear"], ["config", "service.runbook", "ops/app.toml"],
+                     ["config", "routes.light", "--clear"], ["config", "policy.chief_shell", "--restart"],
                      ["config", "--all-instances"], ["config", "implementer.model", "--clear-override"],
                      ["-idemo", "config", "merge_policy", "auto"], ["config", "roles.chief"],
                      ["mcp-config", "chief"], ["call", "intake_add", "text=hidden"], ["dispatch"], ["upgrade"]):
@@ -324,6 +325,10 @@ for line in sys.stdin:
             assert config.load(path).implementer["model"] == "demo"
             await run("routes.light", "--clear")
             assert "light" not in config.load(path).routes
+            assert "service.runbook = ops/app.toml" in await run("service.runbook", "ops/app.toml")
+            assert config.load(path).service_runbook == "ops/app.toml"
+            assert "(unset)" in await run("service.runbook", "--clear")
+            assert config.load(path).service_runbook is None
             key = "policy.handoff_lanes"
             assert await run(key, "3") == f"{key} = 3\n"
             assert "review" in await run("merge_policy", "auto", code=1)
