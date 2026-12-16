@@ -20,9 +20,33 @@ EDITABLE = {
 }
 
 
+def catalog_view(cfg: config.Config, home: Path) -> dict:
+    from .implementer import model_choices, read_catalog
+
+    def visible(value: str) -> bool:
+        return bool(value) and inspection.public_identifier(cfg, value) == value
+
+    catalog, defaults = read_catalog(cfg, home)
+    models = {}
+    for entry in catalog:
+        if not visible(entry["model"]):
+            continue
+        choices = {key: list(dict.fromkeys(filter(visible, options)))
+                   for key, options in model_choices(entry).items()}
+        if entry.get("defaultReasoningEffort") in choices["reasoning_effort"]:
+            choices["default_effort"] = entry["defaultReasoningEffort"]
+        models[entry["model"]] = choices
+    return {"models": models, "defaults": {k: v for k, v in defaults.items() if visible(v)}}
+
+
 def validation_message(cfg: config.Config, error: ValueError) -> str:
     """Catalog errors can quote a configured model, effort or tier."""
     detail = str(error)
+    # Both the choice validator and the catalog default lookup can list private IDs.
+    message, separator, options = detail.partition(". Valid options: ")
+    if separator and options != "(none).":
+        names = options.removesuffix(".").split(", ")
+        detail = message + separator + ", ".join(inspection.public_identifier(cfg, name) for name in names) + "."
     for token in cfg.tokens.values():
         if token:
             detail = detail.replace(token, "[redacted]")

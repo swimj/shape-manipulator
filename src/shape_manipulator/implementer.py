@@ -53,19 +53,41 @@ def archive_finished_thread(cfg: Config, store: Store, instance_dir: Path, packe
         logging.getLogger(__name__).warning("Could not archive Codex thread for %s: %s", packet_id, exc)
 
 
+def model_choices(entry: dict[str, Any]) -> dict[str, list[str]]:
+    choices = {"reasoning_effort": [e["reasoningEffort"] for e in entry["supportedReasoningEfforts"]]}
+    if "serviceTiers" in entry or "additionalSpeedTiers" in entry or entry.get("defaultServiceTier"):
+        tiers = ["default", *(t["id"] for t in entry.get("serviceTiers", []))]
+        if entry.get("defaultServiceTier"):
+            tiers.append(entry["defaultServiceTier"])
+        tiers.extend(entry.get("additionalSpeedTiers", []))
+        choices["service_tier"] = list(dict.fromkeys(tiers))
+    return choices
+
+
 def _choices(catalog: list[dict[str, Any]], model: str | None) -> dict[str, list[str]]:
     entries = {m["model"]: m for m in catalog}
     choices = {"model": list(entries)}
     if model in entries:
-        entry = entries[model]
-        choices["reasoning_effort"] = [e["reasoningEffort"] for e in entry["supportedReasoningEfforts"]]
-        if "serviceTiers" in entry or "additionalSpeedTiers" in entry or entry.get("defaultServiceTier"):
-            tiers = ["default", *(t["id"] for t in entry.get("serviceTiers", []))]
-            if entry.get("defaultServiceTier"):
-                tiers.append(entry["defaultServiceTier"])
-            tiers.extend(entry.get("additionalSpeedTiers", []))
-            choices["service_tier"] = list(dict.fromkeys(tiers))
+        choices.update(model_choices(entries[model]))
     return choices
+
+
+def read_catalog(cfg: Config, home: Path) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Read all models once and resolve missing defaults without writing any pins."""
+    cwd = Path(cfg.project.get("repo_path") or home).expanduser()
+    settings = ImplementerSettings(cfg.implementer)
+    defaults = {}
+    with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
+        server.initialize()
+        catalog = list(codex_app.model_entries(server))
+        if any(key not in settings.values for key in IMPLEMENTER_KEYS):
+            try:
+                discovered = codex_app.discover_settings(server, cwd, settings.pins, catalog)
+                defaults = {k: v for k, v in discovered.items() if k not in settings.values}
+            except (OSError, codex_app.AppServerError):
+                # A retired pin can prevent discovery. Keep the model picker available.
+                pass
+    return catalog, defaults
 
 
 def _validate_choices(values: dict[str, str], edited_key: str, choices: dict[str, list[str]]) -> None:

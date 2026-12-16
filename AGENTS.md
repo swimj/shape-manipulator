@@ -242,6 +242,9 @@ under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
 The **Settings** tab reads `sm -i <project> config --json` on demand. It shows the
 chief’s redacted public settings, including unpinned defaults, without writing pins.
+Opening Settings also reads `config --json --catalog` separately. Reloads reuse those
+public Codex choices. Implementer and route menus narrow by model and flag conflicting
+efforts or tiers before confirmation. Missing catalog choices leave text entry available.
 Merge policy, lanes, chief shell and idle settings, implementer defaults and overrides,
 and named routes accept confirmed changes. The tab sends one `sm config` command with
 `--if-current` to check the displayed public revision under the config lock.
