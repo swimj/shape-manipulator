@@ -70,7 +70,8 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"restack_job", "implementer", "refs", "labels", "item_ids", "wiki_refs", "source_seqs", "completion", "wiki_delta"}
+JSON_COLUMNS = {"referenced_by", "restack_job", "implementer", "refs", "labels", "item_ids",
+                "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 
 
@@ -290,6 +291,14 @@ def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[st
              "attachment_count": r["attachment_count"] or 0,
              "age_hours": round((now - datetime.fromisoformat(r["ts"])).total_seconds() / 3600, 2),
              "new_since_last_look": r["created_seq"] > last_look} for r in rows]
+
+
+def reference_sources(store: Store) -> list[dict[str, Any]]:
+    rows = store.query("""
+        SELECT id, summary, pinned, json_array_length(referenced_by) AS citations, attachment_cleanup_at
+        FROM handins WHERE state='reference' ORDER BY created_seq
+    """)
+    return [{**dict(row), "pinned": bool(row["pinned"])} for row in rows]
 
 
 def unseen_app_actions(store: Store) -> list[dict[str, Any]]:
@@ -781,12 +790,23 @@ class Core:
             " JOIN events e ON e.seq = h.created_seq WHERE h.id = ?", (id,)))
         if row is None:
             raise HandleError(f"no hand-in {id!r}")
-        row["attachments"] = handin_files.describe(self.instance_dir, id, json.loads(row["attachments"] or "[]"))
-        if row["attachments"] and row["state"] == "dismissed":
-            row["attachment_cleanup_at"] = self.store.query_one(
-                "SELECT json_extract(payload, '$.attachment_cleanup_at') FROM events"
-                " WHERE kind = 'handin_dismissed' AND subject = ?", (id,))[0]
+        row.pop("cleanup_seq")
+        return self._with_files(row)
+
+    def _with_files(self, row: dict[str, Any]) -> dict[str, Any]:
+        row["pinned"] = bool(row["pinned"])
+        row["attachments"] = handin_files.describe(self.instance_dir, row["id"], json.loads(row["attachments"] or "[]"))
         return row
+
+    @handle("chief", "research")
+    def reference_list(self, caller: Caller) -> list[dict[str, Any]]:
+        rows = _rows(self.store.query("""
+            SELECT h.id, h.summary, h.source, h.note, h.pinned, h.referenced_by, h.attachment_cleanup_at,
+                   json_extract(e.payload, '$.attachments') AS attachments
+            FROM handins h JOIN events e ON e.seq = h.created_seq
+            WHERE h.state = 'reference' ORDER BY h.created_seq
+        """))
+        return [self._with_files(row) for row in rows]
 
     def _pending_handin(self, caller: Caller, id: str) -> dict[str, Any]:
         row = self.handin_get(caller, id)
@@ -802,16 +822,36 @@ class Core:
 
     @handle("chief", writes=True)
     def handin_dismiss(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
-        _nonempty(reason, "reason")
+        return self._review_handin(caller, id, "dismissed", {"reason": _nonempty(reason, "reason")})
+
+    @handle("chief", writes=True)
+    def handin_reference(self, caller: Caller, id: str, note: str | None = None) -> dict[str, Any]:
+        fields = {} if note is None else {"note": _nonempty(note, "note")}
+        return self._review_handin(caller, id, "reference", fields)
+
+    def _review_handin(self, caller: Caller, id: str, state: str, fields: dict) -> dict[str, Any]:
         with self.store.transaction():
             row = self._pending_handin(caller, id)
             now = self.clock()
-            retention = {}
-            if row["attachments"]:
-                retention["attachment_cleanup_at"] = utc_iso(now + handin_files.RETENTION)
-            ev = self.store.append("handin_dismissed", actor=caller.actor, subject=id, ts=utc_iso(now),
-                                   payload={"reason": reason, **retention})
-        return {"id": id, "seq": ev.seq, "state": "dismissed", **retention}
+            if deadline := handin_files.cleanup_deadline(now, state, row["pinned"], row):
+                fields["attachment_cleanup_at"] = deadline
+            kind = "handin_referenced" if state == "reference" else "handin_dismissed"
+            ev = self.store.append(kind, actor=caller.actor, subject=id, ts=utc_iso(now), payload=fields)
+        return {"id": id, "seq": ev.seq, "state": state, **fields}
+
+    @handle("chief", writes=True)
+    def handin_pin(self, caller: Caller, id: str, pinned: bool) -> dict[str, Any]:
+        _require(type(pinned) is bool, "pinned must be a boolean")
+        with self.store.transaction():
+            row = self._handin(id)
+            if row["pinned"] == pinned:
+                return {"id": id, "pinned": pinned, "attachment_cleanup_at": row["attachment_cleanup_at"]}
+            now = self.clock()
+            deadline = handin_files.cleanup_deadline(now, row["state"], pinned, row)
+            fields = {"pinned": pinned, "attachment_cleanup_at": deadline}
+            ev = self.store.append("handin_pin_changed", actor=caller.actor, subject=id, ts=utc_iso(now),
+                                   payload=fields)
+        return {"id": id, "seq": ev.seq, **fields}
 
     @handle("chief", writes=True)
     def item_label(self, caller: Caller, id: str, add: list[str] | None = None,
@@ -898,6 +938,7 @@ class Core:
             through = self.store.max_seq()
             merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
             inbox = pending_handins(self.store, last_look, now) if caller.role != "shaper" else None
+            sources = reference_sources(self.store) if inbox is not None else None
             app_actions = None
             questions = None
             if caller.role == "chief":
@@ -977,6 +1018,7 @@ class Core:
             result["sync"] = sync
         if inbox is not None:
             result["handin_inbox"] = inbox
+            result["reference_sources"] = sources
         if app_actions is not None:
             result["app_actions_since_last_look"] = app_actions
         if due_holds is not None:
@@ -1832,23 +1874,31 @@ class Core:
 
     @handle("chief", writes=True)
     def context_write(self, caller: Caller, path: str, content: str, description: str | None = None,
-                      provenance: str | None = None) -> dict[str, Any]:
-        return self._change_context(caller, path, _nonempty(content, "content"), description, provenance)
+                      provenance: str | None = None, source_ids: list[str] | None = None) -> dict[str, Any]:
+        return self._change_context(caller, path, _nonempty(content, "content"), description, provenance, source_ids)
 
     @handle("chief", writes=True)
-    def context_delete(self, caller: Caller, path: str, provenance: str | None = None) -> dict[str, Any]:
-        return self._change_context(caller, path, None, None, provenance)
+    def context_delete(self, caller: Caller, path: str, provenance: str | None = None,
+                       source_ids: list[str] | None = None) -> dict[str, Any]:
+        return self._change_context(caller, path, None, None, provenance, source_ids)
 
     def _change_context(self, caller: Caller, path: str, content: str | None, description: str | None,
-                        provenance: str | None) -> dict[str, Any]:
+                        provenance: str | None, source_ids: list[str] | None) -> dict[str, Any]:
         try:
             project_context.validate_path(path)
         except ValueError as exc:
             raise HandleError(str(exc)) from exc
-        payload = {}
+        payload: dict[str, Any] = {}
         if provenance is not None:
             payload["provenance"] = _nonempty(provenance, "provenance")
+        if source_ids is not None:
+            _require(isinstance(source_ids, list) and all(isinstance(s, str) for s in source_ids),
+                     "source_ids must be a list of reference source IDs")
+            payload["source_ids"] = list(dict.fromkeys(source_ids))
         with self.store.transaction():
+            for source_id in payload.get("source_ids", []):
+                source = self.store.query_one("SELECT 1 FROM handins WHERE id=? AND state='reference'", (source_id,))
+                _require(source is not None, f"unknown reference source {source_id!r}")
             docs = project_context.documents(self.store)
             if content is None:
                 _require(path in docs, "No such context document")

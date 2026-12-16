@@ -133,23 +133,32 @@ def publish(home: Path, handin_id: str, sources: list[Path] | list[Attachment]) 
                 raise
 
 
+def cleanup_deadline(now: datetime, state: str, pinned: bool, handin: dict) -> str | None:
+    if state in ("reference", "dismissed") and not pinned and not handin["referenced_by"] and handin["attachments"]:
+        return utc_iso(now + RETENTION)
+    return None
+
+
 def cleanup(store: Store, home: Path, now: datetime) -> None:
-    """Retire a bounded batch in dismissal order, outside any database write lock."""
+    """Serialize the eligibility check and removal with pins and context edits."""
     cursor = "handin-file-cleanup"
-    after = store.get_cursor(cursor)
     cutoff = utc_iso(now)
-    rows = store.query("""
-        SELECT d.seq, h.id, json_extract(d.payload, '$.attachment_cleanup_at') AS deadline
-        FROM events d JOIN handins h ON h.id = d.subject
-        WHERE d.kind = 'handin_dismissed' AND d.seq > ? AND h.state = 'dismissed'
-        ORDER BY d.seq LIMIT 100
-    """, (after,))
-    through = after
-    for row in rows:
-        if row["deadline"]:
-            if row["deadline"] > cutoff:
-                break
-            # Never pass an arbitrary event subject to a recursive delete.
+    for _ in range(100):
+        # Hold the write lock for just one directory. A new deadline from an
+        # unpin gets a fresh sequence even if the cursor passed the dismissal.
+        with store.transaction():
+            row = store.query_one("""
+                SELECT id, cleanup_seq, attachment_cleanup_at FROM handins
+                WHERE cleanup_seq > ? AND state IN ('dismissed', 'reference')
+                  AND pinned = 0 AND referenced_by = '[]' AND attachment_cleanup_at IS NOT NULL
+                ORDER BY cleanup_seq LIMIT 1
+            """, (store.get_cursor(cursor),))
+            if row is None or row["attachment_cleanup_at"] > cutoff:
+                return
+            # Only act on a canonical deadline and a single hand-in directory.
+            deadline = row["attachment_cleanup_at"]
+            if utc_iso(datetime.fromisoformat(deadline)) != deadline:
+                raise ValueError("invalid hand-in attachment deadline")
             if not re.fullmatch(r"hin_[0-9A-HJKMNP-TV-Z]{26}", row["id"]):
                 raise ValueError("invalid hand-in id for attachment cleanup")
             with _directory(home) as fd:
@@ -157,6 +166,4 @@ def cleanup(store: Store, home: Path, now: datetime) -> None:
                     shutil.rmtree(row["id"], dir_fd=fd)
                 except FileNotFoundError:
                     pass  # A retry after deletion or a restored database without files.
-        through = row["seq"]
-    if through > after:
-        store.set_cursor(cursor, through)
+            store.set_cursor(cursor, row["cleanup_seq"])

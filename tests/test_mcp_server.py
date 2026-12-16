@@ -22,7 +22,7 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 
 from shape_manipulator import agents, chief_events, cli, config, launchd, mcp_server
 from shape_manipulator.config import Config
-from shape_manipulator.core import HANDLES, Caller, Core
+from shape_manipulator.core import HANDLES, Caller, Core, receive_handin
 from shape_manipulator.mcp_server import http_app
 from shape_manipulator.store import Store, utc_iso
 
@@ -119,6 +119,44 @@ def test_context_tools_and_startup_publication(tmp_path):
     with serving(cfg, core):
         assert args["content"] in (folder / args["path"]).read_text()
         assert payload(call(cfg, "chief", "context_read"))["version"] == failure["version"]
+    core.store.close()
+
+
+def test_reference_review_and_private_citations(tmp_path):
+    home, folder = tmp_path / "demo", tmp_path / "docs"
+    cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=home, db_path=home / "state.db",
+                 project={"context_path": str(folder)})
+    core = cli._core(cfg)
+    source = receive_handin(core.store, "Vision", "Outside chief", b"Private brief", [], [])
+    pending = receive_handin(core.store, "Other", "Outside chief", b"Other brief", [], [])
+    with serving(cfg, core):
+        def chief(tool, **args):
+            return payload(call(cfg, "chief", tool, args))
+
+        chief("handin_reference", id=source, note="Private note")
+        chief("handin_pin", id=source, pinned=True)
+        status = chief("status")
+        assert [h["id"] for h in status["handin_inbox"]] == [pending]
+        assert status["reference_sources"] == [
+            {"id": source, "summary": "Vision", "pinned": True, "citations": 0, "attachment_cleanup_at": None}]
+        full = chief("handin_get", id=source)
+        assert full["state"] == "reference" and full["item_id"] is None and full["pinned"] is True
+        assert full["note"] == "Private note" and not core.store.query("SELECT * FROM items")
+        assert not agents.has_work(core.store, "shaper")
+        assert call(cfg, "chief", "handin_accept", {"id": source}).is_error
+        assert call(cfg, "chief", "handin_reference", {"id": source}).is_error
+        args = {"path": "DIGEST.md", "content": "For gardeners", "provenance": "Private interview"}
+        for bad in ("hin_unknown", pending):
+            assert call(cfg, "chief", "context_write", dict(args, source_ids=[source, bad])).is_error
+        assert not folder.exists() and not chief("reference_list")[0]["referenced_by"]
+        chief("context_write", **args, source_ids=[source])
+        assert call(cfg, "chief", "context_delete", {"path": args["path"], "source_ids": ["unknown"]}).is_error
+        for file in folder.iterdir():
+            assert source not in file.read_text() and "Private" not in file.read_text()
+        assert source not in str(payload(call(cfg, "shaper", "shaper_context")))
+        chief("context_delete", path=args["path"], source_ids=[source])
+        assert [r["kind"] for r in chief("reference_list")[0]["referenced_by"]] == [
+            "context_written", "context_deleted"]
     core.store.close()
 
 
