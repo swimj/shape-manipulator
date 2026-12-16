@@ -869,6 +869,8 @@ Claude returns a JSON object with a `pages` array. Each entry contains a unique 
 
 ### Native Mac client
 
+Development and release builds copy the committed `macos/Tangram.icns` into `Contents/Resources/` and fail if the file is missing or empty. The icon contains PNGs for 16, 32, 128, 256 and 512 points at both 1x and 2x. Only `macos/make_icon.py` renders the artwork from `macos/Tangram.swift`.
+
 The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
 
 The app keeps each host and instance’s last successful snapshot and fetch time in memory. Switching projects immediately displays that snapshot and its “Updated” time while a fresh snapshot loads. A project without cached data shows the loading indicator. If the selected read fails, the error appears alongside any cached snapshot.
