@@ -193,7 +193,9 @@ Run `sm -i demo install-launchd` to install the job. Then tell the chief
 After a merge the chief offers to ship and waits for your answer. Only your
 explicit request authorizes `service_deploy`, `service_restart` or
 `service_rollback`. The chief names the commit and short subject as it deploys,
-then checks the result. You can keep talking during the build.
+then reports the result. You can keep talking during the build. The terminal
+chief gets a live notice when a deploy, restart or rollback finishes, including
+any automatic recovery, even if you started the action from the command line.
 
 Ask whether the app is running or what failed. The chief can use
 `service_status` and `service_logs` freely. Its investigator and background

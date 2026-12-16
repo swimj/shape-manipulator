@@ -83,7 +83,8 @@ project codebases ("codelines") and manages the work that flows into them:
   the background while Justin and the chief continue their conversation.
   The open chief also receives sm channel notices for new proposals at the end of
   a shaper pass, merges, blocked hand-offs, attached plans ready to join, PR feedback
-  that produces a verified fix or leaves a question, answered research and a due sync.
+  that produces a verified fix or leaves a question, answered research, a due sync
+  and managed service outcomes.
   It reads the referenced records and tells Justin in the terminal or through Remote Control.
   For an attached plan it gives him `sm -i <project> attach <handle>` to run in a terminal on the mini.
 - **Background research**: on Justin's request, the chief records his question and refs with
@@ -440,9 +441,11 @@ are granted. Keep the chief's shell out of `service/`.
 
 The chief's three changing tools start a worker in `sm serve`. It holds the CLI's
 nonblocking lock and returns the start event's sequence before fetching or
-running commands. Follow `service_status.last_action` and `last_event` for
-automatic recovery. The chief repeats the selected SHA and short subject from
-`deploy_target` during deploy. It reports a failure's step, reason, rollback
+running commands. The connected terminal chief receives one live notice per
+completed action, including terminal commands. A failure and its automatic
+rollback share one notice. Check `service_status.last_action` and `last_event`
+for details or missed notices. The chief repeats the selected SHA and short
+subject from `deploy_target` during deploy. It reports a failure's step, reason, rollback
 outcome and last log lines. Chief actions use `human:chief`, terminal commands
 use `human:service` and automatic recovery uses `system:service`.
 
@@ -843,8 +846,8 @@ Claude Code `2.1.341` (interactive chief background tasks):
   Claude Code's local development channel confirmation in the terminal at launch.
   The chief's HTTP client requests the channel with its role token and `X-SM-Channel`.
   It uses the MCP 2025 handshake and a live SSE GET on the same `/mcp` URL. Notices
-  carry generated handles only. The chief reads the titles and details through its
-  existing tools. Disconnected sessions catch up through status.
+  carry fixed text, generated references and service steps. The chief reads titles
+  and details through its existing tools. Disconnected sessions catch up through status.
   [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
 
 Claude Code `2.1.347` and Python Agent SDK `0.2.194` (chief shell)

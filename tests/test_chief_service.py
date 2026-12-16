@@ -11,7 +11,7 @@ from shape_manipulator import agents, cli, config, research, service
 from shape_manipulator.core import HANDLES, Caller, Core, HandleError
 from shape_manipulator.inspection import ARTIFACT_BYTES
 
-from test_mcp_server import call, free_port, payload, serving
+from test_mcp_server import call, connected_chief, free_port, payload, serving
 from test_service import app, bad_health
 
 
@@ -44,7 +44,7 @@ def test_chief_service_lifecycle_over_mcp(app, core):
         assert status["running"]
         return status
 
-    with serving(cfg, core):
+    with serving(cfg, core), connected_chief(cfg) as notices:
         assert {t.name for t in call(cfg, "chief", "__list__").tools} == set(HANDLES)
         assert not payload(call(cfg, "chief", "service_status"))["running"]
         assert call(cfg, "chief", "service_deploy", {"commit": "HEAD"}).is_error
@@ -53,6 +53,7 @@ def test_chief_service_lifecycle_over_mcp(app, core):
 
         second = app.commit(feature="next")
         status = change("deploy", commit=app.first[:12])
+        assert next(notices)["params"]["content"] == f"sm event. Service deployed: {app.first[:7]}, healthy."
         first = status["current"]
         assert first.startswith(app.first) and status["previous"] is None
         assert status["last_deploy"]["kind"] == "service_deploy_succeeded"
@@ -61,16 +62,23 @@ def test_chief_service_lifecycle_over_mcp(app, core):
         assert payload(call(cfg, "chief", "service_logs", {"lines": 1}))["log_tail"] == f"ready {app.first}\n"
 
         status = change("deploy")
+        assert next(notices)["params"]["content"] == f"sm event. Service deployed: {second[:7]}, healthy."
         assert status["current"].startswith(second) and status["previous"] == first
         old = app.process
         status = change("restart")
+        assert next(notices)["params"]["content"] == f"sm event. Service restarted: {second[:7]}, healthy."
         assert old.poll() is not None and status["last_action"]["kind"] == "service_restarted"
         status = change("rollback")
+        assert next(notices)["params"]["content"] == f"sm event. Service rolled back to {app.first[:7]}."
         assert status["current"] == first and status["previous"].startswith(second)
         assert status["last_event"]["kind"] == "service_rolled_back"
 
         broken = bad_health(app)
         status = change("deploy")
+        assert next(notices)["params"]["content"] == (
+            f"sm event. Service deploy failed at health ({broken[:7]}). "
+            f"Automatically rolled back to {app.first[:7]}. See service_status."
+        )
         assert status["current"] == first and status["previous"].startswith(second)
         assert status["last_deploy"] == status["last_action"]
         assert status["last_deploy"]["kind"] == "service_deploy_failed"

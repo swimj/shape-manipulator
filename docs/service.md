@@ -86,8 +86,9 @@ roll back. The chief waits for your explicit word for each change. It can
 read status and logs at any time. Both investigators can read the combined
 log without access to your app's data or releases.
 
-The chief tells you the deploy commit and short subject and follows the
-operation in the background. A second change while one is running is refused.
+The chief tells you the deploy commit and short subject. The connected terminal
+chief gets a live notice when a deploy, restart or rollback finishes, even if
+you used the CLI. A second change while one is running is refused.
 On failure the chief reports the step, reason, any automatic rollback and
 the last relevant log lines. You can also use the terminal commands below.
 

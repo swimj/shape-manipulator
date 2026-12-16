@@ -7,7 +7,7 @@ import json
 import os
 import re
 import stat
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from .ids import is_handle
 
 if TYPE_CHECKING:
-    from .store import Store
+    from .store import Event, Store
 
 
 PACKET_NOTICE_LABELS = {
@@ -23,6 +23,14 @@ PACKET_NOTICE_LABELS = {
     "run_blocked": "Hand-off blocked on a question",
 }
 FEEDBACK_ADDRESSED = "PR feedback addressed"
+SERVICE_OUTCOMES = {
+    "service_deploy_succeeded": "deployed",
+    "service_deploy_failed": "deploy failed",
+    "service_restarted": "restarted",
+    "service_restart_failed": "restart failed",
+    "service_rolled_back": "rolled back",
+    "service_rollback_failed": "rollback failed",
+}
 
 
 def _feedback_notice(payload: dict) -> str | None:
@@ -38,7 +46,7 @@ def _feedback_notice(payload: dict) -> str | None:
 def wakes_chief(kind: str, payload: dict) -> bool:
     if kind == "pr_feedback_finished":
         return _feedback_notice(payload) is not None
-    return (kind in ("packet_merged", "run_blocked", "sync_due")
+    return (kind in SERVICE_OUTCOMES or kind in ("packet_merged", "run_blocked", "sync_due")
             or (kind == "research_finished" and payload.get("state") == "answered")
             or (kind == "run_recorded" and payload.get("role") == "shaper"))
 
@@ -53,6 +61,43 @@ def pulse(path: Path) -> None:
                 os.write(fd, b"*")
         finally:
             os.close(fd)
+
+
+def _service_outcome(event: Event) -> str:
+    payload = event.payload
+    target = payload.get("commit") or payload.get("release")
+    sha = ""
+    if isinstance(target, str) and re.fullmatch(r"[0-9a-fA-F]{4,64}(?:-[0-9]+)?", target):
+        sha = target.split("-")[0][:7]
+    label = SERVICE_OUTCOMES[event.kind]
+    if event.kind == "service_rolled_back" and not target:
+        prefix = "automatic " if payload.get("automatic") else ""
+        return f"{prefix}rollback stopped the app (no prior release)"
+    if payload.get("automatic"):
+        label = ("automatic " if event.kind == "service_rollback_failed" else "automatically ") + label
+    if event.kind.endswith("_failed"):
+        step = payload.get("step")
+        if isinstance(step, str) and re.fullmatch(r"[a-z_]{1,24}(?:\[[0-9]+\])?", step):
+            label += f" at {step}"
+        return f"{label} ({sha})" if sha else label
+    if event.kind == "service_rolled_back":
+        return f"{label} to {sha}" if sha else label
+    return f"{label}: {sha}, healthy" if sha else f"{label}, healthy"
+
+
+def _service_notices(store: Store, after: int, through: int) -> list[str]:
+    events = deque(store.events(after=after, through=through, kinds=list(SERVICE_OUTCOMES)))
+    messages = []
+    while events:
+        event = events.popleft()
+        message = f"sm event. Service {_service_outcome(event)}."
+        if event.kind.endswith("_failed"):
+            # Service._failed commits the failure and its recovery in consecutive rows.
+            if events and events[0].seq == event.seq + 1 and events[0].payload.get("automatic"):
+                message += f" {_service_outcome(events.popleft()).capitalize()}."
+            message += " See service_status."
+        messages.append(message)
+    return messages
 
 
 def notices(store: Store, after: int, through: int) -> list[str]:
@@ -70,7 +115,7 @@ def notices(store: Store, after: int, through: int) -> list[str]:
             (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper'))
         ORDER BY e.seq""", (after, through))
     groups = defaultdict(list)
-    messages = []
+    messages = _service_notices(store, after, through)
     for row in rows:
         kind = row["kind"]
         if kind == "sync_due":

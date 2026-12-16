@@ -1226,9 +1226,11 @@ never wake the shaper.
 The worker records `service_deploy_started`, `service_restart_started` or
 `service_rollback_started`. After resolving a deploy SHA it records
 `service_deploy_target` with the commit and short subject. The chief repeats
-these to Justin as the deploy runs. It follows `service_status` by sequence,
-using `ScheduleWakeup` for a longer wait. A start or target event alone
-doesn't establish success. The chief reports the running release and result.
+these to Justin as the deploy runs. Starts and targets send no notice.
+When the notice arrives, the chief reports the running release and result.
+It checks `service_status` for details or to catch up by sequence after missing
+a notice. If the action is still running without a live channel, the chief
+uses `ScheduleWakeup` to check again.
 For a failure it reports the step, reason, any automatic recovery and the
 last relevant log lines. The chief can follow one operation across later
 actions with `event_query(subject="service", after=seq)`.
@@ -1623,11 +1625,16 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   answered research questions and due syncs also send notices. For an unjoined hand-off,
   PR feedback that leaves a question sends “PR feedback needs you”. A verified new PR head
   sends “PR feedback addressed” unless the same batch reports the packet's merge.
+  Each managed service deploy, restart or rollback sends its outcome, whether
+  started by the chief or from the terminal. The notice includes the short commit
+  when available and the failing step on failure. A failure and its automatic
+  rollback share one notice, even if recovery fails. Reasons and logs stay out
+  of the channel.
   The chief looks up the handles and tells Justin in the conversation,
   including through Remote Control. For an attached plan it gives him
   `sm -i <project> attach <handle>` to run in a terminal on the mini. Only Justin's explicit
   word authorizes a decision or reply.
-  Notices contain fixed text and generated references. The server reads committed events
+  Notices contain fixed text, generated references and service steps. The server reads committed events
   after a nonblocking wake on the store's private FIFO. Each connected stream starts at
   the current event sequence. Across a server restart at the same endpoint with the
   same token, HTTP tool calls resume and Claude Code reopens the notice stream
