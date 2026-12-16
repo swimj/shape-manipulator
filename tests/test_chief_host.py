@@ -11,6 +11,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 from contextlib import ExitStack, chdir
 from importlib.metadata import version
@@ -20,7 +21,8 @@ from uuid import uuid4
 import pytest
 
 from shape_manipulator import (
-    agents, chief_attach, chief_host, chief_launch, chief_session, cli, config, implementer, launchd, server_restart, upgrade,
+    agents, chief_attach, chief_guidance, chief_host, chief_launch, chief_session, cli, config, implementer, launchd,
+    server_restart, upgrade,
 )
 from shape_manipulator.core import Caller
 
@@ -69,6 +71,43 @@ def test_shared_launch(instance, shell):
         assert result.returncode == 2 and "Role credentials are private" in result.stderr
 
 
+def test_fingerprint_tracks_the_effective_launch(instance, monkeypatch):
+    cfg, home = instance
+    session = chief_launch.Session.select(home)
+
+    def launch(**options):
+        return cli.chief_launch_config(cfg, home, hosted=True, session=session, **options)
+
+    boot = launch(launch_id=17, prepare_uploads=True, read_socket="/tmp/first", scratch=home / ".chief-first",
+                  snapshot={"ref": "main", "commit": "abc", "checked_at": "yesterday"})
+    session = chief_launch.Session.select(home, resume=session.id)
+    cfg.policy["handoff_lanes"] = 3
+    resumed = launch(launch_id=18, read_socket="/tmp/next", scratch=home / ".chief-next")
+    assert boot.settings != resumed.settings and boot.fingerprint == resumed.fingerprint == launch().fingerprint
+    with monkeypatch.context() as change:
+        change.setattr(cli, "version", lambda _: "new install")
+        assert launch().fingerprint != boot.fingerprint
+    with monkeypatch.context() as change:
+        change.setitem(cfg.policy, "chief_shell", False)
+        assert launch().fingerprint != boot.fingerprint
+    with monkeypatch.context() as change:
+        change.setitem(cfg.policy, "chief_idle_seconds", 1800)
+        assert launch().fingerprint != boot.fingerprint
+    with monkeypatch.context() as change:
+        change.setitem(cfg.project, "worktree_root", str(home / "elsewhere"))
+        assert launch().fingerprint != boot.fingerprint
+    with monkeypatch.context() as change:
+        change.setattr(chief_guidance, "tools_version", lambda _: "new definitions")
+        assert launch().fingerprint != boot.fingerprint
+    with monkeypatch.context() as change:
+        prompt = agents.prompt
+        change.setattr(agents, "prompt", lambda name: prompt(name) + ("new text" if name == "chief.md" else ""))
+        assert launch().fingerprint != boot.fingerprint
+    assert launch().fingerprint == boot.fingerprint
+    (home.parent / "Library/Application Support/rex/uploads").mkdir(parents=True)
+    assert launch().fingerprint != boot.fingerprint
+
+
 @pytest.fixture
 def binary(instance, monkeypatch):
     cfg, home = instance
@@ -98,6 +137,8 @@ if "--resume" in sys.argv and "--output-format" not in sys.argv:
     print("terminal resumed")
     sys.exit()
 sid = next(a.split("=",1)[1] for a in sys.argv if a.startswith(("--session-id=", "--resume=")))
+if os.environ.get("TEST_CAPTURE_TOOLS"):
+    Path(__file__).with_name("tools").write_text(sys.argv[sys.argv.index("--agents") + 1])
 account = {"apiProvider": "firstParty", "subscriptionType": "Claude Pro", "email": "private@example.org"}
 account.update(json.loads(os.environ.get("TEST_ACCOUNT", "{}")))
 for line in sys.stdin:
@@ -428,6 +469,120 @@ def test_tab_cannot_resume_conversation_locked_by_terminal(detached, instance):
 
 
 @pytest.mark.parametrize("attached", [True, False])
+def test_idle_settings_change_resumes_with_new_grants_and_history(detached, instance, binary, monkeypatch, attached):
+    cfg, home = instance
+    start, _ = detached
+    claude = home.parent / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.setenv("TEST_CAPTURE_TOOLS", "1")
+    host, first = start()
+    sid = first.read("ready")["session"]
+    assert "Bash" in json.loads(binary.with_name("tools").read_text())["chief"]["tools"]
+    first.send("message", text="Bash")
+    live = first.through("end")
+    # Stand in for Claude Code persisting the completed turn on the mini.
+    cwd = str(home.resolve() / "chief-code")
+    path = claude / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", cwd) / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"".join(chief_attach.encode({
+        "cwd": cwd, "sessionId": sid, "type": "user" if event["type"] == "user" else "assistant",
+        "message": {"content": event["text"]},
+    }) for event in live if event["type"] in ("user", "text")))
+
+    if attached:
+        assert cli.main(["config", "policy.chief_shell", "false"]) == 0
+    else:
+        # Switching to the Settings tab detaches before the app saves its batch.
+        first.proc.stdin.close()
+        first.proc.wait(timeout=5)
+        wait_for(lambda: not status()["attached"])
+        revision = cli.settings_view(cfg, home)["revision"]
+        edits = json.dumps({"policy.chief_shell": {"value": "false"}})
+        assert cli.main(["-i", home.name, "config", "--if-current", revision, "--batch", edits]) == 0
+    assert host.wait(timeout=10) == 0
+    if attached:
+        end = first.read("ended")
+    else:
+        end = json.loads(subprocess.check_output(
+            [*HOST, "--reattach", "--stream", first.stream, "--after", str(live[-1]["seq"])], timeout=5))
+        assert end["type"] == "absent"
+    assert chief_attach.handover(end, first.stream, sid)
+    job, resumed = start("--resume", sid, "--stream", first.stream)
+    assert resumed.stream != first.stream and resumed.attached["continued_from"] == first.stream
+    ready = resumed.read("ready")
+    assert ready["session"] == sid and ready["before"] == path.stat().st_size
+    assert "Bash" not in json.loads(binary.with_name("tools").read_text())["chief"]["tools"]
+    resumed.send("history", before=ready["before"])
+    assert resumed.read("history")["frames"] == [
+        {"type": "user", "text": "Bash"}, {"type": "text", "text": "checking."}]
+    assert cli.main(["config", "policy.handoff_lanes", "2"]) == 0
+    assert chief_attach.query(home, "upgrade", sm_version=version("shape-manipulator")) == {"type": "current"}
+    assert not select.select([resumed.proc.stdout], [], [], .25)[0]
+    assert status()["stream"] == resumed.stream
+    resumed.send("stop")
+    assert "reason" not in resumed.read("ended")
+    assert job.wait(timeout=10) == 0
+
+
+@pytest.mark.parametrize("change", ["instructions", "tool"])
+def test_server_start_reports_changes_to_cached_definitions(detached, monkeypatch, change):
+    from shape_manipulator import mcp_server
+
+    start, _ = detached
+    host, client = start()
+    sid = client.read("ready")["session"]
+    # The server in this process can load new Python definitions while the
+    # already running host process still has the original modules imported.
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: None)
+    assert cli.main(["serve"]) == 0
+    assert not select.select([client.proc.stdout], [], [], .25)[0]
+    assert status()["stream"] == client.stream
+    if change == "instructions":
+        monkeypatch.setattr(mcp_server, "INSTRUCTIONS", mcp_server.INSTRUCTIONS + " New instructions.")
+    else:
+        tool = next(t for t in mcp_server.registered_tools() if t.name == "packet_get")
+        monkeypatch.setattr(tool, "description", tool.description + " New description.")
+    assert cli.main(["serve"]) == 0
+    assert chief_attach.handover(client.read("ended"), client.stream, sid)
+    assert host.wait(timeout=10) == 0
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_service_change_waits_for_turn_and_approval(detached, instance, binary, monkeypatch, pending):
+    _, home = instance
+    start, _ = detached
+    monkeypatch.setenv("TEST_CAPTURE_TOOLS", "1")
+    host, client = start()
+    sid = client.read("ready")["session"]
+    client.send("message", text="wait")
+    client.through("init")
+    if pending:
+        binary.with_name("go").touch()
+        question = client.through("permission")[-1]
+    with config.edit_config(home / "config.toml") as doc:
+        doc["service"] = {"runbook": "ops/service.toml"}
+    if pending:
+        chief_attach.notify(home)
+    else:
+        # No signal. Only the idle point at the end of this turn can see the edit.
+        binary.with_name("go").touch()
+        question = client.through("permission")[-1]
+    assert status()["pending"] == 1 and not binary.with_name("answer").exists()
+    client.send("permission", id=question["id"], allow=True)
+    events = client.through("end")
+    assert any(e.get("text") == "allow." for e in events)
+    assert chief_attach.handover(client.read("ended"), client.stream, sid)
+    assert host.wait(timeout=10) == 0
+    job, resumed = start("--resume", sid, "--stream", client.stream)
+    assert resumed.read("ready")["session"] == sid
+    definitions = json.loads(binary.with_name("tools").read_text())
+    assert "mcp__sm__service_deploy" in definitions["chief"]["tools"]
+    assert "mcp__sm__service_logs" in definitions["investigator"]["tools"]
+    resumed.send("stop")
+    assert job.wait(timeout=10) == 0
+
+
+@pytest.mark.parametrize("attached", [True, False])
 def test_idle_upgrade_and_guarded_resume(detached, instance, attached):
     _, home = instance
     start, spawn = detached
@@ -441,7 +596,8 @@ def test_idle_upgrade_and_guarded_resume(detached, instance, attached):
         first.proc.stdin.close()
         first.proc.wait(timeout=5)
         wait_for(lambda: not status()["attached"])
-    reply = chief_attach.query(home, "upgrade")
+    # Both the versioned request and the original installer use this handover.
+    reply = chief_attach.query(home, "upgrade", **({"sm_version": "99.0.0"} if attached else {}))
     assert reply["type"] == "ended" and reply["reason"] == "upgrade"
     assert reply["session"] == sid and reply["stream"] == first.stream
     if attached:
@@ -522,7 +678,7 @@ def test_upgrade_requires_private_record_and_matching_ids(instance, monkeypatch,
 
 
 @pytest.mark.parametrize("pending", [False, True])
-def test_upgrade_leaves_working_chief_unchanged(detached, instance, binary, pending, monkeypatch, capsys, launchctl):
+def test_upgrade_waits_for_working_chief(detached, instance, binary, pending, monkeypatch, capsys, launchctl):
     _, home = instance
     start, _ = detached
     host, client = start()
@@ -550,7 +706,7 @@ def test_upgrade_leaves_working_chief_unchanged(detached, instance, binary, pend
     client.send("permission", id=question["id"], allow=True)
     client.through("end")
     assert binary.with_name("answer").read_text() == "allow"
-    client.send("stop")
+    assert chief_attach.handover(client.read("ended"), client.stream, before["session"])
     assert host.wait(timeout=10) == 0
 
 
@@ -571,6 +727,113 @@ def test_pending_permission_alone_prevents_upgrade(tmp_path):
             assert session.status() == before and not session.stopped.is_set() and not decision.done()
 
     asyncio.run(pending())
+
+
+def test_idle_timer_retries_invalid_settings_and_detects_an_unannounced_edit(instance, monkeypatch):
+    cfg, home = instance
+    monkeypatch.setattr(chief_session, "RECHECK_SECONDS", .03)
+
+    async def exercise():
+        with TemporaryFile() as transcript:
+            session = chief_session.Session(home, transcript)
+            session.launch = cli.chief_launch_config(cfg, home, hosted=True)
+            session.chat = chief_host.Conversation([], session.publish)
+            session.timeout = 60
+            assert session.upgrade() == "still starting"
+            path = home / "config.toml"
+            path.write_text("[policy")
+            checks = asyncio.Queue()
+            check = session.launch_changed
+
+            def observed():
+                try:
+                    return check()
+                finally:
+                    session.loop.call_soon_threadsafe(checks.put_nowait, None)
+
+            monkeypatch.setattr(session, "launch_changed", observed)
+            task = asyncio.create_task(session.drive(object()))
+            await checks.get()
+            path.write_text(config.render(cfg))
+            await checks.get()
+            assert not session.stopped.is_set()
+            with config.edit_config(path) as doc:
+                doc["service"] = {"runbook": "ops/service.toml"}
+            await task
+            assert session.reason == "upgrade"
+
+    asyncio.run(asyncio.wait_for(exercise(), 5))
+
+
+def test_successor_does_not_immediately_restart_on_unstable_inputs(instance, monkeypatch):
+    _, home = instance
+
+    async def exercise():
+        with TemporaryFile() as transcript:
+            session = chief_session.Session(home, transcript)
+            session.chat = chief_host.Conversation([], session.publish)
+            session.timeout = 60
+            session.continued_from = str(uuid4())
+            # Even if every comparison would find a change, the guarded
+            # successor doesn't check on startup. A real signal still works.
+            monkeypatch.setattr(session, "launch_changed", lambda: True)
+            task = asyncio.create_task(session.drive(object()))
+            assert not (await asyncio.wait([task], timeout=.1))[0]
+            session.recheck.set()
+            await task
+            assert session.reason == "upgrade"
+
+    asyncio.run(asyncio.wait_for(exercise(), 5))
+
+
+@pytest.mark.parametrize("race", ["turn", "approval", "stop"])
+def test_idle_check_revalidates_after_reading_inputs(instance, monkeypatch, race):
+    _, home = instance
+
+    async def exercise():
+        with TemporaryFile() as transcript:
+            session = chief_session.Session(home, transcript)
+            session.timeout = 60
+            session.chat = chat = chief_host.Conversation([], session.publish)
+            started, checked = asyncio.Event(), asyncio.Event()
+            release = threading.Event()
+            upgrade = session.upgrade
+
+            def changed():
+                session.loop.call_soon_threadsafe(started.set)
+                return release.wait(3)
+
+            def attempt():
+                checked.set()
+                return upgrade()
+
+            monkeypatch.setattr(session, "launch_changed", changed)
+            monkeypatch.setattr(session, "upgrade", attempt)
+            task = asyncio.create_task(session.drive(object()))
+            await started.wait()
+            if race == "turn":
+                chat.busy = True
+            elif race == "approval":
+                key = str(uuid4())
+                answer = chat.pending[key] = session.loop.create_future()
+                session.publish("permission", id=key)
+            else:
+                session.stop("Stopped")
+            release.set()
+            if race != "stop":
+                await checked.wait()
+                assert not session.stopped.is_set()
+                if race == "turn":
+                    chat.busy = False
+                    session.publish("end")
+                else:
+                    assert not answer.done()
+                    chat.pending.pop(key).set_result(True)
+                    session.publish("resolved", id=key)
+            await task
+            assert session.reason == ("Stopped" if race == "stop" else "upgrade")
+
+    asyncio.run(asyncio.wait_for(exercise(), 5))
 
 
 @pytest.mark.parametrize("message_first", [True, False])

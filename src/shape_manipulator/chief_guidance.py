@@ -26,6 +26,13 @@ def tools_version(service_runbook: str | None) -> str:
                     for tool in registered_tools() if tool.name in handles and "chief" in handles[tool.name].roles})
 
 
+def server_version(service_runbook: str | None) -> str:
+    """The two inputs cached in Python and therefore invisible to a running host."""
+    from .mcp_server import INSTRUCTIONS
+
+    return _digest([INSTRUCTIONS, tools_version(service_runbook)])
+
+
 @dataclass(frozen=True)
 class Guidance:
     prompt: str

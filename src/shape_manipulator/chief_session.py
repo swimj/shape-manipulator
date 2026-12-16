@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import signal
 import socket
 import stat
@@ -15,18 +16,23 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from uuid import uuid4
 
-from . import chief_attach as wire, chief_host, launchd
+from . import chief_attach as wire, chief_guidance, chief_host, config, launchd, upgrade_pending
 from .chief_history import History
 
 INDEX_STRIDE = 256
 REPLAY_EVENTS = 2048
 REPLAY_BYTES = 4 * 1024 * 1024
+RECHECK_SECONDS = 30
 
 
 class Session:
     def __init__(self, home: Path, transcript):
         self.home = home
         self.sm_version = version("shape-manipulator")  # The installation can change while we run.
+        self.target_version = self.sm_version
+        self.server_definitions: tuple[bool, str] | None = None
+        self.launch = None
+        self.recheck = asyncio.Event()
         self.transcript = transcript
         self.offsets: list[int] = []
         self.stream = str(uuid4())  # A resume of the same Claude UUID starts a different sequence.
@@ -54,12 +60,11 @@ class Session:
         if not self.stopped.is_set():
             self.reason = reason
             self.stopped.set()
+            self.recheck.set()
             if self.chat and reason != "upgrade":
                 self.chat.deny_pending()
 
-    def upgrade(self) -> str | None:
-        # No await here or between handle's stopped check and request setting
-        # busy. Whichever runs first excludes the other on this event loop.
+    def refusal(self) -> str | None:
         if self.stopped.is_set():
             return "already stopping"
         if self.pending:
@@ -68,21 +73,65 @@ class Session:
             return "turn running"
         if self.client is None:
             return "still starting"
+        return None
+
+    def upgrade(self) -> str | None:
+        # No await here or between handle's stopped check and request setting
+        # busy. Whichever runs first excludes the other on this event loop.
+        if reason := self.refusal():
+            return reason
         self.stop("upgrade")
         return None
+
+    def launch_changed(self) -> bool:
+        """Rebuild only the launch definition, without preparing a checkout or allocating resources."""
+        from .cli import chief_launch_config
+
+        # The installer may be replacing the package and launcher under us.
+        if upgrade_pending.is_pending(self.home):
+            return False
+        cfg = config.load(self.home / "config.toml")
+        # A replacement server can have different in-memory Python definitions
+        # even at the same sm version. Only compare like service tool sets.
+        server = self.server_definitions
+        if server and server[0] == bool(cfg.service_runbook):
+            if server[1] != chief_guidance.server_version(cfg.service_runbook):
+                return True
+        current = chief_launch_config(cfg, self.home, session=self.launch.session, hosted=True)
+        return current.fingerprint != self.launch.fingerprint
+
+    async def reconcile(self):
+        # Coalesce notifications. A continuation gets a quiet interval before
+        # its first unsolicited check, bounding retries if inputs never settle.
+        if not self.continued_from:
+            self.recheck.set()
+        while not self.stopped.is_set():
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.recheck.wait(), RECHECK_SECONDS)
+            self.recheck.clear()
+            if self.refusal():
+                continue  # "resolved" and "end" wake us again.
+            try:
+                changed = self.target_version != self.sm_version or await asyncio.to_thread(self.launch_changed)
+            except (Exception, SystemExit):
+                # An incomplete config or install is not evidence of a new
+                # launch. Retry without exposing any private parser diagnostics.
+                continue
+            if changed and not self.recheck.is_set():
+                self.upgrade()  # A message, approval or Stop may have won during the check.
 
     def record_end(self, code: int):
         self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason}
         if self.reason == "upgrade":
             if code:
-                self.end["text"] = "Chief host failed to shut down for upgrade. Resume manually."
+                self.end["text"] = "Chief host failed to shut down for reload. Use Reconnect to resume."
             else:
-                self.end.update(reason="upgrade", text="Chief host stopped for upgrade.")
+                self.end.update(reason="upgrade", text="Chief host stopped for automatic reload.")
         try:
             launchd._replace_file(self.home / wire.LAST_END, wire.encode(self.end))
         except OSError:
             if self.end.pop("reason", None):
-                self.end["text"] = "Could not record the chief host upgrade. Resume manually."
+                self.end["text"] = "Could not record the chief host handover. Use Reconnect to resume."
 
     def matches(self, hello: dict) -> bool:
         stream = hello["stream"]
@@ -137,6 +186,8 @@ class Session:
             self.pending[fields["id"]] = (self.sequence, wire.encode(event))
         elif kind == "resolved":
             self.pending.pop(fields["id"], None)
+        if kind in ("end", "resolved"):
+            self.recheck.set()
         # Index the anonymous redacted stream sparsely. A detached client may
         # be thousands of deltas behind even during one long reply.
         if (self.sequence - 1) % INDEX_STRIDE == 0:
@@ -222,7 +273,28 @@ class Session:
             if hello == {"type": "status"}:
                 writer.write(wire.encode(self.status()))
                 return
-            if hello == {"type": "upgrade"}:
+            if hello.get("type") == "reconcile":
+                if hello.keys() == {"type", "service", "definitions"}:
+                    service, stamp = hello["service"], hello["definitions"]
+                    if type(service) is not bool or not isinstance(stamp, str) or not re.fullmatch("[0-9a-f]{64}", stamp):
+                        return
+                    self.server_definitions = service, stamp
+                elif len(hello) != 1:
+                    return
+                self.recheck.set()
+                writer.write(wire.encode({"type": "checking"}))
+                return
+            target = hello.get("sm_version")
+            if (hello == {"type": "upgrade"} or
+                    (hello == {"type": "upgrade", "sm_version": target}
+                     and isinstance(target, str) and 0 < len(target) <= 64)):
+                # Original upgrade senders signal a new install without a version.
+                # Remember a changed version even if the immediate handover is refused.
+                self.target_version = target
+                self.recheck.set()
+                if target == self.sm_version:
+                    writer.write(wire.encode({"type": "current"}))
+                    return
                 if refusal := self.upgrade():
                     writer.write(wire.encode({"type": "refused", "reason": refusal}))
                 else:
@@ -300,7 +372,7 @@ class Session:
         # Bind synchronously in the same event-loop turn that publishes ready.
         self.client = client
         self.check_idle()
-        return self.stopped.wait()
+        return self.reconcile()
 
     async def host(self, args, builder):
         try:
@@ -312,6 +384,7 @@ class Session:
         try:
             with ExitStack() as stack:
                 launch, cfg = await asyncio.to_thread(chief_host.prepare, args, builder, stack)
+                self.launch = launch
                 self.conversation_id = launch.session.id
                 self.timeout = cfg.policy["chief_idle_seconds"]
                 self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish)

@@ -158,15 +158,23 @@ def connect(home: Path, sock: socket.socket, start: bool) -> bool:
             time.sleep(0.05)
 
 
-def query(home: Path, kind: str) -> dict | None:
+def query(home: Path, kind: str, *, timeout: float = 5, **fields) -> dict | None:
     """One bounded, non-attaching request. Never kickstart a host."""
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(5)
+        sock.settimeout(timeout)
         if not connect(home, sock, False):
             return None
-        sock.sendall(encode({"type": kind}))
+        sock.sendall(encode({"type": kind, **fields}))
         with sock.makefile("rb") as f:
             return decode(f.readline(4096))
+
+
+def notify(home: Path, **fields) -> None:
+    """Hint only. A settings save or server start never waits for Claude to reload."""
+    try:
+        query(home, "reconcile", timeout=0.25, **fields)
+    except OSError:
+        pass  # The host also checks at idle boundaries and on a slow timer.
 
 
 def _launch_version(home: Path, session: str) -> str:

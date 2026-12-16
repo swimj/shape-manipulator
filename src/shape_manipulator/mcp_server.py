@@ -722,6 +722,11 @@ def http_app(core: Core, cfg: Config):
 def serve(core: Core, cfg: Config) -> None:
     import uvicorn
 
+    from . import chief_attach
+
     if cfg.host not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit(f"refusing to bind {cfg.host}: the MCP server is localhost-only")
-    uvicorn.run(http_app(core, cfg), host=cfg.host, port=cfg.port, log_level="info")
+    app = http_app(core, cfg)
+    chief_attach.notify(core.instance_dir, service=bool(cfg.service_runbook),
+                        definitions=chief_guidance.server_version(cfg.service_runbook))
+    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")

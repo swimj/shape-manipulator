@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -30,7 +31,7 @@ from .core import (
 )
 from .ids import is_handle
 from .settings_view import EDITABLE, catalog_view, settings_view, validation_message
-from .store import Store
+from .store import Store, dumps
 
 if TYPE_CHECKING:
     from .chief_launch import Session
@@ -440,6 +441,7 @@ class ChiefLaunch:
     allowed: list[str]
     prompt: str
     flags: dict[str, str]
+    fingerprint: str
 
     def argv(self) -> list[str]:
         selector = (["--session-id", self.session.id] if self.session.resume_arg is None else [])
@@ -529,8 +531,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if directories:
         settings["permissions"]["additionalDirectories"] = directories
         settings["permissions"]["deny"] = [f"Edit({root}/**)" for root in write_denials]
-    start_hooks = [{"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])}] if facts else []
-    start_hooks.append({"type": "command", "command": read_guard})
+    start_hooks = [{"type": "command", "command": read_guard}]
     settings["hooks"]["SessionStart"] = [{"matcher": "startup|resume", "hooks": start_hooks}]
     tools = [*agents.READ_TOOLS, "Edit", "Write", "AskUserQuestion", "TaskStop", "ScheduleWakeup", *research.WEB_TOOLS]
     if allow_bash is None:
@@ -539,7 +540,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         # Monitor can execute a shell command and uses Bash's permission checks.
         tools.extend(["Bash", "Monitor"])
         shell_guard = shlex.join([*guard_args, "--scratch-shell", "--hosted" if hosted else ""])
-        chief_shell.configure(settings, cfg, instance_dir, shell_guard, read_socket, scratch)
+        chief_shell.configure(settings, cfg, instance_dir, shell_guard)
     chief_tools = [f"mcp__sm__{name}" for name, spec in available_handles(cfg.service_runbook).items()
                    if "chief" in spec.roles and name != "pr_read"]
     definitions = {
@@ -562,9 +563,22 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     # Use the CLI definitions on both paths to preserve investigator-only MCP servers and omitClaudeMd.
     flags = {"dangerously-load-development-channels": "server:sm", "agents": json.dumps(definitions),
              "agent": "chief"}
+    allowed = ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS]
+    guidance = chief_guidance.build(cfg.project, cfg.service_runbook, hosted=hosted)
+    # Hash the actual grants, hooks, sandbox and agent definitions before binding
+    # the boot ID, published revision, scratch directory and private read socket.
+    # Tokens affect MCP authentication and redaction. Keep this digest in memory.
+    fingerprint = hashlib.sha256(dumps([
+        version("shape-manipulator"), guidance.version, guidance.tools_version,
+        settings, flags, tools, allowed, config.JUDGMENT,
+        cfg.mcp_url, cfg.tokens, cfg.base_branch if repo else None, cfg.policy["chief_idle_seconds"],
+    ]).encode()).hexdigest()
+    if facts:
+        start_hooks.insert(0, {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])})
+    if allow_bash:
+        chief_shell.bind_resources(settings, read_socket, scratch)
     return ChiefLaunch(memory.parent, session, mcp_path, settings, ["Agent", *tools],
-                       ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS],
-                       chief_guidance.build(cfg.project, cfg.service_runbook, hosted=hosted).prompt, flags)
+                       allowed, guidance.prompt, flags, fingerprint)
 
 
 def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
@@ -1080,6 +1094,10 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
 
 
 def _restart_config_servers(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
+    from . import chief_attach
+
+    for home in changed:
+        chief_attach.notify(home)
     if not args.restart:
         return 0
 

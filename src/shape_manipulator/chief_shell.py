@@ -20,8 +20,7 @@ if TYPE_CHECKING:
     from .chief_reads import ReadScope
 
 
-def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str | None,
-              scratch: Path | None) -> None:
+def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     # Keep classifier approval out of network and settings decisions. There is
     # deliberately no Bash(*) rule that could also approve an unsandboxed call.
     permissions = settings["permissions"]
@@ -77,14 +76,38 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
 
     env = settings["env"]
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_CEILING_DIRECTORIES=str(home), GIT_TERMINAL_PROMPT="0")
+    # The sandbox inherits the parent's environment, including exported tokens.
+    secrets = {key for key, value in os.environ.items() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
+               and (re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY|SSH_AUTH_SOCK", key, re.I)
+                    or any(token and token in value for token in cfg.tokens.values()))}
+    settings["sandbox"] = {
+        "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+        "autoAllowBashIfSandboxed": True, "excludedCommands": [],
+        "credentials": {"envVars": [{"name": key, "mode": "deny"} for key in sorted(secrets)]},
+        "network": {
+            "allowUnixSockets": [],
+            "allowedDomains": ["pypi.org", "files.pythonhosted.org"],
+            "deniedDomains": ["github.com", "*.github.com"],
+        },
+        "filesystem": {
+            "allowRead": readable, "allowWrite": [], "denyWrite": protected, "denyRead": [*private, *state],
+        },
+    }
+
+
+def bind_resources(settings: dict, endpoint: str | None, scratch: Path | None) -> None:
+    """Add the private paths allocated for just this boot."""
+    env = settings["env"]
+    sandbox = settings["sandbox"]
+    fs = sandbox["filesystem"]
     if endpoint:
+        sandbox["network"]["allowUnixSockets"].append(endpoint)
         env[chief_config.SOCKET_ENV] = endpoint
-        readable.append(endpoint)
-    writable = []
+        fs["allowRead"].append(endpoint)
     if scratch:
-        readable.append(str(scratch))
-        writable.extend(str(scratch / name) for name in ("work", "tmp", "cache"))
-        protected.append(str(scratch / "work/.git"))
+        fs["allowRead"].append(str(scratch))
+        fs["allowWrite"].extend(str(scratch / name) for name in ("work", "tmp", "cache"))
+        fs["denyWrite"].append(str(scratch / "work/.git"))
         env["SM_CHIEF_SCRATCH"] = str(scratch / "work")
         # Export in the shell itself. Claude sets its own TMPDIR and trusted
         # hooks and MCP servers must never load caches writable by project code.
@@ -98,23 +121,6 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
         exports.append(f'export PATH="$PATH":{shlex.quote(str(python_bin))}')
         write_env = shlex.join(["printf", "%s\\n", *exports]) + ' >> "$CLAUDE_ENV_FILE"'
         settings["hooks"]["SessionStart"][0]["hooks"].append({"type": "command", "command": write_env})
-    # The sandbox inherits the parent's environment, including exported tokens.
-    secrets = {key for key, value in os.environ.items() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
-               and (re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY|ACCESS_KEY|SSH_AUTH_SOCK", key, re.I)
-                    or any(token and token in value for token in cfg.tokens.values()))}
-    settings["sandbox"] = {
-        "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
-        "autoAllowBashIfSandboxed": True, "excludedCommands": [],
-        "credentials": {"envVars": [{"name": key, "mode": "deny"} for key in sorted(secrets)]},
-        "network": {
-            "allowUnixSockets": [endpoint] if endpoint else [],
-            "allowedDomains": ["pypi.org", "files.pythonhosted.org"],
-            "deniedDomains": ["github.com", "*.github.com"],
-        },
-        "filesystem": {
-            "allowRead": readable, "allowWrite": writable, "denyWrite": protected, "denyRead": [*private, *state],
-        },
-    }
 
 
 @dataclass(frozen=True)
