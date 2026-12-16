@@ -200,7 +200,7 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
     return int(bool(delta.receipts))
 
 
-def _transcripts(cwd: Path, pattern: str) -> Iterator[Path]:
+def transcript_paths(cwd: Path, pattern: str) -> Iterator[Path]:
     projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser() / "projects"
     slug = re.sub(r"[^a-zA-Z0-9]", "-", str(cwd))
     # Claude suffixes a truncated project name with a runtime-specific hash.
@@ -213,7 +213,7 @@ def latest_conversation(home: Path) -> Path | None:
     directories = (chief_copy.current(home).parent, home.resolve() / "chief-memory")
     candidates = []
     for cwd in directories:
-        for path in _transcripts(cwd, "*.jsonl"):
+        for path in transcript_paths(cwd, "*.jsonl"):
             try:
                 candidates.append((path.stat().st_mtime_ns, path, cwd))
             except OSError:
@@ -245,8 +245,8 @@ def record(store: Store, home: Path) -> int:
     runs = 0
     with agents.locked(home, "chief-usage"):
         for cwd in (code.parent, home.resolve() / "chief-memory"):
-            transcripts = [(path, "") for path in sorted(_transcripts(cwd, "*.jsonl"))]
-            for meta in sorted(_transcripts(cwd, "*/subagents/agent-*.meta.json")):
+            transcripts = [(path, "") for path in sorted(transcript_paths(cwd, "*.jsonl"))]
+            for meta in sorted(transcript_paths(cwd, "*/subagents/agent-*.meta.json")):
                 try:
                     info = json.loads(meta.read_bytes())
                 except (FileNotFoundError, ValueError):

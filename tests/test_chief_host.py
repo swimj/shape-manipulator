@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import select
 import shlex
 import signal
@@ -349,6 +350,45 @@ def test_killed_relay_replay_permissions_and_takeover(detached, binary, allow):
     assert host.wait(timeout=10) == 0
 
 
+def test_resumed_history_is_disjoint_from_live_and_replay(detached, instance, monkeypatch):
+    cfg, home = instance
+    start, spawn = detached
+    sid = str(uuid4())
+    cwd = str(home.resolve() / "chief-code")
+    claude = home.parent / "config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    path = claude / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", cwd) / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True)
+
+    def message(text):
+        return chief_attach.encode({"sessionId": sid, "cwd": cwd, "type": "user", "message": {"content": text}})
+
+    path.write_bytes(message("earlier " + cfg.tokens["chief"]) + message("sk-test_0123456789abcdef"))
+    before = path.stat().st_size
+    host, client = start("--resume", sid)
+    assert client.attached["protocol"] == chief_attach.PROTOCOL
+    ready = client.read("ready")
+    assert ready["before"] == before
+    client.send("message", text="Bash")
+    live = client.through("end")
+    with path.open("ab") as f:
+        f.write(message("Bash"))  # Claude has now persisted the echoed turn.
+    client.send("history", before=before)
+    page = client.read("history")
+    assert page == {"type": "history", "before": before, "next_before": 0, "frames": [
+        {"type": "user", "text": "earlier [redacted]"}, {"type": "user", "text": "[redacted]"}]}
+
+    # The page never advances --after or appears in a discovery replay.
+    again = Client(spawn("--reattach", "--stream", client.stream, "--after", str(live[-1]["seq"])))
+    assert again.read("caught_up")["through"] == live[-1]["seq"]
+    rediscovered = Client(spawn("--reattach"))
+    assert rediscovered.through("caught_up")[:-1] == [ready, *live]
+    rediscovered.send("history", before=before)
+    assert rediscovered.read() == page
+    rediscovered.send("stop")
+    assert host.wait(timeout=10) == 0
+
+
 def test_detached_stop_denies_and_unlocks(detached, instance, binary):
     _, home = instance
     start, _ = detached
@@ -545,7 +585,8 @@ def test_message_racing_upgrade(detached, instance, binary, message_first):
             sock.settimeout(10)
             with chdir(home):
                 sock.connect(chief_attach.SOCKET)
-        chat.sendall(chief_attach.encode({"type": "attach", "existing": True, "resume": None,
+        chat.sendall(chief_attach.encode({"type": "attach", "protocol": chief_attach.PROTOCOL,
+                                          "existing": True, "resume": None,
                                           "stream": client.stream, "after": ready["seq"]}))
         with chat.makefile("rb") as events, control.makefile("rb") as replies:
             def read():
@@ -571,8 +612,9 @@ def test_message_racing_upgrade(detached, instance, binary, message_first):
     assert host.wait(timeout=10) == 0
 
 
-@pytest.mark.parametrize("response", [None, {"type": "future"}, {"type": "attached", "stream": str(uuid4()),
-                                                                 "protocol": chief_attach.PROTOCOL + 1}])
+@pytest.mark.parametrize("response", [None, {"type": "future"}, {"type": "attached", "stream": str(uuid4())},
+                                      {"type": "attached", "stream": str(uuid4()), "protocol": 1},
+                                      {"type": "attached", "stream": str(uuid4()), "protocol": chief_attach.PROTOCOL + 1}])
 def test_relay_reports_incompatible_handshake(response, capsys):
     relay, host = socket.socketpair()
     with relay, host:
@@ -643,6 +685,8 @@ def test_private_socket_rejects_bad_frames(detached, instance):
     client.read("ready")
     assert stat.S_IMODE((home / chief_attach.SOCKET).stat().st_mode) == 0o600
     for bad in (b'{"type":"stop"}\n', b'{"type":"attach","after":true}\n',
+                b'{"type":"attach","existing":true,"resume":null,"stream":null,"after":0}\n',
+                b'{"type":"attach","protocol":1,"existing":true,"resume":null,"stream":null,"after":0}\n',
                 b'{"type":"upgrade","path":"/tmp"}\n', b'{"type":"upgrade","type":"upgrade"}\n',
                 b'{"type":"status","type":"status"}\n', b'bad\n', b'\xff\n'):
         with socket.socket(socket.AF_UNIX) as sock:
@@ -663,7 +707,8 @@ def test_private_socket_rejects_bad_frames(detached, instance):
     assert not (home / chief_attach.SOCKET).exists()
 
 
-@pytest.mark.parametrize("hello", [{"type": "attach", "existing": False, "resume": None, "stream": None, "after": 0},
+@pytest.mark.parametrize("hello", [{"type": "attach", "protocol": chief_attach.PROTOCOL,
+                                    "existing": False, "resume": None, "stream": None, "after": 0},
                                    {"type": "upgrade"}])
 def test_other_user_cannot_take_over_or_upgrade(monkeypatch, tmp_path, hello):
     async def foreign():
