@@ -270,6 +270,12 @@ add or remove routes and set or clear temporary overrides. Review the old and ne
 then choose **Confirm**. If the settings have changed on the mini, review the reloaded
 values before trying again.
 
+Settings loads the mini’s Codex model catalog separately when the tab opens.
+Choose a model to see its supported efforts and service tiers. Routes inherit the
+implementer tier. If a model conflicts with a default, change that default first.
+When the catalog is unavailable, use **Retry catalog** or type the values. The mini
+still validates each save. A model without a tier list accepts a typed tier.
+
 Each row says when the change takes effect. **Apply now** also restarts the managed
 server after active work finishes. Chief settings wait for the next launch. Timers,
 sync frequency, hold defaults and other settings outside the `sm config` edit list

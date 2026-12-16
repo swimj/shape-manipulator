@@ -339,6 +339,21 @@ struct InstanceSettings: Decodable {
     }
     let revision: String
     let groups: [Group]
+
+    func implementerValue(_ key: String) -> String? {
+        groups.lazy.flatMap(\.rows).first { $0.key == "implementer." + key }?.value
+    }
+}
+
+struct ModelCatalog: Decodable {
+    struct Options: Decodable {
+        let reasoning_effort, service_tier: [String]?
+        let default_effort: String?
+    }
+    let models: [String: Options]?
+    let defaults: [String: String]?
+
+    var names: [String] { models?.keys.sorted() ?? [] }
 }
 
 struct Setting: Decodable, Identifiable {
@@ -395,6 +410,49 @@ struct SettingEdit {
         }
         // A value beginning with '-' must never become an option, even after shell quoting.
         return args + ["--", key] + (clear ? [] : [value])
+    }
+}
+
+// Route edits carry a model and effort together. A model pin inherits both other settings.
+struct ModelSelection {
+    let model: String
+    let options: ModelCatalog.Options?
+    let values: [String]?
+    let conflict: String?
+
+    init(edit: SettingEdit, settings: InstanceSettings, catalog: ModelCatalog) {
+        func current(_ key: String) -> String? {
+            let value = settings.implementerValue(key) ?? catalog.defaults?[key]
+            return value == "[redacted]" ? nil : value
+        }
+        let choosingModel = edit.setting.isRoute || edit.key == "implementer.model"
+        model = choosingModel ? edit.value : current("model") ?? ""
+        options = catalog.models?[model]
+        switch edit.key {
+        case "implementer.reasoning_effort": values = options?.reasoning_effort
+        case "implementer.service_tier": values = options?.service_tier
+        default: values = catalog.names
+        }
+
+        if edit.clear || edit.value.isEmpty {
+            conflict = nil
+        } else if let values, !values.contains(edit.value) {
+            conflict = "The current value is unavailable. Choose another value."
+        } else if choosingModel, let efforts = options?.reasoning_effort,
+                  let effort = edit.setting.isRoute ? edit.effort : current("reasoning_effort"),
+                  !efforts.contains(effort), !(effort.isEmpty && options?.default_effort != nil) {
+            if effort.isEmpty {
+                conflict = "Choose an effort for \(model)."
+            } else {
+                let action = edit.setting.isRoute ? "Choose another effort." : "Change Reasoning effort first."
+                conflict = "\(model) doesn’t support effort “\(effort)”. \(action)"
+            }
+        } else if choosingModel, let tiers = options?.service_tier,
+                  let tier = current("service_tier"), !tiers.contains(tier) {
+            conflict = "\(model) doesn’t support tier “\(tier)”. Change Service tier first."
+        } else {
+            conflict = nil
+        }
     }
 }
 
@@ -455,6 +513,12 @@ struct Connection: Hashable {
     func settings() async throws -> InstanceSettings {
         try await command("config", arguments: ["--json"], sshConfig: nil) {
             try JSONDecoder().decode(InstanceSettings.self, from: $0)
+        }
+    }
+
+    func modelCatalog() async throws -> ModelCatalog {
+        try await command("config", arguments: ["--json", "--catalog"], sshConfig: nil) {
+            try JSONDecoder().decode(ModelCatalog.self, from: $0)
         }
     }
 

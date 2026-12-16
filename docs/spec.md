@@ -876,6 +876,21 @@ with `sm config --help`. The response includes no role credentials, MCP configur
 notification command or agent command lines. A mini without this command leaves Settings
 unavailable. The other tabs use their usual protocols.
 
+Opening Settings starts a separate `sm -i <instance> config --json --catalog` read.
+It uses the project's Codex app-server and the same model, effort and tier choices
+as edit validation. The optional `models` map lists public IDs with `reasoning_effort`,
+`default_effort` when available and `service_tier` when Codex lists tiers. For missing
+pins an ephemeral thread can supply public `defaults` without a turn or config write.
+The app reuses the result across settings reloads in that tab. An older mini or a
+failed catalog read leaves text entry available with a notice and a retry button.
+When a model has no tier metadata, its tier accepts text under the CLI's syntax check.
+
+The effort and tier menus use the effective implementer model. Choosing a model
+shows its supported options. A named route has its own model and effort menus and
+inherits the implementer tier. A conflicting effort or tier blocks confirmation
+until Justin chooses a supported effort in the route or changes the conflicting
+default separately. The CLI checks the current catalog and expiring overrides on save.
+
 Justin can edit merge policy, hand-off lanes, chief shell access and idle timeout,
 implementer pins and temporary overrides, and named routes. Other settings, including
 launchd timers, sync interval and the hold revisit interval, are read-only. The sheet shows the
