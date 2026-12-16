@@ -1,5 +1,6 @@
 """The config CLI validates a whole edit before pinning anything."""
 
+import json
 import os
 import subprocess
 import sys
@@ -708,13 +709,68 @@ def test_bulk_edits_share_directory_lock_for_symlinked_configs(tmp_path):
 
 
 def public_rows(capsys):
-    import json
-
     assert cli.main(["-i", "demo", "config", "--json"]) == 0
     result = capsys.readouterr()
     assert not result.err
     view = json.loads(result.out)
     return view["revision"], {row["key"]: row for group in view["groups"] for row in group["rows"]}
+
+
+def test_public_catalog_matches_edits_without_pinning(catalog, capsys):
+    path, factory, server = catalog
+    before = path.read_bytes()
+    revision, _ = public_rows(capsys)
+    factory.assert_not_called()
+    assert cli.main(["config", "--json", "--catalog"]) == 0
+    response = json.loads(capsys.readouterr().out)
+    assert response["defaults"] == {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
+    models = response["models"]
+    assert models == {
+        "first": {"reasoning_effort": ["low", "high"], "default_effort": "high",
+                  "service_tier": ["default", "priority", "fast"]},
+        "second": {"reasoning_effort": ["low"], "default_effort": "low", "service_tier": ["default"]},
+        "legacy": {"reasoning_effort": ["low"]},
+    }
+    assert public_rows(capsys)[0] == revision and path.read_bytes() == before
+    factory.assert_called_once()
+    assert [c.args[0] for c in server.request.call_args_list] == ["model/list", "model/list", "thread/start"]
+
+    for model, choices in models.items():
+        for effort in ("low", "high", "unknown"):
+            accepted = effort in choices["reasoning_effort"]
+            assert (cli.main(["config", "routes.small", model, "--effort", effort]) == 0) == accepted
+        assert cli.main(["config", "implementer.reasoning_effort", "low"]) == 0
+        assert cli.main(["config", "implementer.model", model]) == 0
+        for tier in ("fast", "priority", "custom", "default"):
+            accepted = "service_tier" not in choices or tier in choices["service_tier"]
+            assert (cli.main(["config", "implementer.service_tier", tier]) == 0) == accepted
+
+
+def test_public_catalog_filters_identifiers_and_private_diagnostics(catalog, capsys):
+    path, factory, server = catalog
+    token = config.load(path).tokens["chief"]
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "safe", "reasoning_effort": "low", "service_tier": "default"}
+    server.request.side_effect = None
+    server.request.return_value = {"data": [
+        {"model": "private:model", "supportedReasoningEfforts": []},
+        {"model": token, "supportedReasoningEfforts": []},
+        {"model": "safe", "description": "private", "additionalSpeedTiers": [token],
+         "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "sk-1234567890123456789"}]},
+    ]}
+    assert cli.main(["config", "--json", "--catalog"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "models": {"safe": {"reasoning_effort": ["low"], "service_tier": ["default"]}}, "defaults": {},
+    }
+    revision, _ = public_rows(capsys)
+    assert cli.main(["config", "--if-current=" + revision, "--", "implementer.model", "gone"]) == 1
+    error = capsys.readouterr().err
+    assert "safe" in error and token not in error and "private" not in error
+    factory.side_effect = OSError("private error")
+    assert cli.main(["config", "--json", "--catalog"]) == 1
+    result = capsys.readouterr()
+    assert not result.out and "catalog" in result.err and "private" not in result.err
+    assert public_rows(capsys)[0] == revision
 
 
 def test_public_config_read_only_and_redacted(catalog, capsys):

@@ -29,7 +29,7 @@ from .core import (
     observe_due_sync, pending_handins, receive_handin, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
-from .settings_view import EDITABLE, settings_view, validation_message
+from .settings_view import EDITABLE, catalog_view, settings_view, validation_message
 from .store import Store
 
 if TYPE_CHECKING:
@@ -1115,9 +1115,12 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
         if args.key or args.if_current is not None:
             return _failure(args, 2, "--json reads all public settings without a key", "error: ")
         try:
-            _print(settings_view(config.load(home / "config.toml"), home))
+            view = catalog_view if args.catalog else settings_view
+            _print(view(config.load(home / "config.toml"), home))
         except (Exception, SystemExit):
             # Malformed private TOML can appear verbatim in parser diagnostics.
+            if args.catalog:
+                return _failure(args, 1, "Could not read the Codex model catalog on the mini.")
             return _failure(args, 1, "Could not read public settings. Check config.toml on the mini.")
         return 0
     if args.value is None and not args.clear and not args.clear_override:
@@ -1154,6 +1157,8 @@ def cmd_config(args: argparse.Namespace) -> int:
         return _failure(args, 2, "The chief shell can only use its own instance")
     implementer_key = args.key and args.key.startswith("implementer.")
     route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
+    if args.catalog and not args.json:
+        return _failure(args, 2, "--catalog requires --json", "error: ")
     if args.restart and args.key is None:
         return _failure(args, 2, "--restart requires a config key", "error: ")
     if args.clear and (not route_key or args.value is not None):
@@ -1488,6 +1493,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.epilog += "\n\nWhen changes take effect\n" + "\n".join(
         f"  {key}  {note}" for key, note in EDITABLE.items())
     p.add_argument("--json", action="store_true", help="read public settings and their revision without changing pins")
+    p.add_argument("--catalog", action="store_true", help="with --json, read public Codex model choices instead of settings")
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
