@@ -86,7 +86,8 @@ project codebases ("codelines") and manages the work that flows into them:
   that produces a verified fix or leaves a question, answered research, a due sync
   and managed service outcomes.
   It reads the referenced records and tells Justin in the terminal or through Remote Control.
-  For an attached plan it gives him `sm -i <project> attach <handle>` to run in a terminal on the mini.
+  For an attached plan the terminal chief gives him `sm -i <project> attach <handle>`.
+  The hosted chief points him to Work in the Mac app.
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. The minute `sm tick research` job claims the oldest question under a separate
   lock and runs Claude once, with a 20-turn and ten-minute cap. It shares the investigator's
@@ -263,7 +264,8 @@ and offers one server restart for the marked rows on managed instances.
 The app sends one `sm config --if-current REVISION --batch JSON` command.
 The CLI checks the revision and validates the final policy, pins, overrides and
 routes under the config lock before one atomic write. The app keeps rejected drafts
-and displays the CLI error. Chief settings take effect on launch. Timers and other
+and displays the CLI error. The chief host reloads changed launch settings automatically
+when idle. Terminal chiefs pick them up on launch or resume. Timers and other
 policy outside the CLI edit list stay read-only.
 
 The Mac app's experimental **Chief** chat view opens a dedicated SSH relay with
@@ -282,7 +284,8 @@ six messages. Scroll to the top or use Load earlier messages to go further back.
 History has its own cursor and survives resets and confirmed handovers.
 Messages use selectable Markdown. Consecutive calls in
 a turn share one expandable row. Approvals show the rule reason above the command.
-Only a matching `upgrade` end for that stream permits a live handover.
+Only a matching `upgrade` end for that stream permits a live handover. This wire
+reason covers every automatic reload, including changes from the Settings tab.
 The app passes the old stream and conversation UUIDs to
 `--attach --resume` and keeps the displayed transcript as a prefix when the new
 host confirms `continued_from`. A reset replaces only the current stream's part.
@@ -558,8 +561,12 @@ message. Justin can give further feedback on the open PR.
   The Mac app ignores transcript modification times. The terminal chief uses them
   for `sm chief --continue`.
   `--reattach --stream <uuid> --after <seq>` never launches Claude. It can reach
-  the same stream or its running upgrade continuation if the first reply was lost.
-  The owner-only socket accepts a separate `upgrade` request. Check for a turn
+  the same stream or its running continuation if the first reply was lost.
+  Fingerprint the sm, guidance and tools versions and the shared launch definition
+  before adding boot details, scratch and socket paths. Include the idle timeout.
+  Settings saves and server starts signal `reconcile` on the owner-only socket.
+  Check at turn end and permission resolution, with a 30-second fallback. A version
+  change signalled by `upgrade` uses the same idle handover. Check for a turn
   or pending permission and set the stop flag in one event-loop turn. After clean
   shutdown, write the old stream, session UUID and `reason="upgrade"` to
   `chief-end.json` before removing the socket. Verify that record under the host lock
@@ -578,7 +585,11 @@ message. Justin can give further feedback on the open PR.
   requests. The timeout applies after `policy.chief_idle_seconds` (default 43200)
   detached and idle or waiting for permission. A working turn has no deadline.
 - The chief host uses the Python Agent SDK and shares preparation, the session check
-  and a per-UUID lock with the terminal chief. It appends the same guidance to the `claude_code` preset.
+  and a per-UUID lock with the terminal chief. It appends the hosted guidance to the
+  `claude_code` preset. Its private `mcp-chief-host.json` supplies `X-SM-Surface: hosted`
+  so `status` and `chief_reload` match the launch prompt. The header grants no access.
+  Keep both chief MCP files protected. A hosted chief explains automatic reload
+  when needed and never asks Justin to run a terminal command.
   Keep stdout for JSON lines. Strip Anthropic key, token, endpoint and Claude OAuth
   overrides before any Claude probes. Require the first-party subscription and
   `apiKeySource=none` checks. Use the `session` from `chief-host --status` for sequential
@@ -586,7 +597,7 @@ message. Justin can give further feedback on the open PR.
 - **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
   Each record fixes the versions, paths, flags, environment, running-session check
   and published copy at boot. SessionStart and main-agent read refusals give recovery
-  commands when the session lacks sm's chief arguments.
+  advice for the launch surface when the session lacks sm's chief arguments.
   The chief can follow the preceding launch ID for the same conversation. With no ID,
   the tool reads the instance's latest attempt, including a failed launch publish.
   Use `chief_refresh` for the current base and `config_view` for current settings.
@@ -600,14 +611,15 @@ message. Justin can give further feedback on the open PR.
   Claude Code attachments under `~/.claude/uploads/<session-id>/` and Rex attachments under
   `~/Library/Application Support/rex/uploads/` without a prompt. sm prepares the conversation's
   directory and grants Rex uploads when its directory exists with no symlink components.
-  Relaunch with `sm chief --continue` to pick up a new Rex folder. The hook reserves uploads
-  for the main chief and checks the live session ID for Claude Code attachments.
+  The host detects new Rex grants. Terminal users pick them up with `sm chief --continue`.
+  The hook reserves uploads for the main chief and checks the live session ID
+  for Claude Code attachments.
   The chief and its investigator can read `<instance>/handins/` with Read, Grep and Glob.
   The chief shell shares that read scope. The write hook and sandbox protect the files.
   Read refusals explain the agent's scope and identify a readable code copy or in-flight
   worktree when relevant.
 - **Chief shell.** Bash and Monitor are on by default. Set `sm -i <project> config policy.chief_shell false`
-  to turn both off from the next launch. `--no-bash` and `--allow-bash` override the setting for
+  to turn both off at the next idle host reload or terminal launch. `--no-bash` and `--allow-bash` override the setting for
   one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.
   The terminal chief and the chief host run tests, builds, project CLIs, Git reads, diagnostics,
   pipelines and command chains without approval in the required Claude Code sandbox.
@@ -634,7 +646,8 @@ message. Justin can give further feedback on the open PR.
   a restart. When a restart is needed, use `sm config KEY [VALUE] --restart`.
   HTTP tools and the live notice stream recover automatically. Read `status` to
   catch up on missed events. If the connection stays down after the server is back,
-  ask Justin to exit and run `sm -i <project> chief --continue`.
+  the hosted chief reports the problem. Only the terminal chief asks Justin to exit
+  and run `sm -i <project> chief --continue`.
 - **Chief web access.** The chief pre-allows WebSearch and WebFetch for outside facts the code
   and wiki cannot answer. The chief keeps project and personal details out of queries and
   fetched URLs and tells Justin what it looked up and which source it used.
@@ -706,8 +719,8 @@ dispatcher finishes all its active runs and leaves new packets and blocked-run r
 new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
 an instance's LaunchAgents are refreshed and all six role locks are free, it restarts the
 server under those locks, clears that instance's mark and kicks its dispatcher.
-It asks the chief host once to stop if idle and reports why it stays on the old
-version. Never force-restart the host or wait for a turn or permission.
+It signals the installed version to the chief host once and reports why a handover
+must wait. The host retries when idle. Never force-restart the host or wait for a turn or permission.
 `sm status` shows the pause. Dispatch ignores marks from exited upgrade processes
 and marks older than 24 hours.
 

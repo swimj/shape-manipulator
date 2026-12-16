@@ -38,7 +38,8 @@ packets. The shell can't write to the project, packet worktrees, published copie
 attachments or live instance state. Private settings and role credentials stay
 unreadable. The shell pre-allows `pypi.org` and `files.pythonhosted.org` for fresh
 Python installs and blocks GitHub. Use `sm -i <project> chief --no-bash`
-for one session or `sm -i <project> config policy.chief_shell false` for future launches.
+for one session or `sm -i <project> config policy.chief_shell false` for the
+next terminal launch and the Mac app's next idle reload.
 Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
 
 You can ask the chief to change this instance's routes, default implementer,
@@ -60,12 +61,13 @@ comes due. You can sync then, skip it, or pick another time. `sm status` shows t
 appointment. During a sync the chief brings you the due holds together with the decisions
 waiting on you.
 
-After `sm upgrade`, the chief checks its guidance on its next `status` call. If the
+After `sm upgrade`, the terminal chief checks its guidance on its next `status` call. If the
 instructions changed, it calls `chief_reload`, tells you briefly and carries on in the
 same conversation. Startup and reload use the same chief prompt and server instructions.
 If a chief tool was added, removed or changed, the chief asks you to exit and run
 `sm -i <project> chief --continue` to reopen the conversation with the current tools.
-A session whose chief tool descriptions lack a version stamp also needs this command.
+A terminal session whose chief tool descriptions lack a version stamp also needs
+this command. The Chief tab in the Mac app handles reloads automatically.
 
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
@@ -332,7 +334,8 @@ When the catalog is unavailable, use **Retry catalog** or type the values. The m
 still validates each save. A model without a tier list accepts a typed tier.
 
 Each row says when the change takes effect. A requested restart waits for active work
-to finish. Chief settings wait for the next launch. Timers,
+to finish. The Chief tab picks up shell and idle timeout changes automatically
+when the conversation is idle. Timers,
 sync frequency, hold defaults and other settings outside the `sm config` edit list
 are read-only. Run `sm -i <project> config --json` on the mini for the same public view.
 
@@ -383,13 +386,13 @@ You can select and copy text in Markdown messages. Expand a tool summary to see
 each call. For a pending approval, read the reason and check the command before
 choosing **Allow** or **Deny**.
 
-When `sm upgrade` installs a release, it asks the chief host to stop if idle.
-The Mac app resumes the same conversation with the new code, prompt and tools
-right away if connected, or when it reconnects. The messages already on screen
-stay in place. If a turn is running or an approval is pending, the upgrade says
-why the chief host stayed on the old version. To switch after the turn finishes,
-use **Stop** and then **Reconnect**. This also works for a chief host that lacks
-upgrade support.
+The chief host reloads automatically when its launch changes. This includes a
+new sm release, updated instructions, adding a managed service, a new attachment
+grant and changes to shell access or the idle timeout. It waits for the turn
+and any pending approvals to finish. The Mac app resumes the same conversation
+immediately if connected, or when it reconnects. Your messages, draft and place
+in history stay in the chat. No terminal step is needed. Restarting the server
+or saving unrelated settings leaves the chat running if the launch is unchanged.
 
 **Interrupt** stops a turn. **Stop** shuts down the chief host and denies pending
 requests. The app asks for confirmation during a turn. The chat stays stopped until
@@ -407,7 +410,7 @@ Run `sm -i <project> chief-host --status` to check the chief host's sm version,
 conversation ID, attachment, pending requests and detached idle time.
 A detached chief host times out after 12 hours
 idle or waiting for permission. A working turn can continue. To set a two-hour
-timeout starting with the next launch, run
+timeout, use Settings or run
 `sm -i <project> config policy.chief_idle_seconds 7200`.
 
 **Backlog** lists open and held intake items newest first, with hold reasons and questions from linked open tensions. **Wiki** shows pages, summaries for the last five compactions when available, and the latest weekly comparison. Opening Wiki loads this data on demand. The app keeps a copy in memory for each host and project and refreshes it when the wiki changes. Open a compaction or comparison to see its highlighted page diffs, then collapse each page as you finish reviewing it.

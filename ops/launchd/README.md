@@ -41,10 +41,10 @@ The `chief-usage` job runs `sm record-chief` hourly. It picks up open and resume
 The chief host LaunchAgent (`chief-host`) uses the same Claude configuration directory and starts only
 when the Mac app or `sm -i <project> chief-host --attach` requests a chat. It runs in
 the desktop login for Keychain access. Use `sm -i <project> chief-host --status`
-to inspect the running version and session. Server restarts leave the chief host
-running. After a release upgrade restarts the server, sm asks the chief host to
-stop if idle so the Mac app can resume the conversation on the new version.
-The chief host stays on the old version during a turn or while awaiting permission.
+to inspect the running version and session. Settings saves and server starts wake
+the host to check its launch inputs. A changed launch, including an sm upgrade,
+triggers a handover once the turn and any pending approvals finish. The app
+resumes the same conversation when connected. Unchanged inputs leave the host running.
 A forced kickstart would terminate the conversation. If an upgrade defers a changed
 chief host job definition, press **Stop** in the Mac app when the chat is idle
 and run `sm -i <project> install-launchd` to load that definition.

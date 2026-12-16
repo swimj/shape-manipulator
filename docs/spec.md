@@ -548,7 +548,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 
 | Tool | Roles | Effect |
 | --- | --- | --- |
-| `chief_reload(tools_version?)` | chief | Return the current chief prompt, MCP instructions and guidance version with a supersession notice. A missing or stale tools version prompts Justin to reopen the session. |
+| `chief_reload(tools_version?)` | chief | Return the current prompt for this surface, MCP instructions and guidance version with a supersession notice. Missing or stale tool stamps get the surface's restart advice. |
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
 | `chief_launch(launch_id?)` | chief | Read the boot identified by SessionStart. Omit the ID for the instance's latest attempt. The result links to the previous boot of the same Claude conversation. |
 | `sync_schedule(at?, outcome?)` | chief | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"`. Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. |
@@ -920,8 +920,9 @@ and retains a rejected draft. It reloads the saved settings after the attempt an
 never retries a write or falls back to individual edits on an older mini.
 
 A requested `--restart` waits without a deadline for active work to finish. A failed
-restart leaves the saved batch in place. Chief settings wait for the next launch or
-resume, and launchd timers need a LaunchAgent refresh.
+restart leaves the saved batch in place. The hosted chief picks up changed launch
+settings automatically when idle. Terminal chiefs use them at launch or resume.
+Timer changes need a LaunchAgent refresh.
 
 The Mac app's experimental **Chief** chat view presents one chat per SSH host and
 instance. The app keeps conversation and stream IDs internal. Opening the view runs
@@ -968,11 +969,12 @@ complete event sequence. The app renders each sequenced event once, including th
 host's echo of an accepted user message. It commits a reset and its cursor together
 at `caught_up` and enables input after catch-up and subscription confirmation. It never resubmits a
 message or permission decision on reconnect. A takeover ends automatic retries.
-If a send races an upgrade and receives no user echo, the app puts the text
+If a send races a reload and receives no user echo, the app puts the text
 back in the composer if it is empty.
 
 During a live chat or a transport retry, only an `ended` or `absent` with
 `reason="upgrade"` for the app's stream and conversation triggers a resume.
+This is the wire reason for every automatic reload, including a settings change.
 The app immediately calls
 `--attach --resume <session> --stream <old-stream>`, including on wake.
 An explicit Stop in progress takes precedence. The app keeps the displayed transcript
@@ -1141,7 +1143,7 @@ the chief checks which value was saved and reports the failure separately.
 
 | When edits take effect | Settings |
 | --- | --- |
-| Next fresh or resumed chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
+| Automatic reload when the chief host is idle, or the next terminal chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
@@ -1160,7 +1162,7 @@ the chief checks which value was saved and reports the failure separately.
 - `[policy].lesson_issue_repo` selects the upstream GitHub repository for approved sm lessons. It defaults to `swimj/shape-manipulator`.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
 - `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
-- `[policy].chief_idle_seconds` is a positive whole number of seconds, default 43200 (12 hours). Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>`. Reattaching keeps the current session's setting.
+- `[policy].chief_idle_seconds` is a positive whole number of seconds, default 43200 (12 hours). Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>`.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, set the count to 1 beforehand or in the same batch. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer, so switching Claude and Codex is a config change
@@ -1308,7 +1310,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 - `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script for sm jobs and `service/launch` for the optional project server. Each script sets the install-time tool `PATH` and executes the installed Python. The installer atomically replaces a script when either path changes. `--render-only <dir>` previews the plists without updating launchers or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes all its active runs and releases its lock. New packets, replies, PR feedback and conflict turns wait for the new dispatcher. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
 - The new release runs `sm upgrade --finish`, which also sets the marks when invoked directly. Each poll round tries every unfinished instance. It refreshes the LaunchAgents once and retries a busy refresh or restart on the next round. When all six role locks are free, sm holds them through the server restart with `launchctl kickstart -k`. It then clears that instance's mark and kicks its dispatcher, so approved work can start while other instances are still waiting.
-- Once each instance is ready, upgrade asks its chief host to stop if idle. It never waits for a turn, denies an approval or force-restarts a host. A running chief host can defer a changed job definition until `install-launchd` runs with the host stopped. The shared launcher still updates. A plain server restart leaves the chief host running.
+- Once each instance is ready, upgrade signals its installed version to the chief host. It never waits for a turn, denies an approval or force-restarts a host. A running chief host can defer a changed job definition until `install-launchd` runs with the host stopped. The shared launcher still updates. A server restart with unchanged chief inputs leaves the host running.
 - Timers pick up the new launcher on their next firing. A changed job definition is reloaded under its role locks. A loaded legacy plist that already specifies the right interpreter, tool path and job settings stays in place until it needs a reload.
 
 ### Chief host sessions
@@ -1329,7 +1331,7 @@ Status never starts a conversation, takes over or extends the deadline.
 The host holds the instance's `chief-host` lock and the shared launcher's conversation
 lock. It binds `<instance>/chief.sock` with mode 0600 in the private, owner-only
 instance directory. Both sides check the kernel's peer UID. The listener accepts a
-status query, upgrade request or attachment handshake within five seconds. Each line is a UTF-8
+status query, reconcile or upgrade request, or attachment handshake within five seconds. Each line is a UTF-8
 JSON object of at most 1 MiB. The host rejects duplicate keys, unexpected fields,
 invalid IDs and wrong value types. A malformed request disconnects only its sender.
 The attachment passes no executable, path, tool input, settings or credentials.
@@ -1338,18 +1340,45 @@ receives `taken_over` and disconnects. The socket's `attach` and `attached`
 frames both require `protocol=2`. The relay and app reject an unversioned or
 incompatible attachment before processing replay.
 
-The exact request `{"type":"upgrade"}` uses its own connection. The host checks
-pending permissions and turn activity and sets its stop flag without yielding
-the event loop. A message that wins this race marks the turn busy before its
-first await. A message that loses gets no user echo and never reaches Claude.
-A refusal leaves the session untouched. Upgrade reports a pending approval, a
-running turn or an unavailable handover and finishes. A host still starting or
-already stopping cannot accept the request.
+The host fingerprints the launch it gives the SDK. The fingerprint includes the sm,
+rendered guidance and chief tool versions, model and effort, agent definitions,
+allowed tools, hooks, permissions, attachment grants, shell sandbox, MCP endpoint,
+role credentials used for authentication and redaction, configured base branch and
+detached idle timeout. The digest stays in memory. The shared launch builder takes
+it before adding boot diagnostics, checkout revision, scratch paths or the read socket.
+New launch settings that change the generated tools, sandbox or grants participate
+automatically. A merge, a new scratch path or an unrelated policy edit leaves it unchanged.
+
+After a settings save, sm sends `{"type":"reconcile"}` on a separate connection.
+At startup the server adds `service` (whether service tools are enabled) and
+`definitions` (a digest of its instructions and chief tool version). This lets
+the host detect changes to cached Python definitions even at the same sm version.
+It compares the digest only for the matching service tool set. These best-effort
+wakes never start a host. The host also checks on turn completion and permission
+resolution. A 30-second fallback catches direct edits, changed grants and missed
+signals. A continuation waits for that interval before its first unsolicited
+check to bound repeated reloads.
+Checks coalesce. The host rebuilds the definition off the SDK event loop with
+the same conversation UUID and current settings, without fetching code, creating
+directories or launching Claude. It retries incomplete configuration reads and
+skips checks while the installer holds the instance pending. Only a different
+launch requires a handover.
+
+`sm upgrade` sends `{"type":"upgrade","sm_version":"…"}`. A different version
+establishes a mismatch immediately, even when the old process can no longer read
+the installation. An equal version wakes the ordinary check. The versionless
+`{"type":"upgrade"}` signals a changed installation to hosts using that protocol.
+The host refuses a handover while starting, running a turn, awaiting any permission
+or stopping. Upgrade reports a refusal and finishes. The host remembers the version
+and checks again when ready or idle. It rechecks turn and approval state and sets
+its stop flag without yielding the event loop. A message that wins this race marks
+the turn busy before its first await. A message that loses gets no user echo and
+never reaches Claude.
 
 Each launch gets a new stream UUID, including on resume of the same Claude
 conversation. The host sequences redacted events starting at 1 and keeps up to
 2,048 events and 4 MiB in memory. With `--stream <uuid> --after <seq>`, the
-client reattaches to that launch. If the first handshake of an upgrade continuation
+client reattaches to that launch. If the first handshake of a reload continuation
 was lost, the running successor also accepts the preceding stream UUID and starts
 replay at zero. After `attached` the host sends events newer than the cursor in
 order. An anonymous temporary file holds this launch's redacted, numbered frames,
@@ -1385,7 +1414,7 @@ The Mac app allows one history request at a time. It commits a complete page and
 its back cursor together, continuing through empty windows. A lost page can be
 requested again after catch-up. History never enters the live event sequence,
 changes turn or approval state, or advances `--after`. A reset keeps the loaded
-prefix. A confirmed upgrade continues from the app's existing back cursor so
+prefix. A confirmed handover continues from the app's existing back cursor so
 the previous host's live turns cannot also arrive as history.
 
 EOF or loss of the relay detaches. A detached host starts the idle clock when
@@ -1398,16 +1427,16 @@ and a public explanation to `chief-end.json`. After a crash the next lock
 holder can replace the stale socket. The anonymous wire transcript disappears
 with the host.
 
-Only a clean upgrade shutdown adds `reason="upgrade"` to the private end record.
+Only a clean shutdown for a reload adds `reason="upgrade"` to the private end record.
 The chief host publishes it atomically after releasing the conversation lock and before
-removing the socket. The upgrade caller and attached Mac app receive the same `ended`
+removing the socket. The attached Mac app and any waiting upgrade caller receive the same `ended`
 frame. A later `--reattach` for that stream sees the record in `absent`. Neither
 discovery without a stream nor a different stream gets this authorization.
-For an upgrade handover the relay checks the record before kickstart and the
+For every automatic handover the relay checks the record before kickstart and the
 fresh host verifies both UUIDs and the reason under its lifetime lock. The first
 accepted launch consumes the record, including a manual launch. The host uses
 the ordinary resume path with current settings, guidance, tools and authentication
-checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
+checks. A Stop, timeout, error or crash never authorizes a handover.
 
 ### Agent configuration
 
@@ -1432,7 +1461,7 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   Upgrade prepares `shaper-code/` at the same commit under the shaper lock.
   A failed fetch leaves the published revision available. Harvest retries on its next
   pass. Startup reports a refresh failure and exits.
-- The chief host (`sm chief-host`) uses the same launch preparation, working directory, strict MCP file,
+- The chief host (`sm chief-host`) uses the same launch preparation, working directory, strict MCP configuration,
   empty settings sources, hooks, shell socket, agent definitions, tool grants and model
   as `sm chief`. It passes the installed Claude executable to the Python Agent SDK and
   appends the chief guidance to the `claude_code` preset. The terminal chief remains the
@@ -1477,7 +1506,11 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   A Remote Control connection made during the session can have the same boot record as
   the local terminal that started it.
 - Chief launch and `chief_reload` share one builder for the instance’s rendered prompt and
-  MCP server instructions. sm hashes the two instruction texts before adding their version
+  MCP server instructions. The launcher includes the surface's guidance in `chief.md`
+  and marks hosted read hooks with `--hosted`. The host's private `mcp-chief-host.json`
+  sends `X-SM-Surface: hosted`. The terminal uses `mcp-chief.json`. Each request gets
+  its own surface's prompt and notices, even when both clients use the same instance.
+  The header carries no authority. sm hashes the two instruction texts before adding their version
   stamps. The launch prompt carries that guidance version. Both sources identify the server
   text they used, so a chief connecting across two installed versions can reload immediately.
   The server instructions end with the server text version as their only stamp.
@@ -1485,11 +1518,14 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   stamping the `status` and `chief_reload` descriptions with that hash. On each call the
   chief echoes the version in the tool's own description. Claude Code refreshes tool
   definitions on `--continue` and can replay the old MCP server instructions. On `status`
-  the chief also echoes the guidance version. A text change prompts it to call `chief_reload` and tell
-  Justin briefly. The returned instructions supersede earlier sm guidance wherever they
+  the chief also echoes the guidance version. A text change prompts it to call `chief_reload`.
+  The returned instructions supersede earlier sm guidance wherever they
   conflict. The chief echoes the new guidance version on its next `status` call.
-- If the tools version is missing or stale, both `status` and `chief_reload` ask Justin to
-  exit the chief and run `sm -i <project> chief --continue` to reopen with current tools.
+- The hosted chief keeps ordinary reloads silent. For a missing or stale tool version,
+  `status` and `chief_reload` explain that the host will reload the same conversation
+  automatically when idle. Hosted guidance and read refusals give no terminal steps.
+  A terminal chief announces a guidance reload briefly. For missing or stale tools it
+  asks Justin to exit and run `sm -i <project> chief --continue`.
   For `--continue`, sm selects the most recently updated interactive transcript for the
   instance across `chief-code/` and `chief-memory/` and resumes that path. A Python
   SDK transcript qualifies when it identifies the main agent as chief.
@@ -1505,15 +1541,15 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   inconclusive, sm checks its user's Claude processes for a matching session or transcript
   argument. Process arguments stay out of output and launch records. An unknown result
   permits the launch. A match records the attempt and exits before preparing the checkout
-  or launching. For a background conversation sm names its UUID and prints
+  or launching. In the terminal, for a background conversation sm names its UUID and prints
   `claude stop <job-id>` followed by `sm -i <instance> chief --continue`. The listing
   supplies the short job ID that Claude accepts for stop. For a listed interactive
   session sm asks Justin to enter `/exit` in its terminal first.
 - SessionStart checks the main agent's `agent_type`. If it is missing or differs from
   `chief`, Justin and the agent receive recovery instructions. The read hook explains
   the same failure on a main-agent read. A direct attach or a background resume can
-  lose sm's `--agent chief` and `--agents` arguments. Relaunch through sm to restore
-  the chief, its investigator and the instance's hooks and tools.
+  lose sm's `--agent chief` and `--agents` arguments. The terminal instructions include
+  the relaunch command. The hosted instructions explain automatic reload.
 - Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
   Git objects, then atomically points `current/` at it. Existing chief sessions use the same
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty
@@ -1583,8 +1619,8 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   when that directory exists at launch and its path has no symlink components. SessionStart
   lists the granted directories. The hook checks the main chief's identity, the requested path
   and, for Claude Code attachments, the live session ID. Edit rules and the write hook protect
-  granted uploads. A Bash-enabled launch also denies sandbox writes there. Reopening a chat
-  with `sm chief --continue` loads the grants, including a Rex directory created since launch.
+  granted uploads. A Bash-enabled launch also denies sandbox writes there. The host
+  detects a new Rex grant automatically. A terminal chief picks it up with `sm chief --continue`.
 - Chief launch prepares `<instance>/handins/` and grants that directory to the main
   chief and its investigator for Read, Grep and Glob. The chief shell can read it too.
   The hook refuses symlink escapes, `..` components and hard-linked files. The file
@@ -1631,16 +1667,17 @@ checks. A Stop, timeout, error or crash never authorizes an upgrade handover.
   rollback share one notice, even if recovery fails. Reasons and logs stay out
   of the channel.
   The chief looks up the handles and tells Justin in the conversation,
-  including through Remote Control. For an attached plan it gives him
-  `sm -i <project> attach <handle>` to run in a terminal on the mini. Only Justin's explicit
+  including through Remote Control. For an attached plan the terminal chief gives him
+  `sm -i <project> attach <handle>`. The hosted chief points him to the packet in Work. Only Justin's explicit
   word authorizes a decision or reply.
   Notices contain fixed text, generated references and service steps. The server reads committed events
   after a nonblocking wake on the store's private FIFO. Each connected stream starts at
   the current event sequence. Across a server restart at the same endpoint with the
   same token, HTTP tool calls resume and Claude Code reopens the notice stream
   automatically. The chief reads `status` to catch up on events during the gap.
-  If the connection stays down after the server returns, the chief asks Justin
-  to exit and run `sm -i <project> chief --continue`. The chief never exits itself.
+  If the connection stays down after the server returns, the terminal chief asks Justin
+  to exit and run `sm -i <project> chief --continue`. The hosted chief reports the
+  connection problem in the app. The agent never exits itself.
 - For a timed check the chief can use `ScheduleWakeup`, then read the run through sm
   when Claude Code wakes the open session.
 - The chief enables and pre-allows `WebSearch` and `WebFetch` for outside facts the code
