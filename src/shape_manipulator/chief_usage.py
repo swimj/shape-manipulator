@@ -70,7 +70,7 @@ def _code_read(block: dict, cwd: Path, code: Path) -> bool:
     except (ValueError, RuntimeError, OSError):
         return False
     # The chief workspace contains the published link and its rotating checkout slots.
-    if target == code.parent:
+    if target in (code.parent, chief_copy.launch_dir(code.parent.parent, True)):
         return name in ("Grep", "Glob")
     return target.is_relative_to(code) or any(
         target.is_relative_to(code.parent / slot) for slot in chief_copy.CHECKOUT_SLOTS
@@ -208,11 +208,14 @@ def transcript_paths(cwd: Path, pattern: str) -> Iterator[Path]:
     return projects.glob(f"{directory}/{pattern}")
 
 
+def launch_directories(home: Path) -> tuple[Path, ...]:
+    return (chief_copy.launch_dir(home, True), chief_copy.launch_dir(home, False), home.resolve() / "chief-memory")
+
+
 def latest_conversation(home: Path) -> Path | None:
     """Select one interactive transcript for both --resume and its directory grant."""
-    directories = (chief_copy.current(home).parent, home.resolve() / "chief-memory")
     candidates = []
-    for cwd in directories:
+    for cwd in launch_directories(home):
         for path in transcript_paths(cwd, "*.jsonl"):
             try:
                 candidates.append((path.stat().st_mtime_ns, path, cwd))
@@ -245,7 +248,7 @@ def record(store: Store, home: Path) -> int:
     runs = 0
     with agents.locked(home, "chief-usage"):
         chief_uploads.cleanup(store)
-        for cwd in (code.parent, home.resolve() / "chief-memory"):
+        for cwd in launch_directories(home):
             transcripts = [(path, "") for path in sorted(transcript_paths(cwd, "*.jsonl"))]
             for meta in sorted(transcript_paths(cwd, "*/subagents/agent-*.meta.json")):
                 try:

@@ -76,6 +76,14 @@ def pages(source):
         yield page["frames"]
 
 
+def test_history_across_shell_launch_directories(tmp_path, transcript):
+    path, capture = transcript
+    workspace = tmp_path / "project/chief-code"
+    path.write_bytes(user("first", cwd=str(workspace)) + user("second", cwd=str(workspace / ".shell")))
+    page, = pages(capture())
+    assert [row["text"] for row in page] == ["first", "second"]
+
+
 def test_pages_preserve_order_and_identical_messages(transcript):
     path, capture = transcript
     tool = wire.encode(row("assistant", [{"type": "tool_use", "name": "Grep"}]))

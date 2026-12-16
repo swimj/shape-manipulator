@@ -321,7 +321,8 @@ def test_chief_start_upgrade_and_on_demand_repair(world, monkeypatch, capsys, se
     hook, = settings["hooks"]["SessionStart"]
     context = subprocess.check_output(hook["hooks"][0]["command"], shell=True, text=True)
     assert revision in context and "checked" in context and revision not in cmd[prompt_index]
-    assert Path.cwd() == copy.parent and revision in capsys.readouterr().out
+    assert Path.cwd() == copy.parent / ".shell" and revision in capsys.readouterr().out
+    assert Path("memory/MEMORY.md").samefile(memory)
     expected_suffix = ["--system-prompt-snapshot", "off"] if session_args else []
     if "--resume" in session_args:
         expected_suffix = session_args + expected_suffix
@@ -368,7 +369,7 @@ def test_chief_publishes_first_copy_on_launch(world, monkeypatch, legacy):
     commands = []
     monkeypatch.setattr(cli, "_interactive", lambda argv: commands.append(argv) or 0)
     assert cli.main(["chief"]) == 0
-    assert Path.cwd() == copy.parent and (copy / "README.md").read_text() == "hi\n"
+    assert Path.cwd() == copy.parent / ".shell" and Path("current/README.md").read_text() == "hi\n"
     argv, = commands
     prompt = argv[argv.index("--append-system-prompt") + 1]
     assert "current/" in prompt and "chief_refresh" in prompt and "wiki_gap" in prompt

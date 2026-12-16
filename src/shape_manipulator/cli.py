@@ -554,6 +554,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         tools.extend(["Bash", "Monitor"])
         shell_guard = shlex.join([*guard_args, "--scratch-shell", "--hosted" if hosted else ""])
         chief_shell.configure(settings, cfg, instance_dir, shell_guard)
+        if scratch and not code:
+            facts.append(f"Use the absolute path {memory} for memory reads and searches.")
     chief_tools = [f"mcp__sm__{name}" for name, spec in available_handles(cfg.service_runbook).items()
                    if "chief" in spec.roles and name != "pr_read"]
     definitions = {
@@ -590,7 +592,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         start_hooks.insert(0, {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])})
     if allow_bash:
         chief_shell.bind_resources(settings, read_socket, scratch)
-    return ChiefLaunch(memory.parent, session, mcp_path, settings, ["Agent", *tools],
+    return ChiefLaunch(chief_copy.launch_dir(instance_dir, allow_bash), session, mcp_path, settings, ["Agent", *tools],
                        allowed, guidance.prompt, flags, fingerprint)
 
 
@@ -649,7 +651,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     if not args.dry_run:
         check = chief_launch.SessionCheck("not_checked")
         if session.resume_arg is not None:
-            workspace = chief_copy.current(instance_dir).parent
+            workspace = chief_copy.launch_dir(instance_dir, allow_bash)
             cwd = workspace if workspace.is_dir() and not workspace.is_symlink() else instance_dir
             check = chief_launch.session_check(session.id, cwd, session.resume_arg)
             if check.status == "running":
@@ -680,6 +682,8 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
         preparation_error = None
         try:
             imported = chief_copy.prepare_memory(instance_dir)
+            if allow_bash:
+                chief_copy.prepare_shell(instance_dir)
             if imported:
                 print(f"Both chief memory directories contained files. Imported chief-memory/ into {imported}.",
                       file=sys.stderr, flush=True)

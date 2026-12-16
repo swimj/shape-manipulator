@@ -66,7 +66,7 @@ def test_shared_launch(instance, shell):
     settings = json.loads(sdk.settings)
     assert ("sandbox" in settings) == shell
     guard = next(h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"] if "Read" in h["matcher"])
-    cwd.mkdir(exist_ok=True)
+    cwd.mkdir(parents=True, exist_ok=True)
     mcp.touch()
     for path in (home / "config.toml", mcp):
         event = {"tool_name": "Read", "agent_type": "chief", "tool_input": {"file_path": str(path)}, "cwd": str(cwd)}

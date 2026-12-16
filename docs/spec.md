@@ -1617,11 +1617,11 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback and rebase-conflict turns, and to external implementers such as `codex exec` and `claude -p`.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
 - Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
-- Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/` workspace under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
+- Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/.shell/` and `chief-code/` launch directories under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces one `run_recorded` event with role `chief`. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
 - `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the chief workspace includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.
-- The terminal chief (`sm chief`) connects to one instance with its chief token. It launches in
-  `<instance>/chief-code/`. When `project.repo_path` is set, sm fetches
+- The terminal chief (`sm chief`) connects to one instance with its chief token.
+  When `project.repo_path` is set, sm fetches
   `origin/<base_branch>` at launch and publishes it at `current/`. A SessionStart hook gives the chief the commit and UTC check time.
   `sm upgrade`, the first harvest and each newly harvested merge also refresh the copy.
   Upgrade prepares `shaper-code/` at the same commit under the shaper lock.
@@ -1694,7 +1694,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   A terminal chief announces a guidance reload briefly. For missing or stale tools it
   asks Justin to exit and run `sm -i <project> chief --continue`.
   For `--continue`, sm selects the most recently updated interactive transcript for the
-  instance across `chief-code/` and `chief-memory/` and resumes that path. A Python
+  instance across `chief-code/.shell/`, `chief-code/` and `chief-memory/` and resumes that path. A Python
   SDK transcript qualifies when it identifies the main agent as chief.
   Use `sm chief --resume <session-id>` to choose a specific conversation. sm adds
   `--system-prompt-snapshot off` only on these resumed launches so the chief gets the current
@@ -1723,8 +1723,10 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   or broken copy. The chief calls `chief_refresh` when a judgment needs the latest base.
   Justin can run `sm -i <project> call chief_refresh` from a terminal.
 - Each instance supplies `<instance>/chief-code/memory/` as Claude Code's `autoMemoryDirectory`.
-  The launch directory's persistent trust covers memory. Checkout refreshes
-  operate on sibling paths. On launch, sm moves an existing `<instance>/chief-memory/` tree
+  With Bash enabled, sm launches in the write-denied `chief-code/.shell/` with links to `../memory` and `../current`.
+  Without Bash it launches in `chief-code/`. Checkout refreshes operate on sibling paths.
+  With Bash and no repo, the chief uses the absolute memory path for Read, Grep and Glob.
+  On launch, sm moves an existing `<instance>/chief-memory/` tree
   into place. If both directories contain files, the destination keeps its index and sm
   prints the unique `memory/imported-chief-memory-*/` folder containing the entire imported tree.
   An explicit built-in tool list permits code reading, memory edits and
@@ -1753,10 +1755,9 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   Refreshing `current/` leaves scratch pinned. The host retains it across relay
   disconnects and deletes the tree on shutdown. The terminal deletes it on exit.
   Every launch, including a resume after a crash, uses a fresh directory.
-- The sandbox denies shell writes to the chief workspace including memory,
-  both published slots, shaper checkout, project, packet worktrees, attachment
-  trees, private settings, database and command logs. Only the existing guarded
-  file tools can edit auto memory. The shell cannot read role credentials,
+- Within the chief workspace, Bash and Monitor can write and delete files only in `memory/`.
+  The sandbox protects both published slots, the shaper checkout, project, packet worktrees,
+  attachment trees, private settings, database and command logs. The shell cannot read role credentials,
   MCP configuration or the live database and gets no private configuration in
   its environment. The sandbox strips credential environment variables and
   blocks GitHub. To populate empty Python caches, it pre-allows only

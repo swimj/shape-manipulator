@@ -192,7 +192,7 @@ def _code_copy(home: Path, publication: dict[str, str] | None) -> dict:
 def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
           publication: dict[str, str] | None, publish_error: Exception | None,
           check: SessionCheck = SessionCheck("not_checked")) -> dict:
-    cwd = chief_copy.current(home).parent
+    cwd = chief_copy.launch_dir(home, allow_bash)
     launched_at = now_iso()
 
     def public(value: str, pattern: str = r"[\w ./+~()\-]+") -> str:

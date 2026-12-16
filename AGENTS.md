@@ -654,9 +654,10 @@ message. Justin can give further feedback on the open PR.
   The chief can follow the preceding launch ID for the same conversation. With no ID,
   the tool reads the instance's latest attempt, including a failed launch publish.
   Use `chief_refresh` for the current base and `config_view` for current settings.
-- **Chief memory** lives in `<instance>/chief-code/memory/`. The chief launches in
-  `<instance>/chief-code/`, so workspace trust covers memory. Refresh rotates the checkout
-  slots beside it. On launch, sm moves `<instance>/chief-memory/` into place. If both
+- **Chief memory** lives in `<instance>/chief-code/memory/`. With Bash enabled the chief launches
+  in the write-denied `chief-code/.shell/` with links to `../memory` and `../current`.
+  Without Bash it launches in `chief-code/`. Refresh rotates the checkout slots beside memory.
+  On launch, sm moves `<instance>/chief-memory/` into place. If both
   directories contain files, sm imports that tree into a unique subdirectory of `memory/`
   and prints the path. Claude Code receives `memory/`'s absolute path as `autoMemoryDirectory`.
   A PreToolUse hook confines Edit and Write to memory. The built-in tool list includes
@@ -683,8 +684,9 @@ message. Justin can give further feedback on the open PR.
   for this project. Refreshing `current/` leaves scratch pinned. Scratch, temporary
   files and caches last until terminal exit or host shutdown. Resume starts clean.
   Never edit source in scratch, commit or push. Code changes go through approved packets.
+  Within the workspace, Bash and Monitor can write and delete files only in `memory/`.
   The sandbox protects the codeline, packet worktrees, published checkouts, attachment
-  trees, memory, live state and role credentials. The shell pre-allows `pypi.org` and
+  trees, live state and role credentials. The shell pre-allows `pypi.org` and
   `files.pythonhosted.org` for fresh Python installs and blocks GitHub.
 - **Chief CLI reads.** The launcher's private Unix socket accepts `sm status`, `work`,
   `events`, `runs`, `routes`, `spend`, `snapshot`, `heartbeat` and `config [KEY]` for

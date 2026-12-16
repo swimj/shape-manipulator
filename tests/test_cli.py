@@ -666,7 +666,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     code, out, _ = run(capsys, "chief", "--dry-run")
     assert code == 0
     copy = sm_home / "chief-code"
-    assert out.splitlines()[0] == f"cd {copy}"
+    assert out.splitlines()[0] == f"cd {copy}/.shell"
     argv = shlex.split(out.splitlines()[1])
     assert "--strict-mcp-config" in argv and "--add-dir" not in argv
     assert argv[argv.index("--dangerously-load-development-channels") + 1] == "server:sm"
@@ -706,7 +706,8 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     assert permissions["blockReadsOutsideWorkingDirectories"] and permissions["blockWritesOutsideWorkingDirectories"]
     assert "Edit(~/.claude/uploads/**)" in permissions["deny"]
     assert permissions["additionalDirectories"] == [str(Path.home() / ".claude/uploads" / session_id),
-                                                     str(sm_home / "handins")]
+                                                     str(sm_home / "handins"), str(copy / "memory"),
+                                                     str(copy / "current")]
     assert not copy.exists()
 
 
@@ -749,7 +750,7 @@ def test_chief_launch_migrates_memory_once(sm_home, monkeypatch, capsys, old_fil
     assert run(capsys, "chief", "--continue") == (0, "", "")
     assert set(memory.rglob("*")) == before and not legacy.exists()
     assert len(launches) == 2
-    assert all(cwd == memory.parent and "--add-dir" not in argv for cwd, argv in launches)
+    assert all(cwd == memory.parent / ".shell" and "--add-dir" not in argv for cwd, argv in launches)
     for _, argv in launches:
         session_id = argv[argv.index("--session-id") + 1]
         assert list((Path.home() / ".claude/uploads" / session_id).iterdir()) == []
@@ -798,7 +799,10 @@ def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bas
     assert "--session-id" not in resumed_cmd and "--add-dir" not in resumed_cmd
     settings = json.loads(resumed_cmd[resumed_cmd.index("--settings") + 1])
     uploads = Path.home() / ".claude/uploads" / sid
-    assert settings["permissions"]["additionalDirectories"] == [str(uploads), str(sm_home / "handins")]
+    expected = [uploads, sm_home / "handins"]
+    if not bash_args:
+        expected.extend([workspace / "memory", workspace / "current"])
+    assert settings["permissions"]["additionalDirectories"] == list(map(str, expected))
     start, = settings["hooks"]["SessionStart"]
     assert str(uploads) in subprocess.check_output(shlex.split(start["hooks"][0]["command"]), text=True)
     assert not uploads.parent.exists()
@@ -866,7 +870,8 @@ def test_chief_shell_permissions(sm_home, capsys, configured, flags, enabled):
         assert run(capsys, "config", "policy.chief_shell", configured) == (0, f"policy.chief_shell = {configured}\n", "")
     before = (sm_home / "config.toml").read_bytes()
     code, out, _ = run(capsys, "chief", "--dry-run", *flags)
-    assert code == 0 and out.splitlines()[0] == f"cd {sm_home / 'chief-code'}"
+    cwd = sm_home / "chief-code"
+    assert code == 0 and out.splitlines()[0] == f"cd {cwd / '.shell' if enabled else cwd}"
     assert (sm_home / "config.toml").read_bytes() == before
     argv = shlex.split(out.splitlines()[1])
     definitions = json.loads(argv[argv.index("--agents") + 1])
@@ -1065,7 +1070,8 @@ def test_chief_launch_skips_linked_upload_directories(sm_home, tmp_path, linked)
     cfg = config.load()
     _, argv, _ = cli.chief_command(cfg, sm_home, session=Session.select(sm_home, resume=sid), prepare_uploads=True)
     settings = json.loads(argv[argv.index("--settings") + 1])
-    assert settings["permissions"]["additionalDirectories"] == [str(sm_home / "handins")]
+    assert settings["permissions"]["additionalDirectories"] == [str(sm_home / "handins"),
+                                                                  str(sm_home / "chief-code/memory")]
     assert not list(outside.iterdir())
 
 
@@ -1165,14 +1171,17 @@ def test_checkout_refusal_points_to_published_copy(sm_home, tmp_path):
     assert "Ask the investigator" not in check("chief", "Read", False, file_path=str(sm_home / "config.toml"))
 
 
-def test_unconfigured_chief_cannot_read_a_leftover_checkout(sm_home):
+@pytest.mark.parametrize("shell", [True, False])
+def test_unconfigured_chief_cannot_read_a_leftover_checkout(sm_home, shell):
     from shape_manipulator import config
 
     copy = sm_home / "chief-code/current"
     copy.mkdir(parents=True)
     (copy.parent / "memory").mkdir()
-    check = chief_read_check(config.load(), sm_home)
-    check("chief", "Grep", True, path="memory")
+    cfg = config.load()
+    cfg.policy["chief_shell"] = shell
+    check = chief_read_check(cfg, sm_home)
+    check("chief", "Grep", True, path=str(copy.parent / "memory") if shell else "memory")
     check("chief", "Grep", False)
     for agent in ("chief", "investigator"):
         check(agent, "Read", False, file_path=str(copy / "source"))

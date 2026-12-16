@@ -215,7 +215,8 @@ def test_continue_across_memory_migration(instance):
         settings = json.loads(argv[argv.index("--settings") + 1])
         target = Path(argv[argv.index("--resume") + 1])
         uploads = Path.home() / ".claude/uploads" / target.stem
-        assert settings["permissions"]["additionalDirectories"] == [str(uploads), str(home / "handins")]
+        assert settings["permissions"]["additionalDirectories"] == [
+            str(uploads), str(home / "handins"), str(workspace / "memory")]
         return argv[argv.index("--append-system-prompt") + 2:]
 
     old = session(legacy, str(uuid4()), 20)
@@ -224,7 +225,7 @@ def test_continue_across_memory_migration(instance):
     current = session(workspace, str(uuid4()), 10)
     assert launch(continue_session=True) == ["--resume", str(old), "--system-prompt-snapshot", "off"]
     assert launch(resume=current.stem) == ["--resume", current.stem, "--system-prompt-snapshot", "off"]
-    hosted = session(workspace, str(uuid4()), 45, entrypoint="sdk-py")
+    hosted = session(workspace / ".shell", str(uuid4()), 45, entrypoint="sdk-py")
     other = transcript(projects, workspace, str(uuid4()))
     append(other, {"type": "user", "cwd": str(workspace), "entrypoint": "sdk-py"})
     assert launch(continue_session=True) == ["--resume", str(hosted), "--system-prompt-snapshot", "off"]
@@ -232,12 +233,12 @@ def test_continue_across_memory_migration(instance):
     assert launch(continue_session=True) == ["--resume", str(current), "--system-prompt-snapshot", "off"]
 
 
-@pytest.mark.parametrize("mode", ["chief-code", "chief-memory"])
+@pytest.mark.parametrize("mode", ["chief-code", "chief-code/.shell", "chief-memory"])
 def test_investigator_transcript_counts_separately_in_chief_totals(instance, mode):
     store, home, projects = instance
     cwd = home / mode
     path = transcript(projects, cwd)
-    append(path, response("chief", 1, cwd))
+    append(path, response("chief", 1, cwd, tool("search", "Grep")))
     nested = path.with_suffix("") / "subagents"
     nested.mkdir(parents=True)
     sidechain = nested / "agent-123.jsonl"
@@ -246,6 +247,8 @@ def test_investigator_transcript_counts_separately_in_chief_totals(instance, mod
     meta = sidechain.with_suffix(".meta.json")
     meta.write_text("{")
     assert chief_usage.record(store, home) == 1  # Metadata may appear after transcript lines.
+    searches = int(mode != "chief-memory")
+    assert store.events()[-1].payload["code_reads"] == searches
     meta.write_text(json.dumps({"agentType": "investigator"}))
     assert chief_usage.record(store, home) == 1
     e = store.events()[-1]
@@ -254,7 +257,7 @@ def test_investigator_transcript_counts_separately_in_chief_totals(instance, mod
     append(sidechain, response("research", 3, cwd, read, output=25))
     assert chief_usage.record(store, home) == 1 and chief_usage.record(store, home) == 0
     total, = Core(store).status(Caller.for_role("chief"))["runs"]["totals_by_role"]
-    assert (total["input_tokens"], total["output_tokens"], total["code_reads"]) == (2 * (100 + 1000 + 30), 45, 1)
+    assert (total["input_tokens"], total["output_tokens"], total["code_reads"]) == (2260, 45, 1 + searches)
     assert store.verify() == []
 
 
