@@ -5,11 +5,13 @@ import SwiftUI
 @MainActor
 final class ChiefChats {
     private var chats: [Connection: ChiefChat] = [:]
+    private let defaults: UserDefaults
     private let makeProcess: (Connection, [String]) throws -> Process
 
-    init(makeProcess: @escaping (Connection, [String]) throws -> Process = {
+    init(defaults: UserDefaults = .standard, makeProcess: @escaping (Connection, [String]) throws -> Process = {
         try $0.sshProcess("chief-host", arguments: $1)
     }) {
+        self.defaults = defaults
         self.makeProcess = makeProcess
     }
 
@@ -17,7 +19,7 @@ final class ChiefChats {
 
     func chat(for target: Connection) -> ChiefChat {
         if let chat = chats[target] { return chat }
-        let chat = ChiefChat(target, makeProcess: makeProcess)
+        let chat = ChiefChat(target, defaults: defaults, makeProcess: makeProcess)
         chats[target] = chat
         return chat
     }
@@ -132,7 +134,6 @@ final class ChiefChat: ObservableObject {
         let type: Kind
         let running: Bool
         let session: String?
-        let latest_session: String?
     }
 
     @Published private(set) var transcript = ChiefTranscript()
@@ -140,7 +141,13 @@ final class ChiefChat: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var ready = false
     @Published private(set) var busy = false
-    private(set) var session: String?
+    private(set) var session: String? {
+        didSet {
+            if let session, session != oldValue, UUID(uuidString: session) != nil {
+                defaults.set(session, forKey: connection.chiefSessionKey)
+            }
+        }
+    }
     @Published var draft = ""
     @Published var confirmNew = false
     @Published var confirmStop = false
@@ -151,6 +158,7 @@ final class ChiefChat: ObservableObject {
     private var lookup: Task<Void, Never>?
     private let makeProcess: (Connection, [String]) throws -> Process
     private let connection: Connection
+    private let defaults: UserDefaults
     private var process: Process?
     private var input: FileHandle?
     private var stream: String?
@@ -165,13 +173,17 @@ final class ChiefChat: ObservableObject {
     private var delay = 1
     private let writes = DispatchQueue(label: "sm.chief.stdin")
 
-    init(_ connection: Connection, makeProcess: @escaping (Connection, [String]) throws -> Process) {
+    init(_ connection: Connection, defaults: UserDefaults,
+         makeProcess: @escaping (Connection, [String]) throws -> Process) {
         self.connection = connection
+        self.defaults = defaults
         self.makeProcess = makeProcess
     }
 
     func startNewConversation() {
         guard !running else { return }
+        defaults.removeObject(forKey: connection.chiefSessionKey)
+        session = nil
         launch(nil)
     }
 
@@ -224,7 +236,9 @@ final class ChiefChat: ObservableObject {
                     // A host appeared between discovery and status. Attach to it once.
                     discover()
                 } else {
-                    launch(status.latest_session ?? status.session ?? session)
+                    let saved = defaults.string(forKey: connection.chiefSessionKey)
+                        .flatMap(UUID.init(uuidString:))
+                    launch(saved?.uuidString.lowercased() ?? status.session)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -432,8 +446,9 @@ final class ChiefChat: ObservableObject {
                 return false
             } else if stream == nil {
                 clearTranscript()
-                session = event.session
+                session = nil
             }
+            if let id = event.session { session = id }
             stream = next
             attached = true
         case .reset:

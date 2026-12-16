@@ -255,16 +255,7 @@ def run(args) -> int:
         if args.status:
             reply = query(home, "status")
             if reply is None:
-                from .chief_usage import latest_conversation
-
                 reply = {"type": "status", "running": False, **last_end(home)}
-                # A terminal conversation can be newer than the last tab launch.
-                # Keep the end record's session paired with its stream for upgrades.
-                latest = latest_conversation(home)
-                if latest and is_uuid(latest.stem) and (
-                    not reply.get("session") or latest.stat().st_mtime_ns > (home / LAST_END).lstat().st_mtime_ns
-                ):
-                    reply["latest_session"] = latest.stem
             if reply.get("type") != "status":
                 raise ConnectionError
             if reply.get("running") and "sm_version" not in reply and is_uuid(reply.get("session")):

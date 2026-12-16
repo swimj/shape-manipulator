@@ -172,7 +172,7 @@ def test_only_chief_sessions_in_either_mode(instance):
     assert wiki["input_tokens"] == 100 and wiki["code_reads"] == 0
 
 
-def test_stopped_tab_status_selects_latest_project_conversation(instance, capsys):
+def test_stopped_tab_status_ignores_terminal_conversations(instance, capsys):
     _, home, projects = instance
 
     def status():
@@ -183,17 +183,16 @@ def test_stopped_tab_status_selects_latest_project_conversation(instance, capsys
     assert status() == stopped
     path = transcript(projects, home / "chief-code", str(uuid4()))
     append(path, {"type": "user", "cwd": str(home / "chief-code"), "entrypoint": "cli"})
-    assert status() == {**stopped, "latest_session": path.stem}
+    assert status() == stopped
 
     end = {"session": str(uuid4()), "stream": str(uuid4()), "reason": "upgrade"}
     record = home / chief_attach.LAST_END
     record.touch(mode=0o600)
     record.write_bytes(chief_attach.encode(end))
-    os.utime(path, (10, 10))
     os.utime(record, (20, 20))
-    assert status() == {**stopped, **end}
     os.utime(path, (30, 30))
-    assert status() == {**stopped, **end, "latest_session": path.stem}
+    assert chief_usage.latest_conversation(home) == path
+    assert status() == {**stopped, **end}
     assert chief_attach.last_end(home) == end
 
 

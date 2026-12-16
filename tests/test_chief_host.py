@@ -376,6 +376,17 @@ def test_detached_stop_denies_and_unlocks(detached, instance, binary):
     assert b"terminal resumed" in subprocess.check_output(command, env=env, timeout=10)
 
 
+def test_tab_cannot_resume_conversation_locked_by_terminal(detached, instance):
+    _, home = instance
+    start, _ = detached
+    sid = str(uuid4())
+    with agents.locked(home, f"chief-{sid}"):
+        host, client = start("--resume", sid)
+        end = client.read("ended")
+        assert end["session"] == sid and "already running" in end["text"]
+        assert host.wait(timeout=10) == 1
+
+
 @pytest.mark.parametrize("attached", [True, False])
 def test_idle_upgrade_and_guarded_resume(detached, instance, attached):
     _, home = instance

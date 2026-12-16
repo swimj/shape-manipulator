@@ -250,12 +250,14 @@ on launch. Timers and other policy outside the CLI edit list stay read-only.
 
 The experimental **Chief** tab opens a dedicated SSH relay with no turn deadline.
 `macos/ChiefChat.swift` keeps one chat per host and instance. Opening the tab tries
-`chief-host --reattach` first. If absent, the tab checks `--status` and resumes
-the latest conversation with `--attach --resume`. With no history it uses
-`--attach`. Stop leaves Reconnect for the same conversation. The More menu
-offers a confirmed fresh start while stopped. The draft, conversation UUID,
-transcript blocks and stream cursor stay in memory. IDs stay hidden. Switching
-tabs or projects, closing the window and sleep detach. Hidden chats do no polling.
+`chief-host --reattach` first. The tab saves the conversation UUID in user defaults
+per SSH host and instance. If `--status` confirms the host is absent, the tab
+resumes that UUID or falls back to the host's last `session` if the saved value
+is missing or invalid. With neither it uses `--attach`. Stop leaves Reconnect for
+the same conversation. While stopped, confirming a fresh start in the More menu
+replaces the saved UUID. The draft, transcript blocks and stream cursor stay in
+memory. IDs stay hidden. Switching tabs or projects, closing the window and sleep
+detach. Hidden chats do no polling.
 On return, wake or connection loss the tab reconnects with its stream UUID and
 last complete sequence. Messages use selectable Markdown. Consecutive calls in
 a turn share one expandable row. Approvals show the rule reason above the command.
@@ -481,8 +483,8 @@ message. Justin can give further feedback on the open PR.
   instance's private `chief.sock` or kickstarts its `chief-host --serve` LaunchAgent
   in `gui/<uid>`. Only that job holds the live chat across SSH disconnects and server
   restarts. `--status` includes the host's launch-time `sm_version`. With no host,
-  the SSH relay reports the last end record and an optional `latest_session`
-  for a newer conversation found through the same lookup as `sm chief --continue`.
+  the SSH relay reports the last end record if present. The tab ignores transcript
+  modification times. The terminal's `sm chief --continue` uses them.
   `--reattach --stream <uuid> --after <seq>` never launches Claude. It can reach
   the same stream or its running upgrade continuation if the first reply was lost.
   The owner-only socket accepts a separate `upgrade` request. Check for a turn
