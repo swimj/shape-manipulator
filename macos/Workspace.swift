@@ -1,0 +1,63 @@
+import CoreGraphics
+import Foundation
+
+enum Destination: String {
+    case chief = "Chief", work = "Work"
+    case backlog = "Backlog", wiki = "Wiki", activity = "Recent activity", settings = "Project Settings"
+
+    var isPrimary: Bool { self == .chief || self == .work }
+    var usesSnapshot: Bool { self != .chief && self != .settings }
+}
+
+struct ProjectViewState {
+    private(set) var primary: Destination = .work
+    private(set) var destination: Destination = .work
+    var expanded: Set<String> = []
+    var workScroll: CGFloat = 0
+
+    static func scrollFraction(viewport: CGRect?, height: CGFloat) -> CGFloat {
+        guard let viewport, height > viewport.height else { return 0 }
+        return min(1, max(0, viewport.minY / (height - viewport.height)))
+    }
+
+    mutating func show(_ view: Destination) {
+        if view.isPrimary { primary = view }
+        destination = view
+    }
+}
+
+// Only navigation survives relaunch. Restoring it never initiates a Chief connection.
+struct Workspace {
+    private var views: [Connection: ProjectViewState] = [:]
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    static func cycle(_ current: String, in projects: [String], by step: Int) -> String {
+        guard projects.count > 1, let index = projects.firstIndex(of: current) else { return current }
+        return projects[(index + step + projects.count) % projects.count]
+    }
+
+    subscript(connection: Connection) -> ProjectViewState {
+        get {
+            if let state = views[connection] { return state }
+            var state = ProjectViewState()
+            if let saved = defaults.stringArray(forKey: key(connection)) {
+                for name in saved {
+                    if let view = Destination(rawValue: name) { state.show(view) }
+                }
+            }
+            return state
+        }
+        set {
+            if views[connection]?.destination != newValue.destination {
+                defaults.set([newValue.primary.rawValue, newValue.destination.rawValue], forKey: key(connection))
+            }
+            views[connection] = newValue
+        }
+    }
+
+    private func key(_ connection: Connection) -> String {
+        "workspace/\(connection.host)/\(connection.instance)"
+    }
+}

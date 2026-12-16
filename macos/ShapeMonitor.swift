@@ -86,15 +86,19 @@ private struct ProjectSelection: FocusedValueKey {
     typealias Value = ProjectSelection
     let projects: [String]
     let selection: Binding<String>
+    let show: (Destination) -> Void
+    let preferences: () -> Void
+    let draftProjects: Set<String>
 
     func cycle(by step: Int) {
-        guard projects.count > 1, let index = projects.firstIndex(of: selection.wrappedValue) else { return }
-        selection.wrappedValue = projects[(index + step + projects.count) % projects.count]
+        selection.wrappedValue = Workspace.cycle(selection.wrappedValue, in: projects, by: step)
     }
 
     var picker: some View {
         Picker("Project", selection: selection) {
-            ForEach(projects, id: \.self) { Text($0).tag($0) }
+            ForEach(projects, id: \.self) { name in
+                Text(name + (draftProjects.contains(name) ? " · Settings draft" : "")).tag(name)
+            }
         }
         .pickerStyle(.inline)
     }
@@ -111,12 +115,25 @@ private struct ProjectCommands: Commands {
     @FocusedValue(\.projectSelection) private var selection
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Preferences…") { selection?.preferences() }
+                .keyboardShortcut(",").disabled(selection == nil)
+        }
+        CommandGroup(after: .toolbar) {
+            Group {
+                Button("Chief") { selection?.show(.chief) }.keyboardShortcut("1")
+                Button("Work") { selection?.show(.work) }.keyboardShortcut("2")
+                Button("Backlog") { selection?.show(.backlog) }.keyboardShortcut("4")
+                Button("Wiki") { selection?.show(.wiki) }
+                Button("Recent activity") { selection?.show(.activity) }
+                Button("Project Settings") { selection?.show(.settings) }
+            }
+            .disabled(selection?.selection.wrappedValue.isEmpty ?? true)
+        }
         CommandMenu("Project") {
             Group {
                 Button("Next Project") { selection?.cycle(by: 1) }
-                    .keyboardShortcut(.tab, modifiers: .control)
                 Button("Previous Project") { selection?.cycle(by: -1) }
-                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
             }
             .disabled((selection?.projects.count ?? 0) < 2)
             if let selection, !selection.projects.isEmpty {
@@ -176,52 +193,37 @@ private struct Overview: View {
     @ViewState private var error: String?
     @ViewState private var confirmation: PacketDecision?
     @ViewState private var settings = false
-    @ViewState private var tab = "Work"
+    @ViewState private var workspace = Workspace()
     @ViewState private var selectionID = UUID()
     @ViewState private var notificationDelivery: Task<Void, Never>?
     private var connection: Connection { Connection(host: host, instance: instance) }
     private var snapshot: Snapshot? { snapshots[connection]?.snapshot }
 
+    private var view: Destination { workspace[connection].destination }
+    private var readError: String? { error ?? discoveryError ?? heartbeatError }
+
     var body: some View {
         VStack(spacing: 0) {
-            if let error = error ?? discoveryError ?? heartbeatError {
-                Text(error).foregroundStyle(.red).textSelection(.enabled).padding()
-            }
-            if let snapshot {
-                Group {
-                    if tab == "Settings" {
-                        ProjectSettings(connection: connection, drafts: $settingsDrafts) { [connection] in
-                            if connection == self.connection { refresh(discoverProjects: false) }
-                        }
-                    } else if tab == "Chief" {
-                        ChiefView(chat: chiefs.chat(for: connection))
-                    } else if tab == "Work" {
-                        WorkView(snapshot: snapshot) { packet, action in
-                            confirmation = PacketDecision(connection: connection, packet: packet, action: action,
-                                                          through: snapshot.through_seq)
-                        }
-                    } else if tab == "Backlog" { BacklogView(items: snapshot.backlog) }
-                    else if let wiki = snapshot.includedWiki { WikiView(snapshot: wiki) }
-                    else if let sequence = snapshot.wiki_seq {
-                        WikiTab(connection: connection, sequence: sequence, cache: wikiCache)
-                    }
+            if view.usesSnapshot {
+                if let readError {
+                    ScrollView {
+                        Text(verbatim: readError).foregroundStyle(.red).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+                    }.frame(maxHeight: 54)
                 }
-                .id(connection)
-            } else if refreshes.loading {
-                ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                refreshStatus
+            }
+            if !host.isEmpty, !instance.isEmpty {
+                content.id(connection)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if host.isEmpty {
                 VStack(spacing: 12) {
                     Text("Connect to your Mac mini").font(.title3)
-                    Button("Connection Settings…") { settings = true }
+                    Button("Preferences…") { settings = true }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if error == nil && discoveryError == nil {
-                Text("No projects on this mini.").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Spacer()
+                placeholder
             }
-            Divider()
-            refreshControls
         }
         .frame(minWidth: 520, minHeight: 360)
         .navigationTitle(projectTitle)
@@ -235,9 +237,37 @@ private struct Overview: View {
                 viewPicker
             }
             ToolbarItem {
-                Button { settings = true } label: { Label("Connection", systemImage: "slider.horizontal.3") }
-                    .help("Connection settings")
+                Menu {
+                    Button("Backlog") { show(.backlog) }
+                    Button("Wiki") { show(.wiki) }
+                    Button("Recent activity") { show(.activity) }
+                    Divider()
+                    Button(settingsTitle) { show(.settings) }
+                } label: {
+                    Label("More views", systemImage: settingsDrafts[connection] == nil
+                          ? "ellipsis.circle" : "ellipsis.circle.fill")
+                    .foregroundStyle(settingsDrafts[connection] == nil ? Color.primary : Color.orange)
+                }
+                .disabled(instance.isEmpty)
+                .help(settingsDrafts[connection] == nil ? "More views" : settingsTitle)
             }
+            ToolbarItem {
+                Button { refresh() } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                        .symbolEffect(.pulse, isActive: refreshes.loading)
+                }
+                .keyboardShortcut("r").disabled(host.isEmpty).help("Refresh (⌘R)")
+            }
+            #if SM_UPDATES
+            if updates.updateAvailable {
+                ToolbarItem {
+                    Button(action: updates.checkForUpdates) {
+                        Label("Update available", systemImage: "arrow.down.circle.fill")
+                    }
+                    .help("Update available").disabled(!updates.canCheck)
+                }
+            }
+            #endif
         }
         .sheet(item: $confirmation) { decision in
             DecisionConfirmation(decision: decision) {
@@ -249,7 +279,8 @@ private struct Overview: View {
             }
         }
         .sheet(isPresented: $settings) {
-            ConnectionForm(host: host) { newHost in
+            PreferencesForm(host: host, interval: refreshInterval) { newHost, interval in
+                refreshInterval = interval
                 if host != newHost {
                     projects = []
                     discoveryError = nil
@@ -315,7 +346,7 @@ private struct Overview: View {
         "\(kind) failed at \(Date().formatted(date: .omitted, time: .standard)). \(error.localizedDescription)"
     }
 
-    private var hasReadError: Bool { error != nil || discoveryError != nil || heartbeatError != nil }
+    private var hasReadError: Bool { readError != nil }
 
     private var nextRefresh: ContinuousClock.Instant? {
         guard !host.isEmpty else { return nil }
@@ -346,47 +377,72 @@ private struct Overview: View {
         snapshots.record(next, for: request.connection)
     }
 
-    private var refreshControls: some View {
-        HStack {
-            #if SM_UPDATES
-            if updates.updateAvailable {
-                Button("Update available", action: updates.checkForUpdates)
-                    .controlSize(.small)
-                    .disabled(!updates.canCheck)
+    @ViewBuilder
+    private var content: some View {
+        if view == .settings {
+            ProjectSettings(connection: connection, drafts: $settingsDrafts) { [connection] in
+                if connection == self.connection { refresh(discoverProjects: false) }
             }
-            #endif
-            if let start = refreshes.snapshotStarted ?? refreshes.heartbeatStarted {
-                TimelineView(.periodic(from: start, by: 1)) { tick in
-                    let seconds = Int(tick.date.timeIntervalSince(start))
-                    if seconds >= 5 {
-                        Text("Waiting for SSH · \(seconds)s").foregroundStyle(.orange)
-                    } else if refreshes.loading {
-                        Text(hasReadError ? "Retrying…" : "Refreshing…")
-                            .foregroundStyle(.secondary)
-                    }
+        } else if view == .chief {
+            ChiefView(chat: chiefs.chat(for: connection))
+        } else if let snapshot {
+            switch view {
+            case .work:
+                WorkView(snapshot: snapshot, state: $workspace[connection]) { [connection] packet, action in
+                    confirmation = PacketDecision(connection: connection, packet: packet, action: action,
+                                                  through: snapshot.through_seq)
                 }
-                .font(.caption).monospacedDigit()
+            case .backlog: BacklogView(items: snapshot.backlog)
+            case .activity: RecentActivity(snapshot: snapshot)
+            case .wiki:
+                if let wiki = snapshot.includedWiki { WikiView(snapshot: wiki) }
+                else if let sequence = snapshot.wiki_seq {
+                    WikiTab(connection: connection, sequence: sequence, cache: wikiCache)
+                }
+            case .settings, .chief: EmptyView()
             }
-            Spacer()
-            Text("Auto-refresh")
-            Slider(value: refreshStep, in: 0...Double(RefreshInterval.allCases.count - 1), step: 1) {
-                Text("Auto-refresh")
-            }
-            .labelsHidden().frame(width: 100)
-            .accessibilityValue(refreshInterval.label)
-            Text(refreshInterval.label).monospacedDigit().frame(minWidth: 44, alignment: .leading)
-            Button { refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                .keyboardShortcut("r").disabled(host.isEmpty)
+        } else {
+            placeholder
         }
-        .padding(.horizontal).padding(.vertical, 8)
     }
 
-    private var refreshStep: Binding<Double> {
-        let choices = RefreshInterval.allCases
-        return Binding(
-            get: { Double(choices.firstIndex(of: refreshInterval)!) },
-            set: { refreshInterval = choices[Int($0.rounded())] }
-        )
+    private var placeholder: some View {
+        Group {
+            if refreshes.loading {
+                ProgressView("Connecting…")
+            } else if readError != nil {
+                Button("Retry") { refresh() }
+            } else {
+                Text("No projects on this mini.").foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var refreshStatus: some View {
+        if let start = refreshes.snapshotStarted ?? refreshes.heartbeatStarted {
+            TimelineView(.periodic(from: start, by: 1)) { tick in
+                let seconds = Int(tick.date.timeIntervalSince(start))
+                if seconds >= 5 {
+                    Text("Waiting for SSH · \(seconds)s").foregroundStyle(.orange)
+                }
+            }
+            .font(.caption).monospacedDigit()
+        }
+    }
+
+    private var settingsTitle: String {
+        guard let draft = settingsDrafts[connection] else { return "Project Settings" }
+        let status = draft.saving ? "Saving…" : draft.failure == nil ? "Unsaved" : "Save failed"
+        return "Project Settings · " + status
+    }
+
+    private func show(_ destination: Destination) {
+        guard !instance.isEmpty else { return }
+        if view == .chief, destination != .chief { chiefs.existing(connection)?.detach() }
+        workspace[connection].show(destination)
+        // Only deliberate navigation to Chief can take over a relay or resume a host.
+        if destination == .chief { chiefs.chat(for: connection).reattach() }
     }
 
     private var projectTitle: String { snapshot?.project ?? (instance.isEmpty ? "Shape Manipulator" : instance) }
@@ -396,17 +452,23 @@ private struct Overview: View {
             guard project != instance else { return }
             select(project)
             refresh(discoverProjects: false)
-        }))
+        }), show: show, preferences: { settings = true },
+           draftProjects: Set(settingsDrafts.keys.filter { $0.host == host }.map(\.instance)))
     }
 
     private func monitorProjectShortcuts() {
-        // Handle these before AppKit uses Control-Tab to move focus out of a list or text view.
+        // Leave field editing and sheet cancellation to AppKit.
         guard projectKeyMonitor == nil else { return }
         projectKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.keyCode == kVK_Tab, projects.count > 1,
-                  let window = event.window, window.isMainWindow, window.isKeyWindow,
+            guard let window = event.window, window.isMainWindow, window.isKeyWindow,
                   window.attachedSheet == nil else { return event }
             let modifiers = event.modifierFlags.intersection([.control, .shift, .option, .command, .function])
+            guard (window.firstResponder as? NSTextView)?.isEditable != true else { return event }
+            if event.keyCode == kVK_Escape, modifiers.subtracting(.function).isEmpty, !view.isPrimary {
+                show(workspace[connection].primary)
+                return nil
+            }
+            guard event.keyCode == kVK_Tab, projects.count > 1 else { return event }
             switch modifiers {
             case .control: projectSelection.cycle(by: 1)
             case [.control, .shift]: projectSelection.cycle(by: -1)
@@ -424,37 +486,42 @@ private struct Overview: View {
                         projectSelection.picker
                         Divider()
                     }
-                    Button("Connection Settings…") { settings = true }
+                    Button("Preferences…") { settings = true }
                 } label: {
-                    Text(projectTitle).font(.headline).lineLimit(1)
+                    Text(projectTitle).font(.headline).lineLimit(1).truncationMode(.middle)
                 }
-                .menuStyle(.borderlessButton).fixedSize()
+                .menuStyle(.borderlessButton).frame(width: 126, alignment: .leading)
                 .accessibilityLabel("Switch project, " + projectTitle)
-                .help("Switch project")
-                if let fetchedAt = snapshots[connection]?.fetchedAt {
-                    Text("Updated " + fetchedAt.formatted(date: .omitted, time: .shortened))
-                        .font(.caption).foregroundStyle(.secondary)
+                .help("Switch project · " + projectTitle + " (⌃⇥ / ⌃⇧⇥)")
+                if view.usesSnapshot, let fetchedAt = snapshots[connection]?.fetchedAt {
+                    Text((hasReadError ? "Stale · " : "Updated ") + fetchedAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption).foregroundStyle(hasReadError ? Color.orange : Color.secondary)
+                } else if view == .chief, settingsDrafts[connection] != nil {
+                    Text("Settings draft").font(.caption).foregroundStyle(.orange)
                 }
             }
         }
     }
 
     private var viewPicker: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Picker("View", selection: $tab) {
-                Text("Work").tag("Work")
-                Text("Backlog").tag("Backlog")
-                Text("Wiki").tag("Wiki")
-                Text("Chief").tag("Chief")
-                Text("Settings").tag("Settings")
+        ToolbarItem(placement: .automatic) {
+            if view.isPrimary {
+                Picker("View", selection: Binding(get: { view }, set: show)) {
+                    Text("Chief").tag(Destination.chief)
+                    Text("Work").tag(Destination.work)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize().help("Chief (⌘1) or Work (⌘2)")
+                .disabled(instance.isEmpty)
+            } else {
+                Button { show(workspace[connection].primary) } label: {
+                    Label(view.rawValue, systemImage: "chevron.left").labelStyle(.titleAndIcon)
+                }.help("Back to " + workspace[connection].primary.rawValue + " (Esc)")
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
         }
     }
 
     private func select(_ project: String) {
+        chiefs.existing(connection)?.detach()
         selectionID = UUID()
         arrivalBaseline = nil
         error = nil
@@ -608,20 +675,24 @@ private struct DecisionConfirmation: View {
     }
 }
 
-struct ConnectionForm: View {
+private struct PreferencesForm: View {
     @ViewState var host: String
-    let save: (String) -> Void
+    @ViewState var interval: RefreshInterval
+    let save: (String, RefreshInterval) -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Connection").font(.title2)
+            Text("Preferences").font(.title2)
             Form {
                 TextField("SSH host", text: $host, prompt: Text("user@mini or SSH alias"))
+                Picker("Auto-refresh", selection: $interval) {
+                    ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Connect") { save(host.trimmingCharacters(in: .whitespaces)) }
+                Button("Apply") { save(host.trimmingCharacters(in: .whitespaces), interval) }
                     .keyboardShortcut(.defaultAction).disabled(host.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }.padding(24).frame(width: 390)
@@ -785,7 +856,7 @@ private struct AttachCommandButton: View {
 private struct RunActivityRow: View {
     let started: Date
     let entries: [ActivityEntry]
-    @ViewState private var expanded = false
+    @Binding var expanded: Bool
 
     private func label(_ entry: ActivityEntry) -> Text {
         switch entry.kind {
@@ -841,7 +912,7 @@ private struct RunActivityRow: View {
 
 private struct MergedPacketRow: View {
     let packet: Packet
-    @ViewState private var expanded = false
+    @Binding var expanded: Bool
 
     private var prLinks: AttributedString {
         var links = AttributedString()
@@ -944,12 +1015,12 @@ private struct WorkSection<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
     @Environment(\.colorScheme) private var scheme
-    @AppStorage private var isExpanded: Bool
+    @Binding var isExpanded: Bool
 
-    init(_ title: String, initiallyExpanded: Bool = true, @ViewBuilder content: () -> Content) {
+    init(_ title: String, expanded: Binding<Bool>, @ViewBuilder content: () -> Content) {
         self.title = title
         self.content = content()
-        _isExpanded = AppStorage(wrappedValue: initiallyExpanded, "work.section.\(title).expanded")
+        _isExpanded = expanded
     }
 
     var body: some View {
@@ -969,21 +1040,26 @@ private struct WorkSection<Content: View>: View {
 
 struct WorkView: View {
     let snapshot: Snapshot
+    @Binding var state: ProjectViewState
     let confirm: (Packet, PacketAction) -> Void
-    @ViewState private var expanded: Set<String> = []
+    @ViewState private var scrollFraction: CGFloat = 0
 
-    private func activityTime(_ timestamp: String) -> String {
-        snapshotDate(timestamp)?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? timestamp
+    // Store departures from the default, including sections that start open.
+    private func expansion(_ key: String, initially: Bool = false) -> Binding<Bool> {
+        Binding(get: { state.expanded.contains(key) != initially }, set: { open in
+            if open == initially { state.expanded.remove(key) }
+            else { state.expanded.insert(key) }
+        })
     }
 
     @ViewBuilder
     private func packetRow(_ packet: Packet) -> some View {
         if packet.state == "merged" {
-            MergedPacketRow(packet: packet)
+            MergedPacketRow(packet: packet, expanded: expansion("merged:" + packet.id))
         } else {
             let started = packet.activity != nil
                 ? packet.run_started_at.flatMap(snapshotDate) : nil
-            Row(id: packet.id, toggled: $expanded, showsDivider: started == nil && packet.actions.isEmpty) {
+            Row(id: packet.id, toggled: $state.expanded, showsDivider: started == nil && packet.actions.isEmpty) {
                 VStack(alignment: .leading, spacing: 4) {
                     PacketTitle(packet: packet)
                     if let note = packet.dependencyNote {
@@ -995,13 +1071,13 @@ struct WorkView: View {
                     if let question = packet.feedback_question, ["pr_open", "merge_blocked"].contains(packet.state) {
                         Markdown.inline(question).font(.callout)
                     }
-                    if let settings = packet.handoffSettings(expanded: expanded.contains(packet.id),
+                    if let settings = packet.handoffSettings(expanded: state.expanded.contains(packet.id),
                                                             routes: snapshot.implementer_routes) {
                         Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
                     }
                     if packet.waitingOnShaper || packet.state == "deferred", let note = packet.decision_note {
                         Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
-                            .lineLimit(expanded.contains(packet.id) ? nil : 2)
+                            .lineLimit(state.expanded.contains(packet.id) ? nil : 2)
                     }
                 }
             } detail: {
@@ -1028,7 +1104,8 @@ struct WorkView: View {
                 if started == nil { Divider() }
             }
             if let started {
-                RunActivityRow(started: started, entries: packet.activity ?? []).id(packet.run_id)
+                RunActivityRow(started: started, entries: packet.activity ?? [],
+                               expanded: expansion("run:" + (packet.run_id ?? packet.id)))
             }
         }
     }
@@ -1037,7 +1114,7 @@ struct WorkView: View {
     private func packetSection(_ name: String, units: [WorkUnit], initiallyExpanded: Bool = true) -> some View {
         let section = units.filter { $0.group == name }
         if !section.isEmpty {
-            WorkSection(name, initiallyExpanded: initiallyExpanded) {
+            WorkSection(name, expanded: expansion("section:" + name, initially: initiallyExpanded)) {
                 ForEach(section) { unit in
                     if let label = unit.stackLabel {
                         Text(verbatim: label).font(.body.monospaced()).padding(.vertical, 5)
@@ -1049,13 +1126,34 @@ struct WorkView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                sections
+                    .id("work")
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        ProjectViewState.scrollFraction(viewport: geometry.bounds(of: .scrollView),
+                                                        height: geometry.size.height)
+                    } action: { scrollFraction = $0 }
+            }
+            .onAppear {
+                // Align the same fraction of the content and viewport, including
+                // positions inside a long expanded packet on macOS 14.
+                if state.workScroll > 0 {
+                    proxy.scrollTo("work", anchor: UnitPoint(x: 0, y: state.workScroll))
+                }
+            }
+            .onDisappear { state.workScroll = scrollFraction }
+        }
+    }
+
+    private var sections: some View {
         let units = snapshot.workUnits
-        Sheet {
+        return VStack(alignment: .leading, spacing: 22) {
             packetSection("Needs you", units: units)
             if !snapshot.tensions.isEmpty {
-                WorkSection("Open questions") {
+                WorkSection("Open questions", expanded: expansion("section:Open questions", initially: true)) {
                     ForEach(snapshot.tensions) { tension in
-                        Row(id: tension.id, toggled: $expanded) { Markdown.inline(tension.title) } detail: { Markdown(tension.body) }
+                        Row(id: tension.id, toggled: $state.expanded) { Markdown.inline(tension.title) } detail: { Markdown(tension.body) }
                     }
                 }
             }
@@ -1066,7 +1164,23 @@ struct WorkView: View {
             if snapshot.packets.isEmpty && snapshot.tensions.isEmpty {
                 Text("No packets or open questions.").foregroundStyle(.secondary)
             }
-            WorkSection("Recent activity", initiallyExpanded: false) {
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.vertical, 14)
+    }
+}
+
+private struct RecentActivity: View {
+    let snapshot: Snapshot
+    @ViewState private var expanded: Set<String> = []
+
+    private func activityTime(_ timestamp: String) -> String {
+        snapshotDate(timestamp)?.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? timestamp
+    }
+
+    var body: some View {
+        Sheet {
+            VStack(alignment: .leading, spacing: 0) {
                 if let steers = snapshot.recent_steers, !steers.isEmpty {
                     Row(id: "handoff-steers", toggled: $expanded) { Text("Hand-off steers") } detail: {
                         VStack(alignment: .leading, spacing: 8) {
