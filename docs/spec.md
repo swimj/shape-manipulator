@@ -887,6 +887,14 @@ with `sm config --help`. The response includes no role credentials, MCP configur
 notification command or agent command lines. A mini without this command leaves Settings
 unavailable. The other tabs use their usual protocols.
 
+The app shows the groups from `settings_view.py` in order. **Hand-offs and implementers**,
+**Chief**, **Shaper**, **Managed service**, **Wiki**, **Lessons and research**,
+**Harvest and dispatch**, **Project** and **Server and notifications** each describe
+their purpose and when changes apply. Each setting appears once, with models first
+and timers last in the part they serve. The shaper and harvest intervals use their
+policy rows. Temporary overrides appear on the corresponding defaults. Grouping
+and display text stay outside the revision.
+
 Opening Settings starts a separate `sm -i <instance> config --json --catalog` read.
 It uses the project's Codex app-server and the same model, effort and tier choices
 as edit validation. The optional `models` map lists public IDs with `reasoning_effort`,

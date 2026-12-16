@@ -253,6 +253,10 @@ under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
 The **Settings** tab reads `sm -i <project> config --json` on demand. It shows the
 chief’s redacted public settings, including unpinned defaults, without writing pins.
+Keep each public setting in one section of the ordered layout in `settings_view.py`.
+The app shows each section’s purpose and timing above its rows. Put models first
+and timers last with the part they serve. Check coverage against `inspection.public_settings`.
+
 Opening Settings also reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Implementer and route menus narrow by model and flag conflicting
 efforts or tiers before confirmation. Missing catalog choices leave text entry available.
