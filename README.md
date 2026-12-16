@@ -294,6 +294,8 @@ Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For
 
 Download the Mac app ZIP from the most recent GitHub Release that includes it, unzip it on the laptop, and move **Shape Manipulator.app** to Applications. The app and server can have different release numbers. The app supports Intel and Apple silicon on macOS 14 or later. This personal build is ad-hoc signed. A downloaded copy that macOS asks you to approve can be opened through Privacy & Security after the first launch attempt. For development builds, run `macos/build.sh` on a Mac with the Xcode Command Line Tools.
 
+Development and release builds copy the full icon from `macos/Tangram.icns`. To change the icon, edit `macos/Tangram.swift`, run `macos/make_icon.py` on a Mac and commit both files.
+
 The app checks for updates over the tailnet at launch and every four hours. When **Update available** appears beside the refresh controls, click it to review the update. Sparkle downloads and installs it only if you choose to proceed. You can also use **Shape Manipulator → Check for Updates…**.
 
 In a laptop terminal, connect to the mini once using your normal SSH host or alias and verify its host key. The app uses that SSH configuration and key-based login. With `sm` 0.8 installed on the mini, check the backend from the laptop with:

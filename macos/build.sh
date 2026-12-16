@@ -5,36 +5,16 @@ if [ "$#" -ne 0 ] && { [ "$#" -ne 3 ] || [ "$1" != --updates ]; }; then
     echo "usage: macos/build.sh [--updates https://host/path/appcast.xml public-key]" >&2
     exit 2
 fi
+if [ ! -f macos/Tangram.icns ] || [ ! -s macos/Tangram.icns ]; then
+    echo "error: macos/Tangram.icns is missing or empty. Restore it or run macos/make_icon.py." >&2
+    exit 1
+fi
 mkdir -p dist
 stage=$(mktemp -d dist/.macos-build.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Shape Manipulator.app"
-mkdir -p "$app/Contents/MacOS"
-mkdir -p "$stage/Tangram.iconset" "$app/Contents/Resources"
-xcrun swift -module-cache-path "$stage/cache" macos/Tangram.swift "$stage/icon.png"
-for size in 16 32 128 256 512; do
-    for scale in 1 2; do
-        suffix=""
-        if [ "$scale" = 2 ]; then suffix="@2x"; fi
-        pixels=$((size * scale))
-        sips -z "$pixels" "$pixels" "$stage/icon.png" --out "$stage/Tangram.iconset/icon_${size}x${size}${suffix}.png" >/dev/null
-    done
-done
-icon="$app/Contents/Resources/Tangram.icns"
-if ! iconutil -c icns "$stage/Tangram.iconset" -o "$icon"; then
-    if [ "$#" -eq 3 ]; then
-        echo "error: --updates requires the full Tangram icon from iconutil" >&2
-        exit 1
-    fi
-    echo "warning: iconutil failed. Building the development icon from the 1x images." >&2
-    # tiff2icns reads the pixel sizes directly, without a LaunchServices iconset lookup.
-    tiffutil -catnosizecheck "$stage"/Tangram.iconset/*[0-9].png -out "$stage/Tangram.tiff"
-    tiff2icns "$stage/Tangram.tiff" "$icon"
-fi
-if [ ! -s "$icon" ]; then
-    echo "error: no Tangram.icns was produced" >&2
-    exit 1
-fi
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp macos/Tangram.icns "$app/Contents/Resources/Tangram.icns"
 plist="$app/Contents/Info.plist"
 cp macos/Info.plist "$plist"
 if [ "$#" -eq 3 ]; then

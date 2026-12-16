@@ -322,6 +322,10 @@ Release builds probe the signed Sparkle feed at launch and every four hours. The
 **Update available** button and **Check for Updates…** menu item open the standard
 Sparkle flow. Downloading and installing an update require Justin's go in that flow.
 
+Development and release builds copy the committed `macos/Tangram.icns` into the bundle.
+After editing `macos/Tangram.swift`, run `macos/make_icon.py` on a Mac and commit the
+regenerated icon with the source. `tests/test_mac_icon.py` checks all ten PNG sizes.
+
 Use the first rule that matches the diff.
 
 1. If any path under `macos/` changes, run `macos/build.sh`. Verify the bundle with
@@ -332,8 +336,7 @@ Use the first rule that matches the diff.
    cache reuse and background refresh scheduling.
 3. For all other diffs, skip Mac app checks.
 
-Stick to these commands. Skip ad hoc builds for extra architectures, throwaway test windows and
-manual `iconutil` workarounds.
+Stick to these commands. Skip ad hoc builds for extra architectures and throwaway test windows.
 
 ## Instances
 
