@@ -29,6 +29,10 @@ func eventually(_ condition: () -> Bool) async throws {
     }
 }
 
+let suite = "chief-chat-tests.\(UUID().uuidString)"
+let defaults = UserDefaults(suiteName: suite)!
+defer { defaults.removePersistentDomain(forName: suite) }
+
 let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
 let connection = Connection(host: "mini", instance: "demo")
 let absent = #"echo '{"type":"absent","running":false}'"#
@@ -105,7 +109,7 @@ var attempts: [([String], Process)] = [
     (["--reattach", "--after", "12", "--stream", "stream-one"], reset),
     (["--attach", "--resume", sid], resume)
 ]
-let chat = ChiefChat(connection) { target, args in
+let chat = ChiefChat(connection, defaults: defaults) { target, args in
     let (expected, proc) = attempts.removeFirst()
     precondition(target == connection && args == relayArgs(expected), "Unexpected relay \(args)")
     return proc
@@ -114,6 +118,7 @@ chat.reattach()
 precondition(chat.stateLabel == "Connecting…")
 try await eventually { chat.ready }
 precondition(chat.stateLabel == "Ready")
+precondition(defaults.string(forKey: connection.chiefSessionKey) == sid)
 chat.draft = "first"
 chat.submit()
 precondition(chat.stateLabel == "Working…")
@@ -173,17 +178,19 @@ let oldCursor = ["--reattach", "--after", "4", "--stream", old]
 let autoResume = ["--attach", "--resume", sid, "--stream", old]
 let discoverArgs = ["--reattach", "--after", "0"]
 
-// Cold opens use the last end on older minis and prefer a newer terminal
-// conversation when available. A host that starts during lookup wins.
+// A new model uses the ID saved by ready, even with a different end record
+// and a newer terminal transcript advertised by an older mini.
 let ordinaryResume = ["--attach", "--resume", sid]
+let stopped = #"{"type":"status","running":false,"session":"\#(sid)","latest_session":"\#(next)"}"#
 for (response, expected) in [
-    (#"{"type":"status","running":false,"session":"\#(sid)"}"#, ordinaryResume),
-    (#"{"type":"status","running":false,"session":"\#(next)","latest_session":"\#(sid)"}"#, ordinaryResume),
+    (#"{"type":"status","running":false,"session":"\#(next)","latest_session":"\#(old)"}"#, ordinaryResume),
+    (stopped, ordinaryResume),
+    (#"{"type":"status","running":false,"latest_session":"\#(next)"}"#, ["--attach"]),
     (#"{"type":"status","running":true,"session":"\#(sid)"}"#, discoverArgs)
 ] {
     var steps = [(discoverArgs, absent), (["--status"], "echo '\(response)'"),
                  (expected, oldChat + "read -r request || exit 0")]
-    let opened = ChiefChat(connection) { _, args in
+    let opened = ChiefChat(connection, defaults: defaults) { _, args in
         let (expected, script) = steps.removeFirst()
         precondition(args == relayArgs(expected))
         return fixture(script)
@@ -192,7 +199,38 @@ for (response, expected) in [
     try await eventually { opened.ready }
     precondition(steps.isEmpty && opened.session == sid && opened.screen == before)
     opened.detach()
+    defaults.removeObject(forKey: connection.chiefSessionKey)
 }
+
+// A corrupt preference is missing. Save the host's ID even when only
+// attached or caught_up supplies it, including after a confirmed fresh start.
+defaults.set("bad", forKey: connection.chiefSessionKey)
+var freshSteps = [
+    (discoverArgs, absent),
+    (["--status"], "echo '\(stopped)'"),
+    (ordinaryResume, """
+    echo '{"type":"attached","stream":"\(old)","session":"\(sid)"}'
+    echo '{"type":"caught_up","through":0,"ready":true,"busy":false}'
+    echo '{"type":"ended"}'
+    """),
+    (["--attach"], """
+    echo '{"type":"attached","stream":"\(next)"}'
+    echo '{"type":"caught_up","through":0,"ready":true,"busy":false,"session":"\(next)"}'
+    echo '{"type":"ended"}'
+    """)
+]
+let fresh = ChiefChat(connection, defaults: defaults) { _, args in
+    let (expected, script) = freshSteps.removeFirst()
+    precondition(args == relayArgs(expected))
+    return fixture(script)
+}
+fresh.reattach()
+try await eventually { !fresh.running }
+precondition(defaults.string(forKey: connection.chiefSessionKey) == sid)
+fresh.startNewConversation()
+try await eventually { !fresh.running }
+precondition(freshSteps.isEmpty && defaults.string(forKey: connection.chiefSessionKey) == next)
+defaults.removeObject(forKey: connection.chiefSessionKey)
 
 // Never present a different conversation as the one requested.
 var mismatch = [
@@ -200,7 +238,7 @@ var mismatch = [
     (["--status"], #"echo '{"type":"status","running":false,"session":"\#(sid)"}'"#),
     (ordinaryResume, #"echo '{"type":"attached","stream":"\#(old)","session":"\#(next)"}'"#)
 ]
-let rejected = ChiefChat(connection) { _, args in
+let rejected = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = mismatch.removeFirst()
     precondition(args == relayArgs(expected))
     return fixture(script)
@@ -217,7 +255,7 @@ var expiredSteps = [
     (ordinaryResume, #"echo '{"type":"error","text":"Cannot open \#(sid)."}'"#),
     (["--attach"], oldChat + "read -r request || exit 0")
 ]
-let expired = ChiefChat(connection) { _, args in
+let expired = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = expiredSteps.removeFirst()
     precondition(args == relayArgs(expected))
     return fixture(script)
@@ -233,10 +271,11 @@ try await eventually { expired.ready }
 precondition(expiredSteps.isEmpty)
 expired.detach()
 
+defaults.removeObject(forKey: connection.chiefSessionKey)
 // Missing or malformed status is not evidence that a project has no history.
 for script in ["exit 1", #"echo '{"type":"status","running":false,"session":"bad"}'"#] {
     var steps = [(discoverArgs, absent), (["--status"], script)]
-    let failed = ChiefChat(connection) { _, args in
+    let failed = ChiefChat(connection, defaults: defaults) { _, args in
         let (expected, script) = steps.removeFirst()
         precondition(args == relayArgs(expected))
         return fixture(script)
@@ -274,7 +313,7 @@ for asleep in [false, true] {
     echo "$request" | grep -q 'stop'
     echo '{"type":"ended","text":"Chief stopped.","stream":"\(next)","session":"\(sid)"}'
     """))
-    let upgraded = ChiefChat(connection) { _, args in
+    let upgraded = ChiefChat(connection, defaults: defaults) { _, args in
         let (expected, script) = steps.removeFirst()
         precondition(args == expected + ["--keepalive"], "Unexpected relay \(args)")
         return fixture(script)
@@ -308,7 +347,7 @@ for response in [
     #"{"type":"error","text":"Incompatible Chief tab protocol."}"#
 ] {
     var calls = 0
-    let stopped = ChiefChat(connection) { _, args in
+    let stopped = ChiefChat(connection, defaults: defaults) { _, args in
         calls += 1
         precondition(calls <= 2 && args.first == "--reattach")
         return fixture(calls == 1 ? oldChat + "read -r request || exit 0" : "echo '\(response)'")
@@ -332,7 +371,7 @@ var interrupted = [
     """),
     (autoResume, #"echo '{"type":"attached","protocol":2,"stream":"unknown"}'"#)
 ]
-let interruptedChat = ChiefChat(connection) { _, args in
+let interruptedChat = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = interrupted.removeFirst()
     precondition(args == expected + ["--keepalive"])
     return fixture(script)
@@ -358,7 +397,7 @@ var race = [
     echo '{"type":"ended","text":"Chief stopped."}'
     """)
 ]
-let raced = ChiefChat(connection) { _, args in
+let raced = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = race.removeFirst()
     precondition(args == expected + ["--keepalive"])
     return fixture(script)
@@ -383,7 +422,7 @@ for script in [
     oldChat + "echo 'malformed frame'"
 ] {
     var calls = 0
-    let incompatible = ChiefChat(connection) { _, _ in
+    let incompatible = ChiefChat(connection, defaults: defaults) { _, _ in
         calls += 1
         precondition(calls == 1)
         return fixture(script)
@@ -426,7 +465,7 @@ var switches = [
     (connection, ["--reattach", "--after", "11", "--stream", old], #"echo '{"type":"absent","running":false}'"#),
     (connection, discoverArgs, another)
 ]
-let chats = ChiefChats { target, args in
+let chats = ChiefChats(defaults: defaults) { target, args in
     let (expectedTarget, expectedArgs, script) = switches.removeFirst()
     precondition(target == expectedTarget && args == expectedArgs + ["--keepalive"])
     return fixture(script + "\nread -r request || exit 0")
@@ -442,6 +481,9 @@ b.reattach()
 try await eventually { b.ready }
 precondition(b.session == next && b.draft.isEmpty && !a.running)
 precondition(chats.chat(for: elsewhere).transcript.blocks.isEmpty)
+precondition(defaults.string(forKey: connection.chiefSessionKey) == sid)
+precondition(defaults.string(forKey: other.chiefSessionKey) == next)
+precondition(defaults.string(forKey: elsewhere.chiefSessionKey) == nil)
 b.detach()
 let returned = chats.chat(for: connection)
 precondition(returned === a && returned.screen == before && returned.session == sid && returned.draft == "keep this")

@@ -899,10 +899,15 @@ conversation and stream IDs internal. Opening the tab runs
 `sm -i <instance> chief-host --reattach` in a dedicated SSH process with the same
 host validation, quoting and pinned installation as snapshots. If the chief is
 absent, the tab checks `--status`. A running host gets another reattachment attempt.
-Otherwise the tab uses `--attach --resume` with the optional `latest_session`,
-the last end record's `session` or the in-memory conversation, in that order.
-Only a successful lookup with no known conversation starts one with `--attach`.
+Otherwise the tab uses `--attach --resume` with the conversation UUID it saved
+for this SSH host and instance. If that value is missing or invalid, it uses
+`session` from the tab host's last end record. With neither, it starts a new
+conversation with `--attach`. Terminal transcript activity never affects this choice.
 A failed lookup or resume leaves the tab disconnected.
+
+The tab saves the UUID in user defaults when the host reports it in `attached`,
+`caught_up` or `ready`. Confirming a fresh start clears the saved UUID for that
+project. The host supplies the new UUID.
 
 The header shows Connecting, Ready, Working or Stopping while connected or
 connecting. User and chief messages render as selectable Markdown.
@@ -916,7 +921,7 @@ menu offers a confirmed fresh start while stopped. Reopening the tab connects
 to the project's chief again.
 
 Leaving the tab, switching projects, closing the window and sleep close the relay.
-The window keeps the transcript, draft, conversation UUID and cursor in memory for
+The window keeps the transcript, draft and stream cursor in memory for
 each host and instance. Hidden chats make no requests. Returning immediately shows
 the cached blocks and requests only missed events. If the host has no matching
 stream or end record, the tab tries discovery once without the cursor. A new
@@ -1155,11 +1160,9 @@ a different conversation while the host is running fails without taking over.
 the running state, host's launch-time `sm_version`, conversation and stream UUIDs,
 attachment state, turn activity, pending request count and seconds on the detached
 idle clock. For a host without a version field the relay looks up the session's
-launch diagnostics. With no host the SSH relay returns the last end record.
-It adds an optional `latest_session` when the most recent project transcript
-selected by the `sm chief --continue` lookup has a UUID and is newer than that
-record or the record has no session. Status never starts a conversation,
-takes over or extends the deadline.
+launch diagnostics. With no host the SSH relay reports `running: false` and
+includes the last end record from `chief-end.json` if present.
+Status never starts a conversation, takes over or extends the deadline.
 
 The host holds the instance's `chief-host` lock and the shared launcher's conversation
 lock. It binds `<instance>/chief.sock` with mode 0600 in the private, owner-only

@@ -404,6 +404,7 @@ struct Connection: Hashable {
 
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
     var revisionCursorKey: String { "packetRevisions/\(host)/\(instance)" }
+    var chiefSessionKey: String { "chiefSession/\(host)/\(instance)" }
 
     func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil,
                     revisionsAfter: Int? = nil) throws -> Process {

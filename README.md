@@ -303,8 +303,10 @@ desktop and sign Claude Code in to a subscription there. The mini's
 The job runs in that desktop login so Claude Code can use the login Keychain.
 
 Open **Chief** to connect to the project's chat. The tab reattaches to a running
-chief, resumes the latest conversation if the chief has stopped, or starts the
-first conversation. A second attachment takes over and disconnects the first.
+host. If the host has stopped, the app resumes the conversation it saved for
+that SSH host and project, even after a relaunch. With nothing saved, it resumes
+the tab host's last conversation or starts a new one. Starting a separate terminal
+chief leaves the tab's choice alone. A second attachment takes over and disconnects the first.
 A resumed chat shows messages from this launch onward.
 Switching tabs or projects keeps each chat and draft in memory.
 When you return, the tab shows the conversation immediately and asks the mini for
