@@ -106,6 +106,35 @@ def hook(launch, tool, tool_input, **overrides):
                           capture_output=True, input=json.dumps(event))
 
 
+@pytest.mark.parametrize("hosted", [False, True])
+def test_launch_and_read_recovery_match_surface(instance, hosted):
+    from shape_manipulator.chief_launch import SessionCheck
+
+    home, cfg = instance
+    (home / "handins").symlink_to(home.parent)
+    launch = cli.chief_launch_config(cfg, home, hosted=hosted)
+    hints = [SessionCheck("running").recovery(launch.session.id, home.name, hosted=hosted)]
+    start = launch.settings["hooks"]["SessionStart"][0]["hooks"][-1]["command"]
+    hints.append(subprocess.check_output(shlex.split(start), input='{"hook_event_name":"SessionStart"}', text=True))
+    hints.append(hook(launch, "Read", {}, agent_type="unknown").stderr)
+
+    def refused(folder):
+        result = hook(launch, "Read", {"file_path": str(folder / "note")})
+        assert result.returncode == 2
+        hints.append(result.stderr)
+
+    refused(home / "handins")
+    rex = chief_reads.REX_UPLOADS.expanduser()
+    refused(rex)
+    rex.mkdir(parents=True)
+    refused(rex)
+    for hint in hints:
+        if hosted:
+            assert "next idle point" in hint and "--continue" not in hint and "claude stop" not in hint
+        else:
+            assert "chief --continue" in hint
+
+
 @pytest.mark.parametrize("repo", [True, False])
 def test_shell_settings_and_read_scope(instance, repo, monkeypatch):
     home, cfg = instance

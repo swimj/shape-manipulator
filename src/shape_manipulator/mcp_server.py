@@ -102,6 +102,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         caller = verifier.caller(token, headers.get("x-sm-run")) if token else None
         if caller is None:
             raise ToolError("unauthenticated: send Authorization: Bearer <role token>")
+        if caller.role == "chief" and headers.get("x-sm-surface") == "hosted":
+            return Caller(caller.role, caller.actor, hosted=True)
         return caller
 
     async def call(ctx: Context, name: str, **kwargs: Any) -> Any:

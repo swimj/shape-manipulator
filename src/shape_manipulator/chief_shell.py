@@ -41,12 +41,12 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str, endpoint: str
     log = str(home / command_log.FILENAME)
     worktrees = Path(cfg.project.get("worktree_root") or home / "worktrees").expanduser().resolve()
     private = [
-        str(home / "config.toml"), str(home / "mcp-chief.json"), str(home / "mcp-*.json"),
+        *(str(home / name) for name in chief_reads.PRIVATE_FILES), str(home / "mcp-*.json"),
         str(home.parent / "*/config.toml"), str(home.parent / "*/mcp-*.json"),
         str(home.parent / "*/runs/*.mcp.json"), str(home / "runs/*.mcp.json"),
         "~/.claude.json", "~/.gitconfig", "~/.config/git/config", "~/.git-credentials", "~/.config/gh", "~/.netrc",
     ]
-    for name in ("config.toml", "mcp-chief.json"):
+    for name in chief_reads.PRIVATE_FILES:
         if (home / name).is_symlink():
             private.append(str((home / name).resolve()))
     state = [db, db + "-wal", db + "-shm", db + "-journal", db + ".chief-wake", log, log + ".1"]
@@ -175,7 +175,7 @@ def permission_decision(event: dict, scope: ReadScope) -> Decision:
         return Decision("deny", "The shell command is missing or empty.")
 
     home = scope.memory.parent.parent
-    private = (home / "config.toml", home / "mcp-chief.json")
+    private = tuple(home / name for name in chief_reads.PRIVATE_FILES)
     # Path-based sandbox denials can't distinguish another name for the
     # same inode. Fail closed for every program, including interpreters.
     for path in private:
