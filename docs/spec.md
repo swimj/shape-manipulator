@@ -9,6 +9,7 @@ This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulat
 v1 runs entirely on one always-on Mac mini, serves one person, and dispatches any number of attached packets alongside the configured number of unjoined hand-offs per instance.
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
+- **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief delegates worktree and open-PR questions to the investigator.
@@ -73,7 +74,7 @@ Every state change is one row. Rows are never updated or deleted.
 | --- | --- | --- |
 | seq | integer, autoincrement | global order; cursors point at it |
 | ts | text (ISO 8601 UTC) | when it was written |
-| ledger | text | sync, inbox, research, intake, shaping, decision, dispatch, completion, wiki, intervention, request, run |
+| ledger | text | sync, inbox, research, intake, shaping, decision, dispatch, completion, service, wiki, intervention, request, run |
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
 | subject | text | id of the research question, hand-in, item, packet, tension or page it's about |
@@ -95,6 +96,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
+| service | service_deploy_started, service_deploy_succeeded, service_deploy_failed, service_rolled_back, service_rollback_failed, service_restarted, service_restart_failed | `human:service` for terminal actions and `system:service` for automatic recovery |
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results and harvester for merged project integrations |
 | request | shape_requested, compact_requested | chief, on explicit request |
@@ -662,7 +664,7 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 | New `packet_discuss`, `tension_resolved` or `run_blocked` after the cursor, or a blocked hand-off still awaiting its first tension | Once `shaper_min_spacing_minutes` have elapsed since the last recorded shaper run finished (default 15) |
 | An ordinary open item reaches its shaping age | At `shaper_quiet_minutes` after its creation (default 60), subject to the same run spacing, until a completed pass has seen it as eligible |
 | A current hold reaches its revisit time | At or after its deadline, subject to the same run spacing, until a completed pass covers it |
-| Daily custodial pass | A new external event outside the inbox and background research since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on future holds and dropped items are excluded |
+| Daily custodial pass | A new external event outside the inbox, research, sync and service ledgers since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on future holds and dropped items are excluded |
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
 
@@ -1137,6 +1139,7 @@ the chief checks which value was saved and reports the failure separately.
 | Refresh LaunchAgents | launchd reads `harvest_interval_seconds` and `shaper_custodial_interval_hours` from installed plists. Run `sm -i <project> install-launchd` or `sm upgrade --finish` to refresh them. Upgrading to a new release with `sm upgrade` also refreshes them. Restarting the server alone leaves the schedule unchanged. |
 
 - `[server]`: host `127.0.0.1`, port, database path
+- Optional `[service]` declares one [managed project service](#managed-project-service) with `runbook = "ops/service.toml"`. The path is relative to the project root.
 - `[roles]`: long-lived bearer tokens for chief, shaper, reviewer and compactor, generated by `sm init <project>`, which also picks a free port
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - `[policy]`: `hold_revisit_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
@@ -1189,15 +1192,79 @@ file, releases the lock and performs the optional restart once. The command log
 records one entry with the usual per-key redaction and the app caller marker for
 Mac saves.
 
+### Managed project service
+
+An instance opts in with `[service]` in its private configuration. The project
+commits the [runbook](service.md) to the configured base branch. An instance
+without a declaration has no service job, status section, checks or service
+events. Dispatch and harvest never start a deploy.
+
+The version 1 runbook is TOML. Validate the entire file before running a command.
+Reject unknown fields, unsupported versions and symlinks in the runbook path.
+
+| Field | Contract |
+| --- | --- |
+| `version` | Integer 1 |
+| `build`, `start` | Required argument arrays of strings with the executable first. The server runs in the foreground on loopback. |
+| `env` | Optional table of string values shared by all commands. Names beginning with `SM_SERVICE_` are reserved. |
+| `health.command` or `health.url` | Exactly one. A command passes on exit zero. An HTTP GET to localhost, 127.0.0.1 or [::1] passes on 2xx. No redirects or proxies. |
+| `health.timeout_seconds` | Positive number, default 15. Retry until the check passes and the job is running or the deadline expires. |
+| `[[pre_deploy]]` | Optional ordered steps. Each has a `command` argument array and optional boolean `blocking`, default true. A nonblocking failure produces a warning and continues. |
+
+`sm -i <project> service deploy [--commit SHA]` requires a loaded service job.
+It fetches `origin/<base_branch>` from the configured checkout and picks the
+fetched tip or an explicitly named commit reachable from that tip. Branch
+names and other revision expressions are refused. sm exports the selected
+commit with Git archive into a fresh `<instance>/service/releases/<sha>-<start-seq>/`.
+The suffix is the sequence of `service_deploy_started`. Paths stay fixed through
+build and use, even for a repeat deploy of a commit.
+
+The login user runs each command directly in that release with a limited
+environment, the runbook values, `SM_SERVICE_COMMIT`, `SM_SERVICE_DATA_DIR` and
+`SM_SERVICE_LOG_DIR`. The latter two point to `service/data/` and `service/logs/`
+outside all releases. After the build sm runs the pre-deploy steps, including
+any project-defined backups or migrations. A failed build or blocking step
+leaves the pointer and live process untouched. The project must keep data
+usable by the old server during these steps and after a rollback.
+
+sm saves the runbook as `.sm-runbook.toml` in the release before the build.
+After the steps it checks that copy, atomically replaces the relative
+`service/current` symlink, kickstarts just
+the service job with `-k` and checks health. Failure after switching restores
+the prior pointer, restarts the prior code and checks its own saved probe.
+On a first deploy failure sm clears the link and stops the failed launch.
+Recovery failure is reported separately. Only a successful deploy prunes
+old recorded releases down to three, always protecting current and previous.
+Neither deploy nor rollback deletes data or logs.
+
+`sm service restart` restarts and checks current. `sm service rollback` checks
+the previous release after switching to it and makes the displaced healthy
+release the new rollback target. A failed manual rollback restores the original
+release. If a deploy is interrupted between a switch and confirmation, rollback
+returns to the last confirmed release. Neither operation builds, runs
+pre-deploy steps or undoes data changes.
+All three mutations take the same nonblocking instance lock. `sm service logs [-n N]`
+tails the combined output in `service/logs/service.log` (default 40 lines).
+`sm service status` inspects the LaunchAgent and reports current, previous and
+the last deploy result.
+
+Service events use subject `service` and require no index table. The latest
+successful deploy or rollback names the confirmed release and its predecessor.
+Failure events name the step and reason. The chief's status and both CLI status
+formats read the last deploy and latest service event directly from the log.
+A failure or automatic rollback marks the service as needing attention and
+runs `policy.notify_command`. Project output stays in the service log.
+
 ### Processes (launchd, in `ops/launchd/`)
 
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
+- The optional `service` LaunchAgent uses `KeepAlive.PathState` for `service/current`. Its launcher reads the selected release's saved runbook and execs the app in that directory. Installation and upgrade refresh the launcher independently of `sm serve` and its role locks. After the declaration is removed, the next refresh retires the installed job and keeps the service directory.
 - The per-instance `chief-host --serve` LaunchAgent has no schedule or automatic restart. A relay can kickstart the job in `gui/<uid>` without killing it. This gives Claude Code the desktop login's Keychain and keeps the conversation independent of SSH, `sm serve` and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
 - Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and cleans up expired hand-in attachments. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
 - Harvest checks for merges every minute by default. launchd skips interval firings while the job is running. A concurrent manual harvest exits successfully when the instance's harvester lock is busy. An idle scheduled pass skips GitHub and writes no events, command history or log output. Harvest calls the completion writer only when it finds a merge.
 - At 60 passes per hour, three open PRs needing two lookups each would use about 360 lookups per hour, well within GitHub's authenticated quota for simple PR queries. The 30-second floor caps polling at 120 scheduled passes per hour per instance. [GitHub GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
 - A go, fast-track clearance or reply ready to resume wakes the instance’s dispatcher with `launchctl kickstart`. When a hand-off blocks, Justin joins, harvest releases a lane or the shaper revises a queued claim, sm wakes dispatch if a reply or another hand-off can run. A running dispatcher keeps its lock and checks for eligible work. The five-minute timer remains the fallback.
-- `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script, which sets the install-time tool `PATH` and executes the installed Python with the job's arguments. The installer atomically replaces the script when either path changes. `--render-only <dir>` previews the plists without updating the launcher or calling launchctl.
+- `sm install-launchd` gives each job a stable command. `/bin/sh` reads the instance's `launchd-sm` script for sm jobs and `service/launch` for the optional project server. Each script sets the install-time tool `PATH` and executes the installed Python. The installer atomically replaces a script when either path changes. `--render-only <dir>` previews the plists without updating launchers or calling launchctl.
 - When the newest `vX.Y.Z` tag is newer than the installed version, `sm upgrade` marks each managed instance as upgrade pending before running `uv tool install --reinstall`. A timer-fired dispatcher exits on seeing the mark. A dispatcher already working finishes all its active runs and releases its lock. New packets, replies, PR feedback and conflict turns wait for the new dispatcher. A packet still queued for startup can resume after the upgrade. `sm status` shows the pause. The mark lives in the instance's `locks/` directory and belongs to the upgrade PID, which survives the exec into the new release. Dispatch ignores marks whose process has exited or whose age exceeds 24 hours.
 - The new release runs `sm upgrade --finish`, which also sets the marks when invoked directly. Each poll round tries every unfinished instance. It refreshes the LaunchAgents once and retries a busy refresh or restart on the next round. When all six role locks are free, sm holds them through the server restart with `launchctl kickstart -k`. It then clears that instance's mark and kicks its dispatcher, so approved work can start while other instances are still waiting.
 - Once each instance is ready, upgrade asks its Chief tab host to end if idle. It never waits for a turn, denies an approval or force-restarts a host. A running chat can defer a changed Chief job definition until `install-launchd` runs with the chat stopped. The shared launcher still updates. A plain server restart leaves the chat alone.

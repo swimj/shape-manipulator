@@ -11,6 +11,14 @@ sm -i csa install-launchd
 
 The command prints the installed plist paths. Each label includes the instance directory's name and a digest of its absolute path. The agents live in `~/Library/LaunchAgents/`. The server starts at login and restarts if it exits.
 
+An optional [managed project service](../../docs/service.md) has its own
+`.service` label. The job uses `service/launch` and stays alive while
+`service/current` points at a release. Run `sm -i <project> service deploy`
+to build and start the first release. Use `sm -i <project> service restart`
+to restart the app and check its health. Its output goes to
+`service/logs/service.log` under the instance. Restarting `sm serve` leaves
+the app running.
+
 A go wakes dispatch immediately, with a five-minute timer as fallback. Harvest runs every 60 seconds by default. To change it, set `harvest_interval_seconds` under `[policy]` in the instance's `config.toml` to a whole number of at least 30. Run `sm -i <project> install-launchd` to apply the setting. `sm upgrade --finish` also reloads a changed timer.
 
 The shaper checks for signals every minute and after server writes. Its custodial pass runs daily. Upgrading an instance with the old three-hour default installs the daily job. A custom legacy interval carries over. Set `policy.shaper_custodial_interval_hours` to override it.
