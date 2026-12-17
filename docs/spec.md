@@ -109,6 +109,7 @@ The projector applies each event to the index tables in the same transaction as 
 
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
+- **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
@@ -128,6 +129,50 @@ The projector applies each event to the index tables in the same transaction as 
 Read positions live outside the projection. `cursors` holds the last event sequence processed by each role.
 `shaper_intake_reads` pairs a shaping snapshot's event sequence with its intake creation-time cutoff.
 `run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. The recorder commits its cursor and any run event in one SQLite transaction.
+
+### Item coverage
+
+A packet can cover several items. By default each item joins one packet in full.
+The shaper can split an item into distinct deliveries so Justin can decide on each
+separately. The shaper includes the ID in both `item_ids` and `partial_item_ids` on
+each packet, starting with the first. Each rationale states the part the packet covers.
+sm never splits intake automatically.
+
+`packet_proposed` and all three brief revision events accept an optional
+`partial_item_ids` list. At the tool boundary it must be a duplicate-free subset
+of the supplied `item_ids`. A revision records new members in `added_item_ids`.
+It can also mark an existing member partial by repeating it in both tool arguments.
+Existing links keep their creation sequence and partial marks. Unmarked additions
+cover the whole item, including those from fast-track proposals.
+
+The server checks membership inside the transaction that appends the event. A new
+link requires an open or held item unless the item is `in_packet`, at least one
+packet is live, and the new link and every live link are partial. Live states are
+`proposed`, `discuss`, `deferred`, `approved`, `queued`, `running`, `blocked`, `pr_open`
+and `merge_blocked`.
+
+A split item stays `in_packet` while any part is live or when all parts have merged.
+If no part is live and a part was rejected, abandoned, failed or dismissed, the
+item returns to `open`. A failed run can become live again through a join or a PR.
+For whole items, rejection and abandonment reopen intake. Failure and dismissal
+keep a whole item `in_packet`. Hold, drop and subsume still require open or held
+intake and preserve the history.
+
+When the shaper takes up reopened intake, the new proposal or revision retires
+the prior attempt's links for that item. The shaper checks what already merged
+and covers the outstanding work. When other parts are live, a proposal that
+`supersedes` an abandoned packet retires only that packet's link to each shared
+item. Retired links remain readable and no longer count toward completion.
+If a failed attempt becomes live again, it keeps the item out of open intake
+for as long as that packet is live.
+
+`item_get`, `item_list`, the items in `packet_get` and the shaper's `open_items` and
+`linked_items` expose `packet_links` in creation order. Each entry names the packet
+by ID, handle and title, with its state, partial flag and creation and retirement
+sequences. The item’s `packet_id` names its newest live link, falling back to its
+newest link. `item_get.packet` summarizes that packet. `linked_items` includes items
+on live packets even when a blocked hand-off's full brief is outside the pass.
+`packet_get` and the shaper's active packets list their `partial_item_ids`.
 
 ### Intake labels
 
@@ -368,9 +413,9 @@ lesson's next review. Approval has one of three effects.
 - **Drop.** Approval closes the lesson as dropped with the drafted reason.
 
 Both local intake routes commit the approval and item together. The item's `refs` contains
-`lesson:<id>`. The lesson continues to guide every shaper pass until harvest records its
-integration and the PR URL in the same transaction as the merge of a packet containing
-the approved item. Wiki compaction follows the ordinary merge path. Proposal lists name
+`lesson:<id>`. The lesson continues to guide every shaper pass until all parts of the
+approved item have merged. Harvest records integration and the final PR URL in the
+transaction that completes the item. Wiki compaction follows the ordinary merge path. Proposal lists name
 an `issue_repo` only for issue filing.
 
 The chief can also record Justin's direct closure with `lesson_close` for a lesson on trial.
@@ -423,9 +468,9 @@ stateDiagram-v2
 
 You can give a proposed packet a go, no-go, discuss or defer through the chief. You can also give a go, no-go or defer while it is in discussion. The Mac app accepts go, no-go and defer for either state. Defer parks a proposed or discuss packet under the same handle. Its brief, rationale and parent stay intact, and its items stay `in_packet`. The decision records your optional note. Deferring a fast-lane packet also withdraws its conditional go. A deferred packet stays parked until you act. You can give it a go, no-go or discuss directly, or use `undefer` to return it to proposed for a decision, even when the shaper's proposal cap is full. Dispatch skips deferred packets. An approved child of a deferred parent keeps waiting.
 
-The shaper sees deferred packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add open or held items to it. Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment both return the packet's items to open intake. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
+The shaper sees deferred packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add items under the [item coverage rules](#item-coverage). Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment leave other live deliveries alone. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
 
-When you explicitly confirm that a failed packet’s PR was closed deliberately, you can give the app your reason or ask the chief to record it with `packet_dismiss`. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. Its intake items stay `in_packet`. The original `run_failed` event and failure reason remain available.
+When you explicitly confirm that a failed packet’s PR was closed deliberately, you can give the app your reason or ask the chief to record it with `packet_dismiss`. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. The original `run_failed` event and failure reason remain available.
 
 After go, the shaper can revise an approved or queued packet up to the atomic `run_started` claim. A change within the existing goal and acceptance records `packet_revised_after_go`. The packet keeps its approval sequence, queue priority and decision note. A change to scope or acceptance records `packet_reproposed_after_go`, clears the approval sequence and returns the revised proposal to “Needs you” for a fresh decision. Either revision releases a queued claim. Dispatch selects again before sending a brief. If the run started first, the shaper follows the `run_steer` path for an active Codex hand-off.
 
@@ -624,9 +669,9 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
 | `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons and revisit times, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
-| `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time, packet, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
+| `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
-| `packet_get(id)` | all MCP roles | read a packet by full id or handle, including its parent, decision note, amendments and steers with their authors and delivery states |
+| `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments and steers with their authors and delivery states |
 | `packet_list(state?)` | chief, shaper, compactor, research | list packet summaries in any state, including dismissed packets and their decision notes |
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred hand-off before go. |
@@ -644,10 +689,10 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
 | `followup_list(limit?)` | chief, research | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted outside briefs, count of future holds, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
-| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?)` | shaper | packet_proposed moves the items to in_packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
-| `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens the packet's items. Accepts only blocked or failed packets. |
-| `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?)` | shaper | Supply the full brief and rationale. Open or held items can join the packet. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
+| `shaper_context()` | shaper | New shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted outside briefs, count of future holds, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
+| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?)` | shaper | packet_proposed moves items to in_packet. Mark shared items partial on every packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
+| `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens items without another live part. Accepts only blocked or failed packets. |
+| `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
 | `run_steer(packet_id, message)` | shaper | Queues a clarification or correction for the active hand-off turn. The message must fit the approved goal and acceptance. |
 | `chief_steer(packet_id, message)` | chief | Queues Justin's words for the active Codex hand-off turn by packet id or handle. Returns the request sequence and pending status. |
@@ -741,9 +786,9 @@ Each `wiki_read` by that run records the content bytes it returned. Missing page
 zero bytes. The pass's event feed omits these measurements. Run totals count each delivery,
 including a second read of the same content.
 
-Per item or group of items, one outcome:
+Choose an outcome per item or group of items.
 
-- **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. A concrete proposal helps you decide.
+- **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. For distinct deliveries from one item, propose separate packets with [partial coverage](#item-coverage). Explain each delivery in its rationale and check the links for duplicate work.
 - **Revise a packet before its run starts** when late intake bears on its brief. The shaper judges fit from the items' text and refs. A proposed or discuss packet returns for a decision. After go, the approved goal and acceptance determine whether the revision keeps that go. During an active Codex hand-off the shaper can steer within the approved brief.
 - **Open a tension** when it surfaces an open question, a contradiction with other intake or with the wiki, or research worth doing. A tension is a complete shaping outcome. The shaper has no web access. When it needs an outside fact, it opens a research tension with the exact question for the chief to look up with Justin.
 - **Subsume** when a newer item covers an older one. The older item is retired and the rationale is recorded.

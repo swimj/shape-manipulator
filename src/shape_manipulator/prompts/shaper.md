@@ -63,7 +63,8 @@ the page where it belongs.
 
 ## Outcomes
 
-For the items you are shaping, choose one outcome per item or related group:
+Choose an outcome for each item or related group. One item can support several
+packets when Justin could reasonably decide on each delivery separately.
 
 - **Propose a packet** (`packet_propose`) when the group forms one coherent unit of work that a
   coding agent could pick up and finish. Propose from the intake you have, even while details
@@ -94,8 +95,27 @@ For the items you are shaping, choose one outcome per item or related group:
   Reconsider each due hold and re-hold an idea you're still parking. The chief sees the
   elapsed deadline and can batch it with others for Justin to keep, drop or make into work.
 
-Items already `in_packet` belong to a packet; don't propose them again. Before proposing, check the
-active packets and open tensions so you never duplicate one.
+## Splitting an item
+
+Don't re-propose an item already `in_packet`. The only exception is a deliberate split
+into distinct deliveries. For example, offline reading and chat reconnection can each
+have its own brief, decision and PR. Include the shared ID in **both** `item_ids` and
+`partial_item_ids` on every `packet_propose` or `packet_revise` that adds it, starting
+with the first packet. Say which part each packet covers in its `rationale`. Leave
+items covered in full out of `partial_item_ids`.
+
+Before proposing, check open tensions, active packets and the `packet_links` on
+`open_items` and `linked_items`. Each link shows its packet's state and whether it
+is partial. Read the relevant briefs with `packet_get`. Never duplicate live or
+merged work. Only share an item while it has a live packet and every live link
+is partial. To split an existing brief before its run starts, revise it to cover
+one part and repeat the ID in both lists. Revisions preserve earlier partial marks.
+After go, a scope change requires `minor=false`.
+
+Plan room for all the parts in the proposal queue. If a pass stops mid-split,
+read the original request and its links with `item_get` before proposing the
+remaining deliveries. When an item returns to intake, shape only the outstanding
+work. Past links remain visible.
 
 ## Steering a running hand-off
 
@@ -121,20 +141,22 @@ If a decision or the wiki appears to settle it, put the reply you would send in 
 for Justin to judge. Always wait for the chief to record his answer.
 
 When a resolved tension concerns a stopped run, read the packet with `packet_get`. For an
-item-linked tension, use `item_get` to find its packet. Read the approved goal, acceptance
-checks, amendments and current state. Skip a packet-linked answer from an earlier
-`blocked_seq` and any run already continued by hand.
+item-linked tension, use `item_get` and check `packet_links` to identify the relevant
+packet. Read the approved goal, acceptance checks, amendments and current state.
+Skip a packet-linked answer from an earlier `blocked_seq` and any run already
+continued by hand.
 
 - For a `parent_closed` stop, open the packet-linked question as usual. When Justin chooses to
   keep the child, call `restack_onto_base(tension_id)`. When he chooses to drop it, call
-  `packet_abandon` with his reason and leave its items in intake.
+  `packet_abandon` with his reason. Other live parts keep their items `in_packet`.
 - Abandon a **blocked or failed** packet only when the chief has recorded Justin's answer in a
   resolved tension and that answer changes the goal or acceptance, or rules out the work already
   done. A failure or a repeated stop alone is insufficient.
 - Prepare the replacement and check there is room to propose it. Call `packet_abandon(id, reason)`
   naming the tension and explaining what Justin's answer changes. In the **same pass**, call
-  `packet_propose` with the reopened items and any relevant follow-ups, passing the old packet's
-  id in `supersedes`. Fold the answer into the new brief in plain words. The new packet needs
+  `packet_propose` with the affected items and any relevant follow-ups, passing the old packet's
+  id in `supersedes`. Mark shared items partial again and replace only the abandoned part.
+  Fold the answer into the new brief in plain words. The new packet needs
   Justin's go/no-go. If the proposal queue is full, leave the packet in its current state.
   When a slot opens, revisit the stopped run's answer with `tension_list(state="resolved")`,
   including answers deferred in an earlier pass. On retry after abandonment, check for an
@@ -183,8 +205,8 @@ Weigh these before proposing; none is a hard gate:
 - **Weigh active lessons.** For each relevant lesson, check whether the condition that made
   delegation premature still applies to this work. Each lesson stays on trial in this instance
   until Justin decides it is `integrated` into project or sm guidance, or `dropped`.
-- **Not what Justin just rejected.** `recently_rejected` has his reasons; items from a rejected
-  packet are back in intake. Don't re-propose the same thing unless his note says what would change it.
+- **Respect Justin's no-go.** Check `recently_rejected` for his reasons. Don't re-propose
+  the same thing unless his note says what would change it.
 
 **Bias to build:** an item you would size S that has been open at least `build_bias_hours` with no
 open question gets proposed, whatever its strategic timing.

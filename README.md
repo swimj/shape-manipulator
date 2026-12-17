@@ -94,6 +94,11 @@ Follow the [optional binding step](docs/onboarding.md) to make it discoverable f
 the clone and all its worktrees. `sm -i <project> context publish` regenerates the
 folder from state. See [project context](docs/spec.md#project-context) for details.
 
+The shaper can propose separate deliveries for one idea. For example, you can approve
+offline reading and defer chat reconnection. Each rationale explains its part. A no-go
+on one leaves the others alone. When the last live part finishes, any outstanding work
+returns to intake with the packet history so the shaper can see what landed.
+
 Ask the chief to record your preferences for working with sm and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.
 
 `sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. Only the chief can edit `direction.md` on your word.
@@ -182,9 +187,9 @@ on trial and makes your note available at the next review.
 
 | Approved outcome | Artifact | When the lesson closes |
 | --- | --- | --- |
-| Integrate into sm on the instance managing the upstream repo | Local intake item with the draft title and body | When harvest records the item's merged packet, with the PR URL |
+| Integrate into sm on the instance managing the upstream repo | Local intake item with the draft title and body | When all parts of the item have merged, with the final PR URL |
 | Integrate into sm on other instances | GitHub issue with the lesson and proposed guidance or code change | When filing succeeds, with the issue URL |
-| Integrate into the project | Intake item linked to the lesson in this instance | When harvest records a merged packet containing that item, with the PR URL |
+| Integrate into the project | Intake item linked to the lesson in this instance | When all parts of the item have merged, with the final PR URL |
 | Drop | The drafted reason in the lesson record | On approval |
 
 The upstream target is `swimj/shape-manipulator`. Set `lesson_issue_repo = "owner/repo"`
@@ -266,7 +271,7 @@ with `sm -i <project> attach <handle>`. Joining releases the lane immediately. H
 continues tracking the PR and records a failure if it closes unmerged. On upgrade, sm sets `sm-dev` to `auto`
 when that instance has no explicit policy and one lane.
 
-If you closed a failed packet's PR on purpose, give your reason to the chief or use Dismiss in the Mac app. It leaves **Needs you** and its items stay in the packet.
+If you closed a failed packet's PR on purpose, give your reason to the chief or use Dismiss in the Mac app. It leaves **Needs you**. Items it covered in full stay in the packet. Split items follow their remaining deliveries.
 
 When sm records a PR or a failure for an unjoined Codex hand-off, it archives the thread in
 the same Codex home. Its history stays readable. Use `sm -i <project> attach <handle>` to
