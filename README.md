@@ -341,9 +341,15 @@ to narrow the list. **Needs a reply** shows only decisions, blocked hand-offs, a
 and PR feedback questions still waiting for you. When a request is resolved, it moves to
 **Updates** alongside PRs opening, fixes, merges, failures,
 brief revisions, research answers and due syncs. Each group shows the newest arrivals first.
-Click a packet notice to open its page in that project's Work view. Other notices expand
-in place. Opening or clicking the checkmark marks a notice read. The × dismisses just that
-notice. Both actions are local to this Mac and leave packet decisions alone.
+
+Click to select a notice. Command-click toggles individual notices, Shift-click selects
+a range and ⌘A selects all visible notices across groups and projects. Double-click
+or press Return on one notice to mark it read and open its packet in that project's
+Work view. Notices without a packet expand in place.
+
+Use **Mark read** or **Dismiss** in the toolbar or context menu for the selection.
+Right-clicking an unselected notice targets just that notice. Delete and Forward Delete
+dismiss the selection. Both actions are local to this Mac and leave packet decisions alone.
 
 The app catches up from the event log on each project's refresh, including after a relaunch
 or lost connection. Each project starts with outstanding requests only. The Mac keeps

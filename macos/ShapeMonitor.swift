@@ -1238,18 +1238,24 @@ private struct InboxView: View {
     let discoveryError: String?
     let open: (InboxItem) -> Void
     @ViewState private var currentOnly = false
+    @ViewState private var selection: Set<InboxItem.ID> = []
     @ViewState private var expanded: Set<InboxItem.ID> = []
+    @FocusState private var listFocused: Bool
 
     var body: some View {
         let connections = InboxModel.connections(selected: selected, projects: projects, currentOnly: currentOnly)
         let items = model.items(for: connections)
+        let visible = Set(items.map(\.id))
+        let targets = selection.intersection(visible)
         VStack(alignment: .leading, spacing: 12) {
             Picker("Show", selection: $currentOnly) {
                 Text("All projects").tag(false)
                 Text("Current project").tag(true)
             }.pickerStyle(.segmented).labelsHidden().fixedSize().padding(.horizontal)
-            List {
-                if let discoveryError { Text(discoveryError).foregroundStyle(.secondary) }
+            List(selection: $selection) {
+                if let discoveryError {
+                    Text(discoveryError).foregroundStyle(.secondary).selectionDisabled()
+                }
                 ForEach(connections, id: \.self) { connection in
                     if let error = model.errors[connection] {
                         HStack {
@@ -1257,57 +1263,95 @@ private struct InboxView: View {
                                 .foregroundStyle(.secondary).textSelection(.enabled)
                             Spacer()
                             Button("Retry") { model.refresh(connection) }.buttonStyle(.borderless)
-                        }
+                        }.selectionDisabled()
                     }
                 }
-                if items.isEmpty { Text("No notices yet.").foregroundStyle(.secondary) }
+                if items.isEmpty {
+                    Text("No notices yet.").foregroundStyle(.secondary).selectionDisabled()
+                }
                 ForEach(NoticeClass.allCases, id: \.self) { group in
                     let rows = items.filter { $0.group == group }
                     if !rows.isEmpty {
                         Section(group.heading) {
-                            ForEach(rows) { item in row(item) }
+                            ForEach(rows) { item in row(item).tag(item.id) }
                         }
                     }
                 }
-            }.listStyle(.inset)
-        }.padding(.top, 12)
+            }
+            .listStyle(.inset)
+            .focused($listFocused)
+            .onAppear { listFocused = true }
+            .onChange(of: currentOnly) { listFocused = true }
+            .onChange(of: visible) {
+                selection.formIntersection(visible)
+                expanded.formIntersection(visible)
+            }
+            .contextMenu(forSelectionType: InboxItem.ID.self) { ids in
+                if !ids.isEmpty { actions(for: ids, in: items) }
+            } primaryAction: { ids in
+                activate(ids, in: items)
+            }
+            .onKeyPress(keys: [.return, .delete, .deleteForward], phases: .down) { press in
+                guard !targets.isEmpty, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
+                else { return .ignored }
+                if press.key == .return { activate(targets, in: items) }
+                else { dismiss(targets) }
+                return .handled
+            }
+            .onDeleteCommand { dismiss(targets) }
+        }
+        .padding(.top, 12)
+        .toolbar {
+            ToolbarItemGroup { actions(for: targets, in: items) }
+        }
+    }
+
+    @ViewBuilder
+    private func actions(for ids: Set<InboxItem.ID>, in items: [InboxItem]) -> some View {
+        Button {
+            Task { await model.mark(ids) }
+        } label: {
+            Label("Mark read", systemImage: "checkmark.circle")
+        }
+        .help("Mark selected notices read")
+        .disabled(!items.contains { ids.contains($0.id) && !$0.read })
+        Button { dismiss(ids) } label: {
+            Label("Dismiss", systemImage: "xmark.circle")
+        }
+        .help("Dismiss selected notices (Delete)")
+        .disabled(ids.isEmpty)
+    }
+
+    private func dismiss(_ ids: Set<InboxItem.ID>) {
+        Task { await model.mark(ids, dismiss: true) }
+    }
+
+    private func activate(_ ids: Set<InboxItem.ID>, in items: [InboxItem]) {
+        guard ids.count == 1, let item = items.first(where: { ids.contains($0.id) }) else { return }
+        Task { await model.mark(ids) }
+        if item.notice.packet_id != nil { open(item) }
+        else if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
     }
 
     private func row(_ item: InboxItem) -> some View {
         let notice = item.notice
         let date = snapshotDate(notice.ts)
-        return HStack(spacing: 12) {
-            Button {
-                Task { await model.mark(item) }
-                if notice.packet_id != nil { open(item) }
-                else if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(verbatim: item.connection.instance).foregroundStyle(.secondary)
-                        Text(verbatim: item.line).fontWeight(item.read ? .regular : .semibold)
-                        Spacer()
-                        Text(date?.formatted(.dateTime.month().day().hour().minute()) ?? notice.ts)
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let title = notice.title {
-                        Text(verbatim: [notice.handle, title].compactMap { $0 }.joined(separator: " · "))
-                            .lineLimit(2)
-                    } else if expanded.contains(item.id) {
-                        Text(date?.formatted(date: .complete, time: .standard) ?? notice.ts)
-                            .foregroundStyle(.secondary)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            if !item.read {
-                Button { Task { await model.mark(item) } } label: {
-                    Label("Mark read", systemImage: "checkmark.circle")
-                }.help("Mark read")
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(verbatim: item.connection.instance).foregroundStyle(.secondary)
+                Text(verbatim: item.line).fontWeight(item.read ? .regular : .semibold)
+                Spacer()
+                Text(date?.formatted(.dateTime.month().day().hour().minute()) ?? notice.ts)
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Button { Task { await model.mark(item, dismiss: true) } } label: {
-                Label("Dismiss notice", systemImage: "xmark")
-            }.help("Dismiss notice")
-        }.buttonStyle(.borderless).labelStyle(.iconOnly).padding(.vertical, 5)
+            if let title = notice.title {
+                Text(verbatim: [notice.handle, title].compactMap { $0 }.joined(separator: " · "))
+                    .lineLimit(2)
+            } else if expanded.contains(item.id) {
+                Text(date?.formatted(date: .complete, time: .standard) ?? notice.ts)
+                    .foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 5)
     }
 }
 

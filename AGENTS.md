@@ -287,8 +287,12 @@ instance in Application Support. Reconcile even on empty pages. Keep requests
 whose event sequences are still waiting and the latest 200 updates, including
 resolved requests. Use the saved waiting set offline.
 Filter All projects or Current project and group by Needs a reply and Updates.
-Only opening a packet notice switches to its project's Work detail. Arrivals
-never navigate, deliver alerts or touch Chief. Read and dismiss are local.
+Use one native selection across groups and projects, keyed by connection and sequence.
+Drop hidden and missing notices from selection. Double-click or Return opens one notice.
+Only opening a packet notice switches to its project's Work detail. Arrivals never
+navigate, deliver alerts or touch Chief. Mark read and Dismiss in the toolbar and
+context menu act locally on the selection or just the unselected row under the menu.
+Delete and Forward Delete dismiss the selection. Write each affected archive once per action.
 
 The toolbar project picker and the **Project** menu share the same selection and snapshot refresh.
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
