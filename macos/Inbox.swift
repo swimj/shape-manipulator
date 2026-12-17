@@ -58,11 +58,14 @@ struct NoticeArchive: Codable {
 // per connection makes a cursor without its corresponding rows impossible.
 actor NoticeStore {
     private let directory: URL
+    private let write: @Sendable (Data, URL) throws -> Void
     private var archives: [Connection: NoticeArchive] = [:]
 
     init(directory: URL = URL.applicationSupportDirectory
-        .appending(path: "Shape Manipulator/Inbox", directoryHint: .isDirectory)) {
+        .appending(path: "Shape Manipulator/Inbox", directoryHint: .isDirectory),
+         write: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
         self.directory = directory
+        self.write = write
     }
 
     private func path(_ connection: Connection) -> URL {
@@ -85,7 +88,7 @@ actor NoticeStore {
 
     private func save(_ archive: NoticeArchive, for connection: Connection) throws -> NoticeArchive {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(archive).write(to: path(connection), options: .atomic)
+        try write(JSONEncoder().encode(archive), path(connection))
         archives[connection] = archive
         return archive
     }
@@ -108,16 +111,19 @@ actor NoticeStore {
         return try save(archive, for: connection)
     }
 
-    func mark(_ id: InboxItem.ID, dismiss: Bool) throws -> NoticeArchive {
-        var archive = try load(id.connection)
-        guard archive.notices.contains(where: { $0.seq == id.seq }) else { return archive }
+    func mark(_ sequences: Set<Int>, for connection: Connection, dismiss: Bool) throws -> NoticeArchive {
+        var archive = try load(connection)
+        // A refresh may have pruned some of the selection before this edit.
+        let present = sequences.intersection(archive.notices.lazy.map(\.seq))
+        guard !present.isEmpty else { return archive }
         if dismiss {
-            archive.notices.removeAll { $0.seq == id.seq }
-            archive.read.remove(id.seq)
-        } else if !archive.read.insert(id.seq).inserted {
-            return archive
+            archive.notices.removeAll { present.contains($0.seq) }
+            archive.read.subtract(present)
+        } else {
+            guard !present.isSubset(of: archive.read) else { return archive }
+            archive.read.formUnion(present)
         }
-        return try save(archive, for: id.connection)
+        return try save(archive, for: connection)
     }
 }
 
@@ -189,11 +195,13 @@ final class InboxModel: ObservableObject {
         return task
     }
 
-    func mark(_ item: InboxItem, dismiss: Bool = false) async {
-        do {
-            archives[item.connection] = try await store.mark(item.id, dismiss: dismiss)
-        } catch {
-            errors[item.connection] = error.localizedDescription
+    func mark(_ ids: Set<InboxItem.ID>, dismiss: Bool = false) async {
+        for (connection, group) in Dictionary(grouping: ids, by: \.connection) {
+            do {
+                archives[connection] = try await store.mark(Set(group.map(\.seq)), for: connection, dismiss: dismiss)
+            } catch {
+                errors[connection] = error.localizedDescription
+            }
         }
     }
 }

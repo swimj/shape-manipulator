@@ -1042,9 +1042,17 @@ progress and cursor before using that cursor. Overlapping reads ignore sequences
 covered, including dismissed notices. Each project retains its last successful page on error.
 Inbox shows that project's error and a retry button. The app catches up when reopened.
 
-Opening a packet notice selects its project, opens Work by packet ID and refreshes the
-snapshot. Work keeps its missing-packet fallback. Other notices expand in place. Opening
-marks the notice read. Mark read and dismiss only edit the local archive. Arrivals leave
+One list supports selection across groups and projects. Click selects, Command-click
+toggles, Shift-click extends a range and ⌘A selects all visible notices. Filtering,
+refresh and dismissal remove hidden or missing notices from the selection. Double-click
+or Return opens one notice and marks it read. Opening a packet notice selects its project,
+opens Work by packet ID and refreshes the snapshot. Work keeps its missing-packet fallback.
+Other notices expand in place.
+
+The toolbar and context menu offer Mark read and Dismiss for the selection. A context
+menu on an unselected row targets only that notice. Delete and Forward Delete dismiss
+the selection. Each action atomically replaces each changed local archive once, even
+offline. It leaves packet state, waiting sequences and feed cursors alone. Arrivals leave
 navigation, focus, Chief and drafts alone. Snapshot alerts keep their own baselines and
 revision cursor. They never add Inbox rows and Inbox never sends a system notification.
 

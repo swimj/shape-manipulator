@@ -1,3 +1,5 @@
+import os
+
 // Use the real disk store with a paged, intermittently unavailable mini.
 let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
 let suite = "inbox-tests.\(UUID().uuidString)"
@@ -67,8 +69,8 @@ precondition(workspace[a].destination == .chief && chats.existing(b) == nil)
 
 let proposal = inbox.items(for: current)[0]
 let pr = inbox.items(for: all)[0]
-await inbox.mark(proposal, dismiss: true)
-await inbox.mark(pr)
+await inbox.mark([proposal.id], dismiss: true)
+await inbox.mark([pr.id])
 precondition(workspace[b].packetID == nil && workspace[a].destination == .chief)
 let disk = NoticeStore(directory: directory)
 let anotherHost = try await disk.load(other)
@@ -154,3 +156,84 @@ for start in stride(from: 11, to: 1011, by: 100) {
 let bounded = try await NoticeStore(directory: legacyDir).load(a)
 precondition(bounded.through == 1010 && bounded.read == [1])
 precondition(bounded.notices.map(\.seq) == [1] + Array((1011 - NoticeArchive.historyLimit)...1010))
+
+// Batch edits cross both groups and projects with overlapping event numbers.
+// Count actual file replacements and reopen the archives after each action.
+let batchDir = directory.appending(path: "batch")
+let seed = NoticeStore(directory: batchDir)
+for connection in all {
+    let notices = (1...5).map { seq in
+        InboxNotice(seq: seq, ts: sync.ts, kind: "packet_proposed", project: connection.instance,
+                    line: "Waiting", packet_id: "pkt_\(seq)", handle: nil, title: nil, class: .needsReply)
+    }
+    _ = try await seed.append(NoticePage(through_seq: 20, has_more: false, notices: notices,
+                                         waiting_seqs: [1, 4]), for: connection)
+}
+let filenames = try FileManager.default.contentsOfDirectory(atPath: batchDir.path)
+precondition(filenames.count == 2)
+let writes = OSAllocatedUnfairLock(initialState: [String: Int]())
+func checkWrites(_ count: Int) {
+    let expected = Dictionary(uniqueKeysWithValues: filenames.map { ($0, count) })
+    precondition(writes.withLock { $0 == expected })
+}
+let batchStore = NoticeStore(directory: batchDir) { data, url in
+    try data.write(to: url, options: .atomic)
+    writes.withLock { $0[url.lastPathComponent, default: 0] += 1 }
+}
+let batch = InboxModel(store: batchStore) { _, _, _ in throw ConnectionError.message("Offline") }
+for connection in all { await batch.refresh(connection).value }
+let rows = batch.items(for: all)
+precondition(rows.count == 10 && rows.contains { $0.group == .update } && rows.contains { $0.group == .needsReply })
+func selection(_ connection: Connection, _ sequences: [Int]) -> Set<InboxItem.ID> {
+    Set(sequences.map { InboxItem.ID(connection: connection, seq: $0) })
+}
+let toRead = selection(a, [1, 2, 3]).union(selection(b, [1, 2, 4]))
+await batch.mark(toRead)
+checkWrites(1)
+precondition(Set(batch.items(for: all).filter(\.read).map(\.id)) == toRead)
+let afterRead = NoticeStore(directory: batchDir)
+for connection in all {
+    let archive = try await afterRead.load(connection)
+    precondition(archive.read == (connection == a ? [1, 2, 3] : [1, 2, 4]))
+    precondition(archive.notices.map(\.seq) == [1, 2, 3, 4, 5])
+    precondition(archive.through == 20 && archive.waiting == [1, 4] && archive.seeding == false)
+}
+
+await batch.mark(toRead)
+checkWrites(1)
+
+let toDismiss = selection(a, [1, 2]).union(selection(b, [1, 3]))
+await batch.mark(toDismiss, dismiss: true)
+checkWrites(2)
+await batch.mark(toDismiss, dismiss: true)
+await batch.mark(toDismiss) // Stale IDs must not reappear in the read set.
+checkWrites(2)
+precondition(Set(batch.items(for: all).map(\.id)) == Set(rows.map(\.id)).subtracting(toDismiss))
+let afterDismiss = NoticeStore(directory: batchDir)
+for connection in all {
+    let archive = try await afterDismiss.load(connection)
+    precondition(archive.read == (connection == a ? [3] : [2, 4]))
+    precondition(archive.notices.map(\.seq) == (connection == a ? [3, 4, 5] : [2, 4, 5]))
+    precondition(archive.through == 20 && archive.waiting == [1, 4] && archive.seeding == false)
+}
+
+// A failed replacement keeps that project's rows in memory and on disk.
+// The other project's edit must still commit.
+let failingStore = NoticeStore(directory: batchDir) { data, url in
+    let archive = try JSONDecoder().decode(NoticeArchive.self, from: data)
+    if archive.notices.first?.project == a.instance { throw ConnectionError.message("Save failed") }
+    try data.write(to: url, options: .atomic)
+}
+let partial = InboxModel(store: failingStore) { _, _, _ in throw ConnectionError.message("Offline") }
+for connection in all { await partial.refresh(connection).value }
+await partial.mark(selection(a, [4, 5]).union(selection(b, [4, 5])), dismiss: true)
+precondition(partial.errors[a] == "Save failed")
+precondition(partial.items(for: [a]).map(\.notice.seq) == [5, 4, 3])
+precondition(partial.items(for: [b]).map(\.notice.seq) == [2])
+let reopened = NoticeStore(directory: batchDir)
+for store in [failingStore, reopened] {
+    let unchanged = try await store.load(a)
+    let saved = try await store.load(b)
+    precondition(unchanged.notices.map(\.seq) == [3, 4, 5] && unchanged.read == [3])
+    precondition(saved.notices.map(\.seq) == [2] && saved.read == [2])
+}
