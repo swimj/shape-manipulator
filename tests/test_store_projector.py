@@ -371,6 +371,27 @@ def test_old_index_version_rebuilds_on_open(tmp_path):
     assert reopened.verify() == []
 
 
+def test_research_agent_before_and_after_version_37_replay(tmp_path):
+    from shape_manipulator.config import Config
+    from shape_manipulator.overview import snapshot
+
+    cfg = Config(db_path=tmp_path / "old.db")
+    store = Store(cfg.db_path)
+    store.append("research_asked", actor="human:chief", subject="q-1", payload={"question": "Legacy?"})
+    store.append("run_recorded", actor="research:one", subject="q-1", payload={"role": "research", "run_id": "one"})
+    store.conn.execute("ALTER TABLE research_questions DROP COLUMN agent")
+    store.conn.execute("ALTER TABLE runs DROP COLUMN agent")
+    store.conn.execute("PRAGMA user_version=37")
+    store.close()
+
+    assert snapshot(cfg)["runs"][0]["role"] == "research"
+    rebuilt = Store(cfg.db_path)
+    assert rebuilt.query_one("SELECT agent FROM research_questions")[0] == "claude"
+    assert snapshot(cfg)["runs"][0]["agent"] == "claude"
+    assert rebuilt.verify() == []
+    rebuilt.close()
+
+
 def test_route_snapshot_before_and_after_version_33_replay(tmp_path):
     from shape_manipulator.config import Config
     from shape_manipulator.overview import snapshot

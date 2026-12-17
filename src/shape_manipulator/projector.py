@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS research_questions (
     id          TEXT PRIMARY KEY,
     question    TEXT NOT NULL,
     refs        TEXT NOT NULL,
+    agent       TEXT NOT NULL,
     state       TEXT NOT NULL DEFAULT 'queued',
     created_seq INTEGER NOT NULL,
     updated_seq INTEGER NOT NULL,
@@ -228,7 +229,8 @@ CREATE TABLE IF NOT EXISTS wiki_gaps (
 CREATE TABLE IF NOT EXISTS runs (
     run_id        TEXT PRIMARY KEY,
     role          TEXT NOT NULL,
-    subject       TEXT NOT NULL,         -- the packet for an implementer run, else ''
+    agent         TEXT,                  -- harness recorded for a research run
+    subject       TEXT NOT NULL,         -- packet, question, or other role-specific subject
     base_commit   TEXT,
     context_version INTEGER,
     exit_code     INTEGER,
@@ -275,7 +277,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key column, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 37
+INDEX_VERSION = 38
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -374,9 +376,9 @@ def _sync_due(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("research_asked")
 def _research_asked(conn: sqlite3.Connection, e: Event) -> None:
-    conn.execute("INSERT OR IGNORE INTO research_questions (id, question, refs, created_seq, updated_seq)"
-                 " VALUES (?, ?, ?, ?, ?)", (e.subject, _str(e.payload.get("question")),
-                 _json(_list(e.payload.get("refs"))), e.seq, e.seq))
+    conn.execute("INSERT OR IGNORE INTO research_questions (id, question, refs, agent, created_seq, updated_seq)"
+                 " VALUES (?, ?, ?, ?, ?, ?)", (e.subject, _str(e.payload.get("question")),
+                 _json(_list(e.payload.get("refs"))), _str(e.payload.get("agent", "claude")), e.seq, e.seq))
 
 
 @_on("research_started")
@@ -751,8 +753,8 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO runs (run_id, role, subject, exit_code, duration_s, cost_usd,"
         " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, code_reads,"
-        " base_commit, context_version, recorded_seq)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " base_commit, context_version, recorded_seq, agent)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             _str(p.get("run_id")) or f"seq{e.seq}",
             _str(p.get("role")),
@@ -769,6 +771,7 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
             _str(p.get("base_commit")) or None,
             num("context_version", int),
             e.seq,
+            _str(p.get("agent", "claude")) if p.get("role") == "research" else None,
         ),
     )
     receipts = p.get("receipts")

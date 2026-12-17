@@ -21,6 +21,7 @@ EDITABLE = {
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
     "policy.chief_shell": CHIEF + " Terminal chiefs pick up changes at launch or resume.",
     "policy.chief_idle_seconds": CHIEF,
+    "policy.research_agent": "On the next research question. Queued questions keep their agent.",
     **{f"implementer.{key}": "At the next turn using instance defaults." for key in config.IMPLEMENTER_KEYS},
     "routes.NAME": "At the next shaping pass or hand-off kickoff.",
 }
@@ -119,7 +120,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
         if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned")):
             result["editable"] = True
-            result["restart"] = (managed and key not in ("service.runbook", "project.context_path")
+            result["restart"] = (managed and key not in ("service.runbook", "project.context_path", "policy.research_agent")
                                  and not key.startswith("policy.chief_"))
         return result
 
@@ -180,8 +181,9 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         ),
         group(
             "Lessons and research",
-            "Workers use the latest settings when they review lessons or answer queued questions.",
+            "Choose the default agent for new questions and the repository for lesson proposals.",
             row("agents.reviewer", "Lesson reviewer model"),
+            row("policy.research_agent", "Background research agent", choices=list(config.RESEARCH_AGENTS)),
             row("policy.lesson_issue_repo", "Lesson issue repository", "On the next preview or approval."),
             row("timer_seconds.reviewer", "Lesson review interval (seconds)", LAUNCHD),
             row("timer_seconds.research", "Research queue check interval (seconds)", LAUNCHD),

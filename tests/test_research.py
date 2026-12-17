@@ -9,7 +9,7 @@ from shape_manipulator.core import Caller
 
 
 @pytest.fixture
-def instance(tmp_path, monkeypatch):
+def instance(tmp_path, monkeypatch, research_binaries):
     monkeypatch.setenv("SM_HOME", str(tmp_path))
     cfg, _ = config.init(tmp_path / "config.toml", project_name="scratch")
     return cfg, cli._core(cfg), tmp_path

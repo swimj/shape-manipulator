@@ -125,7 +125,7 @@ def test_slow_deploy_allows_mcp_reads_and_refuses_other_changes(app, core, monke
             assert "already running" in call(cfg, "chief", "service_deploy").content[0].text
 
 
-def test_investigators_get_only_the_log_reader(app, core):
+def test_investigators_get_only_the_log_reader(app, core, research_binaries):
     cfg = app.cfg
     launch = cli.chief_launch_config(cfg, app.home)
     definitions = json.loads(launch.flags["agents"])

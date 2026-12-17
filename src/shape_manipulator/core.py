@@ -325,7 +325,7 @@ def unseen_app_actions(store: Store) -> list[dict[str, Any]]:
 
 def research_status(store: Store, last_look: int, *, all_answers: bool = False) -> dict[str, list[dict]]:
     groups: dict[str, list[dict]] = {"open": [], "answered": [], "stopped": []}
-    for row in store.query("SELECT id, question, state, reason, updated_seq FROM research_questions"
+    for row in store.query("SELECT id, question, agent, state, reason, updated_seq FROM research_questions"
                            " WHERE state != 'answered' OR updated_seq > ? ORDER BY updated_seq DESC",
                            (0 if all_answers else last_look,)):
         entry = dict(row)
@@ -558,20 +558,30 @@ class Core:
         return research_threads.close(cfg, self.store, caller, id)
 
     @handle("chief", writes=True)
-    def research_ask(self, caller: Caller, question: str, refs: list[str] | None = None) -> dict[str, Any]:
+    def research_ask(self, caller: Caller, question: str, refs: list[str] | None = None,
+                     agent: str | None = None) -> dict[str, Any]:
+        from . import research
+
         _nonempty(question, "question")
         _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) for r in refs),
                  "refs must be a list of strings")
         payload = {"question": question, "refs": refs or []}
         _require(len(dumps(payload).encode()) <= 16 * 1024, "question and refs exceed 16 KiB")
+        if agent is None:
+            cfg = load_for_server(self.instance_dir)
+            if cfg is None and (self.instance_dir / "config.toml").exists():
+                raise HandleError("Cannot read policy.research_agent from the current instance settings")
+            agent = (cfg.policy if cfg else self.policy)["research_agent"]
+        research.require_available(agent)
+        payload["agent"] = agent
         with self.store.transaction():
             id = f"q-{self.store.max_seq() + 1}"
             ev = self.store.append("research_asked", actor=caller.actor, subject=id, payload=payload)
-        return {"id": id, "state": "queued", "seq": ev.seq}
+        return {"id": id, "agent": agent, "state": "queued", "seq": ev.seq}
 
     @handle("chief")
     def research_get(self, caller: Caller, id: str) -> dict[str, Any]:
-        row = _row(self.store.query_one("SELECT id, question, refs, state, run_id, report, reason"
+        row = _row(self.store.query_one("SELECT id, question, refs, agent, state, run_id, report, reason"
                                         " FROM research_questions WHERE id=?", (id,)))
         if row is None:
             raise HandleError(f"no research question {id!r}")

@@ -33,6 +33,8 @@ def _run_detail(payload: dict) -> str:
     label = RUN_LABELS.get(role) if isinstance(role, str) else None
     if label is None:
         return "Run recorded"
+    if role == "research" and payload.get("agent") in ("claude", "codex"):
+        label += f" · {payload['agent'].title()}"
 
     duration = payload.get("duration_s")
     if type(duration) not in (int, float) or not 0 <= duration < inf:
@@ -272,6 +274,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             "events": events,
             "runs": rows("SELECT run_id,role,exit_code,cost_usd,duration_s,"
                          + ("code_reads" if index_version >= 18 else "NULL AS code_reads")
+                         + (",agent" if index_version >= 38 else "")
                          + " FROM runs ORDER BY recorded_seq DESC LIMIT 25"),
         }
         if view == "live":

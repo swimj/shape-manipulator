@@ -134,3 +134,40 @@ def test_paged_service_log_is_the_only_service_file_for_both_investigators(tmp_p
             assert (await read(log)).is_error
 
     asyncio.run(exercise())
+
+
+def test_codex_research_published_reads_are_scoped(tmp_path):
+    from shape_manipulator import chief_copy, research
+
+    home = tmp_path / "instance"
+    cfg, _ = config.init(home / "config.toml", project_name="demo")
+    cfg.project["repo_path"] = str(tmp_path / "repo")
+    Store(cfg.db_path).close()
+    code = chief_copy.current(home)
+    slot = code.parent / chief_copy.CHECKOUT_SLOTS[0]
+    slot.mkdir(parents=True)
+    code.symlink_to(slot.name)
+    (slot / "notes.md").write_text("published fact")
+    (slot / "outside").symlink_to(home)
+    (slot / ".git").mkdir()
+    (slot / ".git" / "config").write_text("private remote")
+    os.link(home / "config.toml", slot / "private.md")
+    plan = research.plan_run(cfg, home, {"id": "q-1", "agent": "codex"}, "dummy", "run_test")
+    files = plan.mcp_servers["packet_files"]
+
+    async def exercise():
+        params = StdioServerParameters(command=files["command"], args=files["args"])
+        async with stdio_client(params) as (r, w), ClientSession(r, w) as client:
+            await client.initialize()
+            result = await client.call_tool("read", {"file_path": str(code / "notes.md")})
+            assert result.structured_content["content"] == "published fact"
+            results = await client.call_tool("search", {"path": str(code)})
+            assert results.structured_content == {"result": ["notes.md"]}
+            for path in [code / "outside/config.toml", code / "private.md", code / ".git/config",
+                         code / "../../config.toml", home / "config.toml"]:
+                assert (await client.call_tool("read", {"file_path": str(path)})).is_error
+            code.unlink()
+            code.symlink_to(home)
+            assert (await client.call_tool("read", {"file_path": str(code / "config.toml")})).is_error
+
+    asyncio.run(exercise())
