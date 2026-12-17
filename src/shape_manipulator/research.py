@@ -9,11 +9,14 @@ import secrets
 import shlex
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from shutil import which
+from typing import Callable
 
-from . import agents, chief_copy, chief_reads
+from . import agents, chief_copy, chief_reads, research_codex
 from .config import Config
-from .core import available_handles
+from .core import HandleError, available_handles
 from .ids import new_id
 from .store import Store
 
@@ -35,9 +38,13 @@ def packet_file_server(cfg: Config) -> dict:
     return {"type": "stdio", "command": sys.executable, "args": args}
 
 
+def _read_handles(cfg: Config) -> list[str]:
+    return [name for name, spec in available_handles(cfg.service_runbook).items()
+            if "research" in spec.roles and not spec.writes]
+
+
 def investigator_tools(cfg: Config) -> list[str]:
-    reads = [f"mcp__sm__{name}" for name, spec in available_handles(cfg.service_runbook).items()
-             if "research" in spec.roles and not spec.writes]
+    reads = [f"mcp__sm__{name}" for name in _read_handles(cfg)]
     return [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *reads]
 
 
@@ -46,10 +53,8 @@ def investigator_prompt(code: Path | None) -> str:
     return agents.prompt("investigator.md").replace("{code_source}", source)
 
 
-def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -> agents.RunPlan:
-    runs = home.resolve() / "runs"
-    mcp_path = runs / f"{run_id}.mcp.json"
-    code = chief_copy.current(home) if cfg.project.get("repo_path") else None
+def _plan_claude(plan: agents.RunPlan, code: Path | None, guidance: str, tools: list[str]) -> None:
+    home = plan.cwd.parent
     read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(chief_copy.memory_dir(home)),
                              "memory", str(code) if code else ""])
     settings = {
@@ -59,23 +64,73 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
         "hooks": {"PreToolUse": [{"matcher": "^(Read|Grep|Glob)$",
                                  "hooks": [{"type": "command", "command": read_guard}]}]},
     }
-    allowed = [*investigator_tools(cfg), "mcp__sm__research_report"]
+    allowed = [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *(f"mcp__sm__{name}" for name in tools)]
     definition = {"description": "Answer the chief's queued question.", "omitClaudeMd": True, "tools": allowed,
-                  "prompt": investigator_prompt(code) + "\n" + agents.prompt("research.md")}
-    argv = ["claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(mcp_path),
-            "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk",
-            "--settings", json.dumps(settings), "--agents", json.dumps({"investigator": definition}),
-            "--agent", "investigator", "--tools", ",".join([*agents.READ_TOOLS, *WEB_TOOLS]),
-            "--allowedTools", *allowed, "--max-turns", str(MAX_TURNS), "--output-format", "json"]
+                  "prompt": guidance}
+    plan.argv = [
+        "claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(plan.mcp_path),
+        "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk",
+        "--settings", json.dumps(settings), "--agents", json.dumps({"investigator": definition}),
+        "--agent", "investigator", "--tools", ",".join([*agents.READ_TOOLS, *WEB_TOOLS]),
+        "--allowedTools", *allowed, "--max-turns", str(MAX_TURNS), "--output-format", "json",
+    ]
+
+
+@dataclass(frozen=True)
+class Adapter:
+    configure: Callable[[agents.RunPlan, Path | None, str, list[str]], None]
+    execute: Callable[..., agents.RunResult]
+    probe: Callable[[], None] | None = None
+
+
+def _run_claude(cfg: Config, plan: agents.RunPlan, *, timeout: int, pass_fds: tuple[int, ...]) -> agents.RunResult:
+    return agents.execute(cfg, plan, timeout=timeout, pass_fds=pass_fds)
+
+
+ADAPTERS = {
+    "claude": Adapter(_plan_claude, _run_claude),
+    "codex": Adapter(research_codex.configure, research_codex.execute, research_codex.probe),
+}
+
+
+def require_available(agent: str) -> None:
+    """Check the requested harness before appending a question. Probe alternatives only on refusal."""
+    def unavailable(name: str) -> str | None:
+        if not which(name):
+            return f"{name} is missing from PATH"
+        if check := ADAPTERS[name].probe:
+            try:
+                check()
+            except HandleError as exc:
+                return str(exc)
+        return None
+
+    reason = unavailable(agent) if isinstance(agent, str) and agent in ADAPTERS else "unknown agent"
+    if reason:
+        choices = [name for name in ADAPTERS if name != agent and not unavailable(name)]
+        raise HandleError(f"Research agent {agent!r} unavailable ({reason}). Available agents: {', '.join(choices) or 'none'}.")
+
+
+def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -> agents.RunPlan:
+    runs = home.resolve() / "runs"
+    code = chief_copy.current(home) if cfg.project.get("repo_path") else None
+    assignment = dict(question)
+    agent = assignment.pop("agent", "claude")
+    if agent not in ADAPTERS:
+        raise HandleError("Unknown research agent")
     servers = {"sm": {"type": "http", "url": cfg.mcp_url, "headers": {"Authorization": f"Bearer {token}"}},
                "packet_files": packet_file_server(cfg)}
-    return agents.RunPlan("research", run_id, runs, argv, json.dumps(question, ensure_ascii=False),
-                          runs / f"{run_id}.log", mcp_path, subject=question["id"], mcp_servers=servers)
+    plan = agents.RunPlan("research", run_id, runs, [], json.dumps(assignment, ensure_ascii=False),
+                          runs / f"{run_id}.log", runs / f"{run_id}.mcp.json", subject=question["id"],
+                          mcp_servers=servers, agent=agent)
+    guidance = investigator_prompt(code) + "\n" + agents.prompt("research.md")
+    ADAPTERS[agent].configure(plan, code, guidance, [*_read_handles(cfg), "research_report"])
+    return plan
 
 
 def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, lock_fd: int) -> int:
     """The caller holds the research lock through selection, execution and finalization."""
-    queued = store.query_one("SELECT id, question, refs FROM research_questions WHERE state='queued'"
+    queued = store.query_one("SELECT id, question, refs, agent FROM research_questions WHERE state='queued'"
                              " ORDER BY created_seq LIMIT 1")
     if not dry_run:
         for row in store.query("SELECT id, run_id FROM research_questions WHERE state='running'"):
@@ -94,12 +149,13 @@ def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, 
         return 0
     limit = max(0, min(timeout, MAX_SECONDS))
     store.append("research_started", actor="sm:research", subject=queued["id"],
-                 payload={"run_id": run_id, "token_hash": token_hash(token), "expires_at": time.time() + limit})
+                 payload={"run_id": run_id, "agent": queued["agent"],
+                          "token_hash": token_hash(token), "expires_at": time.time() + limit})
     plan = None
     try:
         plan = plan_run(cfg, home, question, token, run_id)
-        print(f"Research {plan.subject} started. Log: {plan.log_path}", flush=True)
-        result = agents.execute(cfg, plan, timeout=limit, pass_fds=(lock_fd,))
+        print(f"Research {plan.subject} started on {plan.agent}. Log: {plan.log_path}", flush=True)
+        result = ADAPTERS[queued["agent"]].execute(cfg, plan, timeout=limit, pass_fds=(lock_fd,))
     except (OSError, ValueError) as exc:
         result = agents.RunResult(run_id, 1, "", 0)
         reason = f"Could not run the researcher ({type(exc).__name__})"

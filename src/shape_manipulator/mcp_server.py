@@ -180,13 +180,14 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "close_research_thread", id=id)
 
     @registry.add_tool
-    async def research_ask(ctx: Context, question: str, refs: list[str] | None = None) -> dict[str, Any]:
-        """Queue Justin's exact question and optional refs for one background research run. [chief]"""
-        return await call(ctx, "research_ask", question=question, refs=refs)
+    async def research_ask(ctx: Context, question: str, refs: list[str] | None = None,
+                           agent: str | None = None) -> dict[str, Any]:
+        """Queue Justin's exact question and refs. Pass agent="codex" or "claude" on request, else use the instance default. [chief]"""
+        return await call(ctx, "research_ask", question=question, refs=refs, agent=agent)
 
     @registry.add_tool
     async def research_get(ctx: Context, id: str) -> dict[str, Any]:
-        """Read a research question by its q- handle, including its report or reason for stopping. [chief]"""
+        """Read a research question by its q- handle, including the selected agent, report or reason for stopping. [chief]"""
         return await call(ctx, "research_get", id=id)
 
     @registry.add_tool

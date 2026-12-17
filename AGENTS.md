@@ -96,12 +96,15 @@ project codebases ("codelines") and manages the work that flows into them:
   For an attached plan the terminal chief gives him `sm -i <project> attach <handle>`.
   The hosted chief points him to Work in the Mac app.
 - **Background research**: on Justin's request, the chief records his question and refs with
-  `research_ask`. The minute `sm tick research` job claims the oldest question under a separate
-  lock and runs Claude once, with a 20-turn and ten-minute cap. It shares the investigator's
-  prompt and read tools, including WebSearch and WebFetch. A per-run bearer authorizes only
-  one write, `research_report` for its assigned question. Failed and capped attempts stay
-  visible. Chief status marks new answers and `research_get` reads the sources, remaining
-  questions and wiki-worthy findings. Only the chief captures resulting work on Justin's word.
+  `research_ask`. Pass `agent="codex"` or `agent="claude"` when he names one. Otherwise
+  the question stores the current `policy.research_agent` (default `claude`). Refuse unavailable
+  agents before queuing. The minute `sm tick research` job claims the oldest question
+  under a separate lock and runs the recorded agent once with a 20-response and ten-minute
+  cap. Both use the investigator and research guidance, scoped reads and public web search.
+  A per-run bearer authorizes only one write, `research_report` for its assigned question.
+  Keep the agent alongside the report. Status, `research_get` and run activity identify it.
+  Track Claude spend and Codex tokens. Failed and capped attempts stay visible.
+  Only the chief captures resulting work on Justin's word.
 - **Interactive research**: when Justin wants to investigate something himself, the chief
   calls `open_research_thread` with his topic and optional item IDs, tensions, wiki paths
   or packet handles. sm seeds an idle Codex thread at the fetched base. Justin runs the
@@ -162,7 +165,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
   always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
-- **Codex is the default implementer.** Claude fills the chief, shaper, researcher, lesson reviewer and wiki-compactor roles.
+- **Codex is the default implementer.** Claude fills the chief, shaper, lesson reviewer and wiki-compactor roles. Either can research.
 
 ## Principles (from `docs/spec.md`, "Scope and principles")
 
@@ -225,6 +228,8 @@ src/shape_manipulator/
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
   handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
+  research_codex.py      # ephemeral Codex background research, preflight and usage
+  research_permissions.py # shared Codex research settings and effective permission checks
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
@@ -305,7 +310,7 @@ and timers last with the part they serve. Check coverage against `inspection.pub
 Opening Project Settings also reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Implementer and route menus narrow by model and flag conflicting
 efforts or tiers before confirmation. Missing catalog choices leave text entry available.
-Merge policy, lanes, chief shell and idle settings, the runbook path, project context folder, implementer defaults and overrides,
+Merge policy, lanes, the default research agent, chief shell and idle settings, the runbook path, project context folder, implementer defaults and overrides,
 and named routes share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits
@@ -378,7 +383,7 @@ The Work view places Open questions immediately after Needs you, ahead of In pro
 Deferred packets appear in their own section after Queued, collapsed by default.
 Clicking an attach command on the packet page copies it and briefly shows “Copied” beside it.
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
-Run records show the agent role and any recorded duration in Recent activity.
+Run records show the role, research agent when recorded and any duration in Recent activity.
 The Hand-off steers group and `sm status` show the 20 most recently updated steers on open packets, including failed packets.
 The app posts local notifications for arrivals in Needs you and for each brief revision.
 It keeps a revision cursor per SSH host and instance so it can catch up after a relaunch.
@@ -433,7 +438,7 @@ sync or Justin's decision to skip schedules the next one that many days from now
 `sm check-shaper` job records each due sync once. Both forms of `sm status` show the schedule.
 
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the chief shell and idle settings, merge policy, hand-off lane count,
+It accepts the chief shell and idle settings, default research agent, merge policy, hand-off lane count,
 the service runbook, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
@@ -829,6 +834,7 @@ uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
+sm -i <project> config policy.research_agent codex  # default for new background questions
 sm -i <project> config implementer.reasoning_effort high
 sm -i <project> config routes.light MODEL --effort high  # use this route at the next kickoff
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
@@ -849,7 +855,7 @@ sm -i <project> record-chief     # collect new chief transcript usage now
 sm -i <project> research-thread open "Compare storage options" --ref index.md
 sm -i <project> research-thread list  # show open and closed topics and commands to join open threads
 sm -i <project> research-thread close <id>  # retire a finished interactive session
-sm -i <project> call research_ask 'question=Which options are supported?'  # ask the chief to find out later
+sm -i <project> call research_ask 'question=Which options are supported?' agent=codex
 sm -i <project> call research_get id=q-37  # read the question and sourced report
 sm -i <project> tick reviewer    # review lessons eligible for a proposal
 sm -i <project> wiki-rebuild     # record the same comparison as the weekly job
@@ -963,6 +969,14 @@ Claude Code `2.1.347` and Python Agent SDK `0.2.194` (chief shell)
 
 Codex app-server (the default implementer):
 
+- **Background research (0.178.0).** Use an ephemeral thread in an empty directory.
+  Check `config/read` and the active read-only profile. Disable the shell, project docs,
+  inherited integrations and MCP servers. Repeat disabled entries in `thread/start`
+  because its MCP table replaces the command-line override. Only this request receives
+  the assignment bearer over stdin. Verify `mcpServerStatus/list` before sending the
+  question. A local model fixture called `research_report` with approval policy
+  `never` and `default_tools_approval_mode="approve"` on the two allowlisted servers.
+  Each model response produced a cumulative `thread/tokenUsage/updated`.
 - **Hand-off settings (0.167.2).** The instance's `[implementer]` table holds `model`,
   `reasoning_effort` and `service_tier`. `sm upgrade`, `sm config` or the first app-server
   hand-off pins missing values using an ephemeral `thread/start` in the project, without a

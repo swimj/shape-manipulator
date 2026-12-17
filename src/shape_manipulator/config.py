@@ -37,10 +37,12 @@ IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
 
 DEFAULT_MERGE_POLICY = "review"
+RESEARCH_AGENTS = ("claude", "codex")
 
 DEFAULT_PORT = 8737
 
 DEFAULT_POLICY: dict[str, Any] = {
+    "research_agent": "claude",
     "chief_shell": True,
     "chief_idle_seconds": 12 * 3600,
     "build_bias_hours": 4,
@@ -129,6 +131,12 @@ def validate_packet_implementer(choice: dict[str, str]) -> None:
     if not isinstance(choice, dict) or choice.keys() - PACKET_IMPLEMENTER_KEYS:
         raise ValueError("packet implementer accepts only model and reasoning_effort")
     validate_identifiers(choice)
+
+
+def validate_research_agent(value: str) -> str:
+    if value not in RESEARCH_AGENTS:
+        raise ValueError('policy.research_agent must be "claude" or "codex"')
+    return value
 
 
 def validate_merge_policy(value: str) -> str:
@@ -524,6 +532,7 @@ def from_document(path: Path, data: dict) -> Config:
         runbook = validate_service_runbook(service["runbook"])
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
+    validate_research_agent(policy.get("research_agent", DEFAULT_POLICY["research_agent"]))
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
         raise ValueError("policy.chief_shell must be true or false")
     validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))

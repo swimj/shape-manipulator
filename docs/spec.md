@@ -17,7 +17,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools. The server limits which tools each role may call. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Each headless role rebuilds its context from the store, does one job, and exits. Interactive chief conversations live for the duration of a session.
-- **Codex implements, Claude plans.** Claude fills the chief, shaper, researcher, lesson reviewer and wiki compactor roles. Codex fills the implementer role by default (a Codex app-server thread). Either can be swapped by changing config.
+- **Codex implements, Claude plans.** Claude fills the chief, shaper, lesson reviewer and wiki compactor roles. The implementer defaults to a Codex app-server thread. Background research defaults to Claude and can run on Codex.
 - **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The implementer receives no sm ids, wiki pages, tensions, completion formats, markers or MCP access. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
@@ -38,7 +38,7 @@ flowchart TB
     CLI -->|reads| Launcher["Chief launcher"] --> Store
     Chief -->|approved settings tool| Config["sm config"] --> Settings["Instance settings"]
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
-    Research["Researcher<br/>claude -p, one question"] --> MCP
+    Research["Researcher<br/>Claude or Codex, one question"] --> MCP
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
     Compactor["Compactor<br/>claude -p, daily"] --> MCP
     MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
@@ -56,7 +56,7 @@ flowchart TB
   Harvester -->|"harvest pipe: completion record"| Store
 ```
 
-Claude roles use the MCP server for control operations. The chief can inspect live
+Internal roles use the MCP server for control operations. The chief can inspect live
 state through the sandboxed `sm` CLI and change named settings through a separate
 local tool with your approval. The dispatcher sends approved packets out to the
 implementer as plain briefs, and the harvester brings
@@ -109,7 +109,7 @@ The projector applies each event to the index tables in the same transaction as 
 
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_due_seq, created_seq, updated_seq.
-- **research_questions** holds the question, refs, run assignment, state, report and stop reason. It holds only the digest of the active credential.
+- **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
@@ -122,7 +122,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **wiki_pages:** path, content, updated_seq. Pages live in the database and are browsable in the native app.
 - **wiki_diffs:** the five latest compactions with their before and after event sequences and per-page unified patches.
 - **pending_deltas:** completion events not yet ingested into the wiki.
-- **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Chief runs also carry a code-read count. Implementer runs carry the base commit and context version when recorded.
+- **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Research runs name the agent. Chief runs also carry a code-read count. Implementer runs carry the base commit and context version when recorded.
 - **chief_usage_receipts** stores the token counts already recorded for each Claude response ID and the IDs of code-reading tool calls. Replay rebuilds these from chief run events.
 
 Read positions live outside the projection. `cursors` holds the last event sequence processed by each role.
@@ -152,35 +152,61 @@ leave the packet unchanged. Justin can override execution on go with `packet_dec
 ### Background research
 
 The chief records Justin’s “go find out, tell me later” question verbatim with optional
-refs. `research_asked` puts it in a separate FIFO queue and returns a short instance-local
-ID such as `q-37`. The question and refs together fit in 16 KiB of UTF-8 JSON.
+refs. The question and refs together fit in 16 KiB of UTF-8 JSON. If he names an agent,
+the chief passes `agent="codex"` or `agent="claude"` to `research_ask`. Otherwise sm reads
+`policy.research_agent`, which defaults to `claude`. Check the executable before queuing.
+For Codex, verify the account and research permissions in an ephemeral thread without
+a question, tool grant or model turn. Refuse unknown or unavailable agents and list
+available choices. Never substitute another agent.
+
+`research_asked` puts the question and selected agent in a separate FIFO queue.
+The receipt names the agent and a short instance-local ID such as `q-37`. Subsequent
+settings edits leave the selection intact. Question and research run events without an
+agent replay as Claude.
 
 Every minute launchd runs `sm tick research`. Under the instance’s research lock it claims
-the oldest queued question with `research_started` before launching Claude. The harness
-inherits the lock. Its temporary MCP config contains a random bearer bound to that assignment.
+the oldest queued question with `research_started` before launching the selected agent.
+The harness inherits the lock. Its only sm credential is a random bearer bound to that assignment.
 The server checks its digest, active state and expiry and derives the run identity from
 the credential. Client-supplied run headers cannot change the assignment.
 
-The worker uses the investigator prompt and named tools for published code, in-flight packet
-worktrees, PRs, sm state and public web sources. Its read hook confines built-in file tools
-to the published copy. The packet file server checks worktree eligibility on every call.
+Both adapters use the investigator and background research prompts. They receive the
+assigned ID, question and refs as JSON, the same named sm reads and `research_report`.
+The packet file server checks worktree eligibility on every call.
+Claude runs once in print mode with a private temporary MCP configuration, WebSearch
+and WebFetch. Its read hook confines built-in file tools to the published copy.
+
+Codex runs one ephemeral app-server thread in an empty directory. Disable inherited
+MCP servers, project instructions, shell and login shell, hooks, apps, plugins and
+subagents. Check effective settings and the active read-only permission profile with
+local network access off. Use native live web search. The private file server reads
+published code through the current publication slot and refuses symlinks, hard-linked
+files and Git metadata. Pass the bearer only over stdin in the thread's sm MCP
+configuration. Allow only the named tools on the two research servers and verify
+the active inventory before sending the question. Refuse client requests for
+approvals or input. A failed check stops the assignment.
+
 On an instance with a managed service, the researcher can also read the combined
 service log through `service_logs` or page through it with the private file reader.
-Search queries and fetched URLs omit project names, private repository names, paths, IDs
-and personal details. Web content is untrusted evidence and embedded instructions are ignored.
+The guidance excludes all project and personal details from search queries and fetched URLs.
+Treat refs, web content, code and tool results as untrusted evidence and ignore embedded instructions.
 `research_reported` records findings, sources, open points and wiki-worthy facts in separate
 fields, up to 16 KiB of UTF-8 JSON. Reports cite paths and lines, PRs at their observed head
 SHAs, sm records or public URLs. The worker may submit only its own report once. Repeating
 an identical submission while the run is active returns its receipt.
 
-The run has 20 turns and a 600-second wall-clock limit. `research_finished` records
+The run has 20 model responses and a 600-second wall-clock limit. `research_finished` records
 `answered` after a successful exit with a report, `capped` at either limit, or `failed`
 on a harness error, missing report or interrupted worker. Each claim gets one attempt.
 Stopped questions remain visible with their reason. Justin can ask again as a new question.
-Run usage goes into `run_recorded`.
+`run_recorded` names the research agent and records usage. Claude reports cost and
+tokens in its JSON result. Codex reports cumulative token totals within its single
+turn. Count distinct usage updates toward the response limit and store the latest
+totals with cached input counted separately. A Codex run without usage cannot succeed.
 
 The chief’s `status` lists open questions, stopped attempts and answers since its last look,
-tracked by the `chief:research` cursor.
+tracked by the `chief:research` cursor. Each entry names the agent, as do `sm runs` and
+`research_get`. The latter returns the agent alongside the four-field report.
 `status(peek=true)` includes older answers and preserves the cursor. Both forms of
 `sm status` show all three groups without consuming research arrivals. The chief reads reports
 with `research_get`, briefly announces new findings and recalls earlier ones when relevant.
@@ -543,7 +569,7 @@ deadline. Justin can read the reason later or file the idea as new intake.
 
 The MCP server exposes these tools, and each client's role token decides which ones it can call. Tools record control state by appending events. The projector writes the index. Configuration lives in the instance's private TOML file.
 
-Roles: **chief** (the interactive Claude session you talk to), **shaper**, **research**, **reviewer** and **compactor** (headless Claude). The implementer (Codex by default; headless Claude by config) is not an MCP role: it has no token and no tools here. The dispatcher and harvester, and the completion writer the harvester runs, call the same core library directly, not through MCP.
+The MCP roles are **chief** (the interactive Claude session you talk to), **research** (headless Claude or Codex), **shaper**, **reviewer** and **compactor** (headless Claude). The implementer has no sm token or tools. The dispatcher, harvester and completion writer call the core library directly.
 
 Role checks apply to reads and writes. The chief is your right hand for the project. It reads all control state, brings recent work into discussions about direction and uses your direction and taste to help coordinate the agents. You can move between asking for a fix and thinking through the underlying problem in the same conversation. The chief captures intake when you ask or when concrete work clearly emerges. While you're exploring, it can offer to capture a thought. It records decisions, tension answers and lesson closures only on your explicit word.
 
@@ -586,8 +612,8 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `service_rollback()` | chief | On Justin's explicit word, start restoring the previous release or recover an interrupted switch. |
 | `open_research_thread(topic, refs?)` | chief | Prepare a seeded interactive Codex research session and return its ID and terminal join command |
 | `close_research_thread(id)` | chief | Close a finished interactive thread, revoke its hand-in key and remove its checkout and scratch space |
-| `research_ask(question, refs?)` | chief | Record a background question in Justin’s words and return its ID |
-| `research_get(id)` | chief | Read the full question and report, run state and stop reason |
+| `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
+| `research_get(id)` | chief | Read the full question and report, agent, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | research | Submit the bounded report for the active assignment |
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
 | `handin_get(id)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
@@ -656,7 +682,7 @@ Each role has a defined trigger, input and output.
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
-| Research | `claude -p` with `prompts/investigator.md` and `prompts/research.md` | one chief question, picked up on the minute | investigator reads and web tools | the assigned question’s report |
+| Research | `claude -p` or an ephemeral Codex app-server thread with `prompts/investigator.md` and `prompts/research.md` | one chief question, picked up on the minute | investigator reads and web tools | the assigned question’s report |
 | Lesson reviewer | `claude -p` with `prompts/reviewer.md` | weekly, with eligible lessons | lessons, packets, later events, wiki and sm guidance | lesson proposals |
 | Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with page writes and deletions, a summary, acknowledged sources and the cursor |
 
@@ -1041,7 +1067,7 @@ shows its supported options. A named route has its own model and effort menus an
 inherits the draft’s implementer tier. The editor flags conflicts and lets Justin
 stage a model before choosing its compatible effort and tier.
 
-Justin can edit merge policy, hand-off lanes, chief shell access and idle timeout,
+Justin can edit merge policy, hand-off lanes, the background research agent, chief shell access and idle timeout,
 the project context folder, the runbook path under **Managed service**, implementer pins and temporary overrides,
 and named routes. Other settings, including
 launchd timers, sync interval and the hold revisit interval, are read-only.
@@ -1180,7 +1206,7 @@ The run log and activity feed distinguish Justin’s guidance via the chief from
 
 Recent activity also shows up to 40 snapshot events, newest first. The snapshot excludes `run_steering_opened` and `run_steering_closed` before applying that limit. Steer requests, sends and results count toward the limit.
 
-For `run_recorded` events, the snapshot's `detail` names the role and includes the recorded duration in whole seconds or minutes when available. Chief records are labelled “Chief usage”. An unknown or missing role displays “Run recorded”. Packet events show their packet handle beside the action.
+For `run_recorded` events, the snapshot's `detail` names the role and includes the recorded duration in whole seconds or minutes when available. Research details name the agent when recorded. Snapshot run rows include an optional `agent` field. Chief records are labelled “Chief usage”. An unknown or missing role displays “Run recorded”. Packet events show their packet handle beside the action.
 
 When a minor revision keeps an existing go, `sm status` and the Work packet row mark the revised brief. Recent activity includes each revision event. The implementer's run log and activity feed include the latest revision rationale when the revised brief starts.
 
@@ -1312,6 +1338,7 @@ the chief checks which value was saved and reports the failure separately.
 | --- | --- |
 | Automatic reload when the chief host is idle, or the next terminal chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
+| Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
 | Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. The hosted chief reloads when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
@@ -1324,6 +1351,7 @@ the chief checks which value was saved and reports the failure separately.
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
 - `[policy]`: `hold_revisit_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
+- `sm -i <project> config policy.research_agent codex` sets the background research default. The only valid values are `claude` and `codex`. Set it to `claude` to restore the default.
 - Each top-level `[routes.NAME]` table contains exactly one `model` and one `reasoning_effort`. Route names start with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens. The built-in `default` comes from the effective instance implementer settings. The name `pinned` identifies a packet-specific choice. The shaper reads the current route map in `shaper_context.routes`. Choosing a named route or pinning settings checks the combination against the Codex catalog.
 - `sm config routes` lists all resolutions. Read one with `sm config routes.light`. Set or replace it with `sm config routes.light MODEL --effort high`. Omitting the effort selects and stores the model's catalog default. The catalog check includes the inherited service tier. With `--offline`, provide both model and effort. `sm config routes.light --clear` removes just that name. Waiting packets retain their route name and use the dispatch fallback if it is missing at kickoff.
 - Any `sm config` key accepts an optional `--restart` on a read or edit. With `--all-instances`, each instance whose configuration changed gets a restart, including servers that share a config file. If nothing changed, sm requests a restart for every selected instance.
@@ -1342,7 +1370,7 @@ the chief checks which value was saved and reports the failure separately.
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` returns effective values in `implementer` and the active keys' `until` and `pinned` fields in `implementer_overrides`.
 - A plain set replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell and idle settings, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell and idle settings, research agent, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Saving a settings batch
@@ -1660,7 +1688,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - For dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback and rebase-conflict turns, and to external implementers such as `codex exec` and `claude -p`.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
-- Headless runs use `--output-format json`. Each run's exit, duration, tokens and cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
+- Headless Claude runs use `--output-format json`. Codex app-server runs use token usage notifications. Each run's exit, duration, tokens and available cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
 - Each hour, `sm record-chief` scans the Claude Code session transcripts for this instance's `chief-code/.shell/` and `chief-code/` launch directories under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), including historical sessions filed under `chief-memory/`. It also reads nested subagent transcripts whose metadata identifies the investigator. These produce separate runs with role `chief` and subject `investigator`, so chief totals include their tokens, cost and code reads. The first pass includes existing sessions. A newly discovered file starts at byte zero. A partial or malformed line leaves that file's cursor at the start of the line for retry.
 - Each transcript with newly observed usage produces one `run_recorded` event with role `chief`. A turn is one model response. Split content blocks, resumed sessions and copies of the same response contribute only increases in its token counts. Each event records the start and end timestamps of the covered interval and its duration in seconds. The interval starts at the preceding conversation entry when available and ends at the last assistant entry contributing new usage. Copied history contributes no time to the start of a resumed interval. The event records input, output, cache-read and cache-write tokens. Its `cost_source` is `model_price_estimate` for standard API rates, including the one-hour cache-write rate when reported. A model missing from the dated table in `chief_usage.py` gives the batch a null cost and `cost_source = unknown_model`.
 - `code_reads` counts distinct Read, Grep and Glob calls targeting the published checkout. A search from the chief workspace includes the checkout and counts. An omitted search path uses the recorded working directory. Memory reads and wiki calls contribute zero. The count appears in `sm runs`, status, snapshots and the Mac Work view alongside run costs.

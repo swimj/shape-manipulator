@@ -3,7 +3,6 @@
 import os
 import sqlite3
 import stat
-import sys
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
@@ -18,13 +17,24 @@ from .service_runbook import SERVICE_LOG
 
 
 @contextmanager
-def _open_path(db: Path, path: str, *, directory: bool, service_home: Path | None = None):
+def _open_path(db: Path, path: str, *, directory: bool, service_home: Path | None = None,
+               code: Path | None = None):
     try:
         if service_home and not directory and Path(path) in (SERVICE_LOG, service_home / SERVICE_LOG):
             cfg = load_for_server(service_home)
             if not cfg or not cfg.service_runbook:
                 raise ToolError("No managed service declared for this instance.")
             target = service_home / SERVICE_LOG
+        elif code and Path(path).is_relative_to(code):
+            # Only the publisher may select the slot. Pin it for this call, then
+            # open every path component without following links.
+            from .chief_copy import CHECKOUT_SLOTS
+
+            relative = Path(path).relative_to(code)
+            slot = code.readlink()
+            if slot not in CHECKOUT_SLOTS or any(part.casefold() in (".git", "..") for part in relative.parts):
+                raise ToolError("Path outside the published code copy.")
+            target = code.parent / slot / relative
         else:
             target = active_worktree_path(db, Path(path))
             if target is None:
@@ -41,7 +51,7 @@ def _regular_file(info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
-def server(db: Path, service_home: Path | None = None) -> MCPServer:
+def server(db: Path, service_home: Path | None = None, code: Path | None = None) -> MCPServer:
     mcp = MCPServer("packet-files")
 
     @mcp.tool()
@@ -49,7 +59,7 @@ def server(db: Path, service_home: Path | None = None) -> MCPServer:
         """Read a page of worktree text or service/logs/service.log. Pass next_offset to continue."""
         if offset < 0:
             raise ToolError("Use a nonnegative byte offset.")
-        with _open_path(db, file_path, directory=False, service_home=service_home) as fd:
+        with _open_path(db, file_path, directory=False, service_home=service_home, code=code) as fd:
             with open(fd, encoding="utf-8", errors="replace", newline="\n", closefd=False) as stream:
                 stream.seek(offset)
                 content = stream.read(16000)
@@ -63,7 +73,7 @@ def server(db: Path, service_home: Path | None = None) -> MCPServer:
         """
         if not relative_glob(glob):
             raise ToolError("Use a relative glob.")
-        with _open_path(db, path, directory=True) as fd:
+        with _open_path(db, path, directory=True, code=code) as fd:
             return list(islice(_matches(fd, glob, text), 100))
 
     return mcp
@@ -98,4 +108,11 @@ def _matches(directory_fd: int, pattern: str, text: str | None):
 
 
 if __name__ == "__main__":
-    server(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None).run()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("db", type=Path)
+    parser.add_argument("service_home", nargs="?", type=Path)
+    parser.add_argument("--published", type=Path)
+    args = parser.parse_args()
+    server(args.db, args.service_home, args.published).run()

@@ -1391,7 +1391,7 @@ def test_reviewer_tick_skips_ineligible_lessons_and_records_drafts_over_mcp(tmp_
     assert cli.main(["verify"]) == 0
 
 
-def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, capsys):
+def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, capsys, research_binaries):
     from shape_manipulator import research
 
     monkeypatch.setenv("SM_HOME", str(tmp_path))
@@ -1445,8 +1445,8 @@ def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, cap
         submission, = core.store.events(kinds=["research_reported"])
         entry = payload(call(cfg, "chief", "research_get", {"id": first}))
         assert submission.actor == f"research:{entry['run_id']}"
-        assert entry["report"] == report and entry["state"] == "answered"
-        assert core.store.query_one("SELECT cost_usd FROM runs WHERE role='research'")[0] == 0.1
+        assert entry["agent"] == "claude" and entry["report"] == report and entry["state"] == "answered"
+        assert tuple(core.store.query_one("SELECT agent, cost_usd FROM runs WHERE role='research'")) == ("claude", 0.1)
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
         headers = {"Authorization": "Bearer " + tokens[0], "Content-Type": "application/json",
                    "Accept": "application/json, text/event-stream"}
@@ -1456,7 +1456,7 @@ def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, cap
         answer, = json.loads(capsys.readouterr().out)["research"]["answered"]
         assert core.store.get_cursor("chief:status") == core.store.max_seq()
         assert core.store.get_cursor("chief:research") < core.store.max_seq()
-        assert answer["id"] == first and answer["new_since_last_look"]
+        assert answer["id"] == first and answer["agent"] == "claude" and answer["new_since_last_look"]
         assert payload(call(cfg, "chief", "status"))["research"]["answered"] == [answer]
         assert payload(call(cfg, "chief", "status"))["research"]["answered"] == []
         assert cli.main(["status"]) == 0 and f"{first}  {question}" in capsys.readouterr().out

@@ -73,6 +73,7 @@ class RunPlan:
     mcp_servers: dict[str, Any] | None = field(default=None, repr=False)
     base_commit: str | None = None
     context_version: int | None = None
+    agent: str | None = None
 
 
 @dataclass
@@ -504,6 +505,7 @@ def record(store: Store, plan: RunPlan, result: RunResult) -> None:
         payload={
             "run_id": plan.run_id,
             "role": plan.role,
+            **({"agent": plan.agent} if plan.agent else {}),
             **({"base_commit": plan.base_commit} if plan.base_commit else {}),
             **({"context_version": plan.context_version} if plan.context_version is not None else {}),
             **({"thread_id": result.thread_id} if result.thread_id else {}),

@@ -74,6 +74,7 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
             policy[key] = value if type(value) in (int, float, bool) else "[redacted]"
     policy["notify_command_configured"] = bool(cfg.policy.get("notify_command"))
     policy["lesson_issue_repo"] = public_text(cfg.policy["lesson_issue_repo"], repo_slug)
+    policy["research_agent"] = public_text(cfg.policy["research_agent"])
     settings = config.ImplementerSettings(cfg.implementer)
     context_folder = config.context_folder(cfg.project)
     return {

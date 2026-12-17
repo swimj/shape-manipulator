@@ -248,7 +248,7 @@ def _finish_turn(result: ThreadResult, turn: dict[str, Any]) -> None:
         result.text = f"turn {status}: {json.dumps(turn.get('error') or {})[:300]}"
 
 
-def _token_counts(params: dict[str, Any]) -> dict[str, int]:
+def token_counts(params: dict[str, Any]) -> dict[str, int]:
     usage = params.get("tokenUsage") or params.get("usage") or {}
     total = usage.get("total") or usage
     cached = int(total.get("cachedInputTokens") or total.get("cached_input_tokens") or 0)
@@ -357,7 +357,7 @@ def run_thread(
             if params.get("turnId", result.turn_id) != result.turn_id:
                 # Resume publishes the previous turn's cumulative usage before the new one.
                 if reply and method == "thread/tokenUsage/updated":
-                    previous_usage = _token_counts(params)
+                    previous_usage = token_counts(params)
                 continue
             if method in ("item/started", "item/completed"):
                 item = params.get("item") or {}
@@ -367,7 +367,7 @@ def run_thread(
             elif method == "error":
                 activity.error(params.get("error"))
             elif method == "thread/tokenUsage/updated":
-                result.usage = {key: total - previous_usage.get(key, 0) for key, total in _token_counts(params).items()}
+                result.usage = {key: total - previous_usage.get(key, 0) for key, total in token_counts(params).items()}
             elif method == "item/tool/requestUserInput" and "id" in msg:
                 questions = params.get("questions") or []
                 result.asked += [str(q.get("question")) for q in questions if isinstance(q, dict)]

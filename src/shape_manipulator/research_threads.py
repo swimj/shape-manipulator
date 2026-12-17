@@ -24,9 +24,9 @@ from .config import Config, ImplementerSettings, LockBusy
 from .core import Caller, Core, HandleError
 from .dispatch import Project, run_cmd
 from .research import token_hash
+from .research_permissions import PROFILE, check_config as _check_config, settings as research_settings
 from .store import Store
 
-PROFILE = "sm-research"
 OPENED = "research_thread_opened"
 CLOSED = "research_thread_closed"
 
@@ -126,36 +126,10 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
            "TMPDIR": str(root / "tmp"), "SM_HANDOFF_SOCKET": str(socket_path),
            "SM_HANDOFF_KEY": handoff_key, "SM_INSTANCE": cfg.name}
     settings = ImplementerSettings(cfg.implementer).values
-    return {"default_permissions": PROFILE, "permissions": {PROFILE: profile}, "approval_policy": "never",
-            "web_search": "live", "project_doc_max_bytes": 0, "allow_login_shell": False,
-            "features": {"network_proxy": True, "apps": False, "plugins": False, "hooks": False,
-                         "multi_agent": False, "multi_agent_v2": False, "in_app_browser": False, "shell_snapshot": False},
+    return {**research_settings(profile),
             "mcp_servers": {key: {"enabled": False} for key in servers},
             "shell_environment_policy": {"inherit": "none", "set": env},
             **{"model_reasoning_effort" if k == "reasoning_effort" else k: v for k, v in settings.items()}}
-
-
-def _explicit(value):
-    # config/read serializes unset optional TOML fields as null.
-    if isinstance(value, dict):
-        return {k: _explicit(v) for k, v in value.items() if v is not None}
-    return value
-
-
-def _check_config(effective: dict, required: dict) -> None:
-    # A codeline can supply a deeper project layer. Fail closed if it changes the
-    # research profile, inherits additional shell variables or enables an MCP.
-    effective = _explicit(effective)
-    for key in ("default_permissions", "approval_policy", "web_search", "allow_login_shell",
-                "project_doc_max_bytes", "shell_environment_policy"):
-        if effective.get(key) != required[key]:
-            raise HandleError(f"Codex research configuration did not apply {key}")
-    if effective.get("permissions", {}).get(PROFILE) != required["permissions"][PROFILE]:
-        raise HandleError("Codex did not load the research filesystem and network permissions")
-    if any(effective.get("features", {}).get(k) != v for k, v in required["features"].items()):
-        raise HandleError("Codex did not disable external research-session integrations")
-    if any(entry.get("enabled", True) for entry in (effective.get("mcp_servers") or {}).values()):
-        raise HandleError("Codex research sessions require MCP servers to be disabled")
 
 
 def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[str], context: list[dict]) -> dict:

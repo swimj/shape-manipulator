@@ -246,7 +246,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         if research[group]:
             out.append(heading)
             for row in research[group]:
-                detail = row["reason"] or row["state"]
+                detail = f"{row['agent']} · {row['reason'] or row['state']}"
                 if group == "answered" and row["new_since_last_look"]:
                     detail += " · new since chief's last look"
                 out.append(f"  {row['id']}  {row['question']}  ({detail})")
@@ -369,7 +369,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     if cost and cost[0]:
         reads = f", {cost[2]} chief code reads" if cost[2] is not None else ""
-        out.append(f"sm overhead so far: {cost[0]} Claude runs, ${cost[1]}{reads}  (details: `sm -i {name} runs`)")
+        out.append(f"sm overhead so far: {cost[0]} runs, ${cost[1]} recorded{reads}  (details: `sm -i {name} runs`)")
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -925,7 +925,8 @@ def cmd_runs(args: argparse.Namespace) -> int:
             context = f"{base}  context {r['context_version']}"
         exit_code = r["exit_code"] if r["exit_code"] is not None else "-"
         turns = r["num_turns"] if r["num_turns"] is not None else "-"
-        print(f"{r['run_id']}  {r['role']:<12} {r['subject'] or '-':<32} exit {exit_code}  "
+        role = f"research/{r['agent']}" if r["role"] == "research" else r["role"]
+        print(f"{r['run_id']}  {role:<12} {r['subject'] or '-':<32} exit {exit_code}  "
               f"{r['duration_s'] or 0:>6.0f}s  {cost:>9}  in {tokens:>8}  out {r['output_tokens'] or 0:>6}  "
               f"turns {turns}{reads}{context}")
     total = store.query_one("SELECT COUNT(*), ROUND(SUM(COALESCE(cost_usd, 0)), 4) FROM runs")
@@ -1097,6 +1098,12 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
         if warning := runbook_warning(cfg, value):
             print(f"{home.name}: {warning}", file=sys.stderr)
         return old, value or "(unset)"
+    if key == "policy.research_agent":
+        old = config.load(path).policy["research_agent"]
+        if doc is None:
+            return old, old
+        doc.setdefault("policy", {})["research_agent"] = config.validate_research_agent(value)
+        return old, value
     if key == "policy.chief_idle_seconds":
         old = str(config.load(path).policy["chief_idle_seconds"])
         if doc is None:
@@ -1347,6 +1354,7 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(f"project.merge_policy = {cfg.merge_policy}")
             print(f"policy.chief_shell = {str(cfg.policy['chief_shell']).lower()}")
             print(f"policy.chief_idle_seconds = {cfg.policy['chief_idle_seconds']}")
+            print(f"policy.research_agent = {cfg.policy['research_agent']}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             print(f"routes = {json.dumps(routes)}")
     except (ValueError, OSError, RuntimeError) as exc:
@@ -1652,7 +1660,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
-                        "policy.chief_idle_seconds, project.context_path, service.runbook, implementer.KEY, routes or routes.NAME")
+                        "policy.chief_idle_seconds, policy.research_agent (claude or codex), project.context_path, "
+                        "service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--all-instances", action="store_true",

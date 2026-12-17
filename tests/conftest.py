@@ -25,6 +25,14 @@ def codex_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def research_binaries(monkeypatch):
+    """Research tests supply their own harnesses and need no installed agent CLIs."""
+    from shape_manipulator import research
+
+    monkeypatch.setattr(research, "which", lambda name: f"/bin/{name}")
+
+
+@pytest.fixture
 def archive_codex(tmp_path, monkeypatch):
     """A stdio app-server and resume CLI sharing one fake archive."""
     directory = tmp_path / "fake-codex"
