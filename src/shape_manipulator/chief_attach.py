@@ -80,7 +80,12 @@ def valid_request(frame: dict, *, history_end: int = 0) -> bool:
 
 
 def valid_attach(frame: dict) -> bool:
-    if (frame.keys() != {"type", "protocol", "existing", "resume", "stream", "after"} or frame["type"] != "attach"
+    keys = {"type", "protocol", "existing", "resume", "stream", "after"}
+    if "if_detached" in frame:
+        if frame["if_detached"] is not True or frame.get("existing") is not True:
+            return False
+        keys.add("if_detached")
+    if (frame.keys() != keys or frame["type"] != "attach"
             or type(frame["protocol"]) is not int or frame["protocol"] != PROTOCOL
             or type(frame["existing"]) is not bool or type(frame["after"]) is not int
             or not 0 <= frame["after"] < 2**63):
@@ -289,6 +294,8 @@ def run(args) -> int:
             raise ValueError
         hello = {"type": "attach", "protocol": PROTOCOL, "existing": args.reattach, "after": args.after,
                  "resume": str(UUID(args.resume)) if args.resume is not None else None, "stream": args.stream}
+        if args.if_detached:
+            hello["if_detached"] = True
         if not valid_attach(hello):
             raise ValueError
     except ValueError:

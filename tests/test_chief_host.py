@@ -378,13 +378,19 @@ def test_killed_relay_replay_permissions_and_takeover(detached, binary, allow):
     binary.with_name("go").touch()
     wait_for(lambda: status()["pending"] == 1)
 
-    second = Client(spawn("--reattach", "--stream", first.stream, "--after", str(cursor)))
+    assert status()["if_detached"]
+    second = Client(spawn("--reattach", "--if-detached", "--stream", first.stream, "--after", str(cursor)))
     missed = second.through("caught_up")
     assert [e["seq"] for e in missed[:-1]] == [cursor + 1, cursor + 2]
     assert missed[-1]["through"] == cursor + 2 and missed[-1]["busy"] and missed[-1]["ready"]
     assert {e["type"] for e in missed[:-1]} == {"permission", "text"}
     question = next(e for e in missed if e["type"] == "permission")
     assert status()["session"] == ready["session"]
+    # A competing automatic retry must not disconnect the owner even if it
+    # saw a detached host when it checked status.
+    racing = spawn("--reattach", "--if-detached", "--stream", first.stream, "--after", str(cursor))
+    assert json.loads(racing.communicate(timeout=5)[0]) == {"type": "absent", "running": True, "reason": "attached"}
+    assert racing.returncode == 0 and status()["attached"]
     third = Client(spawn("--reattach", "--after", str(cursor + 2)))
     assert third.read("permission")["id"] == question["id"]
     assert third.read("caught_up")["through"] == cursor + 2
@@ -680,6 +686,8 @@ def test_upgrade_requires_private_record_and_matching_ids(instance, monkeypatch,
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected kickstart"))
     assert cli.main(["chief-host", "--attach", "--resume", sid, "--stream", stream]) == 0
     assert "reason" not in json.loads(capsys.readouterr().out)
+    assert cli.main(["chief-host", "--attach", "--if-detached"]) == 2
+    assert cli.main(["chief-host", "--status", "--if-detached"]) == 2
     assert cli.main(["chief-host", "--attach", "--stream", stream]) == 2
     assert cli.main(["chief-host", "--attach", "--stream", stream, "--resume", sid, "--after", "1"]) == 2
     assert cli.main(["chief-host", "--reattach", "--stream", stream, "--resume", sid]) == 2

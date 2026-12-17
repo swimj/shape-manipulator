@@ -193,7 +193,7 @@ private struct Overview: View {
     @ViewState private var heartbeatError: String?
     @ViewState private var snapshots = LiveSnapshotCache(store: .shared)
     @ViewState private var inbox = InboxModel()
-    @ViewState private var chiefs = ChiefChats()
+    @ViewState private var chiefs = ChiefChats(store: .shared)
     @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
     @StateObject private var wikiCache = WikiCache(store: .shared)
     @ViewState private var arrivalBaseline: Snapshot?
@@ -486,6 +486,12 @@ private struct Overview: View {
         return "Project Settings · " + status
     }
 
+    private func returnToPrimary() {
+        // Esc and Back restore the previous view without authorizing a host resume.
+        let primary = workspace[connection].primary
+        workspace[connection].show(primary)
+    }
+
     private func show(_ destination: Destination) {
         guard !instance.isEmpty else { return }
         if view == .chief, destination != .chief { chiefs.existing(connection)?.detach() }
@@ -515,7 +521,7 @@ private struct Overview: View {
             guard (window.firstResponder as? NSTextView)?.isEditable != true else { return event }
             if event.keyCode == kVK_Escape, modifiers.subtracting(.function).isEmpty {
                 if !view.isPrimary {
-                    show(workspace[connection].primary)
+                    returnToPrimary()
                 } else if view == .work, workspace[connection].packetID != nil {
                     workspace[connection].backToList()
                 } else {
@@ -570,7 +576,7 @@ private struct Overview: View {
                 .labelsHidden().pickerStyle(.segmented).fixedSize().help("Chief (⌘1), Work (⌘2) or Inbox (⌘3)")
                 .disabled(instance.isEmpty)
             } else {
-                Button { show(workspace[connection].primary) } label: {
+                Button { returnToPrimary() } label: {
                     Label(view.rawValue, systemImage: "chevron.left").labelStyle(.titleAndIcon)
                 }.help("Back to " + workspace[connection].primary.rawValue + " (Esc)")
             }

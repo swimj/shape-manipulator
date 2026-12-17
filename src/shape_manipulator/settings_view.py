@@ -9,14 +9,14 @@ from pathlib import Path
 from . import config, inspection
 
 # The parser and the editor share these canonical keys. The built-in route is read-only.
-CHIEF = "The Mac app's chief reloads automatically when idle."
+CHIEF = "The host stops when idle. Reopen Chief to apply changes."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 EDITABLE = {
     "project.merge_policy": "At the next hand-off kickoff.",
     "project.context_path": ("Absolute path outside the instance and checkout. Defaults to <repo_path>-context. "
                              "Saving publishes there and updates an existing binding immediately."),
     "service.runbook": ("Path from the repository root. The server reads it on next use. "
-                        "The Mac chief reloads tools when idle. Relaunch terminal chiefs. "
+                        "Reopen Chief after the host stops when idle. Relaunch terminal chiefs. "
                         "Run sm install-launchd to add or retire the job."),
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
     "policy.chief_shell": CHIEF + " Terminal chiefs pick up changes at launch or resume.",
@@ -145,7 +145,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         ),
         group(
             "Chief",
-            "The chief helps you plan work. It reloads when idle in the app or on launch in Terminal.",
+            "The chief helps you plan work. Reopen Chief after an idle stop or relaunch in Terminal to apply changes.",
             row("agents.chief", "Chief model"),
             row("policy.chief_shell", "Shell access", choices=["true", "false"]),
             row("policy.chief_idle_seconds", "Idle timeout (seconds)"),

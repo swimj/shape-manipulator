@@ -36,6 +36,7 @@ defer { defaults.removePersistentDomain(forName: suite) }
 let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
 let connection = Connection(host: "mini", instance: "demo")
 let absent = #"echo '{"type":"absent","running":false}'"#
+let available = #"echo '{"type":"status","running":true,"attached":false}'"#
 let first = fixture(#"""
 echo '{"type":"attached","protocol":3,"stream":"stream-one"}'
 echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
@@ -104,7 +105,9 @@ var attempts: [([String], Process)] = [
     (["--reattach", "--after", "0"], fixture(absent)),
     (["--status"], fixture(#"echo '{"type":"status","running":false}'"#)),
     (["--attach"], first),
+    (["--status"], fixture(available)),
     (["--reattach", "--after", "3", "--stream", "stream-one"], reconnect),
+    (["--status"], fixture(available)),
     (["--reattach", "--after", "9", "--stream", "stream-one"], wake),
     (["--reattach", "--after", "12", "--stream", "stream-one"], reset),
     (["--attach", "--resume", sid], resume)
@@ -234,9 +237,10 @@ chat.requestStop()
 precondition(chat.stateLabel == "Stopping…")
 try await eventually { !chat.running }
 precondition(chat.screen.contains("Chief host stopped.") && chat.session == sid)
-precondition(chat.stateLabel == "Stopped")
+precondition(chat.stateLabel.hasPrefix("Stopped"))
 chat.wake()
-chat.reconnect()
+chat.activate()
+chat.reattach()
 try await eventually { chat.takenOver && !chat.running }
 chat.wake()
 precondition(chat.screen.contains("took over") && attempts.isEmpty && chat.session == sid)
@@ -259,7 +263,9 @@ echo '{"type":"attached","protocol":3,"stream":"\(next)","continued_from":"\(old
 
 """
 let oldCursor = ["--reattach", "--after", "4", "--stream", old]
-let autoResume = ["--attach", "--resume", sid, "--stream", old]
+let upgradeAbsent = #"echo '{"type":"absent","reason":"upgrade","session":"\#(sid)","stream":"\#(old)"}'"#
+let upgradeEnd = #"echo '{"type":"ended","reason":"upgrade","session":"\#(sid)","stream":"\#(old)"}'"#
+let guardedResume = ["--attach", "--resume", sid, "--stream", old]
 let discoverArgs = ["--reattach", "--after", "0"]
 
 // A new model uses the ID saved by ready, even with a different end record
@@ -275,7 +281,7 @@ for (response, expected) in [
                  (expected, oldChat + "read -r request || exit 0")]
     let opened = ChiefChat(connection, defaults: defaults) { _, args in
         let (expected, script) = steps.removeFirst()
-        precondition(args == relayArgs(expected))
+        precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
         return fixture(script)
     }
     opened.reattach()
@@ -290,7 +296,7 @@ var noHost = [(discoverArgs, absent),
               (["--status"], #"echo '{"type":"status","running":false,"latest_session":"\#(next)"}'"#)]
 let unstarted = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = noHost.removeFirst()
-    precondition(args == relayArgs(expected))
+    precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
 unstarted.reattach()
@@ -334,20 +340,22 @@ var pages = [
     printf '%s' '{"type":"history","before":200,"next_before":0,"frames":[{"type":"user","text":"partial'
     read -r request || exit 0
     """),
+    (["--status"], available),
     (liveCursor, resumedHello + """
     echo '{"type":"caught_up","through":5,"ready":true,"busy":false,"session":"\(sid)"}'
     \(expectHistory(200))
     echo '{"type":"history","before":200,"next_before":100,"frames":[{"type":"text","text":"older"}]}'
-    read -r request || exit 0
+    \(upgradeEnd)
     """),
-    (liveCursor, #"echo '{"type":"absent","reason":"upgrade","session":"\#(sid)","stream":"\#(old)"}'"#),
-    (autoResume, nextHello + """
+    (liveCursor, upgradeAbsent),
+    (guardedResume, nextHello + """
     echo '{"seq":1,"type":"ready","session":"\(sid)","before":1500}'
     echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(sid)"}'
     \(expectHistory(100))
     echo '{"type":"history","before":100,"next_before":0,"frames":[{"type":"user","text":"oldest"}]}'
     read -r request || exit 0
     """),
+    (["--status"], available),
     (["--reattach", "--after", "1", "--stream", next], nextHello + """
     echo '{"type":"reset"}'
     echo '{"type":"ready","session":"\(sid)","before":1500}'
@@ -377,11 +385,11 @@ paged.loadEarlier()
 precondition(paged.loadingHistory)
 paged.sleep()
 paged.wake()
-try await eventually { paged.ready && !paged.loadingHistory }
+try await eventually { !paged.running }
 let older = "Chief\nolder\n\n" + live
 precondition(paged.screen == older)
-paged.wake()
-try await eventually { paged.ready && pages.count == 1 }
+paged.reattach()
+try await eventually { paged.ready && pages.count == 2 }
 precondition(paged.screen == older && !paged.loadingHistory)
 paged.loadEarlier()
 try await eventually { !paged.hasEarlier }
@@ -415,7 +423,8 @@ var emptyUpgrade = [
     echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(sid)"}'
     echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
     """),
-    (autoResume, nextHello + """
+    (["--reattach", "--after", "1", "--stream", old], upgradeAbsent),
+    (guardedResume, nextHello + """
     echo '{"seq":1,"type":"ready","session":"\(sid)","before":100}'
     echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(sid)"}'
     \(expectHistory(100))
@@ -425,9 +434,11 @@ var emptyUpgrade = [
 ]
 let empty = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = emptyUpgrade.removeFirst()
-    precondition(args == relayArgs(expected))
+    precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
+empty.reattach()
+try await eventually { !empty.running }
 empty.reattach()
 try await eventually { empty.ready && empty.screen.contains("while away") }
 precondition(empty.screen == "Chief\nwhile away\n\nConnected · Claude")
@@ -453,7 +464,7 @@ var freshSteps = [
 ]
 let fresh = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = freshSteps.removeFirst()
-    precondition(args == relayArgs(expected))
+    precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
 fresh.reattach()
@@ -472,7 +483,7 @@ var mismatch = [
 ]
 let rejected = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = mismatch.removeFirst()
-    precondition(args == relayArgs(expected))
+    precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
 rejected.reattach()
@@ -489,7 +500,7 @@ var expiredSteps = [
 ]
 let expired = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = expiredSteps.removeFirst()
-    precondition(args == relayArgs(expected))
+    precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
 expired.reattach()
@@ -509,23 +520,35 @@ for script in ["exit 1", #"echo '{"type":"status","running":false,"session":"bad
     var steps = [(discoverArgs, absent), (["--status"], script)]
     let failed = ChiefChat(connection, defaults: defaults) { _, args in
         let (expected, script) = steps.removeFirst()
-        precondition(args == relayArgs(expected))
+        precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
         return fixture(script)
     }
     failed.reattach()
-    try await eventually { !failed.running }
-    precondition(steps.isEmpty && !failed.screen.isEmpty)
+    try await eventually { steps.isEmpty }
+    if script == "exit 1" {
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(!failed.ready && !failed.noConversation)
+        failed.detach()
+    } else {
+        try await eventually { !failed.running }
+        precondition(!failed.screen.isEmpty)
+    }
 }
 
+// A stopped host (even for an upgrade) requires another explicit open.
+// Only a witnessed end allows retaining the prefix across an upgrade.
 for asleep in [false, true] {
-    let end = """
-    echo '{"type":"\(asleep ? "absent" : "ended")","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
-    """
-    var steps = [(discoverArgs, oldChat + (asleep ? "read -r request || exit 0" : end))]
-    if asleep { steps.append((oldCursor, end)) }
-    steps.append((autoResume, nextHello + """
+    var steps = [(discoverArgs, oldChat + (asleep ? "read -r request || exit 0" : upgradeEnd))]
+    if asleep { steps.append((["--status"], "echo '\(stopped)'")) }
+    steps.append((oldCursor, upgradeAbsent))
+    let history = asleep ? expectHistory(100) + """
+    echo '{"type":"history","before":100,"next_before":0,"frames":[{"type":"user","text":"first"},{"type":"text","text":"old answer"}]}'
+
+    """ : ""
+    steps.append((guardedResume, nextHello + """
     echo '{"type":"caught_up","through":0,"ready":false,"busy":false,"session":"\(sid)"}'
-    echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
+    echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro","before":100}'
+    \(history)
     read -r request
     echo "$request" | grep -q 'second'
     echo '{"seq":2,"type":"user","text":"second"}'
@@ -534,9 +557,10 @@ for asleep in [false, true] {
     echo '{"seq":5,"type":"end"}'
     read -r request || exit 0
     """))
+    steps.append((["--status"], available))
     steps.append((["--reattach", "--after", "5", "--stream", next], nextHello + """
     echo '{"type":"reset"}'
-    echo '{"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
+    echo '{"type":"ready","session":"\(sid)","plan":"Claude Pro","before":100}'
     echo '{"type":"user","text":"second"}'
     echo '{"type":"text","text":"new answer"}'
     echo '{"type":"end"}'
@@ -547,28 +571,32 @@ for asleep in [false, true] {
     """))
     let upgraded = ChiefChat(connection, defaults: defaults) { _, args in
         let (expected, script) = steps.removeFirst()
-        precondition(args == expected + ["--keepalive"], "Unexpected relay \(args)")
+        precondition(args == relayArgs(expected), "Unexpected relay \(args)")
         return fixture(script)
     }
     upgraded.reattach()
     if asleep {
         try await eventually { upgraded.ready }
-        precondition(upgraded.screen == before)
         upgraded.sleep()
         upgraded.wake()
     }
-    try await eventually { steps.count == 1 && upgraded.ready }
-    precondition(upgraded.screen == before && upgraded.session == sid)
+    try await eventually { !upgraded.running }
+    precondition(steps.first?.0 == oldCursor && upgraded.screen == before)
+    upgraded.reattach()
+    try await eventually { steps.count == 2 && upgraded.ready }
+    let prefix = asleep ? "You\nfirst\n\nChief\nold answer\n\nConnected · Claude Pro" : before
+    let expected = prefix + "\n\nYou\nsecond\n\nChief\nnew answer"
+    precondition(upgraded.screen == prefix && upgraded.session == sid)
     upgraded.draft = "second"
     upgraded.submit()
     try await eventually { !upgraded.busy }
-    precondition(upgraded.screen == after)
+    precondition(upgraded.screen == expected)
     upgraded.wake()
     try await eventually { upgraded.ready }
-    precondition(upgraded.screen == after)
+    precondition(upgraded.screen == expected)
     upgraded.requestStop()
     try await eventually { !upgraded.running }
-    precondition(steps.isEmpty && upgraded.screen == after + "\n\nChief host stopped.")
+    precondition(steps.isEmpty && upgraded.screen == expected + "\n\nChief host stopped.")
 }
 
 // Only the upgrade marker for this exact stream and conversation permits a resume.
@@ -580,6 +608,7 @@ for response in [
 ] {
     var calls = 0
     let stopped = ChiefChat(connection, defaults: defaults) { _, args in
+        if args == ["--status"] { return fixture(available) }
         calls += 1
         precondition(calls <= 2 && args.first == "--reattach")
         return fixture(calls == 1 ? oldChat + "read -r request || exit 0" : "echo '\(response)'")
@@ -595,22 +624,27 @@ for response in [
 // An interrupted reset and an incompatible replacement must leave the complete chat visible.
 var interrupted = [
     (discoverArgs, oldChat + "read -r request || exit 0"),
+    (["--status"], available),
     (oldCursor, """
     echo '{"type":"attached","protocol":3,"stream":"\(old)"}'
     echo '{"type":"reset"}'
     echo '{"type":"user","text":"partial replay"}'
     echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
     """),
-    (autoResume, #"echo '{"type":"attached","protocol":3,"stream":"unknown"}'"#)
+    (oldCursor, upgradeAbsent),
+    (guardedResume, #"echo '{"type":"attached","protocol":3,"stream":"unknown"}'"#)
 ]
 let interruptedChat = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = interrupted.removeFirst()
-    precondition(args == expected + ["--keepalive"])
+    precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
 interruptedChat.reattach()
 try await eventually { interruptedChat.ready }
 interruptedChat.wake()
+try await eventually { !interruptedChat.running }
+precondition(interruptedChat.screen == before)
+interruptedChat.reattach()
 try await eventually { !interruptedChat.running }
 precondition(interrupted.isEmpty && interruptedChat.screen.hasPrefix(before + "\n\nIncompatible"))
 
@@ -621,7 +655,8 @@ var race = [
     echo "$request" | grep -q 'unsent'
     echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
     """),
-    (autoResume, nextHello + """
+    (oldCursor, upgradeAbsent),
+    (guardedResume, nextHello + """
     echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
     echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(sid)"}'
     read -r request
@@ -638,6 +673,9 @@ raced.reattach()
 try await eventually { raced.ready }
 raced.draft = "unsent"
 raced.submit()
+try await eventually { !raced.running }
+precondition(raced.attachmentError?.contains("uncertain") == true)
+raced.reattach()
 try await eventually { race.isEmpty && raced.ready }
 precondition(raced.draft == "unsent" && raced.screen == before)
 raced.requestStop()
@@ -705,8 +743,7 @@ let chats = ChiefChats(defaults: defaults) { target, args in
     precondition(target == expectedTarget && args == expectedArgs + ["--keepalive"])
     return fixture(script + "\nread -r request || exit 0")
 }
-// Restoring Chief for a project only reads its cached model. Even with a saved
-// session, launch and cycling leave all relay fixtures untouched until explicit use.
+// Fetching the model for a hidden chat never starts a relay.
 let pendingConnections = switches.count
 let a = chats.chat(for: connection)
 _ = chats.chat(for: other)
@@ -865,6 +902,7 @@ var dropped = [
     echo "$header" | grep -q 'upload'
     dd bs=1 count=3 >/dev/null 2>&1
     """),
+    (["--status"], available),
     (oldCursor, """
     echo '{"type":"attached","protocol":3,"stream":"\(old)","session":"\(sid)"}'
     echo '{"type":"caught_up","through":4,"ready":true,"busy":false,"session":"\(sid)"}'
@@ -875,7 +913,7 @@ var dropped = [
 ]
 let interruptedUpload = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = dropped.removeFirst()
-    precondition(args == relayArgs(expected))
+    precondition(args == relayArgs(expected), "Expected \(expected), got \(args)")
     return fixture(script)
 }
 interruptedUpload.reattach()
@@ -890,3 +928,201 @@ precondition(interruptedUpload.attachmentError != nil && interruptedUpload.scree
 interruptedUpload.stop()
 try await eventually { !interruptedUpload.running }
 precondition(interruptedUpload.screen.hasSuffix("Stopped."))
+
+// Restore the actual archive into fresh view models. Keep both cursors and
+// the active tail so a suffix can extend the last rendered message in place.
+@MainActor
+func checkOfflineChat() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let store = ReadStore(directory: folder)
+    defer { store.flush(); try? FileManager.default.removeItem(at: folder) }
+    let project = Connection(host: "some-mini", instance: "saved")
+    let file = store.path(.chief, for: project)
+    let running = #"echo '{"type":"status","running":true,"attached":false,"stream":"\#(old)","if_detached":true}'"#
+    let firstChat = ChiefChat(project, defaults: defaults, store: store) { _, args in
+        precondition(args == relayArgs(discoverArgs))
+        return fixture(resumedHello + """
+        echo '{"type":"ready","seq":1,"session":"\(sid)","before":900}'
+        echo '{"type":"user","seq":2,"text":"Hello"}'
+        echo '{"type":"text","seq":3,"text":"One"}'
+        echo '{"type":"caught_up","through":3,"ready":true,"busy":true,"session":"\(sid)"}'
+        \(expectHistory(900))
+        echo '{"type":"history","before":900,"next_before":300,"frames":[{"type":"user","text":"Earlier"}]}'
+        read -r request || exit 0
+        """)
+    }
+    firstChat.reattach()
+    try await eventually { firstChat.ready }
+    firstChat.loadEarlier()
+    try await eventually { firstChat.screen.hasPrefix("You\nEarlier") }
+    firstChat.detach()
+    let prior = firstChat.screen
+    let stamp = firstChat.lastUpdated
+    precondition(stamp != nil)
+    let cursor3 = ["--reattach", "--after", "3", "--stream", old, "--if-detached"]
+    let cursor6 = ["--reattach", "--after", "6", "--stream", old, "--if-detached"]
+    var steps = [
+        (["--status"], running),
+        (cursor3, resumedHello + """
+        echo '{"seq":3,"type":"text","text":"One"}'
+        echo '{"seq":4,"type":"text","text":" more"}'
+        echo '{"seq":5,"type":"tool","tool":"Read"}'
+        echo '{"seq":6,"type":"end"}'
+        echo '{"type":"caught_up","through":6,"ready":true,"busy":false,"session":"\(sid)"}'
+        \(expectHistory(300))
+        echo '{"type":"history","before":300,"next_before":0,"frames":[{"type":"text","text":"Start"}]}'
+        read -r request || exit 0
+        """),
+        (["--status"], running),
+        (cursor6, resumedHello + """
+        echo '{"type":"reset"}'
+        echo '{"type":"user","text":"incomplete"}'
+        exit 255
+        """),
+        (["--status"], running),
+        (cursor6, resumedHello + """
+        echo '{"type":"reset"}'
+        echo '{"type":"ready","session":"\(sid)","before":900}'
+        echo '{"type":"user","text":"Rebuilt"}'
+        echo '{"type":"text","text":"Fresh"}'
+        echo '{"type":"caught_up","through":50,"ready":true,"busy":false,"session":"\(sid)"}'
+        read -r request || exit 0
+        """)
+    ]
+    let restored = ChiefChat(project, defaults: defaults, store: store) { target, args in
+        let (expected, script) = steps.removeFirst()
+        precondition(target == project && args == relayArgs(expected), "Unexpected automatic request \(args)")
+        return fixture(script)
+    }
+    precondition(restored.session == sid && restored.lastUpdated == stamp && restored.screen == prior)
+    restored.draft = "offline draft"
+    restored.submit()
+    precondition(!restored.canSubmit && restored.draft == "offline draft" && steps.count == 6)
+    restored.activate()
+    try await eventually { restored.ready }
+    precondition(restored.screen == prior + " more\n\n1 tool · Read")
+    restored.loadEarlier()
+    try await eventually { !restored.hasEarlier }
+    let complete = restored.screen
+    precondition(complete.hasPrefix("Chief\nStart"))
+    restored.sleep()
+    restored.wake()
+    try await eventually { steps.count == 2 }
+    func savedChat() -> ChiefChat {
+        ChiefChat(project, defaults: defaults, store: store) { _, _ in fatalError("Unexpected SSH") }
+    }
+    precondition(savedChat().screen == complete)
+    try await eventually { restored.ready && steps.isEmpty }
+    restored.detach()
+    let rebuilt = savedChat()
+    precondition(rebuilt.screen == restored.screen && rebuilt.screen.contains("Fresh"))
+    precondition(!rebuilt.screen.contains("incomplete") && !rebuilt.screen.contains("One"))
+    precondition(rebuilt.screen.hasPrefix("Chief\nStart\n\nYou\nEarlier"))
+    let bytes = try Data(contentsOf: file)
+    precondition(!String(decoding: bytes, as: UTF8.self).contains("offline draft"))
+    let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as! Int
+    precondition(mode == 0o600)
+
+    // A stopped host, including an upgrade, cannot be started by activation or wake.
+    var probes = 0
+    let idle = ChiefChat(project, defaults: defaults, store: store) { _, args in
+        precondition(args == ["--status"])
+        probes += 1
+        return fixture(#"echo '{"type":"status","running":false,"reason":"upgrade","stream":"\#(old)","session":"\#(sid)"}'"#)
+    }
+    idle.activate()
+    try await eventually { !idle.running }
+    idle.wake()
+    try await eventually { !idle.running }
+    precondition(probes == 2 && !idle.ready && idle.screen == rebuilt.screen)
+    idle.detach()
+    idle.wake()
+    precondition(!idle.running)
+
+    // The host can have been replaced while offline. Start this stream at
+    // zero and never combine the old transcript with another conversation.
+    var replacement = [
+        (["--status"], #"echo '{"type":"status","running":true,"attached":false,"stream":"\#(next)"}'"#),
+        (["--reattach", "--after", "0", "--stream", next], """
+        echo '{"type":"attached","protocol":3,"stream":"\(next)","session":"\(next)"}'
+        echo '{"type":"user","seq":1,"text":"Other conversation"}'
+        echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(next)"}'
+        read -r request || exit 0
+        """)
+    ]
+    let changed = ChiefChat(project, defaults: defaults, store: store) { _, args in
+        let (expected, script) = replacement.removeFirst()
+        precondition(args == relayArgs(expected), "Unexpected replacement request \(args)")
+        return fixture(script)
+    }
+    changed.activate()
+    try await eventually { changed.ready }
+    changed.detach()
+    precondition(changed.screen == "You\nOther conversation" && savedChat().screen == changed.screen)
+    defaults.set(sid, forKey: project.chiefSessionKey)
+    precondition(savedChat().screen.isEmpty && !FileManager.default.fileExists(atPath: file.path))
+
+    // An explicit fresh start discards the previous copy before the first new frame.
+    let fresh = ChiefChat(project, defaults: defaults, store: store) { _, args in
+        if args == relayArgs(discoverArgs) { return fixture(oldChat + "read -r request || exit 0") }
+        precondition(args == relayArgs(["--attach"]))
+        return fixture("read -r request || exit 0")
+    }
+    fresh.reattach()
+    try await eventually { fresh.ready }
+    fresh.detach()
+    precondition(savedChat().screen == before)
+    fresh.startNewConversation()
+    precondition(fresh.screen.isEmpty && fresh.session == nil && !FileManager.default.fileExists(atPath: file.path))
+    fresh.detach()
+}
+try await checkOfflineChat()
+
+// A transport loss while sending plain text surfaces uncertainty. Retrying the
+// relay is a read, even if the host has meanwhile stopped or a peer took over.
+@MainActor
+func checkAutomaticOwnership() async throws {
+    let project = Connection(host: "some-mini", instance: "owned")
+    let active = #"echo '{"type":"status","running":true,"attached":true,"if_detached":true}'"#
+    let detached = #"echo '{"type":"status","running":true,"attached":false,"if_detached":true}'"#
+    var steps = [
+        (discoverArgs, oldChat + """
+        read -r request
+        echo "$request" | grep -q 'uncertain'
+        exit 255
+        """),
+        (["--status"], active),
+        (["--status"], detached),
+        (oldCursor + ["--if-detached"], #"echo '{"type":"absent","running":true,"reason":"attached"}'"#)
+    ]
+    let chat = ChiefChat(project, defaults: defaults) { _, args in
+        let (expected, script) = steps.removeFirst()
+        precondition(args == relayArgs(expected))
+        return fixture(script)
+    }
+    chat.reattach()
+    try await eventually { chat.ready }
+    chat.draft = "uncertain"
+    chat.submit()
+    try await eventually { steps.count == 2 }
+    precondition(!chat.ready && chat.draft == "uncertain" && chat.attachmentError?.contains("uncertain") == true)
+    chat.wake()
+    try await eventually { chat.takenOver }
+    chat.activate()
+    chat.wake()
+    precondition(steps.isEmpty && !chat.running && !chat.canSubmit)
+
+    var calls = 0
+    let neverStarted = ChiefChat(Connection(host: "new", instance: "empty"), defaults: defaults) { _, args in
+        calls += 1
+        precondition(args == ["--status"])
+        return fixture(#"echo '{"type":"status","running":false}'"#)
+    }
+    neverStarted.activate()
+    try await eventually { neverStarted.noConversation }
+    neverStarted.sleep()
+    neverStarted.wake()
+    try await eventually { !neverStarted.running }
+    precondition(calls == 2 && neverStarted.noConversation)
+}
+try await checkAutomaticOwnership()
