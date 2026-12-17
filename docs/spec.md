@@ -1008,15 +1008,22 @@ While the window is open, the app also fetches slim snapshots for the other disc
 **Inbox** shows arrivals for All projects on the current SSH host or just the Current project.
 Each row names its project. Each group sorts newest first by event timestamp.
 
-- **Needs a reply** includes hand-offs blocked with a question, attached plans ready to join,
-  proposals awaiting a decision, fast-lane flags, reproposals that withdrew go and PR feedback
-  that needs Justin. An unflagged conditional go waits for shaper review.
+- **Needs a reply** shows the latest decision request on each proposal or discussion
+  awaiting Justin. This includes fast-lane flags and reproposals that withdrew go.
+  A conditional go or discussion awaiting the shaper stays out. A blocked hand-off
+  must still have a question at that exact stop with no reply queued. An attached
+  stop must still be a plan ready to join. Only the latest unanswered feedback
+  turn on an open, unjoined hand-off PR qualifies.
 - **Updates** includes PR openings, blocked merges, addressed PR feedback, answered research,
-  packet merges, due syncs, run and service failures, and ordinary revisions before or after go.
+  packet merges, due syncs, run and service failures, ordinary revisions before or after go
+  and requests that no longer need a reply.
 
 `sm -i <instance> notices --after SEQ --limit N --json` reads one SQLite transaction in
 read-only mode and skips command history. It returns `notices` in ascending sequence order,
-`through_seq` and `has_more`. The exclusive cursor defaults to zero. The page holds up to
+`through_seq`, `has_more` and `waiting_seqs`. The latter lists the event sequences of
+outstanding requests across the project at read time, even on an empty page or a page
+ending before the latest event. The optional `--waiting` flag restricts rows to those
+requests. The exclusive cursor defaults to zero. The page holds up to
 200 notices by default (1–500). Each notice has `seq`, `ts`, `kind`, `project`, nullable
 `packet_id`, `handle` and `title`, a short `line` and `class` (`needs_reply` or `update`).
 The read advances through silent events up to the next omitted notice or the transaction's
@@ -1024,10 +1031,14 @@ last event. No role cursor changes. The feed shares selection and labels with th
 channel. Catch-up keeps individual event identities even when the live channel combines
 several proposals or suppresses addressed feedback alongside a merge.
 
-Selected and background refreshes start independent SSH reads. Each starts at the saved
-sequence or zero and follows `has_more` immediately. The app atomically replaces one JSON
-file per host and instance under Application Support/Shape Manipulator/Inbox with the rows,
-read state and cursor before using that cursor. Overlapping reads ignore sequences already
+Selected and background refreshes start independent SSH reads. A project without an archive
+starts at zero with `--waiting` until its first complete fetch. Subsequent reads start at
+the saved sequence and include all arrivals. The app follows `has_more` immediately.
+It groups `needs_reply` rows by membership in the last successful `waiting_seqs`, including
+offline. Each page retains all outstanding rows and the newest 200 other rows by sequence.
+The app atomically replaces one JSON file per host and instance under Application
+Support/Shape Manipulator/Inbox with the rows, their read state, waiting set, first-fetch
+progress and cursor before using that cursor. Overlapping reads ignore sequences already
 covered, including dismissed notices. Each project retains its last successful page on error.
 Inbox shows that project's error and a retry button. The app catches up when reopened.
 

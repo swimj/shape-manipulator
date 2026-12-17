@@ -277,11 +277,15 @@ holds the SSH host and auto-refresh interval. Snapshot errors and freshness
 belong to snapshot views. Chief, Inbox and Project Settings can open before any snapshot.
 
 `macos/Inbox.swift` catches up on each selected and background refresh via
-`sm -i <project> notices --after SEQ --json`. Page by `through_seq` while `has_more`
-is true. Keep the event selection in `chief_events.py` shared with the live channel.
+`sm -i <project> notices --after SEQ --json`. Add `--waiting` throughout a fresh
+archive's first fetch. Page by `through_seq` while `has_more` is true. Keep the
+event selection in `chief_events.py` shared with the live channel.
 Only the feed supplies Inbox rows. Preserve the selected project's alert baselines.
 The feed skips CLI history and leaves all role cursors alone. Save notices, read
-state and cursor atomically per SSH host and instance in Application Support.
+state, cursor, first-fetch progress and `waiting_seqs` atomically per SSH host and
+instance in Application Support. Reconcile even on empty pages. Keep requests
+whose event sequences are still waiting and the latest 200 updates, including
+resolved requests. Use the saved waiting set offline.
 Filter All projects or Current project and group by Needs a reply and Updates.
 Only opening a packet notice switches to its project's Work detail. Arrivals
 never navigate, deliver alerts or touch Chief. Read and dismiss are local.

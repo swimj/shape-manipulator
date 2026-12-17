@@ -11,7 +11,19 @@ struct InboxItem: Identifiable {
     let connection: Connection
     let notice: InboxNotice
     let read: Bool
+    let group: NoticeClass
     var id: ID { ID(connection: connection, seq: notice.seq) }
+
+    var line: String {
+        guard notice.class == .needsReply && group == .update else { return notice.line }
+        switch notice.kind {
+        case "run_blocked": return "Run stopped"
+        case "pr_feedback_finished": return "PR feedback received a response"
+        case "packet_flagged": return "Packet flagged"
+        case "packet_reproposed_after_go": return "Revised after go"
+        default: return "Packet proposed"
+        }
+    }
 
     func open(in workspace: inout Workspace) {
         if let packet = notice.packet_id { workspace[connection].openPacket(packet) }
@@ -19,9 +31,27 @@ struct InboxItem: Identifiable {
 }
 
 struct NoticeArchive: Codable {
+    static let historyLimit = 200
     var through = 0
     var notices: [InboxNotice] = []
     var read: Set<Int> = []
+    // Legacy files have neither field. Keep their cursor and last known
+    // classes until the first successful read, even if it has no new rows.
+    var waiting: Set<Int>?
+    var seeding: Bool? = true
+
+    func group(for notice: InboxNotice) -> NoticeClass {
+        guard let waiting, notice.class == .needsReply else { return notice.class }
+        return waiting.contains(notice.seq) ? .needsReply : .update
+    }
+
+    mutating func prune() {
+        // Pages arrive in sequence order. Never evict an outstanding request.
+        let history = notices.filter { group(for: $0) == .update }
+        let expired = Set(history.dropLast(Self.historyLimit).map(\.seq))
+        notices.removeAll { expired.contains($0.seq) }
+        read.subtract(expired)
+    }
 }
 
 // Serialize local edits with page commits, off the UI thread. One atomic file
@@ -66,12 +96,15 @@ actor NoticeStore {
               page.notices.allSatisfy({ $0.seq > 0 && $0.seq <= page.through_seq }) else {
             throw ConnectionError.message("Invalid Inbox sequence for \(connection.instance).")
         }
-        guard page.through_seq > archive.through else { return archive }
+        guard page.through_seq > archive.through || archive.waiting != page.waiting_seqs else { return archive }
         // Dismissed rows stay absent on a retried/overlapping page.
         var seen = Set<Int>()
         let cursor = archive.through
         archive.notices += page.notices.filter { $0.seq > cursor && seen.insert($0.seq).inserted }
         archive.through = page.through_seq
+        archive.waiting = page.waiting_seqs
+        archive.seeding = archive.seeding == true && page.has_more
+        archive.prune()
         return try save(archive, for: connection)
     }
 
@@ -96,10 +129,12 @@ final class InboxModel: ObservableObject {
     @Published private(set) var errors: [Connection: String] = [:]
     private var fetching: [Connection: Task<Void, Never>] = [:]
     private let store: NoticeStore
-    private let read: (Connection, Int) async throws -> NoticePage
+    private let read: (Connection, Int, Bool) async throws -> NoticePage
 
     init(store: NoticeStore = NoticeStore(),
-         read: @escaping (Connection, Int) async throws -> NoticePage = { try await $0.notices(after: $1) }) {
+         read: @escaping (Connection, Int, Bool) async throws -> NoticePage = {
+             try await $0.notices(after: $1, waitingOnly: $2)
+         }) {
         self.store = store
         self.read = read
     }
@@ -113,7 +148,8 @@ final class InboxModel: ObservableObject {
         connections.flatMap { connection -> [InboxItem] in
             guard let archive = archives[connection] else { return [] }
             return archive.notices.map {
-                InboxItem(connection: connection, notice: $0, read: archive.read.contains($0.seq))
+                InboxItem(connection: connection, notice: $0, read: archive.read.contains($0.seq),
+                          group: archive.group(for: $0))
             }
         }.sorted {
             if $0.notice.ts != $1.notice.ts { return $0.notice.ts > $1.notice.ts }
@@ -136,15 +172,14 @@ final class InboxModel: ObservableObject {
                 let cached = try await store.load(connection)
                 try Task.checkCancellation()
                 if archives[connection] == nil { archives[connection] = cached }
-                var cursor = cached.through
+                var archive = cached
                 while !Task.isCancelled {
-                    let page = try await read(connection, cursor)
+                    let page = try await read(connection, archive.through, archive.seeding == true)
                     try Task.checkCancellation()
-                    let saved = try await store.append(page, for: connection)
-                    archives[connection] = saved
+                    archive = try await store.append(page, for: connection)
+                    archives[connection] = archive
                     errors[connection] = nil
                     if !page.has_more { break }
-                    cursor = saved.through
                 }
             } catch {
                 if !Task.isCancelled { errors[connection] = error.localizedDescription }

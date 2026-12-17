@@ -170,7 +170,30 @@ def _label(row: sqlite3.Row) -> str | None:
     return PACKET_NOTICE_LABELS.get(kind) or FEED_LABELS.get(kind)
 
 
-def notice_page(cfg: Config, after: int, limit: int) -> dict:
+def _waiting_seqs(db: sqlite3.Connection) -> list[int]:
+    """Identify the exact requests still with Justin, even outside the page."""
+    from .core import REPLY_QUEUED
+
+    # A revision can retain a decision, and a PR can have several feedback
+    # turns. Neither the packet's creation nor its last update identifies both.
+    rows = db.execute(f"""
+        SELECT (SELECT max(seq) FROM events WHERE subject=p.id AND kind IN (?,?,?)) AS seq
+        FROM packets p WHERE (state='proposed' AND go_on_clear=0)
+                          OR (state='discuss' AND discussion_owner='human')
+        UNION ALL
+        SELECT blocked_seq FROM packets p
+        WHERE state='blocked' AND joined=0 AND NOT ({REPLY_QUEUED})
+          AND ((execution='handoff' AND trim(question)<>'')
+            OR (execution='attached' AND stop_reason='plan_ready'))
+        UNION ALL
+        SELECT (SELECT max(seq) FROM events WHERE subject=p.id AND kind='pr_feedback_finished')
+        FROM packets p WHERE state IN ('pr_open','merge_blocked') AND execution='handoff'
+            AND joined=0 AND feedback_question IS NOT NULL
+        ORDER BY seq""", DECISION_EVENTS)
+    return [seq for (seq,) in rows if seq is not None]
+
+
+def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = False) -> dict:
     from .store import open_reader
 
     if not 0 <= after < 2**63 or not 1 <= limit <= 500:
@@ -181,7 +204,13 @@ def notice_page(cfg: Config, after: int, limit: int) -> dict:
         through = db.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
         items = []
         has_more = False
-        for row in db.execute(*_selection(after, through, inbox=True)):
+        waiting = _waiting_seqs(db)
+        sql, params = _selection(after, through, inbox=True)
+        if waiting_only:
+            # Seek directly to pending requests on first sync, however old.
+            sql = f"SELECT * FROM ({sql}) WHERE seq IN (SELECT value FROM json_each(?)) ORDER BY seq"
+            params += (json.dumps(waiting),)
+        for row in db.execute(sql, params):
             label = _label(row)
             kind = row["kind"]
             if not label or row["fast"]:
@@ -204,7 +233,7 @@ def notice_page(cfg: Config, after: int, limit: int) -> dict:
                 "handle": row["handle"], "title": row["title"], "line": label,
                 "class": "needs_reply" if reply else "update",
             })
-        return {"through_seq": through, "has_more": has_more, "notices": items}
+        return {"through_seq": through, "has_more": has_more, "notices": items, "waiting_seqs": waiting}
 
 
 def notices(store: Store, after: int, through: int) -> list[str]:

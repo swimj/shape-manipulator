@@ -14,7 +14,7 @@ let all = InboxModel.connections(selected: a, projects: projects, currentOnly: f
 let current = InboxModel.connections(selected: a, projects: projects, currentOnly: true)
 precondition(all == [a, b] && current == [a])
 let first = try JSONDecoder().decode(NoticePage.self, from: Data(#"""
-{"through_seq":45,"has_more":true,"notices":[
+{"through_seq":45,"has_more":true,"waiting_seqs":[2,46],"notices":[
  {"seq":2,"ts":"2026-12-11T10:00:00.000000Z","kind":"packet_proposed","project":"a",
  "packet_id":"pkt_aa","handle":"aa","title":"Slice","line":"Awaiting decision","class":"needs_reply"}]}
 """#.utf8))
@@ -37,10 +37,16 @@ chat.transcript.readingBlock = position
 _ = try await store.load(a)
 try Data().write(to: directory)
 var requested: [Int] = []
-let inbox = InboxModel(store: store) { connection, cursor in
+let inbox = InboxModel(store: store) { connection, cursor, waitingOnly in
     if connection == b {
-        return NoticePage(through_seq: 3, has_more: false, notices: [opened, opened])
+        if cursor == 0 {
+            precondition(waitingOnly)
+            return NoticePage(through_seq: 1, has_more: false, notices: [], waiting_seqs: [])
+        }
+        precondition(!waitingOnly)
+        return NoticePage(through_seq: 3, has_more: false, notices: [opened, opened], waiting_seqs: [])
     }
+    precondition(waitingOnly)
     requested.append(cursor)
     if cursor == 0 { return first }
     throw ConnectionError.message("Offline during catch-up")
@@ -51,8 +57,10 @@ try FileManager.default.removeItem(at: directory)
 await inbox.refresh(a).value
 precondition(requested == [0, 0, 45] && inbox.errors[a] != nil)
 await inbox.refresh(b).value
+precondition(inbox.items(for: [b]).isEmpty)
+await inbox.refresh(b).value
 precondition(inbox.errors[b] == nil && inbox.items(for: all).map(\.connection) == [b, a])
-precondition(inbox.items(for: current).map(\.notice.class) == [.needsReply])
+precondition(inbox.items(for: current).map(\.group) == [.needsReply])
 precondition(chat.draft == "still typing" && chat.transcript.readingBlock == position)
 precondition(chat.transcript.blocks.map(\.text) == ["Reading this"])
 precondition(workspace[a].destination == .chief && chats.existing(b) == nil)
@@ -66,16 +74,21 @@ let disk = NoticeStore(directory: directory)
 let anotherHost = try await disk.load(other)
 precondition(anotherHost.through == 0 && anotherHost.notices.isEmpty)
 var resumed: [Int] = []
-let restored = InboxModel(store: disk) { connection, cursor in
+let restored = InboxModel(store: disk) { connection, cursor, waitingOnly in
     resumed.append(cursor)
+    precondition(waitingOnly == (cursor == 45))
+    if cursor == 45 {
+        return NoticePage(through_seq: 46, has_more: false, notices: first.notices, waiting_seqs: [2])
+    }
     if connection == b { throw ConnectionError.message("Offline") }
     // An overlap must not resurrect a dismissal. Repeated reads are idempotent.
-    return NoticePage(through_seq: 60, has_more: false, notices: first.notices + [sync])
+    return NoticePage(through_seq: 60, has_more: false, notices: first.notices + [sync], waiting_seqs: [2])
 }
 await restored.refresh(b).value
 await restored.refresh(a).value
 await restored.refresh(a).value
-precondition(resumed == [3, 45, 60])
+await restored.refresh(a).value
+precondition(resumed == [3, 45, 46, 60])
 let items = restored.items(for: all)
 precondition(items.map(\.notice.seq) == [47, 2] && items.map(\.read) == [false, true])
 precondition(restored.errors[b] != nil && restored.errors[a] == nil)
@@ -98,3 +111,46 @@ let withPacket = try snapshotForB([["id": "pkt_bb", "title": "Latest", "state": 
 precondition(workspace[b].selectedPacket(in: withPacket)?.title == "Latest")
 let gone = try snapshotForB([])
 precondition(workspace[b].selectedPacket(in: gone) == nil && workspace[b].packetID == "pkt_bb")
+
+// Reopen a pre-reconciliation archive, already caught up. The current stop
+// supersedes the first one, and only one of the two proposals is still open.
+func request(_ seq: Int, _ kind: String = "packet_proposed", packet: String? = nil) -> InboxNotice {
+    InboxNotice(seq: seq, ts: sync.ts, kind: kind, project: "a", line: "Waiting",
+                packet_id: packet ?? "pkt_\(seq)", handle: nil, title: "Request", class: .needsReply)
+}
+let legacyDir = directory.appending(path: "legacy")
+let original = NoticeStore(directory: legacyDir)
+let requests = [request(1), request(2), request(3, "run_blocked", packet: "pkt_aa"),
+                request(4, "run_blocked", packet: "pkt_aa"), request(5, "pr_feedback_finished")]
+_ = try await original.append(NoticePage(through_seq: 10, has_more: false, notices: requests,
+                                         waiting_seqs: [1, 2, 3, 4, 5]), for: a)
+let file = try FileManager.default.contentsOfDirectory(at: legacyDir, includingPropertiesForKeys: nil)[0]
+let legacy: [String: Any] = ["through": 10, "read": [1, 2],
+                             "notices": try JSONSerialization.jsonObject(with: JSONEncoder().encode(requests))]
+try JSONSerialization.data(withJSONObject: legacy).write(to: file)
+let upgraded = InboxModel(store: NoticeStore(directory: legacyDir)) { _, cursor, waitingOnly in
+    precondition(cursor == 10 && !waitingOnly)
+    return NoticePage(through_seq: 10, has_more: false, notices: [], waiting_seqs: [1, 4])
+}
+await upgraded.refresh(a).value
+let reconciled = upgraded.items(for: current)
+precondition(reconciled.filter { $0.group == .needsReply }.map(\.notice.seq) == [4, 1])
+precondition(reconciled.filter { $0.group == .update }.map(\.notice.seq) == [5, 3, 2])
+precondition(reconciled.filter { $0.read }.map(\.notice.seq) == [2, 1])
+
+let offline = InboxModel(store: NoticeStore(directory: legacyDir)) { _, _, _ in
+    throw ConnectionError.message("Offline")
+}
+await offline.refresh(a).value
+precondition(offline.items(for: current).map(\.group) == reconciled.map(\.group))
+
+// Preserve an old pending decision while bounding all other rows and read IDs.
+let flood = NoticeStore(directory: legacyDir)
+for start in stride(from: 11, to: 1011, by: 100) {
+    let page = NoticePage(through_seq: start + 99, has_more: false,
+                          notices: (start..<(start + 100)).map { request($0) }, waiting_seqs: [1])
+    _ = try await flood.append(page, for: a)
+}
+let bounded = try await NoticeStore(directory: legacyDir).load(a)
+precondition(bounded.through == 1010 && bounded.read == [1])
+precondition(bounded.notices.map(\.seq) == [1] + Array((1011 - NoticeArchive.historyLimit)...1010))
