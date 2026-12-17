@@ -1,4 +1,4 @@
-"""Live chief notices. A nonblocking pipe wakes the server after a relevant SQLite commit."""
+"""Shared event selection for live chief notices and read-only Inbox catch-up."""
 
 from __future__ import annotations
 
@@ -6,16 +6,18 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import stat
 from collections import defaultdict, deque
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .ids import is_handle
 
 if TYPE_CHECKING:
-    from .store import Event, Store
+    from .config import Config
+    from .store import Store
 
 
 PACKET_NOTICE_LABELS = {
@@ -63,24 +65,23 @@ def pulse(path: Path) -> None:
             os.close(fd)
 
 
-def _service_outcome(event: Event) -> str:
-    payload = event.payload
+def _service_outcome(kind: str, payload: dict) -> str:
     target = payload.get("commit") or payload.get("release")
     sha = ""
     if isinstance(target, str) and re.fullmatch(r"[0-9a-fA-F]{4,64}(?:-[0-9]+)?", target):
         sha = target.split("-")[0][:7]
-    label = SERVICE_OUTCOMES[event.kind]
-    if event.kind == "service_rolled_back" and not target:
+    label = SERVICE_OUTCOMES[kind]
+    if kind == "service_rolled_back" and not target:
         prefix = "automatic " if payload.get("automatic") else ""
         return f"{prefix}rollback stopped the app (no prior release)"
     if payload.get("automatic"):
-        label = ("automatic " if event.kind == "service_rollback_failed" else "automatically ") + label
-    if event.kind.endswith("_failed"):
+        label = ("automatic " if kind == "service_rollback_failed" else "automatically ") + label
+    if kind.endswith("_failed"):
         step = payload.get("step")
         if isinstance(step, str) and re.fullmatch(r"[a-z_]{1,24}(?:\[[0-9]+\])?", step):
             label += f" at {step}"
         return f"{label} ({sha})" if sha else label
-    if event.kind == "service_rolled_back":
+    if kind == "service_rolled_back":
         return f"{label} to {sha}" if sha else label
     return f"{label}: {sha}, healthy" if sha else f"{label}, healthy"
 
@@ -90,55 +91,140 @@ def _service_notices(store: Store, after: int, through: int) -> list[str]:
     messages = []
     while events:
         event = events.popleft()
-        message = f"sm event. Service {_service_outcome(event)}."
+        message = f"sm event. Service {_service_outcome(event.kind, event.payload)}."
         if event.kind.endswith("_failed"):
             # Service._failed commits the failure and its recovery in consecutive rows.
             if events and events[0].seq == event.seq + 1 and events[0].payload.get("automatic"):
-                message += f" {_service_outcome(events.popleft()).capitalize()}."
+                recovery = events.popleft()
+                message += f" {_service_outcome(recovery.kind, recovery.payload).capitalize()}."
             message += " See service_status."
         messages.append(message)
     return messages
 
 
-def notices(store: Store, after: int, through: int) -> list[str]:
-    rows = store.query("""
-        SELECT e.kind, e.actor, p.handle, p.execution, e.subject,
-               CASE WHEN e.kind='pr_feedback_finished' THEN e.payload END AS feedback
+# Both readers use the same event predicates and fixed labels. The live channel
+# announces decisions together at shaper exit. The Inbox addresses each by seq.
+DECISION_EVENTS = ("packet_proposed", "packet_reproposed_after_go", "packet_flagged")
+FEED_LABELS = {
+    "packet_proposed": "Awaiting decision",
+    "packet_flagged": "Awaiting decision",
+    "packet_reproposed_after_go": "Revised after go · needs a fresh decision",
+    "packet_revised": "Revised before go",
+    "packet_revised_after_go": "Revised after go",
+    "pr_opened": "PR opened",
+    "pr_merge_blocked": "PR merge blocked",
+    "run_failed": "Run failed",
+}
+SERVICE_FAILURES = tuple(kind for kind in SERVICE_OUTCOMES if kind.endswith("_failed"))
+
+
+def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
+    params = (after, through)
+    if inbox:
+        kinds = (*FEED_LABELS, *SERVICE_FAILURES)
+        extra = f"OR e.kind IN ({','.join('?' for _ in kinds)})"
+        params += kinds
+        # Joining a hand-off later must not erase feedback from a missed page.
+        unjoined = """(SELECT j.kind FROM events j WHERE j.subject=e.subject AND j.seq<e.seq
+            AND (j.kind IN ('run_joined','run_resumed') OR
+                 (j.kind='run_started' AND NOT coalesce(json_extract(j.payload,'$.resumed'),0)))
+            ORDER BY j.seq DESC LIMIT 1) IS NOT 'run_joined'"""
+    else:
+        extra = "OR (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper')"
+        unjoined = "p.joined=0"
+    sql = f"""
+        SELECT e.seq, e.ts, e.kind, e.actor, p.handle, p.title, p.execution, e.subject,
+               CASE WHEN e.kind='pr_feedback_finished' OR e.kind LIKE 'service_%'
+                    THEN e.payload END AS detail,
+               CASE WHEN e.kind='packet_proposed' THEN json_extract(e.payload,'$.go_on_clear') END AS fast,
+               CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.question') END AS question
         FROM events e
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
             e.kind IN ('packet_merged', 'sync_due') OR
             (e.kind='run_blocked' AND (p.execution='handoff' OR
              (p.execution='attached' AND json_extract(e.payload,'$.stop_reason')='plan_ready'))) OR
-            (e.kind='pr_feedback_finished' AND p.execution='handoff' AND p.joined=0) OR
-            (e.kind='research_finished' AND json_extract(e.payload,'$.state')='answered') OR
-            (e.kind='run_recorded' AND json_extract(e.payload,'$.role')='shaper'))
-        ORDER BY e.seq""", (after, through))
+            (e.kind='pr_feedback_finished' AND p.execution='handoff' AND {unjoined}) OR
+            (e.kind='research_finished' AND json_extract(e.payload,'$.state')='answered')
+            {extra})
+        ORDER BY e.seq"""
+    return sql, params
+
+
+def _label(row: sqlite3.Row) -> str | None:
+    kind = row["kind"]
+    if kind == "sync_due":
+        return "Sync due"
+    if kind == "research_finished":
+        if re.fullmatch(r"q-[1-9][0-9]{0,18}", row["subject"]):
+            return "Research answered"
+        return None
+    if kind in SERVICE_FAILURES:
+        return "Service " + _service_outcome(kind, json.loads(row["detail"]))
+    if not row["handle"] or not is_handle(row["handle"]):
+        return None
+    if kind == "pr_feedback_finished":
+        return _feedback_notice(json.loads(row["detail"]))
+    if kind == "run_blocked" and row["execution"] == "attached":
+        return "Attached plan ready for you"
+    return PACKET_NOTICE_LABELS.get(kind) or FEED_LABELS.get(kind)
+
+
+def notice_page(cfg: Config, after: int, limit: int) -> dict:
+    from .store import open_reader
+
+    if not 0 <= after < 2**63 or not 1 <= limit <= 500:
+        raise ValueError("Expected a nonnegative sequence and a limit from 1 to 500.")
+    with closing(open_reader(cfg.db_path)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        through = db.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
+        items = []
+        has_more = False
+        for row in db.execute(*_selection(after, through, inbox=True)):
+            label = _label(row)
+            kind = row["kind"]
+            if not label or row["fast"]:
+                continue
+            if kind == "run_blocked" and row["execution"] == "handoff":
+                question = row["question"]
+                if not isinstance(question, str) or not question.strip():
+                    continue
+            if len(items) == limit:
+                has_more = True
+                through = row["seq"] - 1
+                break
+            reply = (kind in DECISION_EVENTS or kind == "run_blocked" or
+                     (kind == "pr_feedback_finished" and label != FEEDBACK_ADDRESSED))
+            if kind == "research_finished":
+                label += f" · {row['subject']}"
+            items.append({
+                "seq": row["seq"], "ts": row["ts"], "kind": kind, "project": cfg.name,
+                "packet_id": row["subject"] if row["handle"] else None,
+                "handle": row["handle"], "title": row["title"], "line": label,
+                "class": "needs_reply" if reply else "update",
+            })
+        return {"through_seq": through, "has_more": has_more, "notices": items}
+
+
+def notices(store: Store, after: int, through: int) -> list[str]:
+    rows = store.query(*_selection(after, through, inbox=False))
     groups = defaultdict(list)
     messages = _service_notices(store, after, through)
     for row in rows:
         kind = row["kind"]
-        if kind == "sync_due":
-            messages.append("sm event. Sync due.")
-        elif kind == "run_recorded":
+        if kind == "run_recorded":
             pending = store.query("""
                 SELECT DISTINCT p.handle FROM packets p JOIN events e ON e.subject=p.id
                 WHERE p.state IN ('proposed','discuss') AND e.actor=?
-                AND e.kind IN ('packet_proposed','packet_reproposed_after_go','packet_flagged')
-                ORDER BY p.created_seq""", (row["actor"],))
+                AND e.kind IN (?,?,?)
+                ORDER BY p.created_seq""", (row["actor"], *DECISION_EVENTS))
             groups["Awaiting decision"].extend(p[0] for p in pending if is_handle(p[0]))
-        elif kind == "research_finished":
-            if re.fullmatch(r"q-[1-9][0-9]{0,18}", row["subject"]):
-                groups["Research answered"].append(row["subject"])
-        elif row["handle"] and is_handle(row["handle"]):
-            if kind == "pr_feedback_finished":
-                label = _feedback_notice(json.loads(row["feedback"]))
-            elif kind == "run_blocked" and row["execution"] == "attached":
-                label = "Attached plan ready for you"
+        elif label := _label(row):
+            if kind == "sync_due":
+                messages.append(f"sm event. {label}.")
             else:
-                label = PACKET_NOTICE_LABELS[kind]
-            if label:
-                groups[label].append(row["handle"])
+                groups[label].append(row["subject"] if kind == "research_finished" else row["handle"])
 
     merged = set(groups.get("Packet merged", ()))
     for label, ids in groups.items():

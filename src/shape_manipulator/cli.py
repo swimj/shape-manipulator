@@ -1416,6 +1416,17 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_notices(args: argparse.Namespace) -> int:
+    from .chief_events import notice_page
+
+    page = notice_page(config.load(), args.after, args.limit)
+    if args.json:
+        print(json.dumps(page, separators=(",", ":"), ensure_ascii=False))
+    else:
+        _print(page)
+    return 0
+
+
 def cmd_heartbeat(args: argparse.Namespace) -> int:
     from .overview import heartbeat
 
@@ -1715,6 +1726,11 @@ def build_parser() -> argparse.ArgumentParser:
                 description="Show the full snapshot. Set SM_SNAPSHOT_SLIM=1 for compact live data and the wiki sequence.")
     p.add_argument("--wiki", action="store_true", help="show only the wiki pages, compactions, rebuild comparison and sequence")
     p.set_defaults(func=cmd_snapshot)
+    p = command("notices", "one instance", "read a page of Inbox notices in event order")
+    p.add_argument("--after", type=int, default=0, help="exclusive event sequence (default 0)")
+    p.add_argument("--limit", type=int, default=200, help="maximum notices, 1 to 500 (default 200)")
+    p.add_argument("--json", action="store_true", help="compact JSON for the Mac app")
+    p.set_defaults(func=cmd_notices)
     command("heartbeat", "one instance", "latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
     dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
