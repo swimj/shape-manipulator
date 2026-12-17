@@ -60,6 +60,8 @@ private enum RefreshInterval: Int, CaseIterable {
 }
 
 private final class NotificationDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationWillTerminate(_ notification: Notification) { ReadStore.shared.flush() }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
     }
@@ -182,15 +184,18 @@ private struct Overview: View {
     @AppStorage("sshHost") private var host = ""
     @AppStorage("smInstance") private var instance = ""
     @AppStorage("snapshotRefreshInterval") private var refreshInterval = RefreshInterval.fiveMinutes
-    @ViewState private var projects: [String] = []
+    @ViewState private var discovered: [String]?
+    @ViewState private var cachedProjects: [String] = []
+    private var projects: [String] { discovered ?? cachedProjects }
+    @ViewState private var connectionChange = 0
     @ViewState private var projectKeyMonitor: Any?
     @ViewState private var discoveryError: String?
     @ViewState private var heartbeatError: String?
-    @ViewState private var snapshots = LiveSnapshotCache()
+    @ViewState private var snapshots = LiveSnapshotCache(store: .shared)
     @ViewState private var inbox = InboxModel()
     @ViewState private var chiefs = ChiefChats()
     @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
-    @StateObject private var wikiCache = WikiCache()
+    @StateObject private var wikiCache = WikiCache(store: .shared)
     @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
     @ViewState private var confirmation: PacketDecision?
@@ -199,21 +204,26 @@ private struct Overview: View {
     @ViewState private var selectionID = UUID()
     @ViewState private var notificationDelivery: Task<Void, Never>?
     private var connection: Connection { Connection(host: host, instance: instance) }
-    private var snapshot: Snapshot? { snapshots[connection]?.snapshot }
+    private var snapshot: Snapshot? { snapshots[connection]?.value }
+
+    private var snapshotLive: Bool {
+        guard let snapshot, discovered?.contains(instance) == true, !hasReadError else { return false }
+        return snapshots.canDecide(connection, through: snapshot.through_seq)
+    }
 
     private var view: Destination { workspace[connection].destination }
     private var readError: String? { error ?? discoveryError ?? heartbeatError }
 
     var body: some View {
         VStack(spacing: 0) {
-            if view.usesSnapshot {
-                if let readError {
-                    ScrollView {
-                        Text(verbatim: readError).foregroundStyle(.red).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
-                    }.frame(maxHeight: 54)
+            if view.usesSnapshot, view != .wiki || snapshot?.includedWiki != nil {
+                if let saved = snapshots[connection], !snapshotLive {
+                    OfflineStatus(updated: saved.fetchedAt, detail: readError).padding(.vertical, 4)
+                } else if let readError {
+                    Text(verbatim: readError).font(.caption).foregroundStyle(.secondary)
+                        .textSelection(.enabled).lineLimit(2).padding(.horizontal)
                 }
-                refreshStatus
+                if snapshot == nil { refreshStatus }
             }
             if !host.isEmpty, !instance.isEmpty {
                 content.id(connection)
@@ -272,8 +282,12 @@ private struct Overview: View {
             #endif
         }
         .sheet(item: $confirmation) { decision in
-            DecisionConfirmation(decision: decision) {
+            DecisionConfirmation(decision: decision, canSubmit: {
+                decision.connection == connection && snapshotLive
+                    && snapshots.canDecide(connection, through: decision.through)
+            }) {
                 if decision.connection == connection {
+                    snapshots.invalidate()
                     refresh(discoverProjects: false)
                 } else {
                     snapshots.remove(decision.connection)
@@ -285,18 +299,24 @@ private struct Overview: View {
                 refreshInterval = interval
                 if host != newHost {
                     inbox.stop()
-                    projects = []
+                    discovered = nil
                     discoveryError = nil
                     select("")
+                    host = newHost
+                    restoreProjects()
                 }
-                host = newHost
                 settings = false
                 refresh()
             }
         }
         .onAppear {
             monitorProjectShortcuts()
-            if !host.isEmpty { refresh() }
+            if !host.isEmpty {
+                restoreProjects()
+                snapshots.invalidate()
+                snapshots.restore(connection)
+                refresh()
+            }
         }
         .onDisappear {
             inbox.stop()
@@ -313,21 +333,31 @@ private struct Overview: View {
                     let seq = try await connection.heartbeat()
                     guard !Task.isCancelled, connection == self.connection else { return }
                     heartbeatError = nil
-                    if !refreshes.loading, seq != snapshot?.through_seq { refresh() }
+                    if seq != snapshot?.through_seq { snapshots.invalidate() }
+                    if !refreshes.loading, !snapshotLive { refresh() }
                 } catch {
                     guard !Task.isCancelled, connection == self.connection else { return }
+                    if heartbeatError == nil { connectionChange += 1 }
+                    snapshots.invalidate()
                     heartbeatError = failure("Heartbeat", error)
                 }
             }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            snapshots.invalidate()
             chiefs.existing(connection)?.sleep()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
-            chiefs.existing(connection)?.wake()
-            if !host.isEmpty { refresh() }
+            connectionChanged()
         }
         .task { await watchNetwork() }
+    }
+
+    private func connectionChanged() {
+        snapshots.invalidate()
+        connectionChange += 1
+        chiefs.existing(connection)?.wake()
+        if !host.isEmpty { refresh() }
     }
 
     private func watchNetwork() async {
@@ -339,8 +369,7 @@ private struct Overview: View {
         var previous: NWPath?
         for await path in paths {
             if let previous, path != previous, !host.isEmpty {
-                chiefs.existing(connection)?.wake()
-                refresh()
+                connectionChanged()
             }
             previous = path
         }
@@ -365,7 +394,7 @@ private struct Overview: View {
     }
 
     private var nextBackground: BackgroundSnapshot? {
-        snapshots.nextBackground(for: connection, projects: projects, interval: .seconds(refreshInterval.rawValue))
+        snapshots.nextBackground(for: connection, projects: discovered ?? [], interval: .seconds(refreshInterval.rawValue))
     }
 
     @MainActor
@@ -379,14 +408,17 @@ private struct Overview: View {
         let next = try? await refreshes.snapshot(for: request.connection, background: true)
         guard !Task.isCancelled, request == nextBackground else { return }
         // A failed attempt keeps the cached snapshot and uses the regular interval.
-        snapshots.record(next, for: request.connection)
+        snapshots.record(next, for: request.connection, background: true)
     }
 
     @ViewBuilder
     private var content: some View {
         if view == .settings {
-            ProjectSettings(connection: connection, drafts: $settingsDrafts) { [connection] in
-                if connection == self.connection { refresh(discoverProjects: false) }
+            ProjectSettings(connection: connection, connectionChange: connectionChange, drafts: $settingsDrafts) { [connection] in
+                if connection == self.connection {
+                    snapshots.invalidate()
+                    refresh(discoverProjects: false)
+                }
             }
         } else if view == .chief {
             ChiefView(chat: chiefs.chat(for: connection))
@@ -397,19 +429,24 @@ private struct Overview: View {
                 // The notice can arrive ahead of the snapshot, even on the selected project.
                 refresh(discoverProjects: false)
             }
+        } else if view == .wiki, snapshot?.includedWiki == nil {
+            WikiTab(connection: connection, sequence: snapshot?.wiki_seq, live: snapshotLive,
+                    snapshotError: readError, cache: wikiCache)
         } else if let snapshot {
             switch view {
             case .work:
-                WorkView(snapshot: snapshot, state: $workspace[connection]) { [connection] packet, action in
+                WorkView(snapshot: snapshot, canDecide: snapshotLive, state: $workspace[connection]) { [connection] packet, action in
                     confirmation = PacketDecision(connection: connection, packet: packet, action: action,
                                                   through: snapshot.through_seq)
                 }
-            case .backlog: BacklogView(items: snapshot.backlog)
+            case .backlog:
+                BacklogView(items: snapshot.backlog, fetchedAt: snapshots[connection]?.fetchedAt ?? Date())
             case .activity: RecentActivity(snapshot: snapshot)
             case .wiki:
-                if let wiki = snapshot.includedWiki { WikiView(snapshot: wiki) }
-                else if let sequence = snapshot.wiki_seq {
-                    WikiTab(connection: connection, sequence: sequence, cache: wikiCache)
+                if let wiki = snapshot.includedWiki, let date = snapshots[connection]?.fetchedAt {
+                    WikiView(snapshot: wiki).task(id: date) { [connection] in
+                        wikiCache.rememberInline(wiki, for: connection, fetchedAt: date)
+                    }
                 }
             case .settings, .chief, .inbox: EmptyView()
             }
@@ -511,9 +548,10 @@ private struct Overview: View {
                 .menuStyle(.borderlessButton).frame(width: 126, alignment: .leading)
                 .accessibilityLabel("Switch project, " + projectTitle)
                 .help("Switch project · " + projectTitle + " (⌃⇥ / ⌃⇧⇥)")
-                if view.usesSnapshot, let fetchedAt = snapshots[connection]?.fetchedAt {
-                    Text((hasReadError ? "Stale · " : "Updated ") + fetchedAt.formatted(date: .omitted, time: .shortened))
-                        .font(.caption).foregroundStyle(hasReadError ? Color.orange : Color.secondary)
+                if view.usesSnapshot, snapshotLive, view != .wiki || snapshot?.includedWiki != nil,
+                   let fetchedAt = snapshots[connection]?.fetchedAt {
+                    Text("Updated " + fetchedAt.formatted(date: .omitted, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
                 } else if view == .chief, settingsDrafts[connection] != nil {
                     Text("Settings draft").font(.caption).foregroundStyle(.orange)
                 }
@@ -539,6 +577,13 @@ private struct Overview: View {
         }
     }
 
+    private func restoreProjects() {
+        // Cached names are for navigation only. Wait for discovery to schedule background work.
+        let key = Connection(host: host, instance: "")
+        cachedProjects = ReadStore.shared.load(.projects, for: key)?.value ?? []
+        if instance.isEmpty, let first = cachedProjects.first { select(first) }
+    }
+
     private func select(_ project: String) {
         chiefs.existing(connection)?.detach()
         selectionID = UUID()
@@ -546,18 +591,22 @@ private struct Overview: View {
         error = nil
         heartbeatError = nil
         instance = project
+        snapshots.invalidate()
+        snapshots.restore(Connection(host: host, instance: project))
     }
 
     @MainActor
     private func refresh(discoverProjects: Bool = true) {
         let discoveryHost = connection
         refreshes.run {
-            if discoverProjects {
+            if discoverProjects || discovered == nil {
                 do {
                     let names = try await discoveryHost.instances()
                     guard !Task.isCancelled else { return }
                     discoveryError = nil
-                    projects = names
+                    discovered = names
+                    ReadStore.shared.save(SavedRead(names), as: .projects,
+                                          for: Connection(host: discoveryHost.host, instance: ""))
                     snapshots.keepProjects(names, on: discoveryHost.host)
                     if !names.contains(instance) { select(names.first ?? "") }
                 } catch {
@@ -572,6 +621,9 @@ private struct Overview: View {
             do {
                 let next = try await refreshes.snapshot(for: selected, revisionsAfter: cursor)
                 guard !Task.isCancelled, selected == connection else { return }
+                guard snapshots.record(next, for: selected) else {
+                    throw ConnectionError.message("The mini returned an older or incomplete snapshot.")
+                }
                 if let cursor, cursor <= next.through_seq {
                     let notices = next.packetNotices(since: arrivalBaseline, revisionsAfter: cursor)
                     notify(notices, connection: selected, through: next.through_seq)
@@ -582,10 +634,10 @@ private struct Overview: View {
                 }
                 error = nil
                 heartbeatError = nil
-                snapshots.record(next, for: selected)
                 arrivalBaseline = next
             } catch {
                 if !Task.isCancelled, selected == connection {
+                    if self.error == nil { connectionChange += 1 }
                     snapshots.record(nil, for: selected)
                     self.error = failure("Snapshot", error)
                 }
@@ -640,6 +692,7 @@ private struct PacketDecision: Identifiable {
 
 private struct DecisionConfirmation: View {
     let decision: PacketDecision
+    let canSubmit: () -> Bool
     let refresh: () -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var note = ""
@@ -671,7 +724,7 @@ private struct DecisionConfirmation: View {
                 if error == nil {
                     Button(decision.action.label, action: submit)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(submitting || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(!canSubmit() || submitting || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
@@ -681,6 +734,10 @@ private struct DecisionConfirmation: View {
 
     private func submit() {
         guard !submitting else { return }
+        guard canSubmit() else {
+            error = "Refresh the packet and review it before confirming."
+            return
+        }
         submitting = true
         Task { @MainActor [decision, note] in
             do {
@@ -929,6 +986,7 @@ private struct RunActivityRow: View {
 private struct PacketDetail: View {
     let packet: Packet
     let snapshot: Snapshot
+    let canDecide: Bool
     let confirm: (Packet, PacketAction) -> Void
     @ViewState private var activityExpanded = false
 
@@ -1015,6 +1073,8 @@ private struct PacketDetail: View {
                             Button(action.label) { confirm(packet, action) }
                         }
                     }
+                    .disabled(!canDecide)
+                    .help(canDecide ? "" : "Waiting for a current snapshot.")
                 }
                 if let entries = packet.activity, let started = packet.run_started_at.flatMap(snapshotDate) {
                     Divider()
@@ -1111,6 +1171,7 @@ private struct WorkSection<Content: View>: View {
 
 struct WorkView: View {
     let snapshot: Snapshot
+    let canDecide: Bool
     @Binding var state: ProjectViewState
     let confirm: (Packet, PacketAction) -> Void
     @ViewState private var scrollFraction: CGFloat = 0
@@ -1176,7 +1237,7 @@ struct WorkView: View {
                     .padding(.horizontal, 20).padding(.vertical, 10)
                     Divider()
                     if let packet = state.selectedPacket(in: snapshot) {
-                        PacketDetail(packet: packet, snapshot: snapshot, confirm: confirm).id(id)
+                        PacketDetail(packet: packet, snapshot: snapshot, canDecide: canDecide, confirm: confirm).id(id)
                     } else {
                         Text("This packet is no longer available.").foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1424,6 +1485,7 @@ private struct RecentActivity: View {
 
 struct BacklogView: View {
     let items: [BacklogItem]?
+    let fetchedAt: Date
 
     var body: some View {
         if let items, !items.isEmpty {
@@ -1432,7 +1494,7 @@ struct BacklogView: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(item.text)
                         Spacer()
-                        Text(Date(timeIntervalSinceNow: -item.age_hours * 3600).formatted(.relative(presentation: .named)))
+                        Text(fetchedAt.addingTimeInterval(-item.age_hours * 3600).formatted(.relative(presentation: .named)))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if item.state == "held" {
@@ -1466,17 +1528,22 @@ struct BacklogView: View {
 
 private struct WikiTab: View {
     let connection: Connection
-    let sequence: Int
+    let sequence: Int?
+    let live: Bool
+    let snapshotError: String?
     @ObservedObject var cache: WikiCache
     @ViewState private var error: String?
     @ViewState private var attempt = 0
 
     var body: some View {
         VStack {
-            if let wiki = cache.snapshot(for: connection, at: sequence) {
-                WikiView(snapshot: wiki)
-            } else if let error {
-                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            if let saved = cache.latest(connection) {
+                if !live || saved.value.wiki_seq < (sequence ?? 0) || error != nil {
+                    OfflineStatus(updated: saved.fetchedAt, detail: error ?? snapshotError)
+                }
+                WikiView(snapshot: saved.value)
+            } else if let detail = error ?? snapshotError {
+                Text(verbatim: detail).foregroundStyle(.secondary).textSelection(.enabled)
                 Button("Retry Wiki") { attempt += 1 }
             } else {
                 ProgressView("Loading wiki…")
@@ -1484,12 +1551,18 @@ private struct WikiTab: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: [sequence, attempt]) {
-            error = nil
-            do {
-                try await cache.load(for: connection, at: sequence) { try await connection.readWiki() }
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = "Wiki failed at \(Date().formatted(date: .omitted, time: .standard)). \(error.localizedDescription)"
+            cache.restore(connection)
+            guard let sequence else { return }
+            while !Task.isCancelled {
+                do {
+                    try await cache.load(for: connection, at: sequence) { try await connection.readWiki() }
+                    error = nil
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.error = "Wiki failed at \(Date().formatted(date: .omitted, time: .standard)). \(error.localizedDescription)"
+                    try? await Task.sleep(for: .seconds(15))
+                }
             }
         }
     }

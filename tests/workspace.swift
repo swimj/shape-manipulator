@@ -78,7 +78,7 @@ workspace[b].openPacket("p2")
 precondition(workspace[other].packetID == nil)
 workspace[a].show(.work)
 precondition(workspace[a].packetID == "p120" && workspace[b].packetID == "p2")
-precondition(Workspace(defaults: defaults)[a].packetID == nil)
+precondition(Workspace(defaults: defaults)[a].packetID == "p120")
 
 child["state"] = "running"
 child["body_md"] = "Revised brief"
@@ -100,3 +100,4 @@ precondition(workspace[a].destination == .work && workspace[a].packetID == nil)
 precondition(abs(workspace[a].workScroll * (listHeight - visible.height) - visible.minY) < 0.01)
 precondition(workspace[a].expanded == ["question1", "section:Deferred", "section:Queued"])
 precondition(workspace[b].packetID == "p2")
+precondition(Workspace(defaults: defaults)[a].packetID == nil)

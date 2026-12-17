@@ -7,23 +7,54 @@ struct BackgroundSnapshot: Equatable {
 }
 
 struct LiveSnapshotCache {
-    typealias Fetched = (snapshot: Snapshot, fetchedAt: Date)
-    private struct Entry {
-        var fetched: Fetched?
-        var lastAttempt: ContinuousClock.Instant
+    private let store: ReadStore
+    private var entries: [Connection: SavedRead<Snapshot>] = [:]
+    private var attempts: [Connection: ContinuousClock.Instant] = [:]
+    private var live: Connection?
+
+    init(store: ReadStore) { self.store = store }
+
+    subscript(connection: Connection) -> SavedRead<Snapshot>? { entries[connection] }
+
+    // Loading a file never counts as a refresh attempt or authorizes a decision.
+    mutating func restore(_ connection: Connection) {
+        guard entries[connection] == nil, !connection.instance.isEmpty else { return }
+        entries[connection] = store.load(.snapshot, for: connection, valid: { $0.complete })
     }
-    private var entries: [Connection: Entry] = [:]
 
-    subscript(connection: Connection) -> Fetched? { entries[connection]?.fetched }
+    mutating func invalidate() { live = nil }
 
-    mutating func record(_ snapshot: Snapshot?, for connection: Connection, at now: ContinuousClock.Instant = .now) {
-        entries[connection] = Entry(fetched: snapshot.map { ($0, Date()) } ?? self[connection], lastAttempt: now)
+    func canDecide(_ connection: Connection, through sequence: Int) -> Bool {
+        live == connection && entries[connection]?.value.through_seq == sequence
     }
 
-    mutating func remove(_ connection: Connection) { entries.removeValue(forKey: connection) }
+    @discardableResult
+    mutating func record(_ snapshot: Snapshot?, for connection: Connection, background: Bool = false,
+                         at now: ContinuousClock.Instant = .now) -> Bool {
+        attempts[connection] = now
+        if live == connection { invalidate() }
+        restore(connection)
+        let previous = entries[connection]?.value
+        guard let snapshot, snapshot.complete, snapshot.through_seq >= (previous?.through_seq ?? 0),
+              previous?.backlog == nil || snapshot.backlog != nil,
+              (snapshot.wiki_seq ?? snapshot.through_seq) >= (previous?.wiki_seq ?? 0) else { return false }
+        let read = SavedRead(snapshot)
+        entries[connection] = read
+        store.save(read, as: .snapshot, for: connection)
+        if !background { live = connection }
+        return true
+    }
+
+    mutating func remove(_ connection: Connection) {
+        if live == connection { invalidate() }
+        entries.removeValue(forKey: connection)
+        attempts.removeValue(forKey: connection)
+    }
 
     mutating func keepProjects(_ projects: [String], on host: String) {
-        entries = entries.filter { $0.key.host != host || projects.contains($0.key.instance) }
+        let retained = Set(projects)
+        attempts = attempts.filter { $0.key.host != host || retained.contains($0.key.instance) }
+        entries = entries.filter { $0.key.host != host || retained.contains($0.key.instance) }
     }
 
     func nextBackground(for selected: Connection, projects: [String], interval: Duration) -> BackgroundSnapshot? {
@@ -31,10 +62,10 @@ struct LiveSnapshotCache {
         var earliest: BackgroundSnapshot?
         for project in projects where project != selected.instance {
             let connection = Connection(host: selected.host, instance: project)
-            guard let entry = entries[connection] else {
+            guard let attempt = attempts[connection] else {
                 return BackgroundSnapshot(connection: connection, deadline: nil)
             }
-            let deadline = entry.lastAttempt + interval
+            let deadline = attempt + interval
             if let previous = earliest?.deadline, previous <= deadline { continue }
             earliest = BackgroundSnapshot(connection: connection, deadline: deadline)
         }
@@ -44,27 +75,81 @@ struct LiveSnapshotCache {
 
 @MainActor
 final class WikiCache: ObservableObject {
-    private struct Entry {
-        let sequences: ClosedRange<Int>
-        let snapshot: WikiSnapshot
+    private let store: ReadStore
+    @Published private var entries: [Connection: SavedRead<WikiSnapshot>] = [:]
+
+    init(store: ReadStore) { self.store = store }
+
+    func restore(_ connection: Connection) {
+        guard entries[connection] == nil else { return }
+        entries[connection] = store.load(.wiki, for: connection, valid: { $0.wiki_seq >= 0 })
     }
-    @Published private var entries: [Connection: Entry] = [:]
+
+    func latest(_ connection: Connection) -> SavedRead<WikiSnapshot>? { entries[connection] }
 
     func snapshot(for connection: Connection, at sequence: Int) -> WikiSnapshot? {
-        guard let entry = entries[connection], entry.sequences.contains(sequence) else { return nil }
-        return entry.snapshot
+        // A publish can land between the live read and the wiki read.
+        guard let wiki = latest(connection)?.value, wiki.wiki_seq >= sequence else { return nil }
+        return wiki
+    }
+
+    // A legacy full snapshot can be followed by a slim one after a mini upgrade.
+    // Keep the last displayed inline wiki available if the separate read fails.
+    func rememberInline(_ wiki: WikiSnapshot, for connection: Connection, fetchedAt: Date) {
+        restore(connection)
+        if let saved = latest(connection),
+           saved.fetchedAt >= fetchedAt || saved.value.wiki_seq > wiki.wiki_seq { return }
+        record(SavedRead(wiki, at: fetchedAt), for: connection)
     }
 
     func load(for connection: Connection, at sequence: Int, read: () async throws -> WikiSnapshot) async throws {
+        restore(connection)
         guard snapshot(for: connection, at: sequence) == nil else { return }
         let wiki = try await read()
         try Task.checkCancellation()
-        guard wiki.wiki_seq >= sequence else {
-            entries.removeValue(forKey: connection)
-            throw ConnectionError.message("The mini’s wiki sequence moved backwards. Refresh the project to load its current wiki.")
+        guard wiki.wiki_seq >= sequence, wiki.wiki_seq >= (latest(connection)?.value.wiki_seq ?? 0) else {
+            throw ConnectionError.message("The mini returned an older wiki.")
         }
-        // A publish can land between the live read and the wiki read.
-        entries[connection] = Entry(sequences: sequence...wiki.wiki_seq, snapshot: wiki)
+        record(SavedRead(wiki), for: connection)
+    }
+
+    private func record(_ saved: SavedRead<WikiSnapshot>, for connection: Connection) {
+        entries[connection] = saved
+        store.save(saved, as: .wiki, for: connection)
+    }
+}
+
+struct SettingsRead {
+    private let connection: Connection
+    private let store: ReadStore
+    private(set) var latest: SavedRead<InstanceSettings>?
+    private(set) var live = false
+
+    init(_ connection: Connection, store: ReadStore) {
+        self.connection = connection
+        self.store = store
+        latest = store.load(.settings, for: connection, valid: Self.complete)
+    }
+
+    private static func complete(_ settings: InstanceSettings) -> Bool {
+        !settings.revision.isEmpty && !settings.groups.isEmpty && settings.groups.allSatisfy { !$0.rows.isEmpty }
+    }
+
+    mutating func invalidate() { live = false }
+
+    mutating func record(_ settings: InstanceSettings) throws {
+        guard Self.complete(settings) else {
+            invalidate()
+            throw ConnectionError.message("The settings response was incomplete.")
+        }
+        let read = SavedRead(settings)
+        latest = read
+        live = true
+        store.save(read, as: .settings, for: connection)
+    }
+
+    func canSave(_ draft: SettingsDraft) -> Bool {
+        live && latest?.value.revision == draft.base.revision && !draft.saving
     }
 }
 

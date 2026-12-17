@@ -269,7 +269,7 @@ share the toolbar picker. More views opens Backlog (⌘4), Wiki, Recent activity
 and Project Settings. Esc returns to the primary view. Keep editing keys and
 sheet cancellation local. `macos/Workspace.swift` remembers the last view and
 primary view per SSH host and instance in user defaults, defaulting to Work.
-Work keeps the list scroll fraction, section and question disclosures and open packet ID
+Work keeps the open packet ID with navigation and the list scroll fraction and disclosures
 in memory per connection. Each compact packet row opens its page. Use
 `ProjectViewState.openPacket(_:)` to navigate by ID. Resolve the packet from the current
 snapshot on each refresh. Keep Back to Work and Esc available if it disappears. Preferences (⌘,)
@@ -296,8 +296,15 @@ Delete and Forward Delete dismiss the selection. Write each affected archive onc
 
 The toolbar project picker and the **Project** menu share the same selection and snapshot refresh.
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
+Use `macos/ReadStore.swift` for separate atomic JSON files under Application Support/Shape
+Manipulator/ReadCache. Keep the directory 0700, files 0600 and host/instance hash like Inbox.
+Restore the project list for navigation only. Show saved reads with their offline timestamp.
+Discard unreadable files. Keep the last good read and time on failure or sequence regression.
+Only a successful selected snapshot enables decisions. Check the connection and sequence
+again at confirmation and pass `--seen-through`. Both Settings save buttons require a live
+read matching the draft revision. Only retry reads.
 While the window is open, the app refreshes the other discovered projects on the current
-host one at a time at the chosen interval. Background reads update each project's in-memory
+host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
 A switch shows the cached snapshot immediately and starts a fresh read. The first successful
 selected read sets the “Needs you” alert baseline and processes the project's revision cursor.
@@ -369,8 +376,9 @@ bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
 
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki view reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
-rebuild comparison in memory per host and instance. A change in the live snapshot’s
-`wiki_seq` marks that copy stale. Plain `sm snapshot` returns the full version 1
+rebuild comparison on disk per host and instance. A newer live `wiki_seq` marks that
+copy stale. Wiki and Project Settings keep showing saved content while retrying failed
+reads every 15 seconds when visible. Plain `sm snapshot` returns the full version 1
 snapshot. Older minis ignore the environment variable and supply the wiki inline.
 All snapshot reads skip the CLI command log.
 
@@ -382,7 +390,7 @@ Work hides Run next on the first approved, unstarted packet in queue order if it
 When the first approval waits on a parent, Run next stays available on the packets behind it.
 Urgent approvals still show Clear urgent and the Urgent marker.
 The optional snapshot field `app_actions` lists the available buttons.
-The app calls `sm -i <project> decide <handle-or-id> <action> [--note TEXT]` over SSH.
+The app calls `sm -i <project> decide <handle-or-id> <action> --seen-through SEQ [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new
 app actions for the chief to mention and check against its discussion with Justin.
 Both CLI status formats show the actions and preserve the chief’s app-action cursor.

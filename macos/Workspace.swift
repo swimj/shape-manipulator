@@ -42,7 +42,7 @@ struct ProjectViewState {
     }
 }
 
-// Only navigation survives relaunch. Restoring it never initiates a Chief connection.
+// Keep packet addresses with navigation. Resolve the brief and actions from the current snapshot.
 struct Workspace {
     private var views: [Connection: ProjectViewState] = [:]
     private let defaults: UserDefaults
@@ -58,6 +58,7 @@ struct Workspace {
         get {
             if let state = views[connection] { return state }
             var state = ProjectViewState()
+            if let packet = defaults.string(forKey: key(connection) + "/packet") { state.openPacket(packet) }
             if let saved = defaults.stringArray(forKey: key(connection)) {
                 for name in saved {
                     if let view = Destination(rawValue: name) { state.show(view) }
@@ -68,6 +69,9 @@ struct Workspace {
         set {
             if views[connection]?.destination != newValue.destination {
                 defaults.set([newValue.primary.rawValue, newValue.destination.rawValue], forKey: key(connection))
+            }
+            if self[connection].packetID != newValue.packetID {
+                defaults.set(newValue.packetID, forKey: key(connection) + "/packet")
             }
             views[connection] = newValue
         }
