@@ -279,7 +279,7 @@ Continue on the mini or use remote control from your laptop or phone. If the thr
 To revise an open hand-off PR, tell the chief “on k7’s PR: change the label to Apply” or run
 `sm -i <project> feedback k7 "change the label to Apply"`. Dispatch sends your exact words to
 the original Codex thread. Work and `sm status` show the revision. If the agent asks a
-question without pushing, Needs you shows its message and you can answer the same way.
+question without pushing, open the packet in Needs you to read the question. You can answer the same way.
 
 Tell the chief “this PR needs rebasing” or run `sm -i <project> rebase <handle>`. sm fetches
 the PR’s current base, rebases the packet’s branch and pushes with a lease pinned to its
@@ -325,8 +325,7 @@ Use the toolbar or **⌘1** for Chief and **⌘2** for Work. Each fills the wind
 The **More views** menu (•••) opens Backlog (⌘4), Wiki, Recent activity and
 Project Settings. Press Esc or click the back arrow to return to the primary view.
 The app remembers the last view for each host and project across launches.
-New projects open in Work. The window keeps Work’s
-expanded rows and scroll position, Chief drafts and the place you were reading.
+New projects open in Work. The window keeps Chief drafts and the place you were reading.
 Chief and Project Settings work independently of the snapshot, even if it fails.
 
 While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **Auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
@@ -367,7 +366,14 @@ To diagnose a stall, run this on the laptop. Each SSH command has a request ID l
 
 The app also checks the selected instance's event sequence every 15 seconds and refreshes when it changes. It asks for notification permission the first time a packet enters Work's “Needs you” group or its brief is revised. A revision alert names the packet, says whether the change came before or after go, and calls for a fresh decision if the shaper withdrew go. The app remembers which revisions it has seen for each project and catches up when you reopen it or switch back. Click a notification to bring the app forward.
 
-In **Work**, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, or **Dismiss** on a failed packet. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
+Click any packet in **Work** to open its page. The page shows the brief, status,
+dependencies, decision note, current activity and pull request details. Recently
+merged packets include the completion record. The page updates on refresh and
+stays open for that project when you switch projects or views. Use **Back to Work**
+or **Esc** to return to the same place in the list with your sections and questions
+still expanded. Back also works if the packet drops out of Work.
+
+On the packet page, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, or **Dismiss** on a failed packet. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
 
 An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden while a rebase or PR feedback job is pending. To update a clean PR against its base, use `sm rebase <handle>`.
 
@@ -379,7 +385,7 @@ To put one approval immediately ahead of another, ask the chief to “run hx bef
 
 Once a parent starts, its hand-off children run ahead of unrelated ordinary hand-offs as soon as they are ready. Work and `sm status` show waiting children in their expected queue positions and name the parent. To interrupt a chain, use **Run next** or move another approval before the child after the parent starts.
 
-**Work** shows packets and open questions, with run details under each running packet. Open **Recent activity** for events, hand-off steers and run costs. To join a packet, expand it, click its attach command to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
+Open **Recent activity** for events, hand-off steers and run costs. To join a packet, click the attach command on its page to copy it, then paste it into a terminal on the mini. From there, you can [continue in the Codex desktop or phone app](#joining-a-packet-from-the-codex-desktop-or-phone-app).
 
 **Chief** opens the Mac app's experimental chat view for the selected project.
 On the mini, the project's chief host (`sm chief-host`) runs Claude and keeps the

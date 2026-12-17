@@ -7,7 +7,7 @@ let other = Connection(host: "other", instance: "a")
 
 var workspace = Workspace(defaults: defaults)
 precondition(workspace[a].destination == .work)
-workspace[a].expanded = ["pkt1", "section:Deferred", "run:abc", "merged:pkt2"]
+workspace[a].expanded = ["question1", "section:Deferred", "section:Queued"]
 let viewport = CGRect(x: 0, y: 300, width: 520, height: 360)
 workspace[a].workScroll = ProjectViewState.scrollFraction(viewport: viewport, height: 860)
 precondition(ProjectViewState.scrollFraction(viewport: viewport, height: 300) == 0)
@@ -16,7 +16,7 @@ workspace[a].show(.chief)
 workspace[a].show(.backlog)
 workspace[a].show(.settings)
 workspace[b].show(.wiki)
-workspace[b].expanded.insert("pkt2")
+workspace[b].expanded.insert("question2")
 precondition(workspace[other].destination == .work && workspace[other].expanded.isEmpty)
 precondition(workspace[b].primary == .work && workspace[b].workScroll == 0)
 precondition(workspace[a].destination == .settings && workspace[a].primary == .chief)
@@ -31,8 +31,8 @@ workspace[a].show(back)
 precondition(workspace[a].destination == .chief)
 workspace[a].show(.work)
 precondition(workspace[a].workScroll == 0.6)
-precondition(workspace[a].expanded == ["pkt1", "section:Deferred", "run:abc", "merged:pkt2"])
-precondition(workspace[b].expanded == ["pkt2"])
+precondition(workspace[a].expanded == ["question1", "section:Deferred", "section:Queued"])
+precondition(workspace[b].expanded == ["question2"])
 
 let projects = ["a", "b", "c"]
 precondition(Workspace.cycle("c", in: projects, by: 1) == "a")
@@ -40,3 +40,63 @@ precondition(Workspace.cycle("a", in: projects, by: -1) == "c")
 precondition(Workspace.cycle("b", in: projects, by: -1) == "a")
 precondition(Workspace.cycle("a", in: [], by: 1) == "a")
 precondition(Workspace.cycle("a", in: ["a"], by: 1) == "a")
+
+// A packet address survives navigation, but never holds on to an old brief or actions.
+func workSnapshot(_ packets: [[String: Any]], seq: Int) throws -> Snapshot {
+    let view: [String: Any] = ["version": 1, "project": "a", "through_seq": seq, "wiki_seq": 0,
+                              "packets": packets, "events": [], "runs": [], "tensions": []]
+    return try Snapshot.decode(JSONSerialization.data(withJSONObject: view))
+}
+let list: [[String: Any]] = (0..<200).map { index in
+    ["id": "p\(index)", "title": "Packet \(index)", "handle": "h\(index)", "state": "proposed",
+     "execution": "handoff", "body_md": "Brief", "go_on_clear": 0]
+}
+var child = list[120]
+child["builds_on"] = "p5"
+child["app_actions"] = ["defer", "future-action"]
+var packets = list
+packets[120] = child
+let initial = try workSnapshot(packets, seq: 1)
+let visible = CGRect(x: 0, y: 5260, width: 520, height: 360)
+let listHeight = CGFloat(list.count * 45)
+workspace[a].workScroll = ProjectViewState.scrollFraction(viewport: visible, height: listHeight)
+workspace[a].openPacket("p120")
+workspace[a].backToList()
+precondition(workspace[a].selectedPacket(in: initial) == nil)
+precondition(abs(workspace[a].workScroll * (listHeight - visible.height) - visible.minY) < 0.01)
+precondition(workspace[a].expanded == ["question1", "section:Deferred", "section:Queued"])
+
+workspace[a].show(.activity)
+workspace[a].openPacket("p120")
+precondition(workspace[a].destination == .work && workspace[a].primary == .work)
+let selected = workspace[a].selectedPacket(in: initial)!
+precondition(selected.id == "p120" && selected.actions == [.defer])
+precondition(selected.parentLabel(in: initial) == "h5 · proposed")
+
+workspace[a].show(.chief)
+workspace[b].openPacket("p2")
+precondition(workspace[other].packetID == nil)
+workspace[a].show(.work)
+precondition(workspace[a].packetID == "p120" && workspace[b].packetID == "p2")
+precondition(Workspace(defaults: defaults)[a].packetID == nil)
+
+child["state"] = "running"
+child["body_md"] = "Revised brief"
+child["app_actions"] = nil
+child["parent_handle"] = "h5"
+child["parent_state"] = "merged"
+child["route"] = "complex"
+child["model"] = "test"
+let update = try workSnapshot([child], seq: 2)
+let current = workspace[a].selectedPacket(in: update)!
+precondition(current.body_md == "Revised brief" && current.actions.isEmpty)
+precondition(current.parentLabel(in: update) == "h5 · merged")
+precondition(current.handoffSettings(routes: nil) == "Route: complex · test")
+
+let empty = try workSnapshot([], seq: 3)
+precondition(workspace[a].selectedPacket(in: empty) == nil && workspace[a].packetID == "p120")
+workspace[a].backToList()
+precondition(workspace[a].destination == .work && workspace[a].packetID == nil)
+precondition(abs(workspace[a].workScroll * (listHeight - visible.height) - visible.minY) < 0.01)
+precondition(workspace[a].expanded == ["question1", "section:Deferred", "section:Queued"])
+precondition(workspace[b].packetID == "p2")

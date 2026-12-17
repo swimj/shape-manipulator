@@ -343,6 +343,7 @@ def test_snapshot_waiting_approval_keeps_run_next(tmp_path):
     store.append("packet_go", actor="chief", subject="child")
     child, = [p for p in snapshot(cfg)["packets"] if p["state"] == "approved"]
     assert child["app_actions"] == ["urgent"]
+    assert child["parent_state"] == "proposed"
 
     store.append("packet_go", actor="chief", subject="parent")
     assert [(p["id"], p["app_actions"]) for p in snapshot(cfg)["packets"]] == [
@@ -442,6 +443,28 @@ def test_snapshot_backlog_shows_open_and_held_intake_newest_first(tmp_path):
         {"id": held, "text": "Archive reports", "state": "held", "age_hours": pytest.approx(24, abs=0.02),
          "hold_reason": "Waiting for storage", "tensions": [scope_question, timing_question]},
     ]
+
+
+def test_packet_details_keep_parent_outside_snapshot_and_settings_after_merge(tmp_path):
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo")
+    store = Store(cfg.db_path)
+    for i in range(11):
+        store.append("packet_proposed", actor="shaper", subject=str(i))
+        store.append("packet_merged", actor="harvester", subject=str(i))
+    store.append("packet_proposed", actor="shaper", subject="child", payload={"builds_on": "0", "route": "complex"})
+    store.append("packet_go", actor="chief", subject="child", payload={"note": "Keep it small"})
+    store.append("run_started", actor="dispatcher", subject="child", payload={"model": "test", "reasoning_effort": "high"})
+    handle = store.query_one("SELECT handle FROM packets WHERE id='0'")["handle"]
+    for state in ("running", "merged"):
+        packets = snapshot(cfg, view="live")["packets"]
+        assert "0" not in {p["id"] for p in packets}
+        child = packets[0]
+        assert child["state"] == state
+        assert (child["builds_on"], child["parent_handle"], child["parent_state"]) == ("0", handle, "merged")
+        assert (child["route"], child["model"], child["reasoning_effort"]) == ("complex", "test", "high")
+        assert child["decision_note"] == "Keep it small"
+        if state == "running":
+            store.append("packet_merged", actor="harvester", subject="child")
 
 
 def test_snapshot_preserves_merged_details_after_wiki_ingestion(tmp_path):

@@ -176,15 +176,22 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
         if index_version >= 7:
             run_fields += f",({REPLY_QUEUED}) AS reply_queued"
+        # Packet pages keep these details when the packet moves to Recently merged.
+        detail_fields = "p.decision_note"
         if index_version >= 15:
-            run_fields += ",model,reasoning_effort,service_tier"
+            detail_fields += ",p.model,p.reasoning_effort,p.service_tier"
         revision_flag = "revision_kept_go" if index_version >= 16 else "0 AS revision_kept_go"
         source = _packet_source(index_version)
         if index_version >= 20:
             source = PACKETS_WITH_PARENT
-            run_fields += ",builds_on,waiting_on,dependency_issue,pr_state"
+            run_fields += ",waiting_on,dependency_issue,pr_state"
+            # The parent may have left Work (rejected or outside the ten latest merges).
+            detail_fields += """,p.builds_on,
+                (SELECT handle FROM packets WHERE id=p.builds_on) AS parent_handle,
+                (SELECT state FROM packets WHERE id=p.builds_on) AS parent_state"""
         if index_version >= 23:
-            run_fields += ",restack_note,restack_attention,restack_job"
+            detail_fields += ",p.restack_note"
+            run_fields += ",restack_attention,restack_job"
         if index_version >= 25:
             run_fields += ",feedback_question"
         if index_version >= 31:
@@ -192,7 +199,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
         if index_version >= 33:
             run_fields += ",implementer"
         if index_version >= 34:
-            run_fields += ",route"
+            detail_fields += ",p.route"
         elif index_version == 33:
             # A chief pin can equal the light entry even before replay adds its route column.
             run_fields += """,CASE WHEN implementer != '{}' THEN (
@@ -200,7 +207,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                 WHERE subject=p.id AND kind IN ('packet_proposed','packet_revised','packet_revised_after_go',
                     'packet_reproposed_after_go','packet_go','packet_routed') AND json_type(payload,'$.implementer')='object'
                 ORDER BY seq DESC LIMIT 1) END AS route"""
-        fields = ("id,handle,title,size,execution,state,urgent,go_on_clear,body_md,decision_note,discussion_owner,"
+        fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
         if index_version >= 30:
             packets = _rows(ordered_packets(db.execute, fields, OPEN_PACKET))
@@ -232,7 +239,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                 packet["activity"] = recent_activity(runs_dir, packet["run_id"])
         completed = rows(f"""
             SELECT p.id,p.handle,p.title,p.size,p.execution,p.state,p.go_on_clear,p.body_md,p.question,{revision_flag},
-                   p.pr_url,p.failure,p.thread_id,e.payload,e.ts AS harvested_at,d.seq AS pending_seq
+                   p.pr_url,p.failure,p.thread_id,{detail_fields},e.payload,e.ts AS harvested_at,d.seq AS pending_seq
             FROM packets p JOIN events e ON e.seq = (
                 SELECT seq FROM events WHERE subject=p.id AND kind='packet_merged' ORDER BY seq DESC LIMIT 1
             )

@@ -10,10 +10,10 @@ struct Packet: Decodable, Identifiable {
     let decision_note: String?
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
-    let builds_on, waiting_on, dependency_issue: String?
+    let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
     let stop_reason, attach_command, restack_note: String?
     let feedback_stage, feedback_question: String?
-    let restack_attention: Int?
+    let restack_attention, pr_conflicting: Int?
     let reply_queued: Int?
     let run_id, run_started_at: String?
     let model, reasoning_effort, service_tier, route: String?
@@ -23,20 +23,37 @@ struct Packet: Decodable, Identifiable {
     var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
 
-    func handoffSettings(expanded: Bool, routes: [String: RouteSettings]?) -> String? {
+    var statusLabel: String {
+        let status = state == "pr_open" ? "PR open" : state.replacingOccurrences(of: "_", with: " ")
+        return status + " · " + execution
+    }
+
+    func parentLabel(in snapshot: Snapshot) -> String? {
+        guard let builds_on else { return nil }
+        // Older snapshots only identify parents that are still in Work or blocking dispatch.
+        let parent = snapshot.packets.first { $0.id == builds_on }
+        let name = parent_handle ?? parent?.handle ?? waiting_on ?? builds_on
+        let status = parent_state ?? parent?.state ?? dependency_issue
+        return name + (status.map { " · " + $0.replacingOccurrences(of: "_", with: " ") } ?? "")
+    }
+
+    var routeSummary: String? {
         guard execution == "handoff" else { return nil }
-        if state == "running", let model {
+        switch route {
+        case "pinned": return "Pinned settings"
+        case "default", nil: return nil
+        case let name?: return name.capitalized + " route"
+        }
+    }
+
+    func handoffSettings(routes: [String: RouteSettings]?) -> String? {
+        if !["proposed", "discuss", "deferred", "approved", "queued"].contains(state) {
             let tier = service_tier == "default" ? nil : service_tier
-            return [model, reasoning_effort, tier].compactMap { $0 }.joined(separator: " · ")
+            let label = execution == "handoff" ? route.map { "Route: " + $0 } : nil
+            let parts = [label, model, reasoning_effort, tier].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
-        guard ["proposed", "discuss", "deferred", "approved", "queued"].contains(state) else { return nil }
-        if !expanded {
-            switch route {
-            case "pinned": return "Pinned settings"
-            case "default", nil: return nil
-            case let name?: return name.capitalized + " route"
-            }
-        }
+        guard execution == "handoff" else { return nil }
         // An older mini can supply a requested pair without its route.
         guard let route else { return RouteSettings(model: model, reasoning_effort: reasoning_effort).label }
         if route == "pinned" {

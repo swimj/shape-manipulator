@@ -14,6 +14,22 @@ struct ProjectViewState {
     private(set) var destination: Destination = .work
     var expanded: Set<String> = []
     var workScroll: CGFloat = 0
+    private(set) var packetID: String?
+
+    mutating func openPacket(_ id: String) {
+        show(.work)
+        packetID = id
+    }
+
+    mutating func backToList() {
+        packetID = nil
+    }
+
+    // Keep the address even if this snapshot no longer includes the packet.
+    func selectedPacket(in snapshot: Snapshot) -> Packet? {
+        guard let packetID else { return nil }
+        return snapshot.packets.first { $0.id == packetID }
+    }
 
     static func scrollFraction(viewport: CGRect?, height: CGFloat) -> CGFloat {
         guard let viewport, height > viewport.height else { return 0 }
