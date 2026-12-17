@@ -18,6 +18,7 @@ struct NoticePage: Decodable {
     let through_seq: Int
     let has_more: Bool
     let notices: [InboxNotice]
+    let waiting_seqs: Set<Int>
 }
 
 struct Packet: Decodable, Identifiable {
@@ -606,8 +607,10 @@ struct Connection: Hashable {
                           timeout: restart ? nil : 30) { _ in () }
     }
 
-    func notices(after cursor: Int) async throws -> NoticePage {
-        try await command("notices", arguments: ["--after", String(cursor), "--json"], sshConfig: nil) {
+    func notices(after cursor: Int, waitingOnly: Bool) async throws -> NoticePage {
+        var arguments = ["--after", String(cursor), "--json"]
+        if waitingOnly { arguments.append("--waiting") }
+        return try await command("notices", arguments: arguments, sshConfig: nil) {
             try JSONDecoder().decode(NoticePage.self, from: $0)
         }
     }

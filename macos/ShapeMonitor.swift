@@ -1262,7 +1262,7 @@ private struct InboxView: View {
                 }
                 if items.isEmpty { Text("No notices yet.").foregroundStyle(.secondary) }
                 ForEach(NoticeClass.allCases, id: \.self) { group in
-                    let rows = items.filter { $0.notice.class == group }
+                    let rows = items.filter { $0.group == group }
                     if !rows.isEmpty {
                         Section(group.heading) {
                             ForEach(rows) { item in row(item) }
@@ -1285,7 +1285,7 @@ private struct InboxView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(verbatim: item.connection.instance).foregroundStyle(.secondary)
-                        Text(verbatim: notice.line).fontWeight(item.read ? .regular : .semibold)
+                        Text(verbatim: item.line).fontWeight(item.read ? .regular : .semibold)
                         Spacer()
                         Text(date?.formatted(.dateTime.month().day().hour().minute()) ?? notice.ts)
                             .font(.caption).foregroundStyle(.secondary)

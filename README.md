@@ -337,17 +337,21 @@ New projects open in Work. The window keeps Chief drafts and the place you were 
 Chief, Inbox and Project Settings work independently of the snapshot, even if it fails.
 
 **Inbox** collects arrivals from **All projects** on this host. Choose **Current project**
-to narrow the list. **Needs a reply** includes proposals, blocked hand-offs, attached plans
-and PR feedback questions. **Updates** includes PRs opening, fixes, merges, failures,
+to narrow the list. **Needs a reply** shows only decisions, blocked hand-offs, attached plans
+and PR feedback questions still waiting for you. When a request is resolved, it moves to
+**Updates** alongside PRs opening, fixes, merges, failures,
 brief revisions, research answers and due syncs. Each group shows the newest arrivals first.
 Click a packet notice to open its page in that project's Work view. Other notices expand
 in place. Opening or clicking the checkmark marks a notice read. The × dismisses just that
 notice. Both actions are local to this Mac and leave packet decisions alone.
 
 The app catches up from the event log on each project's refresh, including after a relaunch
-or lost connection. The first read starts at the beginning. Inbox adds no system alerts
-and leaves Chief alone. A failed read shows **Retry** beside that project's error.
+or lost connection. Each project starts with outstanding requests only. The Mac keeps
+those requests and the latest 200 updates per project. Offline, it uses the last
+successful read. Inbox adds no system alerts and leaves Chief alone. A failed read
+shows **Retry** beside that project's error.
 To inspect a page on the mini, run `sm -i <project> notices --after 0 --json`.
+Add `--waiting` to see only outstanding requests.
 Pass the returned `through_seq` as the next `--after` while `has_more` is true.
 Use `--limit` to request 1–500 notices per page (default 200).
 
