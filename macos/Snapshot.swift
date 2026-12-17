@@ -21,7 +21,7 @@ struct NoticePage: Decodable {
     let waiting_seqs: Set<Int>
 }
 
-struct Packet: Decodable, Identifiable {
+struct Packet: Codable, Identifiable {
     let id, title, state, execution, body_md: String
     let handle, size: String?
     let go_on_clear: Int
@@ -158,7 +158,7 @@ enum PacketAction: String {
     var takesNote: Bool { self == .dismiss || self == .noGo || self == .defer }
 }
 
-struct PRStack: Decodable {
+struct PRStack: Codable {
     let label: String
     let packet_ids: [String]
 }
@@ -170,7 +170,7 @@ struct WorkUnit: Identifiable {
     let packets: [Packet]
 }
 
-struct ActivityEntry: Decodable {
+struct ActivityEntry: Codable {
     let ts, kind, text: String
 }
 
@@ -178,7 +178,7 @@ private func steerAuthor(_ actor: String?) -> String {
     actor == "human:chief" ? "Justin via chief" : "Shaper"
 }
 
-struct Steer: Decodable, Identifiable {
+struct Steer: Codable, Identifiable {
     let seq: Int
     let handle, status, message: String
     let actor, reason: String?
@@ -191,23 +191,23 @@ func snapshotDate(_ timestamp: String) -> Date? {
         ?? (try? Date.ISO8601FormatStyle().parse(timestamp))
 }
 
-struct Completion: Decodable {
+struct Completion: Codable {
     let summary, harvested_at: String
     let changes, decisions, follow_ups, prs: [String]
     let wiki_delta: [WikiDelta]
     let wiki_pending: Bool
 }
-struct WikiDelta: Decodable {
+struct WikiDelta: Codable {
     let page, change: String
 }
-struct Tension: Decodable, Identifiable { let id, title, body: String }
-struct BacklogItem: Decodable, Identifiable {
+struct Tension: Codable, Identifiable { let id, title, body: String }
+struct BacklogItem: Codable, Identifiable {
     let id, text, state: String
     let age_hours: Double
     let hold_reason: String?
     let tensions: [Tension]
 }
-struct Event: Decodable, Identifiable {
+struct Event: Codable, Identifiable {
     let seq: Int
     let ts, kind, subject: String
     let handle, title, detail, actor: String?
@@ -231,30 +231,30 @@ struct PacketNotice {
     let body: String
     var revisionSeq: Int? = nil
 }
-struct Run: Decodable, Identifiable {
+struct Run: Codable, Identifiable {
     let run_id, role: String
     let exit_code, code_reads: Int?
     let cost_usd, duration_s: Double?
     var id: String { run_id }
 }
-struct Page: Decodable, Identifiable {
+struct Page: Codable, Identifiable {
     let path, content: String
     var id: String { path }
 }
-struct WikiDiff: Decodable, Identifiable {
+struct WikiDiff: Codable, Identifiable {
     let seq: Int
     let ts: String
     let summary: String?
     let changes: [String: String]
     var id: Int { seq }
 }
-struct WikiSnapshot: Decodable {
+struct WikiSnapshot: Codable {
     let wiki_seq: Int
     let wiki: [Page]
     let diffs: [WikiDiff]
     let rebuild: WikiDiff?
 }
-struct RouteSettings: Decodable {
+struct RouteSettings: Codable {
     let model, reasoning_effort: String?
 
     var label: String? {
@@ -263,7 +263,7 @@ struct RouteSettings: Decodable {
     }
 }
 
-struct Snapshot: Decodable {
+struct Snapshot: Codable {
     let implementer_routes: [String: RouteSettings]?
     let version, through_seq: Int
     let project: String
@@ -285,11 +285,17 @@ struct Snapshot: Decodable {
         return WikiSnapshot(wiki_seq: through_seq, wiki: wiki, diffs: diffs, rebuild: rebuild)
     }
 
+    var complete: Bool {
+        version == 1 && through_seq >= 0 && (wiki_seq != nil || includedWiki != nil)
+            && (0...through_seq).contains(wiki_seq ?? 0)
+            && Set(packets.map(\.id)).count == packets.count
+    }
+
     static func decode(_ data: Data) throws -> Snapshot {
         var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
         guard snapshot.version == 1 else { throw ConnectionError.message("This snapshot requires a newer app.") }
-        guard snapshot.wiki_seq != nil || snapshot.includedWiki != nil else {
-            throw ConnectionError.message("The snapshot is missing its wiki data or sequence.")
+        guard snapshot.complete else {
+            throw ConnectionError.message("The snapshot is incomplete or invalid.")
         }
         // Older minis omit the owner. Their recent events are newest first.
         for i in snapshot.packets.indices {
@@ -369,8 +375,8 @@ enum ConnectionError: LocalizedError {
     }
 }
 
-struct InstanceSettings: Decodable {
-    struct Group: Decodable {
+struct InstanceSettings: Codable {
+    struct Group: Codable {
         let title: String
         let description: String?
         let rows: [Setting]
@@ -394,7 +400,7 @@ struct ModelCatalog: Decodable {
     var names: [String] { models?.keys.sorted() ?? [] }
 }
 
-struct Setting: Decodable, Identifiable {
+struct Setting: Codable, Identifiable {
     let key, title, note: String
     let value, effort, pinned, until: String?
     let choices: [String]?
@@ -639,6 +645,7 @@ struct Connection: Hashable {
         if lines.count == 1, lines[0].hasPrefix("No instances under "), lines[0].hasSuffix("sm init <project>`.") {
             return []
         }
+        guard !lines.isEmpty else { throw ConnectionError.message("The project list was incomplete.") }
         // Released versions print the instance directory name padded to 24 columns, then the MCP URL.
         return try lines.map { line in
             guard let urlColumn = line.range(of: " http://", options: .backwards) else {

@@ -997,11 +997,15 @@ Development and release builds copy the committed `macos/Tangram.icns` into `Con
 
 The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
 
-The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1), Work (⌘2) and Inbox (⌘3). More views and the View menu open Backlog (⌘4), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work keeps its list scroll fraction, section and question disclosures and open packet ID in memory per connection.
+The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1), Work (⌘2) and Inbox (⌘3). More views and the View menu open Backlog (⌘4), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work saves the open packet ID with navigation and keeps list scroll and disclosures in memory.
 
-Chief, Inbox and Project Settings open independently of the first snapshot. Snapshot failures and SSH wait times appear only in the views that use the snapshot. The app keeps each host and instance’s last successful snapshot and fetch time in memory. Switching projects immediately displays that snapshot and its “Updated” time while a fresh snapshot loads. A project without cached data shows the loading indicator. If the selected read fails, the error appears alongside any cached snapshot.
+Chief, Inbox and Project Settings open independently of the first snapshot. The app saves the project list per host for offline navigation. Only live discovery schedules background reads.
 
-Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. The view shows elapsed wait time after five seconds and timestamps read errors. The app retries a failed refresh of the selected project after 15 seconds.
+Under Application Support/Shape Manipulator/ReadCache (0700), the app atomically replaces separate JSON files (0600) for each SSH host and instance, using the Inbox filename hash. A snapshot includes packet details, backlog and activity. Wiki and public settings have separate files. Each file includes its fetch time. Unreadable files are discarded. Launch and project switches show the last good data immediately while live reads run. Offline views show “Last updated” and put read errors in the label’s help. Failed, cancelled, incomplete and older reads leave the last good data in place. An equal snapshot sequence can still carry fresh run activity.
+
+Only a successful selected refresh enables packet and queue actions. A switch, connection loss, changed heartbeat or failed read invalidates them. Confirmation rechecks the selected connection and sequence before submitting.
+
+Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
@@ -1062,7 +1066,7 @@ switch and on Reload settings. This separate SSH read uses the same public view 
 unpinned. Each row includes a timing note. The editable keys share their timing table
 with `sm config --help`. The response includes no role credentials, MCP configuration,
 notification command or agent command lines. A mini without this command leaves Settings
-unavailable. The other views use their usual protocols.
+unavailable unless a saved view exists. While visible, Settings retries transient failures after 15 seconds and reloads on connection changes. Local drafts stay in memory. Both Save buttons require a live settings read matching the draft revision. The other views use their usual protocols.
 
 The app shows the groups from `settings_view.py` in order. **Hand-offs and implementers**,
 **Chief**, **Shaper**, **Managed service**, **Wiki**, **Lessons and research**,
@@ -1109,27 +1113,36 @@ reloads the saved settings after the attempt and
 never retries a write or falls back to individual edits on an older mini.
 
 A requested `--restart` waits without a deadline for active work to finish. A failed
-restart leaves the saved batch in place. The hosted chief picks up changed launch
-settings automatically when idle. Terminal chiefs use them at launch or resume.
+restart leaves the saved batch in place. With changed launch settings, the host stops
+when idle. Reopen Chief to apply the settings. Terminal chiefs use them at launch or resume.
 Timer changes need a LaunchAgent refresh.
 
 The Mac app's experimental **Chief** chat view presents one chat per SSH host and
-instance. The app keeps conversation and stream IDs internal. Launch and project
-switches restore the view passively, with the draft and cached transcript available.
-Choosing Chief explicitly, pressing ⌘1 or clicking Connect runs
-`sm -i <instance> chief-host --reattach` in a dedicated SSH process with the same
-host validation, quoting and pinned installation as snapshots. If the chief host
-is absent, the app checks `--status`. A running chief host gets another reattachment
-attempt. Otherwise the app uses `--attach --resume` with the conversation UUID it
-saved for this SSH host and instance. If that value is missing or invalid, the app
-uses `session` from the chief host's last end record in `chief-end.json`. With
-neither, it offers **Start a new conversation**. Only an explicit fresh start
-runs `--attach` without a resume ID. Activity in the terminal
-chief never affects this choice. A failed lookup or resume leaves the chat disconnected.
+instance. The app keeps conversation and stream IDs internal. The Chief file in
+ReadCache contains the redacted display blocks, whether the last block is still
+streaming, session and stream UUIDs, the last complete sequence, the number of
+earlier blocks retained across resets and the history cursor. The app checks the
+saved session UUID in user defaults for this connection before restoring the file.
+Starting fresh or changing the saved conversation removes the previous file.
+Drafts, selected files, permission requests and reading position stay in memory.
 
-The app saves the UUID in user defaults when the chief host reports it in `attached`,
-`caught_up` or `ready`. Confirming a fresh start clears the saved UUID for that
-project. The chief host supplies the new UUID.
+A restored Chief view shows any saved transcript at once. While Chief is visible,
+restoration (including Back and Esc), activation, wake, network changes and
+transport retries can reattach to an existing host. The app checks `chief-host --status` first. It waits for a
+running host to detach and uses `--reattach --if-detached` when supported.
+These paths never launch or resume Claude. Stop, a takeover and an incompatible
+protocol suppress automatic attachment. A lost connection backs off from one to
+15 seconds. The app uses a dedicated SSH process with the same host validation,
+quoting and pinned installation as snapshots.
+
+Only explicitly choosing Chief, including ⌘1, can resume a stopped host. The app
+tries `--reattach` first. On absence it checks `--status` and tries a newly running
+host once. Otherwise it uses `--attach --resume` with the saved conversation UUID,
+falling back to the chief host's last `session` in `chief-end.json` if the saved
+value is missing or invalid. Reopening after Stop requests that same UUID directly.
+The app ignores modification times and terminal transcripts. With no conversation
+it offers **Start a new conversation**. Only that action uses `--attach` without
+a resume ID. The chief host supplies the new UUID.
 
 If replay leaves a resumed chat empty, the app asks for the last six
 user or assistant messages and their tool calls. Scrolling to the top loads
@@ -1145,9 +1158,9 @@ only the current message. Consecutive tool calls within a turn share a compact c
 and summary that expands to list each call. The approval panel shows the reason
 above the command. Allow and Deny apply to one request. Interrupt stops the turn.
 Stop shuts down the chief host. During a turn, the app asks for confirmation first.
-The chat stays Stopped with a Reconnect button that resumes the same conversation.
-The More menu offers a confirmed fresh start while stopped. Explicitly reopening Chief
-connects to the project's chief host again.
+The More menu offers a confirmed fresh start while stopped. Offline, the transcript
+stays scrollable with the last update time. The composer stays editable and explains
+that sending is unavailable.
 
 The Chief composer accepts multiline plain text, files and images. Return sends
 nonblank text or at least one attachment when the chief is ready and idle.
@@ -1166,30 +1179,24 @@ Until the chief host echoes the message, the composer keeps the text and files
 together. On rejection or a reconnect with no echo, Justin can retry manually.
 
 Leaving Chief, switching projects, closing the window and sleep close the relay.
-The window keeps the transcript, visible message, draft and stream cursor in memory for
-each host and instance. Hidden chats make no requests. Reconnecting requests
-only missed events. If the chief host has no matching
-stream or end record, the app tries discovery once without the cursor. A new
-unrelated stream starts its own transcript. While connected, wake and
-network changes replace the relay. A lost connection retries
-with backoff up to 15 seconds. Reattachment uses the chief host's stream UUID and the last
-complete event sequence. The app renders each sequenced event once, including the
-host's echo of an accepted user message. It commits a reset and its cursor together
-at `caught_up` and enables input after catch-up and subscription confirmation. It never resubmits a
-message or permission decision on reconnect. A takeover ends automatic retries.
-If a send races a reload and receives no user echo, the app puts the text
-back in the composer if it is empty.
+Hidden chats make no requests. Reattachment to a known stream requests only
+events after the committed sequence. Duplicates are ignored. A rejected cursor
+can retry from zero. Replacements are staged until `caught_up`, including any
+numbered events after a reset. A resumed empty stream can wait for its first
+history page before replacing the displayed conversation. The app enables input
+only after replay and subscription confirmation. It never queues or retries
+messages, uploads or permission decisions. If a relay closes before a user echo,
+the app warns about uncertain delivery and restores the text to an empty composer.
 
-During a live chat or a transport retry, only an `ended` or `absent` with
-`reason="upgrade"` for the app's stream and conversation triggers a resume.
-This is the wire reason for every automatic reload, including a settings change.
-The app immediately calls
-`--attach --resume <session> --stream <old-stream>`, including on wake.
-An explicit Stop in progress takes precedence. The app keeps the displayed transcript
-when `attached` confirms the old stream in `continued_from` and the same conversation
-on a new stream. It starts the new sequence at zero and omits the repeated connection
-line. A subsequent reset replaces only the part from this launch. The app keeps
-both the earlier blocks and their history cursor across the handover.
+A clean idle reload, including a settings change, ends the host with
+`reason="upgrade"`. Only an explicit open with a matching stream and conversation
+can request `--attach --resume <session> --stream <old-stream>`. If the app saw
+the old stream's end after catch-up and the new host confirms `continued_from`
+and the same conversation, the app retains the displayed prefix and history
+cursor and starts numbering the new stream from zero. A reset replaces only this
+launch's part. Without that confirmation, including after a missed end during
+sleep, the app reloads a different stream from its own replay and history.
+A rejected guarded handover leaves the last good transcript readable.
 
 The relay checks the first socket reply before forwarding replay. A rejected
 handshake, incompatible protocol version, malformed complete frame or unknown
@@ -1235,7 +1242,7 @@ Open a packet in Recently merged to see links to its merged PRs, the full comple
 
 The laptop app runs the pinned mini installation’s `sm -i <instance> snapshot` over SSH with `SM_SNAPSHOT_SLIM=1`. It receives compact version 1 JSON containing the live data and `wiki_seq`. This sequence is the latest `page_written`, `page_deleted`, `wiki_compacted` or `rebuild_diffed` event, or zero before the first such event. Plain `sm snapshot` returns the full version 1 snapshot. Older minis ignore the environment variable and the app uses the wiki included in their response.
 
-While Wiki is visible, the app runs `sm -i <instance> snapshot --wiki` if its in-memory cache for that SSH host and instance is missing or stale. This separate, cancellable SSH read returns compact JSON with `wiki_seq`, `wiki`, `diffs` and `rebuild`. The marker and contents come from the same SQLite read transaction. A live refresh can proceed during the fetch. Leaving Wiki or switching projects cancels its in-flight read. Reopening Wiki reuses the cached response until the live snapshot observes a newer wiki event. Each snapshot reads SQLite in one read-only transaction, preserves role cursors and skips CLI command history.
+While Wiki is visible, the app runs `sm -i <instance> snapshot --wiki` if its cached response for that SSH host and instance is missing or behind the live wiki sequence. The last copy stays readable while the app retries failed reads every 15 seconds. This separate, cancellable SSH read returns compact JSON with `wiki_seq`, `wiki`, `diffs` and `rebuild`. The marker and contents come from the same SQLite read transaction. A live refresh can proceed during the fetch. Leaving Wiki or switching projects cancels its in-flight read. Reopening Wiki reuses the cached response until the live snapshot observes a newer wiki event. Each snapshot reads SQLite in one read-only transaction, preserves role cursors and skips CLI command history.
 
 Work groups packets by who needs to act and shows open tensions. Recent activity shows recent events and run costs. Work and `sm status` display connected open PRs together in parent-first order, such as `k7 → m2 → q9`. Sibling branches have separate paths. A waiting packet names its parent. For open and recently merged packets, snapshot version 1 supplies optional `builds_on`, `parent_handle` and `parent_state` even when the parent is outside Work. Other optional fields include `waiting_on` (parent handle), `dependency_issue` (the stopped parent's state), `pr_stacks` (chain labels and ordered packet ids), `restack_note`, and `restack_attention`. Recent restack events include a readable `detail`.
 
@@ -1355,10 +1362,10 @@ the chief checks which value was saved and reports the failure separately.
 
 | When edits take effect | Settings |
 | --- | --- |
-| Automatic reload when the chief host is idle, or the next terminal chief launch | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
+| Reopen Chief after an idle stop, or relaunch the terminal chief | `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
-| Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. The hosted chief reloads when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
+| Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Reopen Chief after the host stops when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
@@ -1558,6 +1565,13 @@ idle clock. For a host without a version field the relay looks up the session's
 launch diagnostics. With no host the SSH relay reports `running: false` and
 includes the last end record from `chief-end.json` if present.
 Status never starts a conversation, takes over or extends the deadline.
+A running host can advertise `if_detached: true`. The optional `--if-detached`
+flag on `--reattach` adds that field to the protocol 3 request. The host checks
+for an existing writer without yielding before assignment. An occupied stream
+returns `absent` with `running: true` and `reason="attached"` without taking over.
+This protects automatic cursor resumption if another client attaches between
+status and reattachment. With an older mini the app checks the status attachment
+flag and uses ordinary protocol 3 reattachment.
 
 The host holds the instance's `chief-host` lock and the shared launcher's conversation
 lock. It binds `<instance>/chief.sock` with mode 0600 in the private, owner-only
@@ -1566,7 +1580,7 @@ status query, reconcile or upgrade request, or attachment handshake within five 
 JSON object of at most 1 MiB. The host rejects duplicate keys, unexpected fields,
 invalid IDs and wrong value types. A malformed request disconnects only its sender.
 The handshake passes no executable, path, tool input, settings or credentials.
-After a successful handshake, a new client receives control and the old client
+After a successful takeover handshake, a new client receives control and the old client
 receives `taken_over` and disconnects. The socket's `attach` and `attached`
 frames both require `protocol=3`. The relay and app reject an unversioned or
 incompatible attachment before processing replay.
@@ -1689,7 +1703,7 @@ The chief host publishes it atomically after releasing the conversation lock and
 removing the socket. The attached Mac app and any waiting upgrade caller receive the same `ended`
 frame. A later `--reattach` for that stream sees the record in `absent`. Neither
 discovery without a stream nor a different stream gets this authorization.
-For every automatic handover the relay checks the record before kickstart and the
+For every guarded handover the relay checks the record before kickstart and the
 fresh host verifies both UUIDs and the reason under its lifetime lock. The first
 accepted launch consumes the record, including a manual launch. The host uses
 the ordinary resume path with current settings, guidance, tools and authentication
@@ -1780,8 +1794,8 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   The returned instructions supersede earlier sm guidance wherever they
   conflict. The chief echoes the new guidance version on its next `status` call.
 - The hosted chief keeps ordinary reloads silent. For a missing or stale tool version,
-  `status` and `chief_reload` explain that the host will reload the same conversation
-  automatically when idle. Hosted guidance and read refusals give no terminal steps.
+  `status` and `chief_reload` explain how to reopen Chief after the host stops
+  when idle. Hosted guidance and read refusals give no terminal steps.
   A terminal chief announces a guidance reload briefly. For missing or stale tools it
   asks Justin to exit and run `sm -i <project> chief --continue`.
   For `--continue`, sm selects the most recently updated interactive transcript for the
@@ -1807,7 +1821,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   `chief`, Justin and the agent receive recovery instructions. The read hook explains
   the same failure on a main-agent read. A direct attach or a background resume can
   lose sm's `--agent chief` and `--agents` arguments. The terminal instructions include
-  the relaunch command. The hosted instructions explain automatic reload.
+  the relaunch command. The hosted instructions explain how to reopen Chief.
 - Refreshes take an instance lock. sm builds a detached checkout with its own index and shared
   Git objects, then atomically points `current/` at it. Existing chief sessions use the same
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty

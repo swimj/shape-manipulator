@@ -124,14 +124,14 @@ class Session:
         self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason}
         if self.reason == "upgrade":
             if code:
-                self.end["text"] = "Chief host failed to shut down for reload. Use Reconnect to resume."
+                self.end["text"] = "Chief host failed to shut down for reload. Open Chief again to resume."
             else:
-                self.end.update(reason="upgrade", text="Chief host stopped for automatic reload.")
+                self.end.update(reason="upgrade", text="Chief host stopped for reload. Open Chief again to resume.")
         try:
             launchd._replace_file(self.home / wire.LAST_END, wire.encode(self.end))
         except OSError:
             if self.end.pop("reason", None):
-                self.end["text"] = "Could not record the chief host handover. Use Reconnect to resume."
+                self.end["text"] = "Could not record the chief host handover. Open Chief again to resume."
 
     def matches(self, hello: dict) -> bool:
         stream = hello["stream"]
@@ -165,7 +165,7 @@ class Session:
     def status(self):
         idle = self.loop.time() - self.idle_since if self.idle_since is not None else 0
         return {"type": "status", "running": self.started.is_set(), "sm_version": self.sm_version,
-                "session": self.conversation_id,
+                "session": self.conversation_id, "if_detached": True,
                 "stream": self.stream, "attached": self.writer is not None, "idle_seconds": int(idle),
                 "busy": bool(self.chat and self.chat.busy), "pending": len(self.pending)}
 
@@ -323,6 +323,11 @@ class Session:
                 writer.write(wire.encode({"type": "error", "text": "The chief host is running another conversation."}))
                 return
             if old := self.writer:
+                # A status check on a different SSH connection cannot reserve the
+                # stream. Check ownership here, without yielding before assignment.
+                if hello.get("if_detached"):
+                    writer.write(wire.encode({"type": "absent", "running": True, "reason": "attached"}))
+                    return
                 with suppress(OSError):
                     old.write(wire.encode({"type": "taken_over", "text": "Another client took over this chief host session."}))
                 old.close()

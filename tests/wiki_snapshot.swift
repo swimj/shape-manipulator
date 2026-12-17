@@ -1,3 +1,6 @@
+let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+let store = ReadStore(directory: directory)
+defer { store.flush(); try? FileManager.default.removeItem(at: directory) }
 // Executed by macos/check.sh with the app's snapshot reader and cache.
 let liveFields: [String: Any] = ["version": 1, "project": "demo", "through_seq": 8,
                                  "packets": [], "events": [], "runs": [], "tensions": []]
@@ -10,7 +13,7 @@ precondition(legacy.includedWiki?.diffs.count == 1 && legacy.includedWiki?.rebui
 let slim = try Snapshot.decode(JSONSerialization.data(withJSONObject: liveFields.merging(["wiki_seq": 4]) { _, v in v }))
 precondition(slim.wiki_seq == 4 && slim.includedWiki == nil)
 
-let cache = WikiCache()
+let cache = WikiCache(store: store)
 let selected = Connection(host: "mini", instance: "demo")
 func reply(_ seq: Int) throws -> WikiSnapshot {
     let data = try JSONSerialization.data(withJSONObject: wikiFields.merging(["wiki_seq": seq]) { _, v in v })
@@ -48,11 +51,18 @@ precondition(cache.snapshot(for: selected, at: 6) == nil)
 try await cache.load(for: selected, at: 6) { try reply(6) }
 precondition(cache.snapshot(for: selected, at: 6)?.diffs.count == 1)
 
-// A restored database starts a different sequence. Its later edits must trigger reads.
+// A response behind the requested sequence cannot erase the last good wiki.
 do {
     try await cache.load(for: selected, at: 7) { try reply(1) }
     fatalError("accepted a wiki older than the requested sequence")
 } catch is ConnectionError {}
-precondition(cache.snapshot(for: selected, at: 6) == nil)
-try await cache.load(for: selected, at: 2) { try reply(2) }
-precondition(cache.snapshot(for: selected, at: 2)?.wiki_seq == 2)
+precondition(cache.snapshot(for: selected, at: 6)?.wiki_seq == 6)
+precondition(cache.snapshot(for: selected, at: 7) == nil)
+
+let legacyProject = Connection(host: "previous", instance: "demo")
+let savedAt = Date()
+cache.rememberInline(legacy.includedWiki!, for: legacyProject, fetchedAt: savedAt)
+let cold = WikiCache(store: store)
+cold.restore(legacyProject)
+precondition(cold.latest(legacyProject)?.fetchedAt == savedAt)
+precondition(cold.snapshot(for: legacyProject, at: 4)?.wiki.first?.content == "Welcome")

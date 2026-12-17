@@ -2,9 +2,11 @@ import SwiftUI
 
 struct ProjectSettings: View {
     let connection: Connection
+    let connectionChange: Int
     @Binding var drafts: [Connection: SettingsDraft]
     let refreshSnapshot: () -> Void
-    @ViewState private var settings: InstanceSettings?
+    @ViewState private var read: SettingsRead?
+    private var settings: InstanceSettings? { read?.latest?.value }
     @ViewState private var selected: SettingEdit?
     @ViewState private var confirming = false
     @ViewState private var failure: String?
@@ -33,6 +35,9 @@ struct ProjectSettings: View {
                 Button("Reload settings", systemImage: "arrow.clockwise") { attempt += 1 }
                     .disabled((settings == nil && failure == nil) || draft?.saving == true)
             }.padding()
+            if let read, !read.live, let saved = read.latest {
+                OfflineStatus(updated: saved.fetchedAt, detail: failure).padding(.bottom, 8)
+            }
             Divider()
             if let draft {
                 HStack {
@@ -44,7 +49,7 @@ struct ProjectSettings: View {
                     Spacer()
                     Button("Discard") { drafts[connection] = nil }
                     Button("Save…") { confirming = true }
-                        .buttonStyle(.borderedProminent).disabled(stale || settings == nil)
+                        .buttonStyle(.borderedProminent).disabled(read?.canSave(draft) != true)
                 }.padding().disabled(draft.saving)
                 if stale {
                     Text("Settings changed on the mini. Discard this draft to review the reloaded values.")
@@ -52,11 +57,11 @@ struct ProjectSettings: View {
                 }
                 Divider()
             }
-            if draft?.failure != nil || failure != nil {
+            if draft?.failure != nil || (settings == nil && failure != nil) {
                 ScrollView {
                     VStack {
                         if let error = draft?.failure { Text(verbatim: error) }
-                        if let failure { Text(verbatim: failure) }
+                        if settings == nil, let failure { Text(verbatim: failure).foregroundStyle(.secondary) }
                     }.foregroundStyle(.red).textSelection(.enabled).padding()
                 }.frame(maxHeight: 100)
             }
@@ -75,19 +80,28 @@ struct ProjectSettings: View {
         }
         // A save can outlive this tab. Reload on completion even if Justin has
         // switched projects and returned while the restart is still waiting.
-        .task(id: draft?.saving == true ? nil : attempt) {
+        .task(id: draft?.saving == true ? nil : [attempt, connectionChange]) {
             guard draft?.saving != true else { return }
-            settings = nil
-            failure = nil
-            do {
-                let result = try await connection.settings()
-                guard !Task.isCancelled else { return }
-                settings = result
-            } catch {
-                guard !Task.isCancelled else { return }
-                let detail = error.localizedDescription
-                failure = detail.contains("unrecognized arguments: --json")
-                    ? "Settings requires a newer version of sm on the mini." : detail
+            if read == nil { read = SettingsRead(connection, store: .shared) }
+            read?.invalidate()
+            while !Task.isCancelled {
+                do {
+                    let result = try await connection.settings()
+                    try Task.checkCancellation()
+                    try read?.record(result)
+                    if failure != nil, catalog == nil, !loadingCatalog { catalogAttempt += 1 }
+                    failure = nil
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let detail = error.localizedDescription
+                    if detail.contains("unrecognized arguments: --json") {
+                        failure = "Settings requires a newer version of sm on the mini."
+                        return
+                    }
+                    failure = detail
+                    try? await Task.sleep(for: .seconds(15))
+                }
             }
         }
     }
@@ -156,7 +170,7 @@ struct ProjectSettings: View {
             }
         }
         .sheet(isPresented: $confirming) {
-            ConfirmSettings(instance: connection.instance, draft: current) { restart in
+            ConfirmSettings(instance: connection.instance, draft: current, canSave: read?.canSave(current) == true) { restart in
                 save(current, restart: restart)
             }
         }
@@ -167,7 +181,8 @@ struct ProjectSettings: View {
     }
 
     private func save(_ current: SettingsDraft, restart: Bool) {
-        guard draft?.saving == false, !stale else { return }
+        guard draft?.saving == false, read?.canSave(current) == true else { return }
+        read?.invalidate()
         confirming = false
         drafts[connection]?.saving = true
         drafts[connection]?.failure = nil
@@ -200,6 +215,7 @@ private struct ChangeSummary: View {
 private struct ConfirmSettings: View {
     let instance: String
     let draft: SettingsDraft
+    let canSave: Bool
     let save: (Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var restart = false
@@ -221,7 +237,7 @@ private struct ConfirmSettings: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save(restart) }.keyboardShortcut(.defaultAction)
+                Button("Save") { save(restart) }.keyboardShortcut(.defaultAction).disabled(!canSave)
             }
         }.padding(24).frame(width: 480)
     }

@@ -269,7 +269,7 @@ share the toolbar picker. More views opens Backlog (⌘4), Wiki, Recent activity
 and Project Settings. Esc returns to the primary view. Keep editing keys and
 sheet cancellation local. `macos/Workspace.swift` remembers the last view and
 primary view per SSH host and instance in user defaults, defaulting to Work.
-Work keeps the list scroll fraction, section and question disclosures and open packet ID
+Work keeps the open packet ID with navigation and the list scroll fraction and disclosures
 in memory per connection. Each compact packet row opens its page. Use
 `ProjectViewState.openPacket(_:)` to navigate by ID. Resolve the packet from the current
 snapshot on each refresh. Keep Back to Work and Esc available if it disappears. Preferences (⌘,)
@@ -296,8 +296,15 @@ Delete and Forward Delete dismiss the selection. Write each affected archive onc
 
 The toolbar project picker and the **Project** menu share the same selection and snapshot refresh.
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
+Use `macos/ReadStore.swift` for separate atomic JSON files under Application Support/Shape
+Manipulator/ReadCache. Keep the directory 0700, files 0600 and host/instance hash like Inbox.
+Restore the project list for navigation only. Show saved reads with their offline timestamp.
+Discard unreadable files. Keep the last good read and time on failure or sequence regression.
+Only a successful selected snapshot enables decisions. Check the connection and sequence
+again at confirmation and pass `--seen-through`. Both Settings save buttons require a live
+read matching the draft revision. Only retry reads.
 While the window is open, the app refreshes the other discovered projects on the current
-host one at a time at the chosen interval. Background reads update each project's in-memory
+host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
 A switch shows the cached snapshot immediately and starts a fresh read. The first successful
 selected read sets the “Needs you” alert baseline and processes the project's revision cursor.
@@ -327,33 +334,38 @@ The app sends one `sm config --if-current REVISION --batch JSON` command.
 The CLI checks the revision and validates the final policy, pins, overrides and
 routes under the config lock before one atomic write. The app keeps rejected drafts
 and displays the CLI error. The project picker flags drafts and More views
-shows the selected project's save status. The chief host reloads changed launch settings automatically
-when idle. Terminal chiefs pick them up on launch or resume. Timers and other
+shows the selected project's save status. The chief host stops when idle if launch settings changed.
+Reopen Chief to resume with the new settings. Terminal chiefs pick them up on launch or resume. Timers and other
 policy outside the CLI edit list stay read-only.
 
 The Mac app's experimental **Chief** chat view opens a dedicated SSH relay with
 no turn deadline. `macos/ChiefChat.swift` keeps one chat per SSH host and instance.
-Restoring Chief on launch or project selection shows cached content without
-connecting. Explicit navigation
-to Chief or Connect tries `chief-host --reattach` first. It saves the conversation UUID in user
-defaults per SSH host and instance. If `--status` confirms the chief host is absent,
-the app uses that UUID to resume the conversation. If the saved value is missing
-or invalid, the app uses the chief host's last `session`. With neither it offers Start a new conversation.
-Only an explicit fresh start uses `--attach` without `--resume`. Stop leaves Reconnect for the same conversation. While stopped,
-confirming a fresh start in the More menu replaces the saved UUID. The draft,
-transcript blocks, reading position and stream cursor stay in memory. IDs stay hidden. Switching
-views or projects, closing the window and sleep detach. Hidden chats do no polling.
-On explicit return, wake or connection loss the app reconnects with its stream UUID and
-last complete sequence. If replay leaves a resumed chat empty, it loads the last
-six messages. Scroll to the top or use Load earlier messages to go further back.
-History has its own cursor and survives resets and confirmed handovers.
-Messages use selectable Markdown. Consecutive calls in
-a turn share one expandable row. Approvals show the rule reason above the command.
-Only a matching `upgrade` end for that stream permits a live handover. This wire
-reason covers every automatic reload, including changes from Project Settings.
-The app passes the old stream and conversation UUIDs to
-`--attach --resume` and keeps the displayed transcript as a prefix when the new
-host confirms `continued_from`. A reset replaces only the current stream's part.
+Save the redacted blocks, live tail, session and stream UUIDs, sequence, retained
+prefix length and history cursor together with `ReadStore`. Show the saved screen
+immediately. Keep drafts, files and the visible block in memory. Clear the file on
+a new conversation or a change to the per-connection UUID in user defaults.
+IDs stay hidden. Switching views or projects, closing the window and sleep detach.
+Hidden chats do no polling.
+
+When Chief is visible, restoration, activation, wake, path changes and transport
+retries use `chief-host --status` and only reattach to a running, detached host.
+Back off up to 15 seconds. Use `--if-detached` when advertised to check ownership
+at attachment. Stop and takeover suppress automatic reconnects. Never queue sends
+or retry a write. Warn if a send lost its echo.
+Only choosing Chief explicitly (including ⌘1) can resume a stopped host. Try
+`--reattach` first. If absent, use the saved conversation UUID or the last hosted
+`session` from `--status`. After Stop reopen that specific conversation.
+Only Start a new conversation uses `--attach` without `--resume`.
+
+Use `--after` with the last complete sequence for the same stream. Commit a reset
+only after `caught_up`. When explicitly reopening after a matching upgrade end,
+pass both UUIDs to `--attach --resume`. Keep a prefix only if the client saw the
+end and the successor confirms the same conversation and `continued_from`.
+Otherwise reload the new stream cleanly. If replay leaves a resumed chat empty,
+load the last six messages. Scroll to the top or use Load earlier messages to go
+further back. History has its own cursor. A reset replaces only the current stream.
+Messages use selectable Markdown. Consecutive calls in a turn share one expandable
+row. Approvals show the rule reason above the command.
 An incompatible handshake or unknown frame stops retries with a visible diagnostic.
 Stop requires confirmation during a turn. A takeover leaves the old client disconnected.
 The terminal chief remains the primary interface.
@@ -369,8 +381,9 @@ bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
 
 The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki view reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
-rebuild comparison in memory per host and instance. A change in the live snapshot’s
-`wiki_seq` marks that copy stale. Plain `sm snapshot` returns the full version 1
+rebuild comparison on disk per host and instance. A newer live `wiki_seq` marks that
+copy stale. Wiki and Project Settings keep showing saved content while retrying failed
+reads every 15 seconds when visible. Plain `sm snapshot` returns the full version 1
 snapshot. Older minis ignore the environment variable and supply the wiki inline.
 All snapshot reads skip the CLI command log.
 
@@ -382,7 +395,7 @@ Work hides Run next on the first approved, unstarted packet in queue order if it
 When the first approval waits on a parent, Run next stays available on the packets behind it.
 Urgent approvals still show Clear urgent and the Urgent marker.
 The optional snapshot field `app_actions` lists the available buttons.
-The app calls `sm -i <project> decide <handle-or-id> <action> [--note TEXT]` over SSH.
+The app calls `sm -i <project> decide <handle-or-id> <action> --seen-through SEQ [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new
 app actions for the chief to mention and check against its discussion with Justin.
 Both CLI status formats show the actions and preserve the chief’s app-action cursor.
@@ -487,7 +500,7 @@ launcher. After merge, declare it through the approved chief settings tool,
 Use a nonempty repository-relative path without `..`. sm warns if it can't verify
 a regular file on the last known base. The optional `[service]` table has only
 `runbook`. Use `sm -i <project> config service.runbook --clear` to remove the table.
-The server reads it on next use. Service tools change on idle host reload or
+The server reads it on next use. Service tools change on hosted resume or
 terminal relaunch with `sm -i <project> chief --continue`.
 `install-launchd` and `sm upgrade --finish` install or refresh a separate
 KeepAlive job. Removing the declaration retires that job at the next refresh
@@ -652,7 +665,8 @@ message. Justin can give further feedback on the open PR.
   shutdown, write the old stream, session UUID and `reason="upgrade"` to
   `chief-end.json` before removing the socket. Verify that record under the host lock
   for `--attach --resume <uuid> --stream <old-uuid>`. Consume it on launch.
-  A new attachment takes over.
+  An ordinary attachment takes over. Optional `--reattach --if-detached` refuses
+  an existing writer in the same event-loop turn as assigning the new one.
   The attach handshake requires protocol 3. On resume, pin that UUID's main
   transcript and byte length before starting Claude. Advertise the exclusive
   end in `ready.before`. Each `history` request reads backwards in 512 KiB
@@ -680,7 +694,7 @@ message. Justin can give further feedback on the open PR.
   and a per-UUID lock with the terminal chief. It appends the hosted guidance to the
   `claude_code` preset. Its private `mcp-chief-host.json` supplies `X-SM-Surface: hosted`
   so `status` and `chief_reload` match the launch prompt. The header grants no access.
-  Keep both chief MCP files protected. A hosted chief explains automatic reload
+  Keep both chief MCP files protected. A hosted chief explains how to reopen Chief after an idle stop
   when needed and never asks Justin to run a terminal command.
   Keep stdout for JSON lines. Strip Anthropic key, token, endpoint and Claude OAuth
   overrides before any Claude probes. Require the first-party subscription and
@@ -714,7 +728,7 @@ message. Justin can give further feedback on the open PR.
   Read refusals explain the agent's scope and identify a readable code copy or in-flight
   worktree when relevant.
 - **Chief shell.** Bash and Monitor are on by default. Set `sm -i <project> config policy.chief_shell false`
-  to turn both off at the next idle host reload or terminal launch. `--no-bash` and `--allow-bash` override the setting for
+  to turn both off on the next hosted resume or terminal launch. `--no-bash` and `--allow-bash` override the setting for
   one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.
   The terminal chief and the chief host run tests, builds, project CLIs, Git reads, diagnostics,
   pipelines and command chains without approval in the required Claude Code sandbox.

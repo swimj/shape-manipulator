@@ -1,3 +1,6 @@
+let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+let store = ReadStore(directory: directory)
+defer { store.flush(); try? FileManager.default.removeItem(at: directory) }
 // Executed by macos/check.sh with the app's snapshot cache and refresh coordinator.
 let a = Connection(host: "mini", instance: "a")
 let b = Connection(host: "mini", instance: "b")
@@ -8,7 +11,7 @@ let interval = Duration.seconds(300)
 let start = ContinuousClock.now
 let data = Data(#"{"version":1,"project":"demo","through_seq":9,"packets":[],"events":[],"runs":[],"tensions":[],"wiki_seq":0}"#.utf8)
 let snapshot = try Snapshot.decode(data)
-var cache = LiveSnapshotCache()
+var cache = LiveSnapshotCache(store: store)
 func next(_ selected: Connection = a) -> BackgroundSnapshot? {
     cache.nextBackground(for: selected, projects: projects, interval: interval)
 }
@@ -23,13 +26,13 @@ cache.record(snapshot, for: c, at: start + .seconds(2))
 precondition(next() == BackgroundSnapshot(connection: b, deadline: start + .seconds(301)))
 cache.record(snapshot, for: b, at: start + .seconds(301))
 precondition(cache[a]!.fetchedAt == selectedTime)
-precondition(cache[b]!.snapshot.through_seq == 9)
+precondition(cache[b]!.value.through_seq == 9)
 precondition(next() == BackgroundSnapshot(connection: c, deadline: start + .seconds(302)))
 
 // A failure preserves the displayed data and fetch time, including on selection.
 let fetchedAt = cache[b]!.fetchedAt
 cache.record(nil, for: b, at: start + .seconds(602))
-precondition(cache[b]!.fetchedAt == fetchedAt && cache[b]!.snapshot.through_seq == 9)
+precondition(cache[b]!.fetchedAt == fetchedAt && cache[b]!.value.through_seq == 9)
 precondition(next(b)?.connection == a)
 precondition(cache.nextBackground(for: a, projects: ["a", "b"], interval: .seconds(15))?.deadline == start + .seconds(617))
 

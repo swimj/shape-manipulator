@@ -7,12 +7,14 @@ import SwiftUI
 final class ChiefChats {
     private var chats: [Connection: ChiefChat] = [:]
     private let defaults: UserDefaults
+    private let store: ReadStore?
     private let makeProcess: (Connection, [String]) throws -> Process
 
-    init(defaults: UserDefaults = .standard, makeProcess: @escaping (Connection, [String]) throws -> Process = {
+    init(defaults: UserDefaults = .standard, store: ReadStore? = nil, makeProcess: @escaping (Connection, [String]) throws -> Process = {
         try $0.sshProcess("chief-host", arguments: $1)
     }) {
         self.defaults = defaults
+        self.store = store
         self.makeProcess = makeProcess
     }
 
@@ -20,7 +22,7 @@ final class ChiefChats {
 
     func chat(for target: Connection) -> ChiefChat {
         if let chat = chats[target] { return chat }
-        let chat = ChiefChat(target, defaults: defaults, makeProcess: makeProcess)
+        let chat = ChiefChat(target, defaults: defaults, store: store, makeProcess: makeProcess)
         chats[target] = chat
         return chat
     }
@@ -28,7 +30,14 @@ final class ChiefChats {
 
 @MainActor
 final class ChiefBlock: ObservableObject, Identifiable {
-    enum Kind { case user, chief, tools, notice }
+    enum Kind: String, Codable { case user, chief, tools, notice }
+    struct Saved: Codable {
+        let kind: Kind
+        let text: String
+        let tools: [String]
+    }
+
+    var saved: Saved { Saved(kind: kind, text: text, tools: tools) }
     let kind: Kind
     @Published fileprivate(set) var text: String
     @Published fileprivate(set) var tools: [String]
@@ -67,6 +76,13 @@ final class ChiefTranscript: ObservableObject {
 
     init(prefix: ArraySlice<ChiefBlock> = []) {
         blocks = Array(prefix)
+    }
+
+    var hasTail: Bool { tail != nil }
+
+    init(saved: [ChiefBlock.Saved], hasTail: Bool) {
+        blocks = saved.map { ChiefBlock($0.kind, text: $0.text, tools: $0.tools) }
+        if hasTail { tail = blocks.last }
     }
 
     func append(_ kind: ChiefBlock.Kind, _ value: String) {
@@ -165,6 +181,35 @@ final class ChiefChat: ObservableObject {
         let type: Kind
         let running: Bool
         let session: String?
+        let attached: Bool?
+        let stream: String?
+        let if_detached: Bool?
+    }
+
+    // The cursor always describes the blocks alongside it, including a partially
+    // streamed tool group or message. An earlier history page has its own cursor.
+    private struct Cursor: Codable {
+        var stream: String?
+        var session: String?
+        var sequence = 0
+        var historyBefore: Int?
+        var prefixCount = 0
+        var continued = false
+        var sawUpgradeEnd = false
+    }
+
+    private struct Archive: Codable {
+        let cursor: Cursor
+        let blocks: [ChiefBlock.Saved]
+        let hasTail: Bool
+
+        func matches(_ session: String?) -> Bool {
+            guard let session, UUID(uuidString: session) != nil, session == cursor.session,
+                  let stream = cursor.stream, UUID(uuidString: stream) != nil else { return false }
+            return cursor.sequence >= 0 && (cursor.historyBefore ?? 0) >= 0
+                && (0...blocks.count).contains(cursor.prefixCount)
+                && (!hasTail || blocks.count > cursor.prefixCount)
+        }
     }
 
     @Published private(set) var transcript = ChiefTranscript()
@@ -173,15 +218,11 @@ final class ChiefChat: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var busy = false
     @Published private(set) var loadingHistory = false
-    @Published private var historyBefore: Int?
-    var hasEarlier: Bool { (historyBefore ?? 0) > 0 }
-    private(set) var session: String? {
-        didSet {
-            if let session, session != oldValue, UUID(uuidString: session) != nil {
-                defaults.set(session, forKey: connection.chiefSessionKey)
-            }
-        }
-    }
+    @Published private(set) var lastUpdated: Date?
+    private var cursor = Cursor()
+    var hasEarlier: Bool { (cursor.historyBefore ?? 0) > 0 }
+    var session: String? { cursor.session }
+    private var pendingSave: Task<Void, Never>?
     @Published var draft = ""
     @Published private(set) var attachments: [ChiefAttachment] = []
     @Published private(set) var preparing = false
@@ -192,78 +233,149 @@ final class ChiefChat: ObservableObject {
     @Published private(set) var stopping = false
     @Published private(set) var takenOver = false
     @Published private(set) var noConversation = false
-    private var opening = false
+    private var visible = false
+    private var opening = false  // One explicit navigation, never carried into a retry.
+    private var blocked = false
+    private var requestedCursor = false
+    private var ifDetached = false
     private var stoppedSession: String?
     private var lookup: Task<Void, Never>?
     private let makeProcess: (Connection, [String]) throws -> Process
     private let connection: Connection
     private let defaults: UserDefaults
+    private let store: ReadStore?
     private var process: Process?
     private var input: FileHandle?
-    private var stream: String?
-    private var sequence = 0
     private var attached = false
-    private var continued = false
-    private var prefixCount = 0  // Loaded history plus any retained launches.
     private var unacknowledged: String?
     private var caughtUp = false
-    private var resetTranscript: ChiefTranscript?
+    private var subscribed = false
+    private var replacement: ChiefTranscript?
+    private var priorCursor: Cursor?
+    private var resetting = false
     private var retry: Task<Void, Never>?
     private var keepalive: Task<Void, Never>?
     private var delay = 1
     private let writes = DispatchQueue(label: "sm.chief.stdin")
 
-    init(_ connection: Connection, defaults: UserDefaults,
+    init(_ connection: Connection, defaults: UserDefaults, store: ReadStore? = nil,
          makeProcess: @escaping (Connection, [String]) throws -> Process) {
         self.connection = connection
         self.defaults = defaults
+        self.store = store
         self.makeProcess = makeProcess
+        restoreTranscript()
     }
 
-    func startNewConversation() {
-        guard !running else { return }
-        defaults.removeObject(forKey: connection.chiefSessionKey)
-        session = nil
-        stream = nil
-        sequence = 0
-        connect(["--attach"])
-    }
-
-    func reconnect() {
-        guard !running else { return }
-        if let stoppedSession {
-            // A competing conversation is rejected by the host without taking it over.
-            resume(stoppedSession)
-        } else {
-            reattach()
+    private func restoreTranscript() {
+        let savedID = defaults.string(forKey: connection.chiefSessionKey)
+        guard !running, let store, lastUpdated == nil || session != savedID else { return }
+        if let saved: SavedRead<Archive> = store.load(.chief, for: connection, valid: { $0.matches(savedID) }) {
+            cursor = saved.value.cursor
+            transcript = ChiefTranscript(saved: saved.value.blocks, hasTail: saved.value.hasTail)
+            lastUpdated = saved.fetchedAt
+        } else if lastUpdated != nil {
+            clearTranscript()
         }
     }
 
+    private func clearTranscript() {
+        stoppedSession = nil
+        cursor = Cursor()
+        lastUpdated = nil
+        transcript = ChiefTranscript()
+        loadingHistory = false
+    }
+
+    // Persist only redacted display data. Drafts, file bytes and permission
+    // controls stay in memory. Coalesce text deltas during a long response.
+    private func saveTranscript(streaming: Bool = false) {
+        guard replacement == nil, let session, UUID(uuidString: session) != nil else { return }
+        if defaults.string(forKey: connection.chiefSessionKey) != session {
+            store?.remove(.chief, for: connection)
+            defaults.set(session, forKey: connection.chiefSessionKey)
+        }
+        if streaming {
+            guard pendingSave == nil else { return }
+            pendingSave = Task {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                saveTranscript()
+            }
+            return
+        }
+        pendingSave?.cancel()
+        pendingSave = nil
+        lastUpdated = Date()
+        guard let store, let lastUpdated else { return }
+        let archive = Archive(cursor: cursor, blocks: transcript.blocks.map(\.saved), hasTail: transcript.hasTail)
+        guard archive.matches(session) else { return }
+        store.save(SavedRead(archive, at: lastUpdated), as: .chief, for: connection)
+    }
+
+    func startNewConversation() {
+        guard !running, !takenOver else { return }
+        visible = true
+        ifDetached = false
+        blocked = false
+        defaults.removeObject(forKey: connection.chiefSessionKey)
+        store?.remove(.chief, for: connection)
+        clearTranscript()
+        connect(["--attach"])
+    }
+
+    // Only an explicit choice of Chief can authorize a resume. A launch,
+    // restored destination, path change or transport retry can only reattach.
     func reattach() {
-        guard !running else { return }
-        opening = true
-        discover()
+        visible = true
+        guard !running || retry != nil || (lookup != nil && !opening) else { return }
+        restoreTranscript()
+        blocked = false
+        ifDetached = false
+        takenOver = false
+        if let stoppedSession {
+            self.stoppedSession = nil
+            resume(stoppedSession)
+        } else {
+            opening = true
+            discover()
+        }
+    }
+
+    func activate() {
+        visible = true
+        guard !running || retry != nil else { return }
+        restoreTranscript()
+        automatic()
     }
 
     func wake() {
-        if running { discover() }
+        guard visible else { return }
+        automatic()
     }
 
     func sleep() {
-        // Leave the intent to reconnect in place for the wake notification.
-        closeRelay()
+        if stopping { detach() }
+        else { closeRelay() }
     }
 
-    private func discover() {
-        var args = ["--reattach", "--after", String(sequence)]
-        if let stream { args += ["--stream", stream] }
+    private func automatic() {
+        guard visible, !blocked, !takenOver, stoppedSession == nil, !stopping else { return }
+        opening = false
+        findConversation(automatic: true)
+    }
+
+    private func discover(stream: String? = nil, fromStart: Bool = false) {
+        let target = fromStart ? nil : stream ?? cursor.stream
+        let after = target != nil && target == cursor.stream ? cursor.sequence : 0
+        var args = ["--reattach", "--after", String(after)]
+        if let target { args += ["--stream", target] }
+        if ifDetached { args.append("--if-detached") }
         connect(args)
     }
 
-    // Only opening the chat view or clicking Reconnect can get here. A transport
-    // retry after attachment must never restart a stopped or failed host.
-    private func findConversation() {
+    private func findConversation(automatic: Bool) {
         closeRelay()
+        running = true
         lookup = Task {
             do {
                 try Task.checkCancellation()
@@ -275,8 +387,17 @@ final class ChiefChat: ObservableObject {
                 lookup = nil
                 opening = false
                 if status.running {
-                    // A host appeared between discovery and status. Attach to it once.
-                    discover()
+                    // A just-closed SSH relay can still be draining. Wait for it
+                    // to detach instead of taking another client's conversation.
+                    if automatic && status.attached != false {
+                        retryLater()
+                    } else {
+                        ifDetached = automatic && status.if_detached == true
+                        discover(stream: status.stream)
+                    }
+                } else if automatic {
+                    running = false
+                    noConversation = defaults.string(forKey: connection.chiefSessionKey) == nil && status.session == nil
                 } else {
                     let saved = defaults.string(forKey: connection.chiefSessionKey)
                         .flatMap(UUID.init(uuidString:))
@@ -289,8 +410,8 @@ final class ChiefChat: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                detach()
-                line("Could not check the project's chief host status. Try reconnecting.")
+                opening = false
+                retryLater()
             }
         }
     }
@@ -301,13 +422,12 @@ final class ChiefChat: ObservableObject {
             line("Could not identify the last conversation on the chief host.")
             return
         }
-        stream = nil
-        sequence = 0
         connect(["--attach", "--resume", id], resuming: id)
     }
 
     private func connect(_ arguments: [String], resuming id: String? = nil, handover: Bool = false) {
         closeRelay()
+        requestedCursor = arguments.contains("--stream")
         noConversation = false
         do {
             let ssh = try makeProcess(connection, arguments + ["--keepalive"])
@@ -366,28 +486,49 @@ final class ChiefChat: ObservableObject {
                 await self.lost(ssh)
             }
         } catch {
-            detach()
-            line("Could not connect to the chief host. " + error.localizedDescription)
+            retryLater()
         }
     }
 
     private func incompatible(_ ssh: Process) {
         guard process === ssh else { return }
+        blocked = true
         detach()
         line("Incompatible chief host protocol. Update the app and sm on the mini.")
     }
 
     private func lost(_ ssh: Process) {
         guard process === ssh else { return }
+        retryLater()
+    }
+
+    private func retryLater() {
+        guard !stopping else { detach(); return }
         closeRelay()
+        opening = false
+        running = true
         retry = Task { [delay] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            discover()
+            automatic()
         }
         delay = min(15, delay * 2)
     }
 
     private func closeRelay() {
+        if pendingSave != nil { saveTranscript() }
+        if let priorCursor {
+            cursor = priorCursor
+            self.priorCursor = nil
+            replacement = nil
+            loadingHistory = false
+        }
+        resetting = false
+        if let unacknowledged {
+            if draft.isEmpty { draft = unacknowledged }
+            self.unacknowledged = nil
+            attachmentError = "Message delivery is uncertain. Check the chat before sending again."
+        }
+        recoverUpload()
         lookup?.cancel()
         lookup = nil
         retry?.cancel()
@@ -405,17 +546,17 @@ final class ChiefChat: ObservableObject {
         ready = false
         attached = false
         caughtUp = false
-        resetTranscript = nil
+        subscribed = false
         confirmNew = false
         confirmStop = false
         pending = []
     }
 
     func detach() {
+        if stopping { stoppedSession = session }
         closeRelay()
-        recoverUpload()
+        visible = false
         opening = false
-        stoppedSession = nil
         running = false
         stopping = false
         busy = false
@@ -435,23 +576,21 @@ final class ChiefChat: ObservableObject {
     func stop() {
         guard ready, !stopping else { return }
         stopping = true
+        blocked = true
         ready = false
         send(Request(type: "stop"))
     }
 
-    private func clearTranscript() {
-        stream = nil
-        sequence = 0
-        continued = false
-        prefixCount = 0
-        historyBefore = nil
+    // Keep showing the committed screen until its replacement has caught up.
+    // A failed handshake, partial reset or lost history page rolls back the cursor.
+    private func replace(with next: Cursor, prefix: ArraySlice<ChiefBlock> = []) {
+        if priorCursor == nil { priorCursor = cursor }
+        cursor = next
+        replacement = ChiefTranscript(prefix: prefix)
         loadingHistory = false
-        unacknowledged = nil
-        transcript = ChiefTranscript()
-        takenOver = false
     }
 
-    private var display: ChiefTranscript { resetTranscript ?? transcript }
+    private var display: ChiefTranscript { replacement ?? transcript }
 
     private func line(_ text: String) {
         // Diagnostic text from older relays can include internal identifiers.
@@ -463,18 +602,23 @@ final class ChiefChat: ObservableObject {
     private func receive(_ event: Event, from ssh: Process, handover: Bool) -> Bool {
         guard process === ssh else { return false }
         guard event.protocol == nil || event.protocol == Self.protocolVersion,
-              event.validPayload(resetting: resetTranscript != nil),
+              event.validPayload(resetting: resetting),
               attached || [.attached, .absent, .error].contains(event.type) else {
             incompatible(ssh)
             return false
         }
-        if let seq = event.seq, resetTranscript == nil {
-            guard seq > sequence else { return true }
-            guard seq == sequence + 1 else {
-                incompatible(ssh)
+        if let seq = event.seq {
+            if !resetting, seq <= cursor.sequence { return true }
+            // A reset's first numbered frame follows its unnumbered replay.
+            guard (resetting && cursor.sequence == 0) || seq - 1 == cursor.sequence else {
+                if !caughtUp && requestedCursor && !handover {
+                    discover(fromStart: true)
+                } else {
+                    incompatible(ssh)
+                }
                 return false
             }
-            sequence = seq
+            cursor.sequence = seq
         }
         if !busy, [.user, .text, .tool, .permission].contains(event.type) { busy = true }
         switch event.type {
@@ -485,119 +629,108 @@ final class ChiefChat: ObservableObject {
                 incompatible(ssh)
                 return false
             }
-            if let stream, stream != next {
-                // The host checked the upgrade record under its lifetime lock.
-                // Keep prior launches outside this stream's replay and resets.
-                guard let session, event.continuedFrom == stream, event.session == session,
-                      UUID(uuidString: next) != nil else {
+            let confirmed = cursor.stream != nil && next != cursor.stream && event.continuedFrom == cursor.stream
+                && session != nil && event.session == session && UUID(uuidString: next) != nil
+            if handover && !confirmed {
+                incompatible(ssh)
+                return false
+            }
+            if next != cursor.stream || !requestedCursor {
+                var start = Cursor(stream: next, session: event.session)
+                // Without the final end frame there can be a gap between the
+                // cached cursor and the upgrade. Reload that launch from history.
+                if confirmed, cursor.sawUpgradeEnd {
+                    start.continued = true
+                    start.prefixCount = transcript.blocks.count
+                    if transcript.hasMessages { start.historyBefore = cursor.historyBefore }
+                    replace(with: start, prefix: transcript.blocks[...])
+                } else {
+                    replace(with: start)
+                }
+            } else if let id = event.session {
+                guard session == nil || session == id else {
                     incompatible(ssh)
                     return false
                 }
-                continued = true
-                prefixCount = transcript.blocks.count
-                if !transcript.hasMessages { historyBefore = nil }
-                sequence = 0
-                transcript.endTurn()
-            } else if handover {
-                incompatible(ssh)
-                return false
-            } else if stream == nil {
-                recoverUpload()
-                clearTranscript()
-                session = nil
+                cursor.session = id
             }
-            if let id = event.session { session = id }
-            stream = next
             attached = true
         case .reset:
-            guard !caughtUp, resetTranscript == nil else {
+            guard !caughtUp, !resetting else {
                 incompatible(ssh)
                 return false
             }
-            // Keep the last complete display if an upgrade interrupts this reset.
-            // Commit both text and cursor at caught_up.
-            resetTranscript = ChiefTranscript(prefix: transcript.blocks.prefix(prefixCount))
+            var start = cursor
+            start.sequence = 0
+            replace(with: start, prefix: display.blocks.prefix(start.prefixCount))
+            resetting = true
             pending = []
         case .caughtUp:
             guard !caughtUp, let through = event.through, through >= 0,
                   let working = event.busy, let available = event.ready,
-                  resetTranscript != nil || through == sequence,
-                  !continued || event.session == session else {
+                  (resetting && cursor.sequence == 0) || through == cursor.sequence,
+                  event.session == nil || session == nil || event.session == session else {
                 incompatible(ssh)
                 return false
             }
-            if let resetTranscript {
-                transcript = resetTranscript
-                self.resetTranscript = nil
-            }
-            sequence = through
-            recoverUpload()
-            session = event.session ?? session
+            resetting = false
+            cursor.sequence = through
+            cursor.session = event.session ?? session
             busy = working
             caughtUp = true
             delay = 1
-            ready = available && !stopping
-            if stopping { send(Request(type: "stop")) }
+            subscribed = available
         case .absent, .ended, .takenOver:
-            let canResume = event.type == .ended || (event.type == .absent && !handover)
-            if canResume, !stopping, event.reason == "upgrade",
-               let stream, UUID(uuidString: stream) != nil, event.stream == stream, let id = event.session,
-               UUID(uuidString: id) != nil, session == id || session == nil {
-                opening = false
-                session = id
-                // A send that lost the race never got a user echo. Leave it
-                // editable, never replay it into the resumed conversation.
-                if let unacknowledged, draft.isEmpty { draft = unacknowledged }
-                unacknowledged = nil
-                recoverUpload()
-                connect(["--attach", "--resume", id, "--stream", stream], resuming: id, handover: true)
+            let upgrade = event.reason == "upgrade" && event.stream == cursor.stream
+                && event.session == session && session != nil && cursor.stream != nil
+            if event.type == .absent, opening, !stopping, !handover {
+                if upgrade, let stream = cursor.stream, let id = session,
+                   UUID(uuidString: stream) != nil, UUID(uuidString: id) != nil {
+                    opening = false
+                    connect(["--attach", "--resume", id, "--stream", stream], resuming: id, handover: true)
+                } else if requestedCursor, event.stream == nil {
+                    discover(fromStart: true)
+                } else if event.reason == nil {
+                    findConversation(automatic: false)
+                } else {
+                    detach()
+                }
                 return false
             }
-            if event.type == .absent, !handover, !stopping, stream != nil, event.stream == nil {
-                // The cursor no longer identifies a live or recorded launch.
-                // Discover once without it, keeping the screen until a new hello.
-                stream = nil
-                sequence = 0
-                discover()
+            if event.type == .absent, requestedCursor, event.stream == nil, event.reason == nil,
+               !handover, !stopping {
+                // The host changed between status and reattach. Recheck ownership.
+                retryLater()
                 return false
             }
-            if event.type == .absent, opening, !stopping, event.reason == nil,
-               event.stream == stream, event.session == nil || event.session == session {
-                stream = nil
-                sequence = 0
-                findConversation()
-                return false
+            if event.type == .ended, upgrade, caughtUp, !stopping {
+                cursor.sawUpgradeEnd = true
+                saveTranscript()
             }
-            let wasConnected = stream != nil
-            let stopped = stopping && event.type != .takenOver
+            let wasVisible = visible
             detach()
-            if stopped { stoppedSession = session }
-            takenOver = event.type == .takenOver
-            if !takenOver {
-                stream = nil
-                sequence = 0
-            }
-            if let text = event.text { line(text) }
-            else if wasConnected { line("The chief host session has ended.") }
+            visible = wasVisible
+            takenOver = event.type == .takenOver || event.reason == "attached"
+            if !upgrade, let text = event.text { line(text) }
             return false
         case .ready:
-            guard let id = event.session, !continued || id == session else {
+            guard let id = event.session, session == nil || id == session else {
                 incompatible(ssh)
                 return false
             }
-            session = id
-            ready = caughtUp && !stopping
-            if !continued { line("Connected · " + (event.plan ?? "Claude")) }
-            // An upgrade's new end includes the previous live stream. Keep
-            // paging from the oldest displayed page, never from that new end.
+            cursor.session = id
+            subscribed = true
+            if !cursor.continued { line("Connected · " + (event.plan ?? "Claude")) }
+            // The successor's end includes the previous live stream. Avoid
+            // asking for turns already displayed in the retained prefix.
             let end = event.before ?? 0
-            if historyBefore == nil { historyBefore = end }
-            if let historyBefore, historyBefore > end {
-                self.historyBefore = 0
+            if cursor.historyBefore == nil { cursor.historyBefore = end }
+            if let before = cursor.historyBefore, before > end {
+                cursor.historyBefore = 0
                 loadingHistory = false
             }
         case .history:
-            guard caughtUp, loadingHistory, event.before == historyBefore, let frames = event.frames else {
+            guard caughtUp, loadingHistory, event.before == cursor.historyBefore, let frames = event.frames else {
                 incompatible(ssh)
                 return false
             }
@@ -609,11 +742,11 @@ final class ChiefChat: ObservableObject {
                 case .tool: page.append(.tools, frame.tool ?? "")
                 }
             }
-            historyBefore = event.nextBefore
+            cursor.historyBefore = event.nextBefore
             loadingHistory = false
-            prefixCount += page.blocks.count
-            if frames.isEmpty { loadEarlier() } // A byte window of tool results or internal entries.
-            else { transcript.prepend(page) }
+            cursor.prefixCount += page.blocks.count
+            if frames.isEmpty { loadEarlier() }
+            else { display.prepend(page) }
         case .initialized: break
         case .user:
             if uploading {
@@ -631,33 +764,47 @@ final class ChiefChat: ObservableObject {
             if !pending.contains(where: { $0.id == event.id }) { pending.append(event) }
         case .resolved: pending.removeAll { $0.id == event.id }
         case .error:
+            if event.seq == nil && !resetting {
+                if !attached, requestedCursor, !handover, event.text == "Invalid chief host session cursor." {
+                    discover(fromStart: true)
+                } else {
+                    detach()
+                    line(event.text ?? "Chief host error.")
+                }
+                return false
+            }
             if let working = event.busy {
                 busy = working
                 uploading = false
             }
             line(event.text ?? "Chief host error.")
-            if event.seq == nil && resetTranscript == nil {
-                detach()
-                return false
-            }
         case .end:
             display.endTurn()
             pending = []
             busy = false
         }
+        guard caughtUp else { return true }
         // Wait for both subscription and replay. A lost page is retried with
         // its uncommitted cursor even if a turn arrived in the meantime.
-        if ready, event.type == .ready || event.type == .caughtUp, loadingHistory || !transcript.hasMessages {
+        if subscribed, event.type == .ready || event.type == .caughtUp, loadingHistory || !display.hasMessages {
             loadingHistory = false
             loadEarlier()
         }
+        if let replacement {
+            if transcript.hasMessages, !replacement.hasMessages, !subscribed || loadingHistory { return true }
+            transcript = replacement
+            self.replacement = nil
+            priorCursor = nil
+        }
+        if subscribed && !stopping && !ready { ready = true }
+        saveTranscript(streaming: event.type == .text || event.type == .tool)
         return true
     }
 
     func loadEarlier() {
-        guard ready, hasEarlier, !loadingHistory else { return }
+        guard caughtUp, subscribed, !stopping, hasEarlier, !loadingHistory else { return }
         loadingHistory = true
-        send(Request(type: "history", before: historyBefore))
+        send(Request(type: "history", before: cursor.historyBefore))
     }
 
     private func write(_ data: Data, files: [Data] = []) {
@@ -757,7 +904,7 @@ final class ChiefChat: ObservableObject {
         if noConversation { return "No previous conversation" }
         if !running {
             if takenOver { return "Connected elsewhere" }
-            return stoppedSession == nil ? "Disconnected" : "Stopped"
+            return stoppedSession == nil ? "Disconnected · Open Chief (⌘1) to resume" : "Stopped · Open Chief (⌘1) to resume"
         }
         if !ready { return "Connecting…" }
         if uploading { return "Uploading…" }
@@ -974,6 +1121,9 @@ private struct ChiefComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !chat.ready {
+                Text("Sending is unavailable until the chief is ready.").font(.caption).foregroundStyle(.secondary)
+            }
             if !chat.attachments.isEmpty {
                 ChiefAttachmentStrip(chat: chat)
             }
@@ -1024,8 +1174,11 @@ struct ChiefView: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                if chat.running && (!chat.ready || chat.busy) { ProgressView().controlSize(.small) }
-                Text(chat.stateLabel).foregroundStyle(.secondary)
+                if chat.ready && chat.busy { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.stateLabel).foregroundStyle(.secondary)
+                    if !chat.ready, let updated = chat.lastUpdated { OfflineStatus(updated: updated) }
+                }
                 Spacer()
                 if chat.running {
                     Button("Interrupt") { chat.interrupt() }.disabled(!chat.ready || !chat.busy)
@@ -1033,8 +1186,6 @@ struct ChiefView: View {
                 } else {
                     if chat.noConversation {
                         Button("Start a new conversation") { chat.startNewConversation() }
-                    } else {
-                        Button(chat.transcript.blocks.isEmpty ? "Connect" : "Reconnect") { chat.reconnect() }
                     }
                     if !chat.takenOver && !chat.noConversation {
                         Menu {
@@ -1073,6 +1224,14 @@ struct ChiefView: View {
             }
             ChiefComposer(chat: chat, heightLimit: composerLimit)
         }.padding()
+        .onAppear { chat.activate() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            chat.activate()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            chat.detach()
+            ReadStore.shared.flush()
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerLimit = $0 * 0.4 }
         .alert("Stop this Chief session?", isPresented: $chat.confirmStop) {
             Button("Stop", role: .destructive) { chat.stop() }

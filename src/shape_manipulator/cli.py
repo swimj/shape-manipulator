@@ -615,6 +615,8 @@ def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
 
 
 def cmd_chief_host(args: argparse.Namespace) -> int:
+    if args.if_detached and not args.reattach:
+        return _failure(args, 2, "--if-detached requires --reattach")
     if args.attach or args.reattach or args.status:
         from . import chief_attach
 
@@ -1837,6 +1839,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--reattach", action="store_true", help="attach only if a chief is already running")
     mode.add_argument("--status", action="store_true", help="inspect the detached chief without taking over")
     mode.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
+    host.add_argument("--if-detached", action="store_true", help="only reattach when no other client is attached")
     host.add_argument("--after", type=int, default=0, help="last event sequence received")
     host.add_argument("--stream", help="require this stream on reconnect or its upgrade record with --attach --resume")
     host.add_argument("--keepalive", action="store_true", help="expect a blank line from the app every 15 seconds")
