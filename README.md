@@ -321,14 +321,29 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. When you switch to a project with a cached snapshot, its latest data and “Updated” time appear immediately while the app refreshes. If the refresh fails, the snapshot stays visible alongside the error.
 
-Use the toolbar or **⌘1** for Chief and **⌘2** for Work. Each fills the window.
+Use the toolbar or View menu for Chief (**⌘1**), Work (**⌘2**) and Inbox (**⌘3**). Each fills the window.
 The **More views** menu (•••) opens Backlog (⌘4), Wiki, Recent activity and
 Project Settings. Press Esc or click the back arrow to return to the primary view.
 The app remembers the last view for each host and project across launches.
 New projects open in Work. The window keeps Chief drafts and the place you were reading.
-Chief and Project Settings work independently of the snapshot, even if it fails.
+Chief, Inbox and Project Settings work independently of the snapshot, even if it fails.
 
-While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **Auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
+**Inbox** collects arrivals from **All projects** on this host. Choose **Current project**
+to narrow the list. **Needs a reply** includes proposals, blocked hand-offs, attached plans
+and PR feedback questions. **Updates** includes PRs opening, fixes, merges, failures,
+brief revisions, research answers and due syncs. Each group shows the newest arrivals first.
+Click a packet notice to open its page in that project's Work view. Other notices expand
+in place. Opening or clicking the checkmark marks a notice read. The × dismisses just that
+notice. Both actions are local to this Mac and leave packet decisions alone.
+
+The app catches up from the event log on each project's refresh, including after a relaunch
+or lost connection. The first read starts at the beginning. Inbox adds no system alerts
+and leaves Chief alone. A failed read shows **Retry** beside that project's error.
+To inspect a page on the mini, run `sm -i <project> notices --after 0 --json`.
+Pass the returned `through_seq` as the next `--after` while `has_more` is true.
+Use `--limit` to request 1–500 notices per page (default 200).
+
+While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **Auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background snapshot reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
 
 Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. After five seconds it shows how long it has been waiting. If that refresh fails, the app displays the error time and retries after 15 seconds. Role tokens stay on the mini.
 

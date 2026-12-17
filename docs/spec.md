@@ -971,13 +971,45 @@ Development and release builds copy the committed `macos/Tangram.icns` into `Con
 
 The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
 
-The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1) and Work (⌘2). More views and the View menu open Backlog (⌘4), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work keeps its list scroll fraction, section and question disclosures and open packet ID in memory per connection.
+The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1), Work (⌘2) and Inbox (⌘3). More views and the View menu open Backlog (⌘4), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work keeps its list scroll fraction, section and question disclosures and open packet ID in memory per connection.
 
-Chief and Project Settings open independently of the first snapshot. Snapshot failures and SSH wait times appear only in the views that use the snapshot. The app keeps each host and instance’s last successful snapshot and fetch time in memory. Switching projects immediately displays that snapshot and its “Updated” time while a fresh snapshot loads. A project without cached data shows the loading indicator. If the selected read fails, the error appears alongside any cached snapshot.
+Chief, Inbox and Project Settings open independently of the first snapshot. Snapshot failures and SSH wait times appear only in the views that use the snapshot. The app keeps each host and instance’s last successful snapshot and fetch time in memory. Switching projects immediately displays that snapshot and its “Updated” time while a fresh snapshot loads. A project without cached data shows the loading indicator. If the selected read fails, the error appears alongside any cached snapshot.
 
 Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. The view shows elapsed wait time after five seconds and timestamps read errors. The app retries a failed refresh of the selected project after 15 seconds.
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
+
+**Inbox** shows arrivals for All projects on the current SSH host or just the Current project.
+Each row names its project. Each group sorts newest first by event timestamp.
+
+- **Needs a reply** includes hand-offs blocked with a question, attached plans ready to join,
+  proposals awaiting a decision, fast-lane flags, reproposals that withdrew go and PR feedback
+  that needs Justin. An unflagged conditional go waits for shaper review.
+- **Updates** includes PR openings, blocked merges, addressed PR feedback, answered research,
+  packet merges, due syncs, run and service failures, and ordinary revisions before or after go.
+
+`sm -i <instance> notices --after SEQ --limit N --json` reads one SQLite transaction in
+read-only mode and skips command history. It returns `notices` in ascending sequence order,
+`through_seq` and `has_more`. The exclusive cursor defaults to zero. The page holds up to
+200 notices by default (1–500). Each notice has `seq`, `ts`, `kind`, `project`, nullable
+`packet_id`, `handle` and `title`, a short `line` and `class` (`needs_reply` or `update`).
+The read advances through silent events up to the next omitted notice or the transaction's
+last event. No role cursor changes. The feed shares selection and labels with the chief
+channel. Catch-up keeps individual event identities even when the live channel combines
+several proposals or suppresses addressed feedback alongside a merge.
+
+Selected and background refreshes start independent SSH reads. Each starts at the saved
+sequence or zero and follows `has_more` immediately. The app atomically replaces one JSON
+file per host and instance under Application Support/Shape Manipulator/Inbox with the rows,
+read state and cursor before using that cursor. Overlapping reads ignore sequences already
+covered, including dismissed notices. Each project retains its last successful page on error.
+Inbox shows that project's error and a retry button. The app catches up when reopened.
+
+Opening a packet notice selects its project, opens Work by packet ID and refreshes the
+snapshot. Work keeps its missing-packet fallback. Other notices expand in place. Opening
+marks the notice read. Mark read and dismiss only edit the local archive. Arrivals leave
+navigation, focus, Chief and drafts alone. Snapshot alerts keep their own baselines and
+revision cursor. They never add Inbox rows and Inbox never sends a system notification.
 
 **Project Settings** reads `sm -i <instance> config --json` on opening, on project
 switch and on Reload settings. This separate SSH read uses the same public view as
