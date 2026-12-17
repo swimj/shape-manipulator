@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -636,6 +637,178 @@ def test_packet_propose_validation(core):
         propose(core, [a])  # already in a packet: no duplicate proposals
 
 
+@pytest.mark.parametrize("first_result, second_result, state", [
+    ("packet_no_go", "packet_no_go", "open"),
+    ("packet_merged", "packet_no_go", "open"),
+    ("packet_no_go", "packet_merged", "open"),
+    ("packet_merged", "packet_merged", "in_packet"),
+    ("run_failed", "packet_merged", "open"),
+    ("packet_merged", "run_failed", "open"),
+])
+def test_split_item_follows_both_deliveries_and_keeps_history(core, first_result, second_result, state):
+    item = core.intake_add(CHIEF, "Offline reads and chat reconnect")["id"]
+    first, second = [propose(core, [item], title=title, partial_item_ids=[item])
+                     for title in ("Offline reads", "Chat reconnect")]
+    before = core.item_get(CHIEF, item)
+    assert before["state"] == "in_packet" and before["packet_id"] == second
+    assert [l["packet_id"] for l in before["packet_links"]] == [first, second]
+    assert all(l["partial"] and l["state"] == "proposed" for l in before["packet_links"])
+    assert core.item_list(CHIEF, "in_packet")[0]["packet_links"] == before["packet_links"]
+    assert core.packet_get(SHAPER, first)["items"][0]["packet_links"] == before["packet_links"]
+    context = core.shaper_context(SHAPER)
+    assert context["open_items"] == []
+    assert context["linked_items"] == [{"id": item, "packet_id": second, "packet_links": before["packet_links"]}]
+    assert [p["partial_item_ids"] for p in context["packets"]] == [[item], [item]]
+
+    def finish(packet, outcome):
+        if outcome == "packet_no_go":
+            core.packet_decide(CHIEF, packet, "no_go")
+        else:
+            core.packet_decide(CHIEF, packet, "go")
+            core.store.append(outcome, actor="harvester", subject=packet)
+
+    finish(second, second_result)
+    remaining = core.item_get(CHIEF, item)
+    assert remaining["state"] == "in_packet" and remaining["packet_id"] == remaining["packet"]["id"] == first
+    assert core.item_list(SHAPER) == []
+    assert core.shaper_context(SHAPER)["linked_items"][0]["packet_links"] == remaining["packet_links"]
+    core.store.rebuild_index()
+    finish(first, first_result)
+    result = core.item_get(CHIEF, item)
+    assert (result["state"], result["packet_id"]) == (state, second)
+    expected = {"packet_no_go": "rejected", "packet_merged": "merged", "run_failed": "failed"}
+    assert [l["state"] for l in result["packet_links"]] == [expected[first_result], expected[second_result]]
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    assert core.item_get(CHIEF, item)["packet_links"] == result["packet_links"]
+    if state == "open":
+        assert core.shaper_context(SHAPER)["open_items"][0]["packet_links"] == result["packet_links"]
+        retry = propose(core, [item], title="Finish the outstanding work")
+        finish(retry, "packet_merged")
+        done = core.item_get(CHIEF, item)
+        assert (done["state"], done["packet_id"]) == ("in_packet", retry)
+        assert [l["packet_id"] for l in done["packet_links"]] == [first, second, retry]
+    else:
+        with pytest.raises(HandleError, match="live packet"):
+            propose(core, [item], partial_item_ids=[item])
+
+
+@pytest.mark.parametrize("minor", [None, False, True])
+def test_revision_can_split_existing_and_add_shared_intake_without_reordering_links(core, minor):
+    item, other = [core.intake_add(CHIEF, text)["id"] for text in ("Split me", "Whole")]
+    older = propose(core, [other])
+    newer = propose(core, [item])
+    created = core.packet_get(CHIEF, newer)["created_seq"]
+    core.packet_revise(SHAPER, newer, "First part", "Only the UI", [item], partial_item_ids=[item])
+    if minor is not None:
+        core.packet_decide(CHIEF, older, "go")
+        core.store.append("packet_queued", actor="dispatcher", subject=older)
+    added = core.packet_revise(SHAPER, older, "Other part", "Only storage", [item], minor=minor,
+                               partial_item_ids=[item])
+    core.packet_revise(SHAPER, newer, "Clarify", "Same goal")
+    packet = core.packet_get(CHIEF, older)
+    assert packet["item_ids"] == [other, item] and packet["partial_item_ids"] == [item]
+    view = core.item_get(SHAPER, item)
+    assert view["packet_id"] == older
+    assert [(l["packet_id"], l["created_seq"], l["partial"]) for l in view["packet_links"]] == [
+        (newer, created, True), (older, added["seq"], True)]
+    assert core.store.verify() == []
+    core.store.rebuild_index()
+    assert core.packet_get(CHIEF, older) == packet
+
+
+@pytest.mark.parametrize("existing_partial, requested_partial", [(False, False), (True, False), (False, True)])
+def test_every_link_must_opt_in_to_sharing(core, existing_partial, requested_partial):
+    item, other, extra = [core.intake_add(CHIEF, text)["id"] for text in ("Shared?", "Other", "Extra")]
+    propose(core, [item], partial_item_ids=[item] if existing_partial else None)
+    packet = propose(core, [other])
+    before = core.store.max_seq()
+    partial = [item] if requested_partial else None
+    with pytest.raises(HandleError, match="in_packet.*partial_item_ids"):
+        propose(core, [item], partial_item_ids=partial)
+    with pytest.raises(HandleError, match="in_packet.*partial_item_ids"):
+        core.packet_revise(SHAPER, packet, "new", "why", [extra, item], partial_item_ids=partial)
+    assert core.store.max_seq() == before
+    assert core.item_get(CHIEF, extra)["state"] == "open"
+
+
+def test_invalid_partial_sets_and_shared_attached_labels_are_checked(core):
+    item, other = [core.intake_add(CHIEF, text)["id"] for text in ("Shared", "Other")]
+    packet = propose(core, [other])
+    for invalid in ([other], [item, item], item, [None]):
+        with pytest.raises(HandleError, match="partial_item_ids"):
+            propose(core, [item], partial_item_ids=invalid)
+        with pytest.raises(HandleError, match="partial_item_ids"):
+            core.packet_revise(SHAPER, packet, "new", "why", [item], partial_item_ids=invalid)
+    core.item_hold(SHAPER, item, "Later")
+    propose(core, [item], partial_item_ids=[item])
+    core.item_label(CHIEF, item, add=["attached"])
+    with pytest.raises(HandleError, match="attached"):
+        propose(core, [item], partial_item_ids=[item])
+    with pytest.raises(HandleError, match="attached"):
+        core.packet_revise(SHAPER, packet, "new", "why", [item], partial_item_ids=[item])
+    propose(core, [item], execution="attached", partial_item_ids=[item])
+    assert core.item_get(CHIEF, item)["revisit_at"] is None
+
+
+def test_superseding_an_abandoned_part_leaves_deferred_sibling_alone(core):
+    item = core.intake_add(CHIEF, "Two parts")["id"]
+    kept, stopped = [propose(core, [item], partial_item_ids=[item]) for _ in range(2)]
+    core.packet_decide(CHIEF, kept, "defer")
+    core.store.append("run_blocked", actor="dispatcher", subject=stopped)
+    core.packet_abandon(SHAPER, stopped, "Change this part")
+    assert core.item_get(CHIEF, item)["packet_id"] == kept
+    with pytest.raises(HandleError, match="in_packet"):
+        core.item_hold(SHAPER, item, "Later")
+    with pytest.raises(HandleError, match="in_packet"):
+        core.item_subsume(SHAPER, item, core.intake_add(CHIEF, "New")["id"], "Overlaps")
+    with pytest.raises(HandleError, match="in_packet"):
+        propose(core, [item], supersedes=stopped)
+    replacement = propose(core, [item], partial_item_ids=[item], supersedes=stopped)
+    for pid in (replacement, kept):
+        core.packet_decide(CHIEF, pid, "go")
+        core.store.append("packet_merged", actor="harvester", subject=pid)
+    core.store.rebuild_index()
+    result = core.item_get(CHIEF, item)
+    assert result["state"] == "in_packet"
+    assert [(l["state"], l["retired_seq"] is None) for l in result["packet_links"]] == [
+        ("merged", True), ("abandoned", False), ("merged", True)]
+
+
+@pytest.mark.parametrize("recovery", ["run_joined", "pr_opened"])
+def test_failed_part_recovery_and_later_dismissal_preserve_item_history(core, recovery):
+    item = core.intake_add(CHIEF, "Two parts")["id"]
+    done, failed = [propose(core, [item], partial_item_ids=[item]) for _ in range(2)]
+    core.store.append("packet_merged", actor="harvester", subject=done)
+    core.store.append("run_failed", actor="dispatcher", subject=failed)
+    assert core.item_get(CHIEF, item)["state"] == "open"
+    core.store.append(recovery, actor="chief", subject=failed)
+    assert core.item_get(CHIEF, item)["state"] == "in_packet"
+    core.store.append("run_failed", actor="harvester", subject=failed)
+    core.packet_dismiss(CHIEF, failed, "Closed on purpose")
+    assert core.item_get(CHIEF, item)["state"] == "open"
+    core.item_hold(SHAPER, item, "Wait")
+    core.item_subsume(SHAPER, item, core.intake_add(CHIEF, "Replacement")["id"], "Covered")
+    core.store.rebuild_index()
+    result = core.item_get(CHIEF, item)
+    assert result["state"] == "subsumed"
+    assert [l["state"] for l in result["packet_links"]] == ["merged", "dismissed"]
+
+
+def test_late_pr_on_a_failed_attempt_still_counts_as_live_after_reshaping(core):
+    item = core.intake_add(CHIEF, "Recover my export")["id"]
+    original = propose(core, [item], partial_item_ids=[item])
+    core.store.append("run_failed", actor="dispatcher", subject=original)
+    retry = propose(core, [item])
+    core.store.append("pr_opened", actor="human:link", subject=original)
+    core.packet_decide(CHIEF, retry, "no_go")
+    view = core.item_get(CHIEF, item)
+    assert (view["state"], view["packet_id"]) == ("in_packet", original)
+    core.store.append("run_failed", actor="harvester", subject=original)
+    assert core.item_get(CHIEF, item)["state"] == "open"
+    assert core.store.verify() == []
+
+
 @pytest.mark.parametrize("event", [None, "packet_go", "packet_discuss", "packet_no_go", "packet_queued",
                                    "run_started", "run_blocked", "pr_opened", "pr_merge_blocked",
                                    "packet_merged", "packet_abandoned", "packet_dismissed"])
@@ -716,7 +889,7 @@ def test_abandon_reopens_items_and_replacement_needs_a_decision(core, stop):
     event, = core.store.events(kinds=["packet_abandoned"])
     assert (event.subject, event.actor, event.payload) == (pid, SHAPER.actor, {"reason": reason})
     assert result["seq"] == event.seq and result["state"] == "abandoned"
-    assert [(i["id"], i["packet_id"]) for i in core.item_list(SHAPER, "open")] == [(i, None) for i in items]
+    assert [(i["id"], i["packet_id"]) for i in core.item_list(SHAPER, "open")] == [(i, pid) for i in items]
 
     revised = propose(core, items, body_md="Check the new behavior.", supersedes=handle)
     assert core.packet_get(CHIEF, revised)["supersedes"] == pid
@@ -760,7 +933,9 @@ def test_defer_frees_slot_and_undefer_restores_the_brief_at_capacity(core):
     packet, = [p for p in ctx["packets"] if p["state"] == "deferred"]
     assert packet["id"] == pkt and packet["decision_note"] == "After launch"
     assert ctx["policy"]["pending_proposals"] == 4 and ctx["policy"]["may_propose"]
-    assert core.packet_get(CHIEF, pkt) == {**original, "state": "deferred", "decision_note": "After launch",
+    deferred = deepcopy(original)
+    deferred["items"][0]["packet_links"][0]["state"] = "deferred"
+    assert core.packet_get(CHIEF, pkt) == {**deferred, "state": "deferred", "decision_note": "After launch",
                                           "updated_seq": parked["seq"]}
     assert packet["item_ids"] == [items[4]] and core.item_get(CHIEF, items[4])["state"] == "in_packet"
     assert core.store.verify() == []

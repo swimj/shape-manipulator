@@ -140,7 +140,7 @@ flowchart LR
   Intake["Intake<br/>through the chief"] -->|compaction 1| Shaper["Shaper<br/>compacts + gates"]
   Shaper -->|packet| Go{"Go / no-go<br/>your judgment"}
   Go -->|go| Coding["Coding system<br/>reads approved work"]
-  Go -->|no-go: back to intake| Intake
+  Go -->|no-go on the last live part| Intake
   Coding -->|merged PR| Completion["Completion packet<br/>you read it"]
   Completion -->|"delta (compaction 2)"| Wiki["Project wiki<br/>current state view"]
   Wiki -->|current state| Shaper

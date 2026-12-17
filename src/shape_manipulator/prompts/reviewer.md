@@ -18,7 +18,7 @@ that Justin can read on its own. State the specific change and why it belongs th
   project details needed to understand the change.
 - `integrate-into-project` is for a local workaround whose lasting fix belongs in
   this project's guidance or code. Draft the intake text asking for that fix.
-  The lesson continues to guide the shaper until the packet containing the item merges.
+  The lesson continues to guide the shaper until every part of the item has merged.
 - `drop` needs a specific reason the lesson no longer applies. Use it as the draft.
 
 Your only write tool is `lesson_propose`. Justin makes decisions through the chief.

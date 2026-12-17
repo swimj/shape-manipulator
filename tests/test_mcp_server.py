@@ -1122,6 +1122,32 @@ def test_chief_prioritizes_approval_and_reads_back_queue(server, monkeypatch):
     assert wakes == [cfg.instance_dir]
 
 
+def test_shaper_splits_intake_in_one_pass(server):
+    cfg, core = server
+    item = payload(call(cfg, "chief", "intake_add", {"text": "Export and import notes"}))["id"]
+
+    def shape(tool, **args):
+        return payload(call(cfg, "shaper", tool, args, run_id="run_split"))
+
+    start = shape("shaper_context")
+    shared = {"item_ids": [item], "partial_item_ids": [item]}
+    packets = [shape("packet_propose", title=part, size="S", body_md=f"{part} notes.",
+                     rationale=f"Only {part.lower()}", **shared) for part in ("Export", "Import")]
+    shape("run_complete", role="shaper", through_seq=start["through_seq"])
+    view = payload(call(cfg, "chief", "item_get", {"id": item}))
+    assert [(l["packet_id"], l["partial"], l["created_seq"]) for l in view["packet_links"]] == [
+        (p["id"], True, p["seq"]) for p in packets]
+    payload(call(cfg, "chief", "packet_decide", {"id": packets[1]["handle"], "decision": "no_go"}))
+    assert shape("item_get", id=item)["packet_id"] == packets[0]["id"]
+    late = payload(call(cfg, "chief", "intake_add", {"text": "Handle CSV and JSON"}))["id"]
+    shape("packet_revise", id=packets[0]["handle"], body_md="Export CSV.", rationale="Only CSV",
+          item_ids=[late], partial_item_ids=[late])
+    assert shape("packet_get", id=packets[0]["id"])["partial_item_ids"] == [item, late]
+    payload(call(cfg, "chief", "packet_decide", {"id": packets[0]["handle"], "decision": "no_go"}))
+    assert shape("item_get", id=item)["state"] == "open"
+    assert core.store.verify() == []
+
+
 def test_shaper_flow_records_run_id_as_actor(server, monkeypatch):
     cfg, core = server
     item = payload(call(cfg, "chief", "intake_add", {"text": "rename the settings page"}))["id"]

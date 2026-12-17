@@ -2907,6 +2907,32 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
     assert core._packet(child)["state"] == "failed"
 
 
+@pytest.mark.parametrize("other_result", ["packet_no_go", "packet_merged"])
+def test_harvest_waits_for_all_parts_of_an_approved_lesson(world, other_result):
+    cfg, core, instance, _ = world
+    lesson = core.intervention_log(CHIEF, propose(core), "Redo", "Missed release steps")["id"]
+    proposal = core.lesson_propose(Caller.for_role("reviewer"), lesson, "integrate-into-project",
+                                   "Prevent repeats", "Document and check release steps.")["proposal_id"]
+    item = core.lesson_decide(CHIEF, proposal, "approve")["item_id"]
+    first, last = [core.packet_propose(SHAPER, title, "S", title, [item], title, partial_item_ids=[item])["id"]
+                   for title in ("Document", "Check")]
+    # Merge the newest link first, so neither merge can rely on items.packet_id.
+    for index, pid in enumerate((last, first)):
+        assert core.lesson_list(CHIEF)[0]["id"] == lesson
+        if pid == first and other_result == "packet_no_go":
+            core.packet_decide(CHIEF, pid, "no_go")
+            break
+        core.packet_decide(CHIEF, pid, "go")
+        gh = FakeGh()
+        dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, branches=(f"part/{index}",)))
+        gh.prs[0]["state"] = "MERGED"
+        harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+        assert core._packet(pid)["state"] == "merged"
+    expected = "integrated" if other_result == "packet_merged" else "active"
+    assert core.lesson_list(CHIEF, expected)[0]["id"] == lesson
+    assert core.store.verify() == []
+
+
 @pytest.mark.parametrize("outcome, title", [("integrate-into-project", None), ("integrate-into-sm", "Release gates")])
 def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, monkeypatch, outcome, title):
     cfg, core, instance, _ = world

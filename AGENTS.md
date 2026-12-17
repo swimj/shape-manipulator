@@ -46,7 +46,13 @@ project codebases ("codelines") and manages the work that flows into them:
   review or unpinning. The minute `sm check-shaper` job removes expired copies.
   `handin_get` then marks them removed.
 - **Shaping** (compaction 1): a Claude role groups intake into work packets or tensions
-  (questions, contradictions, research). It has no web access. When it needs an outside fact,
+  (questions, contradictions, research). The shaper can split one item into separately
+  decidable deliveries. Include the shared ID in both `item_ids` and `partial_item_ids`
+  on each `packet_propose` or `packet_revise` and name the part in each rationale.
+  A revision can mark an existing member partial and preserves earlier marks.
+  Only share an `in_packet` item with at least one live packet and partial coverage
+  on every live link. Otherwise require open or held intake.
+  The shaper has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
   For a hand-off, the rationale names the route and explains why. Use `default` for everyday
@@ -77,7 +83,7 @@ project codebases ("codelines") and manages the work that flows into them:
   and decisions, including explicit requests to rebase a hand-off PR with `pr_rebase`.
   When Justin explicitly confirms a failed packet's PR was closed on purpose, the chief
   calls `packet_dismiss` with his reason. The packet enters the terminal `dismissed`
-  state and its intake items stay `in_packet`.
+  state. Whole items stay `in_packet`. Split items follow all their deliveries.
   On his word `packet_prioritize` sets or clears urgency on an approved, unstarted packet
   or moves it before another approval. The chief reads back the resulting queue.
   On his word it can send his exact guidance to a running hand-off with `chief_steer`,
@@ -134,7 +140,7 @@ project codebases ("codelines") and manages the work that flows into them:
   with `lesson_edit`. Edits preserve pending drafts. Approval locks the lesson's wording.
   When the instance manages the sm issue repository, approving an sm draft creates local
   intake with its title and body. Lessons linked to local intake keep guiding the shaper
-  until harvest sees the packet containing that item merge.
+  until harvest sees all parts of that item merge.
 - **Project context** holds Justin's product intent, including audience, principles,
   attitudes, feel, architecture direction and release vision. Only the chief on his word
   publishes agent-safe Markdown with `context_write` and `context_delete`. Each change
@@ -187,6 +193,14 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - **Event-sourced state.** All control state is an append-only event log in SQLite. Current state
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
+- **Item coverage.** `item_packets` records each link, its creation sequence, partial flag
+  and retirement sequence. Keep a split item `in_packet` while any part is live or
+  all parts merged. With no live part, rejection, abandonment, failure or dismissal
+  leaves outstanding work open. Reusing open or held intake retires the prior attempt.
+  With live siblings, `supersedes` retires only the replaced link for a shared item.
+  Keep the history in `packet_links` on item and packet reads and on the shaper's
+  `open_items` and `linked_items`. Read `packet_id` as the latest live link or,
+  if none is live, the latest link. Check all links for membership and completion.
 - **Handles, not files.** Internal agent roles change control state through typed MCP tools.
   The server limits the tools each role may call. Outside threads submit briefs through the CLI.
 - **Agents are roles, not processes.** The MCP server stays running. The chief host keeps a

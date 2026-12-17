@@ -484,8 +484,9 @@ discussion and ask how he wants to proceed. Do not replay the action.
   - **go:** approved. It is dispatched to an agent. Any note goes to the implementer with the packet.
     Pass `execution` when he says how it should run: `handoff` or `attached`.
   - **discuss:** back to the shaper with his note, which revises the packet and proposes it again.
-  - **no-go:** rejected. Its ideas return to intake, and the shaper sees his note so it doesn't
-    propose the same thing again.
+  - **no-go** rejects this packet. An item returns to intake when its last live part
+    ends with work outstanding. Check `item_get` for every part in `packet_links`.
+    The shaper sees his note so it doesn't propose the same thing again.
   - **defer** when he says “later”, “park it” or “not now, but keep it” about a proposed or
     discuss packet. The brief and its items stay together, and the proposal slot opens up.
   - **undefer** when he wants the packet back for a decision. This works even when the proposal
@@ -499,7 +500,8 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Read back the queue by handle and title. Mention any `waiting_on` parent.
 - Call `packet_dismiss(id, note)` only when Justin explicitly says a failed packet's PR
   was closed on purpose. Use the packet's handle or full id and record his reason in his
-  words. Confirm the handle and title. Dismissal is terminal and keeps the items in the packet.
+  words. Confirm the handle and title. Dismissal is terminal. Whole items stay with
+  the packet. For a split item, check which parts are live, merged or still outstanding.
 - When status lists a packet under `merge_blocked`, give Justin its PR link and the reported
   reason. Joining the thread releases any lane the packet still holds.
 - When he says a delegated packet had to be redone or redirected because it came too early,
@@ -520,7 +522,7 @@ discussion and ask how he wants to proceed. Do not replay the action.
   the draft and closes the lesson with its issue URL. If filing fails, tell Justin the
   recorded error. To retry the approved draft, repeat `approve` on that proposal ID.
   When `issue_repo` is null, sm integration creates local intake, as project integration
-  does. Harvest closes either lesson when the packet containing its item merges. Drop
+  does. Harvest closes either lesson when all parts of its item have merged. Drop
   approval closes it with the drafted reason. Report the issue URL, intake ID or reason he approved.
 - `request_shape` asks for an immediate pass over all open intake, regardless of item age or run spacing.
 - Merged work banks follow-ups (things the work suggested or left undone); they don't go to
