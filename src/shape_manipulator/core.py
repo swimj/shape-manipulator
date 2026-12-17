@@ -22,14 +22,13 @@ from . import command_log, handin_files, inspection, lessons, project_context
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
-from .projector import EXECUTIONS
+from .projector import EXECUTIONS, LIVE_PACKET_STATES
 from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
 ALL_ROLES = (*ROLES, "research")  # Research credentials exist only for the assigned run.
 DIRECTION_PAGE = "direction.md"
 DIRECTION_INDEX_LINE = f"- [Direction]({DIRECTION_PAGE})\n"
-ACTIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "running", "pr_open")
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
     state IN ('running', 'merge_blocked') OR
@@ -482,17 +481,40 @@ class Core:
 
     def _check_items(self, item_ids: list[str]) -> list[dict[str, Any]]:
         _require(isinstance(item_ids, list) and len(item_ids) > 0, "item_ids must be a non-empty list")
+        _require(all(isinstance(i, str) for i in item_ids), "item_ids must contain strings")
         _require(len(set(item_ids)) == len(item_ids), "item_ids has duplicates")
         return [self._item(i) for i in item_ids]
 
-    def _check_packet_items(self, item_ids: list[str], execution: str) -> None:
-        items = self._check_items(item_ids)
-        bad = [f"{i['id']} ({i['state']})" for i in items if i["state"] not in ("open", "held")]
-        _require(not bad, f"items must be open/held; not: {', '.join(bad)}")
+    def _check_packet_items(self, item_ids: list[str], execution: str, partial_item_ids: list[str] | None,
+                            *, existing: list[str] | None = None) -> list[str]:
+        """Validate the requested links under the write lock and return only new members."""
+        items = self._check_items(item_ids) if item_ids or existing is None else []
+        if partial_item_ids is not None:
+            _require(isinstance(partial_item_ids, list) and all(isinstance(i, str) for i in partial_item_ids),
+                     "partial_item_ids must be a list of item IDs")
+            _require(len(set(partial_item_ids)) == len(partial_item_ids), "partial_item_ids has duplicates")
+            _require(set(partial_item_ids) <= set(item_ids), "partial_item_ids must be a subset of item_ids")
+        if existing:
+            items = [i for i in items if i["id"] not in existing]
+        for item in items:
+            if item["state"] in ("open", "held"):
+                continue
+            if item["state"] == "in_packet":
+                # MIN is NULL with no live links, 0 if any one covers the whole item.
+                live = self.store.query_one(f"""
+                    SELECT min(l.partial) FROM item_packets l JOIN packets p ON p.id = l.packet_id
+                    WHERE l.item_id = ? AND p.state IN ({_placeholders(LIVE_PACKET_STATES)})
+                """, (item["id"], *LIVE_PACKET_STATES))
+                if item["id"] in (partial_item_ids or []) and live[0] == 1:
+                    continue
+                raise HandleError(f"item {item['id']} is in_packet. Sharing requires a live packet and "
+                                  "partial_item_ids on this packet and every live packet covering the item.")
+            raise HandleError(f"items must be open/held. {item['id']} is {item['state']}")
         if execution == "handoff":
             labelled = [i["id"] for i in items if "attached" in i["labels"]]
             _require(not labelled, f'Items labelled "attached" cannot join a hand-off ({", ".join(labelled)}). '
                      'Propose them with execution="attached" and route="default".')
+        return [i["id"] for i in items]
 
     def _packets(self, states: tuple[str, ...]) -> list[dict[str, Any]]:
         return _rows(
@@ -1056,13 +1078,14 @@ class Core:
         p["amendments"] = packet_amendments(self.store, p["id"])
         p["steers"] = packet_steers(self.store, p["id"])
         p["items"] = [
-            {k: i[k] for k in ("id", "text", "state", "refs", "labels")}
+            {k: i[k] for k in ("id", "text", "state", "refs", "labels", "packet_id")}
             for i in _rows(
                 self.store.query(
                     f"SELECT * FROM items WHERE id IN ({_placeholders(p['item_ids'])})", p["item_ids"]
                 )
             )
         ]
+        self._add_packet_links(p["items"], [p])
         return p
 
     @handle("chief", "shaper", "compactor", "research")
@@ -1157,6 +1180,32 @@ class Core:
     # Roles are limited on writes, not reads: the chief sees the whole
     # control plane so it can judge new ideas and work through open questions.
 
+    def _add_packet_links(self, items: list[dict], packets: tuple | list = ()) -> None:
+        """Read each item's history once, including parts outside the packet list."""
+        by_id = {item["id"]: item for item in items}
+        partial = set()
+        for item in items:
+            item["packet_links"] = []
+        if by_id:
+            rows = self.store.query("""
+                SELECT l.item_id, l.packet_id, l.created_seq, l.partial, l.retired_seq, p.handle, p.title, p.state
+                FROM item_packets l JOIN packets p ON p.id = l.packet_id
+                WHERE l.item_id IN (SELECT value FROM json_each(?)) ORDER BY l.created_seq
+            """, (dumps(list(by_id)),))
+            for row in rows:
+                link = dict(row)
+                item_id = link.pop("item_id")
+                link["partial"] = bool(link["partial"])
+                if link["partial"]:
+                    partial.add((item_id, link["packet_id"]))
+                by_id[item_id]["packet_links"].append(link)
+        for item in items:
+            # Whole-item rejection and abandonment clear the legacy index pointer.
+            if not item["packet_id"] and item["packet_links"]:
+                item["packet_id"] = item["packet_links"][-1]["packet_id"]
+        for p in packets:
+            p["partial_item_ids"] = [i for i in p["item_ids"] if (i, p["id"]) in partial]
+
     def _item_view(self, item: dict[str, Any]) -> dict[str, Any]:
         out = {k: item[k] for k in ("id", "text", "refs", "labels", "state", "packet_id", "subsumed_by", "note", "revisit_at")}
         out["age_hours"] = self._age_hours(item["created_seq"])
@@ -1194,12 +1243,14 @@ class Core:
             view = self._item_view(item)
             view["tensions"] = [t["id"] for t in self._tensions_for_item(item["id"]) if t["state"] == "open"]
             out.append(view)
+        self._add_packet_links(out)
         return out
 
     @handle("chief", "shaper", "research")
     def item_get(self, caller: Caller, id: str) -> dict[str, Any]:
         row = self._item(id)
         item = self._item_view(row)
+        self._add_packet_links([item])
         if row["handin_id"]:
             item.update(handin_id=row["handin_id"], body=row["body"],
                         attachments=self._handin(row["handin_id"])["attachments"])
@@ -1418,6 +1469,14 @@ class Core:
             items = _rows(self.store.query(f"SELECT i.*, e.ts AS created_at FROM {ITEMS_WITH_BRIEFS} i"
                                            " JOIN events e ON e.seq = i.created_seq WHERE state IN ('open', 'held')"
                                            " AND (revisit_at IS NULL OR revisit_at <= ?) ORDER BY created_seq", (now,)))
+            packets = self._packets(LIVE_PACKET_STATES)
+            # Include blocked hand-offs even when their bodies stay out of the pass.
+            linked_ids = {i for p in packets for i in p["item_ids"]}
+            linked_items = _rows(self.store.query(
+                "SELECT id, packet_id FROM items WHERE state = 'in_packet'"
+                " AND id IN (SELECT value FROM json_each(?)) ORDER BY created_seq",
+                (dumps(sorted(linked_ids)),)))
+            self._add_packet_links(items + linked_items, packets)
             if explicit:
                 cutoff = max((item["created_at"] for item in items), default=now)
             else:
@@ -1463,8 +1522,9 @@ class Core:
             "through_seq": through,
             "new_events": events,
             "open_items": items,
+            "linked_items": linked_items,
             "held_not_due": held_not_due,
-            "packets": [{**p, "route": packet_route_name(p, routes)} for p in self._packets((*ACTIVE_PACKET_STATES, "blocked", "merge_blocked"))
+            "packets": [{**p, "route": packet_route_name(p, routes)} for p in packets
                         if p["state"] != "blocked" or p["stop_reason"] == "plan_ready"],
             "open_tensions": self._open_tensions(),
             "newly_blocked": blocked_without_tension(self.store),
@@ -1543,6 +1603,7 @@ class Core:
         supersedes: str | None = None,
         builds_on: str | None = None,
         route: str = "default",
+        partial_item_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
@@ -1554,7 +1615,7 @@ class Core:
         self._check_route(route, cfg)
         packet_id = new_id("pkt")
         with self.store.transaction():
-            self._check_packet_items(item_ids, execution)
+            self._check_packet_items(item_ids, execution, partial_item_ids)
             self._observe_due_holds(utc_iso(self.clock()))
             awaiting = self._awaiting_count()
             limit = cfg.policy["max_pending_proposals"]
@@ -1578,6 +1639,7 @@ class Core:
                     "size": size,
                     "body_md": body_md,
                     "item_ids": item_ids,
+                    **({"partial_item_ids": partial_item_ids} if partial_item_ids else {}),
                     "rationale": rationale,
                     "wiki_refs": wiki_refs or [],
                     "execution": execution,
@@ -1602,6 +1664,7 @@ class Core:
     def packet_revise(
         self, caller: Caller, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
         minor: bool | None = None, builds_on: str | None = None, route: str | None = None,
+        partial_item_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
@@ -1625,11 +1688,12 @@ class Core:
                 _require(minor is None, f"packet {p['handle']} is {p['state']}. Omit minor for a pending proposal")
                 kind = "packet_revised"
             held_lane = holds_handoff_lane(self.store, p["id"])
-            added = [i for i in (item_ids or []) if i not in p["item_ids"]]
+            added = self._check_packet_items(item_ids or [], p["execution"], partial_item_ids, existing=p["item_ids"])
             if added:
-                self._check_packet_items(added, p["execution"])
                 self._observe_due_holds(utc_iso(self.clock()))
             payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
+            if partial_item_ids:
+                payload["partial_item_ids"] = partial_item_ids
             if route is not None:
                 _require(p["execution"] == "handoff" or route == "default", "named routes apply only to hand-offs")
                 _require(not minor or self._route(p) == route, "changing the approved route requires a fresh go")

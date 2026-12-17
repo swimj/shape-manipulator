@@ -365,7 +365,8 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
         """Read a packet by id or handle, including its state, recorded worktree path, body,
-        items, amendments and steers with their authors and delivery states. [all roles]"""
+        partial_item_ids, items with their packet_links and states, amendments and steers
+        with their authors and delivery states. [all roles]"""
         return await call(ctx, "packet_get", id=id)
 
     @registry.add_tool
@@ -408,7 +409,7 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def packet_dismiss(ctx: Context, id: str, note: str) -> dict[str, Any]:
         """Resolve a failed packet by handle or full id only when Justin explicitly says the PR
-        was closed deliberately. Record his reason in note. Its items stay in the packet. [chief]"""
+        was closed deliberately. Record his reason in note. This leaves other parts alone. [chief]"""
         return await call(ctx, "packet_dismiss", id=id, note=note)
 
     @registry.add_tool
@@ -435,13 +436,15 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def item_list(ctx: Context, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
         """List intake with its state, text, refs, labels, disposition note, revisit time and open tensions.
+        Each item's packet_links give all packets, their states and partial coverage.
         Omit state for open and held items, or choose open, held, in_packet, subsumed or dropped.
         A dropped item's note gives Justin's reason. Supply a label for an exact match. [chief, shaper, research]"""
         return await call(ctx, "item_list", state=state, label=label)
 
     @registry.add_tool
     async def item_get(ctx: Context, id: str) -> dict[str, Any]:
-        """Read an intake item's current state, disposition note, packet, subsuming item, tensions
+        """Read an intake item's current state, disposition note, packet_links (all packets,
+        states and partial coverage), most recent live or last packet, subsuming item, tensions
         and later references. Accepted outside briefs include the original body, handin_id
         and attachment paths. [chief, shaper, research]"""
         return await call(ctx, "item_get", id=id)
@@ -539,7 +542,8 @@ def registered_tools() -> list[Tool]:
     async def shaper_context(ctx: Context) -> dict[str, Any]:
         """Everything a shaper run needs: new events since its cursor, open items and due holds with ages,
         a count of future holds, active and deferred packets, open tensions, the wiki index, shared context digest and index,
-        every active lesson, policy. [shaper]"""
+        every active lesson, policy. Check packet_links on open_items and linked_items for each
+        delivery's state and partial coverage. [shaper]"""
         return await call(ctx, "shaper_context")
 
     @registry.add_tool
@@ -555,8 +559,12 @@ def registered_tools() -> list[Tool]:
         supersedes: str | None = None,
         builds_on: str | None = None,
         route: str = "default",
+        partial_item_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Propose a work packet (size S, M or L) built from open or held items. Cite the wiki pages
+        """Propose a work packet (size S, M or L) built from open or held items.
+        To split one item across distinct deliveries, include its ID in both item_ids and
+        partial_item_ids on every packet and say which part this one covers in rationale.
+        Only items with live, exclusively partial coverage can be shared. Cite the wiki pages
         relied on in wiki_refs. An L packet's rationale must say why it can't be split.
         If any item has the "attached" label, use execution="attached" and route="default".
         Otherwise suggest "attached" when Justin wants to work alongside it, else "handoff".
@@ -567,12 +575,12 @@ def registered_tools() -> list[Tool]:
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
             rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes, builds_on=builds_on,
-            route=route,
+            route=route, partial_item_ids=partial_item_ids,
         )
 
     @registry.add_tool
     async def packet_abandon(ctx: Context, id: str, reason: str) -> dict[str, Any]:
-        """Abandon a blocked or failed packet and reopen its intake. Explain how Justin's
+        """Abandon a blocked or failed packet. Items with another live part stay in_packet. Explain how Justin's
         recorded answer changes the brief or rules out the work done. [shaper]"""
         return await call(ctx, "packet_abandon", id=id, reason=reason)
 
@@ -586,8 +594,12 @@ def registered_tools() -> list[Tool]:
     async def packet_revise(
         ctx: Context, id: str, body_md: str, rationale: str, item_ids: list[str] | None = None,
         minor: bool | None = None, builds_on: str | None = None, route: str | None = None,
+        partial_item_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """Supply the full revised body and rationale, optionally adding open or held items.
+        To mark a new or existing member partial, include it in both item_ids and partial_item_ids
+        and explain this delivery in rationale. Existing partial marks persist. Only share an
+        in_packet item when every live packet covers it in part.
         Items labelled "attached" can only join an attached packet. Revisions keep execution fixed.
         Set builds_on to a parent handle or id, omit to keep it, or pass an empty string to clear it.
         Omit route to keep the packet’s routing, or set it to a name from shaper_context.routes. A change after go requires minor=false.
@@ -596,7 +608,8 @@ def registered_tools() -> list[Tool]:
         for changes to scope or acceptance that need a fresh go. Use packet_review for pending
         fast-lane review and run_steer for an active Codex hand-off. [shaper]"""
         return await call(ctx, "packet_revise", id=id, body_md=body_md, rationale=rationale,
-                          item_ids=item_ids, minor=minor, builds_on=builds_on, route=route)
+                          item_ids=item_ids, minor=minor, builds_on=builds_on, route=route,
+                          partial_item_ids=partial_item_ids)
 
     @registry.add_tool
     async def tension_open(ctx: Context, title: str, body: str | None = None, item_ids: list[str] | None = None,
