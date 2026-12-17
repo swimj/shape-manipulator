@@ -263,7 +263,10 @@ share the toolbar picker. More views opens Backlog (⌘4), Wiki, Recent activity
 and Project Settings. Esc returns to the primary view. Keep editing keys and
 sheet cancellation local. `macos/Workspace.swift` remembers the last view and
 primary view per SSH host and instance in user defaults, defaulting to Work.
-Work keeps its scroll fraction and disclosure state in memory. Preferences (⌘,)
+Work keeps the list scroll fraction, section and question disclosures and open packet ID
+in memory per connection. Each compact packet row opens its page. Use
+`ProjectViewState.openPacket(_:)` to navigate by ID. Resolve the packet from the current
+snapshot on each refresh. Keep Back to Work and Esc available if it disappears. Preferences (⌘,)
 holds the SSH host and auto-refresh interval. Snapshot errors and freshness
 belong to snapshot views. Chief and Project Settings can open before any snapshot.
 
@@ -347,7 +350,7 @@ rebuild comparison in memory per host and instance. A change in the live snapsho
 snapshot. Older minis ignore the environment variable and supply the wiki inline.
 All snapshot reads skip the CLI command log.
 
-Work rows accept confirmed go, no-go and defer on proposals and discussions, undefer on
+Work packet pages accept confirmed go, no-go and defer on proposals and discussions, undefer on
 deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
 PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
 harvest observed a conflict. A pending rebase or feedback job hides the button.
@@ -362,7 +365,7 @@ Both CLI status formats show the actions and preserve the chief’s app-action c
 
 The Work view places Open questions immediately after Needs you, ahead of In progress.
 Deferred packets appear in their own section after Queued, collapsed by default.
-Clicking an attach command in an expanded packet row copies it and briefly shows “Copied” beside it.
+Clicking an attach command on the packet page copies it and briefly shows “Copied” beside it.
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
 Run records show the agent role and any recorded duration in Recent activity.
 The Hand-off steers group and `sm status` show the 20 most recently updated steers on open packets, including failed packets.
@@ -517,9 +520,9 @@ At dispatch each named route supplies one model and effort from its `[routes.NAM
 The built-in `default` uses the effective instance settings. On Justin's word the chief can
 select a route by name or pin model or effort with `packet_route` or the go decision.
 An empty `implementer` object restores the default.
-The Mac Work list marks named routes and pinned packets. Expand a waiting packet to see what
-its route currently resolves to or which keys the chief pinned. A running row shows the
-actual settings. Dispatch logs a missing named route or a failed catalog check and uses
+The Mac Work list marks named routes and pinned packets. Open a waiting packet to see what
+its route currently resolves to or which keys the chief pinned. The page shows actual settings
+for a running packet. Dispatch logs a missing named route or a failed catalog check and uses
 instance defaults. Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback or a rebase conflict.

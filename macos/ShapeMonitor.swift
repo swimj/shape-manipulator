@@ -464,8 +464,14 @@ private struct Overview: View {
                   window.attachedSheet == nil else { return event }
             let modifiers = event.modifierFlags.intersection([.control, .shift, .option, .command, .function])
             guard (window.firstResponder as? NSTextView)?.isEditable != true else { return event }
-            if event.keyCode == kVK_Escape, modifiers.subtracting(.function).isEmpty, !view.isPrimary {
-                show(workspace[connection].primary)
+            if event.keyCode == kVK_Escape, modifiers.subtracting(.function).isEmpty {
+                if !view.isPrimary {
+                    show(workspace[connection].primary)
+                } else if view == .work, workspace[connection].packetID != nil {
+                    workspace[connection].backToList()
+                } else {
+                    return event
+                }
                 return nil
             }
             guard event.keyCode == kVK_Tab, projects.count > 1 else { return event }
@@ -749,7 +755,6 @@ private struct Row<Label: View, Detail: View>: View {
     let id: String
     @Binding var toggled: Set<String>
     var startsExpanded = false
-    var showsDivider = true
     @ViewBuilder let label: Label
     @ViewBuilder let detail: Detail
     var body: some View {
@@ -769,7 +774,7 @@ private struct Row<Label: View, Detail: View>: View {
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             if open { detail.padding(.leading, 18).padding(.top, 2).padding(.bottom, 10) }
-            if showsDivider { Divider() }
+            Divider()
         }
     }
 }
@@ -798,8 +803,8 @@ private struct PacketTitle: View {
             if packet.waitingOnShaper {
                 Text("Waiting on shaper").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
-            if packet.state == "pr_open", packet.feedback_stage == nil {
-                Text(["MERGED", "CLOSED"].contains(packet.pr_state ?? "") ? "Awaiting harvest" : "PR open").font(.caption).foregroundStyle(.secondary).fixedSize()
+            if packet.state == "pr_open", ["MERGED", "CLOSED"].contains(packet.pr_state ?? "") {
+                Text("Awaiting harvest").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             if packet.state == "merge_blocked", packet.feedback_stage == nil {
                 Text("PR needs merge").font(.caption).foregroundStyle(.secondary)
@@ -903,16 +908,15 @@ private struct RunActivityRow: View {
                 .onTapGesture { expanded.toggle() }
             }
         }
-        .font(.caption)
-        .padding(.leading, 18)
-        .padding(.bottom, 5)
-        Divider()
+        .font(.callout)
     }
 }
 
-private struct MergedPacketRow: View {
+private struct PacketDetail: View {
     let packet: Packet
-    @Binding var expanded: Bool
+    let snapshot: Snapshot
+    let confirm: (Packet, PacketAction) -> Void
+    @ViewState private var activityExpanded = false
 
     private var prLinks: AttributedString {
         var links = AttributedString()
@@ -929,39 +933,92 @@ private struct MergedPacketRow: View {
         return links
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            PacketTitle(packet: packet).fontWeight(.semibold)
-            if let summary = packet.completion?.summary, !summary.isEmpty {
-                Markdown.inline(summary)
-                    .lineLimit(expanded ? nil : 3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PacketTitle(packet: packet).font(.title3.weight(.semibold)).textSelection(.enabled)
+            Text(verbatim: packet.statusLabel).foregroundStyle(.secondary)
+            if let settings = packet.handoffSettings(routes: snapshot.implementer_routes) {
+                Text(verbatim: settings).font(.callout).foregroundStyle(.secondary)
             }
-            let links = prLinks
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if !links.characters.isEmpty { Text(links) }
-                if packet.completion != nil {
-                    Spacer(minLength: 0)
-                    Button {
-                        expanded.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(expanded ? "Hide details" : "Details")
-                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        }
-                    }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                }
-            }.font(.callout)
-            if expanded, let completion = packet.completion {
-                CompletionDetails(completion: completion)
+            if let parent = packet.parentLabel(in: snapshot) {
+                Text(verbatim: "Builds on " + parent)
+            }
+            if let waiting = packet.waiting_on {
+                Text(verbatim: "Waiting on " + waiting)
+            }
+            if let issue = packet.dependency_issue {
+                Text(verbatim: "Dependency issue · parent " + issue).foregroundStyle(.orange)
+            }
+            if let command = packet.attach_command {
+                AttachCommandButton(command: command).id(command)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 8)
-        Divider()
+    }
+
+    @ViewBuilder
+    private var pullRequest: some View {
+        let links = prLinks
+        let state = packet.state == "merged" ? "MERGED" : packet.pr_state
+        if !links.characters.isEmpty || state != nil {
+            HStack(alignment: .firstTextBaseline) {
+                if links.characters.isEmpty { Text("Pull request") }
+                else { Text(links) }
+                if let state {
+                    // A failed harvest can leave the earlier PR observation in the snapshot.
+                    Text(packet.state == "failed" ? "Last recorded as " + state.lowercased() : state.capitalized)
+                        .foregroundStyle(.secondary)
+                }
+                if packet.pr_conflicting == 1, ["pr_open", "merge_blocked"].contains(packet.state) {
+                    Text("Merge conflict").foregroundStyle(.orange)
+                }
+            }
+        }
+        if let stage = packet.feedback_stage {
+            Text(verbatim: "PR feedback · " + stage.replacingOccurrences(of: "_", with: " "))
+        }
+        if let question = packet.feedback_question { note("PR feedback question", question) }
+        if let restack = packet.restack_note { note("Restack", restack) }
+    }
+
+    private func note(_ title: String, _ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            Markdown(message)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                status
+                if let decision = packet.decision_note { note("Decision note", decision) }
+                if let question = packet.question { note("Question", question) }
+                if let failure = packet.failure { note("Failure", failure) }
+                pullRequest
+                if !packet.actions.isEmpty {
+                    HStack(spacing: 8) {
+                        ForEach(packet.actions, id: \.self) { action in
+                            Button(action.label) { confirm(packet, action) }
+                        }
+                    }
+                }
+                if let entries = packet.activity, let started = packet.run_started_at.flatMap(snapshotDate) {
+                    Divider()
+                    RunActivityRow(started: started, entries: entries, expanded: $activityExpanded)
+                }
+                if let completion = packet.completion {
+                    Divider()
+                    Text("Completion").font(.title3.weight(.semibold))
+                    if !completion.summary.isEmpty { Markdown(completion.summary) }
+                    CompletionDetails(completion: completion)
+                }
+                Divider()
+                Text("Brief").font(.title3.weight(.semibold))
+                Markdown(packet.body_md)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20).padding(.vertical, 14)
+        }
     }
 }
 
@@ -1054,60 +1111,23 @@ struct WorkView: View {
 
     @ViewBuilder
     private func packetRow(_ packet: Packet) -> some View {
-        if packet.state == "merged" {
-            MergedPacketRow(packet: packet, expanded: expansion("merged:" + packet.id))
-        } else {
-            let started = packet.activity != nil
-                ? packet.run_started_at.flatMap(snapshotDate) : nil
-            Row(id: packet.id, toggled: $state.expanded, showsDivider: started == nil && packet.actions.isEmpty) {
-                VStack(alignment: .leading, spacing: 4) {
-                    PacketTitle(packet: packet)
-                    if let note = packet.dependencyNote {
-                        Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
-                    }
-                    if let note = packet.restack_note {
-                        Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
-                    }
-                    if let question = packet.feedback_question, ["pr_open", "merge_blocked"].contains(packet.state) {
-                        Markdown.inline(question).font(.callout)
-                    }
-                    if let settings = packet.handoffSettings(expanded: state.expanded.contains(packet.id),
-                                                            routes: snapshot.implementer_routes) {
-                        Text(verbatim: settings).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if packet.waitingOnShaper || packet.state == "deferred", let note = packet.decision_note {
-                        Text(verbatim: note).font(.callout).foregroundStyle(.secondary)
-                            .lineLimit(state.expanded.contains(packet.id) ? nil : 2)
-                    }
+        Button {
+            state.openPacket(packet.id)
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    PacketTitle(packet: packet).lineLimit(1)
+                    let summary = [packet.statusLabel, packet.routeSummary, packet.dependencyNote]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-            } detail: {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(packet.state.replacingOccurrences(of: "_", with: " ") + " · " + packet.execution)
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let command = packet.attach_command {
-                        AttachCommandButton(command: command).id(command)
-                    }
-                    if let message = packet.question ?? packet.failure { Markdown(message).bold() }
-                    Markdown(packet.body_md)
-                    if let link = packet.pr_url, let url = URL(string: link), url.scheme == "https" {
-                        Link("Open pull request", destination: url)
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }
-            if !packet.actions.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(packet.actions, id: \.self) { action in
-                        Button(action.label) { confirm(packet, action) }
-                    }
-                }
-                .controlSize(.small).padding(.leading, 18).padding(.bottom, 6)
-                if started == nil { Divider() }
-            }
-            if let started {
-                RunActivityRow(started: started, entries: packet.activity ?? [],
-                               expanded: expansion("run:" + (packet.run_id ?? packet.id)))
-            }
+            .padding(.vertical, 6).contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        Divider()
     }
 
     @ViewBuilder
@@ -1126,6 +1146,33 @@ struct WorkView: View {
     }
 
     var body: some View {
+        ZStack {
+            // Preserve the actual list scroll view and its exact offset while reading a packet.
+            list
+                .opacity(state.packetID == nil ? 1 : 0)
+                .allowsHitTesting(state.packetID == nil)
+                .disabled(state.packetID != nil)
+                .accessibilityHidden(state.packetID != nil)
+            if let id = state.packetID {
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { state.backToList() } label: {
+                        Label("Back to Work", systemImage: "chevron.left")
+                    }
+                    .buttonStyle(.plain).help("Back to Work (Esc)")
+                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    Divider()
+                    if let packet = state.selectedPacket(in: snapshot) {
+                        PacketDetail(packet: packet, snapshot: snapshot, confirm: confirm).id(id)
+                    } else {
+                        Text("This packet is no longer available.").foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+        }
+    }
+
+    private var list: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 sections
@@ -1137,7 +1184,7 @@ struct WorkView: View {
             }
             .onAppear {
                 // Align the same fraction of the content and viewport, including
-                // positions inside a long expanded packet on macOS 14.
+                // positions inside a long open question on macOS 14.
                 if state.workScroll > 0 {
                     proxy.scrollTo("work", anchor: UnitPoint(x: 0, y: state.workScroll))
                 }
