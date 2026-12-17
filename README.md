@@ -79,6 +79,14 @@ gets a checkout pinned for each pass. Both report missing project facts for the 
 Investigator usage appears under `chief` with subject `investigator` in `sm runs`. Use
 `sm -i <project> chief --dry-run` to inspect the agent definitions and tool lists.
 
+For a report to read later, ask the chief to research a question in the background.
+Say “have Codex research this” or name Claude to choose the agent for one question.
+Claude is the default. Choose **Project Settings → Lessons and research** or run
+`sm -i <project> config policy.research_agent codex` to use Codex for new questions.
+The chief tells you if the requested agent is unavailable. `sm status` shows the agent
+beside each question. Use `sm -i <project> call research_get id=q-37` to read a report.
+`sm runs` shows Claude costs and Codex token counts.
+
 Give every agent the same product background by approving a short `DIGEST.md` with the chief.
 Keep release vision, architecture direction and feel in separate documents as needed.
 sm publishes these and an index to a read-only folder beside the checkout.
@@ -348,7 +356,7 @@ While the window is open, the app discovers projects and refreshes every project
 Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. After five seconds it shows how long it has been waiting. If that refresh fails, the app displays the error time and retries after 15 seconds. Role tokens stay on the mini.
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
-reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes,
+reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes, the default research agent,
 chief shell access or idle timeout, the project context folder, the runbook path, implementer defaults or a named route. You can also
 add or remove routes and set or clear temporary overrides. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
