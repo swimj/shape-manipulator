@@ -1,6 +1,25 @@
 import Foundation
 import OSLog
 
+enum NoticeClass: String, Codable, CaseIterable {
+    case needsReply = "needs_reply", update
+
+    var heading: String { self == .needsReply ? "Needs a reply" : "Updates" }
+}
+
+struct InboxNotice: Codable {
+    let seq: Int
+    let ts, kind, project, line: String
+    let packet_id, handle, title: String?
+    let `class`: NoticeClass
+}
+
+struct NoticePage: Decodable {
+    let through_seq: Int
+    let has_more: Bool
+    let notices: [InboxNotice]
+}
+
 struct Packet: Decodable, Identifiable {
     let id, title, state, execution, body_md: String
     let handle, size: String?
@@ -585,6 +604,12 @@ struct Connection: Hashable {
     func save(_ draft: SettingsDraft, restart: Bool) async throws {
         try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
                           timeout: restart ? nil : 30) { _ in () }
+    }
+
+    func notices(after cursor: Int) async throws -> NoticePage {
+        try await command("notices", arguments: ["--after", String(cursor), "--json"], sshConfig: nil) {
+            try JSONDecoder().decode(NoticePage.self, from: $0)
+        }
     }
 
     func heartbeat(sshConfig: URL? = nil) async throws -> Int {

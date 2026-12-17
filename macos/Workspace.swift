@@ -2,11 +2,11 @@ import CoreGraphics
 import Foundation
 
 enum Destination: String {
-    case chief = "Chief", work = "Work"
+    case chief = "Chief", work = "Work", inbox = "Inbox"
     case backlog = "Backlog", wiki = "Wiki", activity = "Recent activity", settings = "Project Settings"
 
-    var isPrimary: Bool { self == .chief || self == .work }
-    var usesSnapshot: Bool { self != .chief && self != .settings }
+    var isPrimary: Bool { self == .chief || self == .work || self == .inbox }
+    var usesSnapshot: Bool { self != .chief && self != .settings && self != .inbox }
 }
 
 struct ProjectViewState {

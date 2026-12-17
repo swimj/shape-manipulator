@@ -123,6 +123,7 @@ private struct ProjectCommands: Commands {
             Group {
                 Button("Chief") { selection?.show(.chief) }.keyboardShortcut("1")
                 Button("Work") { selection?.show(.work) }.keyboardShortcut("2")
+                Button("Inbox") { selection?.show(.inbox) }.keyboardShortcut("3")
                 Button("Backlog") { selection?.show(.backlog) }.keyboardShortcut("4")
                 Button("Wiki") { selection?.show(.wiki) }
                 Button("Recent activity") { selection?.show(.activity) }
@@ -186,6 +187,7 @@ private struct Overview: View {
     @ViewState private var discoveryError: String?
     @ViewState private var heartbeatError: String?
     @ViewState private var snapshots = LiveSnapshotCache()
+    @ViewState private var inbox = InboxModel()
     @ViewState private var chiefs = ChiefChats()
     @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
     @StateObject private var wikiCache = WikiCache()
@@ -282,6 +284,7 @@ private struct Overview: View {
             PreferencesForm(host: host, interval: refreshInterval) { newHost, interval in
                 refreshInterval = interval
                 if host != newHost {
+                    inbox.stop()
                     projects = []
                     discoveryError = nil
                     select("")
@@ -296,6 +299,7 @@ private struct Overview: View {
             if !host.isEmpty { refresh() }
         }
         .onDisappear {
+            inbox.stop()
             chiefs.existing(connection)?.detach()
             if let projectKeyMonitor { NSEvent.removeMonitor(projectKeyMonitor) }
             projectKeyMonitor = nil
@@ -371,6 +375,7 @@ private struct Overview: View {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
         }
         guard !Task.isCancelled, request == nextBackground else { return }
+        inbox.refresh(request.connection)
         let next = try? await refreshes.snapshot(for: request.connection, background: true)
         guard !Task.isCancelled, request == nextBackground else { return }
         // A failed attempt keeps the cached snapshot and uses the regular interval.
@@ -385,6 +390,13 @@ private struct Overview: View {
             }
         } else if view == .chief {
             ChiefView(chat: chiefs.chat(for: connection))
+        } else if view == .inbox {
+            InboxView(model: inbox, selected: connection, projects: projects, discoveryError: discoveryError) { item in
+                item.open(in: &workspace)
+                if item.connection != connection { select(item.connection.instance) }
+                // The notice can arrive ahead of the snapshot, even on the selected project.
+                refresh(discoverProjects: false)
+            }
         } else if let snapshot {
             switch view {
             case .work:
@@ -399,7 +411,7 @@ private struct Overview: View {
                 else if let sequence = snapshot.wiki_seq {
                     WikiTab(connection: connection, sequence: sequence, cache: wikiCache)
                 }
-            case .settings, .chief: EmptyView()
+            case .settings, .chief, .inbox: EmptyView()
             }
         } else {
             placeholder
@@ -515,8 +527,9 @@ private struct Overview: View {
                 Picker("View", selection: Binding(get: { view }, set: show)) {
                     Text("Chief").tag(Destination.chief)
                     Text("Work").tag(Destination.work)
+                    Text("Inbox").tag(Destination.inbox)
                 }
-                .labelsHidden().pickerStyle(.segmented).fixedSize().help("Chief (⌘1) or Work (⌘2)")
+                .labelsHidden().pickerStyle(.segmented).fixedSize().help("Chief (⌘1), Work (⌘2) or Inbox (⌘3)")
                 .disabled(instance.isEmpty)
             } else {
                 Button { show(workspace[connection].primary) } label: {
@@ -554,6 +567,7 @@ private struct Overview: View {
             }
             guard !instance.isEmpty else { return }
             let selected = connection
+            inbox.refresh(selected)
             let cursor = UserDefaults.standard.object(forKey: selected.revisionCursorKey) as? Int
             do {
                 let next = try await refreshes.snapshot(for: selected, revisionsAfter: cursor)
@@ -1214,6 +1228,86 @@ struct WorkView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20).padding(.vertical, 14)
+    }
+}
+
+private struct InboxView: View {
+    @ObservedObject var model: InboxModel
+    let selected: Connection
+    let projects: [String]
+    let discoveryError: String?
+    let open: (InboxItem) -> Void
+    @ViewState private var currentOnly = false
+    @ViewState private var expanded: Set<InboxItem.ID> = []
+
+    var body: some View {
+        let connections = InboxModel.connections(selected: selected, projects: projects, currentOnly: currentOnly)
+        let items = model.items(for: connections)
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Show", selection: $currentOnly) {
+                Text("All projects").tag(false)
+                Text("Current project").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().fixedSize().padding(.horizontal)
+            List {
+                if let discoveryError { Text(discoveryError).foregroundStyle(.secondary) }
+                ForEach(connections, id: \.self) { connection in
+                    if let error = model.errors[connection] {
+                        HStack {
+                            Text(verbatim: connection.instance + " · " + error)
+                                .foregroundStyle(.secondary).textSelection(.enabled)
+                            Spacer()
+                            Button("Retry") { model.refresh(connection) }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+                if items.isEmpty { Text("No notices yet.").foregroundStyle(.secondary) }
+                ForEach(NoticeClass.allCases, id: \.self) { group in
+                    let rows = items.filter { $0.notice.class == group }
+                    if !rows.isEmpty {
+                        Section(group.heading) {
+                            ForEach(rows) { item in row(item) }
+                        }
+                    }
+                }
+            }.listStyle(.inset)
+        }.padding(.top, 12)
+    }
+
+    private func row(_ item: InboxItem) -> some View {
+        let notice = item.notice
+        let date = snapshotDate(notice.ts)
+        return HStack(spacing: 12) {
+            Button {
+                Task { await model.mark(item) }
+                if notice.packet_id != nil { open(item) }
+                else if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(verbatim: item.connection.instance).foregroundStyle(.secondary)
+                        Text(verbatim: notice.line).fontWeight(item.read ? .regular : .semibold)
+                        Spacer()
+                        Text(date?.formatted(.dateTime.month().day().hour().minute()) ?? notice.ts)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let title = notice.title {
+                        Text(verbatim: [notice.handle, title].compactMap { $0 }.joined(separator: " · "))
+                            .lineLimit(2)
+                    } else if expanded.contains(item.id) {
+                        Text(date?.formatted(date: .complete, time: .standard) ?? notice.ts)
+                            .foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if !item.read {
+                Button { Task { await model.mark(item) } } label: {
+                    Label("Mark read", systemImage: "checkmark.circle")
+                }.help("Mark read")
+            }
+            Button { Task { await model.mark(item, dismiss: true) } } label: {
+                Label("Dismiss notice", systemImage: "xmark")
+            }.help("Dismiss notice")
+        }.buttonStyle(.borderless).labelStyle(.iconOnly).padding(.vertical, 5)
     }
 }
 
