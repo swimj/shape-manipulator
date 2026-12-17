@@ -235,6 +235,7 @@ src/shape_manipulator/
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # publish the fetched base and pin scratch and shaper checkouts
+  chief_events.py        # shared live chief and paged Mac Inbox notice selection
   chief_launch.py        # immutable diagnostics for each interactive chief boot
   chief_host.py          # Claude Agent SDK, authentication, redaction and permission decisions
   chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
@@ -258,7 +259,7 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
-The workspace shows one full-width view at a time. Chief (⌘1) and Work (⌘2)
+The workspace shows one full-width view at a time. Chief (⌘1), Work (⌘2) and Inbox (⌘3)
 share the toolbar picker. More views opens Backlog (⌘4), Wiki, Recent activity
 and Project Settings. Esc returns to the primary view. Keep editing keys and
 sheet cancellation local. `macos/Workspace.swift` remembers the last view and
@@ -268,7 +269,17 @@ in memory per connection. Each compact packet row opens its page. Use
 `ProjectViewState.openPacket(_:)` to navigate by ID. Resolve the packet from the current
 snapshot on each refresh. Keep Back to Work and Esc available if it disappears. Preferences (⌘,)
 holds the SSH host and auto-refresh interval. Snapshot errors and freshness
-belong to snapshot views. Chief and Project Settings can open before any snapshot.
+belong to snapshot views. Chief, Inbox and Project Settings can open before any snapshot.
+
+`macos/Inbox.swift` catches up on each selected and background refresh via
+`sm -i <project> notices --after SEQ --json`. Page by `through_seq` while `has_more`
+is true. Keep the event selection in `chief_events.py` shared with the live channel.
+Only the feed supplies Inbox rows. Preserve the selected project's alert baselines.
+The feed skips CLI history and leaves all role cursors alone. Save notices, read
+state and cursor atomically per SSH host and instance in Application Support.
+Filter All projects or Current project and group by Needs a reply and Updates.
+Only opening a packet notice switches to its project's Work detail. Arrivals
+never navigate, deliver alerts or touch Chief. Read and dismiss are local.
 
 The toolbar project picker and the **Project** menu share the same selection and snapshot refresh.
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
@@ -387,7 +398,7 @@ Use the first rule that matches the diff.
    `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
 2. If the diff changes what `sm snapshot` or `sm heartbeat` returns, run only `macos/check.sh`.
    It type-checks the app's Swift sources for the host architecture and exercises settings commands, wiki loading,
-   cache reuse, background refresh scheduling, workspace navigation and Chief chat.
+   cache reuse, background refresh scheduling, Inbox, workspace navigation and Chief chat.
 3. For all other diffs, skip Mac app checks.
 
 Stick to these commands. Skip ad hoc builds for extra architectures and throwaway test windows.
@@ -830,6 +841,7 @@ sm -i <project> call chief_refresh  # publish the code copy for research and rep
 sm -i <project> call sync_schedule at=2027-01-08T10:00:00-05:00  # set or move the next sync
 sm -i <project> call sync_set_interval days=14  # agree on a two-week interval
 sm -i <project> work             # board of open work
+sm -i <project> notices --after 0 --json  # read the first Inbox page
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
