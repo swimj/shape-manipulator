@@ -93,7 +93,7 @@ def test_read_only_pages_cross_silent_events(store, capsys, tmp_path):
         second = page(first["through_seq"])
         assert second["through_seq"] == 53 and not second["has_more"]
         assert [n["seq"] for n in second["notices"]] == [52]
-        assert page(52) == {"through_seq": 53, "has_more": False, "notices": []}
+        assert page(52) == {"through_seq": 53, "has_more": False, "notices": [], "waiting_seqs": []}
     assert store.max_seq() == 54 and store.get_cursor("chief") == 1
     assert not (tmp_path / "commands.jsonl").exists()
     assert cli.main(["notices", "--after", "-1"]) == 2
@@ -112,3 +112,79 @@ def test_feedback_catch_up_survives_later_join(store):
     page = chief_events.notice_page(config.load(), proposal.seq, 10)
     assert [row["seq"] for row in page["notices"]] == [addressed.seq]
     assert chief_events.notices(store, addressed.seq - 1, store.max_seq()) == []
+
+
+def test_first_sync_pages_only_current_requests(store, capsys):
+    def add(kind, packet="pkt_aa", **payload):
+        return store.append(kind, subject=packet, actor="test", payload=payload).seq
+
+    proposed = add("packet_proposed", handle="aa")
+    add("packet_revised")
+    for _ in range(210):
+        add("sync_due", "")
+    add("packet_proposed", "pkt_bb", handle="bb")
+    add("packet_go", "pkt_bb")
+    add("packet_proposed", "pkt_cc", handle="cc", go_on_clear=True)
+    flag = add("packet_flagged", "pkt_cc")
+    add("packet_proposed", "pkt_dd", handle="dd", go_on_clear=True)
+
+    def seed(after):
+        assert cli.main(["notices", "--waiting", "--after", str(after), "--limit", "1", "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    first = seed(0)
+    assert first["waiting_seqs"] == [proposed, flag]
+    assert first["has_more"] and [n["seq"] for n in first["notices"]] == [proposed]
+    second = seed(first["through_seq"])
+    assert [n["seq"] for n in second["notices"]] == [flag]
+    assert not second["has_more"] and second["through_seq"] == store.max_seq()
+
+    # Decisions generate no new rows, but retire rows already on disk.
+    add("packet_go")
+    add("packet_no_go", "pkt_cc")
+    page = chief_events.notice_page(config.load(), second["through_seq"], 10)
+    assert page["notices"] == page["waiting_seqs"] == []
+    reproposal = add("packet_reproposed_after_go")
+    assert seed(0)["waiting_seqs"] == [reproposal]
+    add("packet_discuss")
+    assert seed(0)["waiting_seqs"] == []  # waiting on the shaper
+    add("packet_revised")
+    assert seed(0)["waiting_seqs"] == [reproposal]
+
+
+def test_waiting_requests_match_exact_stop_plan_and_feedback_turn(store):
+    def add(kind, **payload):
+        return store.append(kind, subject="pkt_aa", actor="test", payload=payload).seq
+
+    def waiting(*expected):
+        page = chief_events.notice_page(config.load(), 0, 10, waiting_only=True)
+        assert page["waiting_seqs"] == [n["seq"] for n in page["notices"]] == list(expected)
+        assert all(n["class"] == "needs_reply" for n in page["notices"])
+
+    add("packet_proposed", handle="aa", execution="handoff")
+    stop = add("run_blocked", question="Same question")
+    waiting(stop)
+    add("packet_amended", blocked_seq=stop)
+    waiting()
+    add("run_resumed")
+    waiting()
+    again = add("run_blocked", question="Same question")
+    waiting(again)
+    add("run_resumed")
+    waiting()
+    add("pr_opened", pr_url="https://example.org/1")
+    feedback = add("pr_feedback_finished", reason="Question")
+    waiting(feedback)
+    add("pr_feedback_requested", job={"kind": "feedback"})
+    waiting()
+    another = add("pr_feedback_finished", reason="Question")
+    add("pr_merge_blocked")
+    waiting(another)
+    add("packet_merged")
+    waiting()
+
+    store.append("packet_proposed", subject="pkt_bb", actor="test", payload={"handle": "bb", "execution": "attached"})
+    plan = store.append("run_blocked", subject="pkt_bb", actor="test", payload={"stop_reason": "plan_ready"})
+    waiting(plan.seq)
+    store.append("run_joined", subject="pkt_bb", actor="test")
+    waiting()
