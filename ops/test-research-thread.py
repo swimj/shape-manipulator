@@ -24,8 +24,8 @@ DESKTOP = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
 def check_sandbox(directory: Path) -> None:
     # These fixtures use disposable Codex homes, a local model and loopback HTTP.
     print("Checking the native sandbox with fake files and a local test server…", flush=True)
-    tests = ("test_shell_scope_and_scratch_script", "test_file_tool_denials_and_late_upload",
-             "test_approved_shell_command")
+    tests = ("test_shell_scope_and_scratch_script", "test_here_document_after_join",
+             "test_file_tool_denials_and_late_upload", "test_approved_shell_command")
     subprocess.run([sys.executable, "-I", "-m", "pytest", "-q", "-rs", "--tb=short", "-p", "no:cacheprovider",
                     "--basetemp", directory / "checks",
                     *(f"tests/test_research_turn.py::{name}" for name in tests)],
@@ -111,7 +111,10 @@ def main() -> None:
         listener.bind(("127.0.0.1", 0))
         cfg = setup(directory, listener.getsockname()[1])
         if args.check:
-            check_sandbox(directory)
+            try:
+                check_sandbox(directory)
+            except subprocess.CalledProcessError:
+                raise SystemExit("Sandbox checks failed. Test files removed. No interactive thread was opened.") from None
         with closing(Store(cfg.db_path)) as store:
             core = Core(store, instance_dir=cfg.instance_dir)
             server = uvicorn.Server(uvicorn.Config(mcp_server.http_app(core, cfg), log_level="warning"))

@@ -442,9 +442,15 @@ command rules or a change in the protected paths. The boundary is path based.
 Keep credentials in the protected locations and avoid making copies or links
 elsewhere while a thread is open.
 
-By default only the thread’s `$TMPDIR` is writable. The seed encourages scripts,
-analysis, pictures and HTML in scratch with the mini’s installed tools. Give Justin
-the absolute path of every result he can open. Git metadata and project files
+By default only the thread’s scratch directory is writable. At open, save its
+absolute path as `TMPDIR` in the Codex shell environment. Set `TMPPREFIX` to
+that path followed by `/zsh` so zsh creates temporary files for here-documents
+in scratch. Join and resume use the saved environment, including for threads
+without `TMPPREFIX`.
+
+The seed encourages scripts, analysis, pictures and HTML in scratch with the
+mini’s installed tools. Give Justin the absolute path of every result he can
+open. Git metadata and project files
 remain read-only and the shell starts offline. Keep Codex web search available.
 Leave personal MCP servers, plugins, browser and hooks disabled.
 

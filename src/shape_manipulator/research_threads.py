@@ -236,10 +236,12 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
                    "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     if rg := shutil.which("rg"):
         search_path.append(str(Path(rg).resolve().parent))
+    scratch = root / "tmp"
+    # zsh uses TMPPREFIX for here-documents, even when TMPDIR is set.
     env = {"PATH": os.pathsep.join(search_path), "HOME": str(Path.home()),
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
-           "TMPDIR": str(root / "tmp"), "SM_HANDOFF_SOCKET": str(socket_path),
-           "SM_HANDOFF_PIPE": str(root / "tmp"),
+           "TMPDIR": str(scratch), "TMPPREFIX": str(scratch / "zsh"),
+           "SM_HANDOFF_SOCKET": str(socket_path), "SM_HANDOFF_PIPE": str(scratch),
            "SM_HANDOFF_KEY": handoff_key, "SM_INSTANCE": cfg.name}
     selection = codex.thread_settings(cfg)
     settings = {"model": selection.model}

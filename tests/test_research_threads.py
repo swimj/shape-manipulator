@@ -334,6 +334,9 @@ def test_join_selects_research_profile_and_prevents_close(instance, codex, monke
     policy = tomllib.loads((code.parent / ".codex/config.toml").read_text())
     assert policy["default_permissions"] == rt.PROFILE
     assert policy["permissions"][rt.PROFILE]["filesystem"][":root"] == "read"
+    env = policy["shell_environment_policy"]["set"]
+    assert env["TMPDIR"] == str(code.parent / "tmp")
+    assert env["TMPPREFIX"] == str(code.parent / "tmp/zsh")
 
     launches = []
     def interactive(cmd, *, pass_fds):
@@ -536,6 +539,7 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
     (root / "tmp").mkdir()
     settings = rt._settings(cfg, root, handoff_socket.path(cfg.instance_dir), {"old": {"enabled": False}}, "handoff")
     settings["approval_policy"] = "never"
+    del settings["shell_environment_policy"]["set"]["TMPPREFIX"]
     del settings["features"]["mcp_connection_sharing"]
     del settings["approvals_reviewer"], settings["features"]["exec_permission_approvals"]
     settings["permissions"][rt.PROFILE]["filesystem"] = {str(code): "read"}
@@ -551,7 +555,9 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
         assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {"outside": {"enabled": False}}
     inherited.clear()
     with rt.join(cfg, core.store, "legacy"):
-        assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {}
+        saved = tomllib.loads((root / ".codex/config.toml").read_text())
+        assert saved["mcp_servers"] == {}
+        assert "TMPPREFIX" not in saved["shell_environment_policy"]["set"]
     core.close_research_thread(Caller.for_role("chief"), "legacy")
     assert not root.exists()
 
@@ -966,10 +972,12 @@ command = "/usr/bin/false"
         resumed = server.request("thread/resume", {"threadId": thread})
         assert resumed["activePermissionProfile"]["id"] == rt.PROFILE
         assert (resumed["approvalPolicy"], resumed["approvalsReviewer"]) == ("on-request", "user")
+        effective = server.request("config/read", {"cwd": str(code)})["config"]
+        env = effective["shell_environment_policy"]["set"]
+        assert env["TMPPREFIX"] == str(code.parent / "tmp/zsh")
         with serving(cfg, core):
             result = lookup(server)
             assert "Created after opening" in str(result), result
-            env = tomllib.loads((code.parent / ".codex/config.toml").read_text())["shell_environment_policy"]["set"]
             cmd = ["sm", "handoff", "--summary", "note", "--source", rt.source_label(thread, opened.payload["title"]),
                    "--body-file", "-", "--attach", str(code / "source.txt")]
             receipt = subprocess.check_output(cmd, input=b"through the offline shell", env=env, timeout=12)

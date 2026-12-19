@@ -396,13 +396,10 @@ def network_request():
                             "additional_permissions": {"network": {"enabled": True}}}
 
 
-@CODEX
-@pytest.mark.parametrize("live", [True, False])
-def test_manual_command_prompt(instance, provider, tool_calls, live):
-    cfg, core = instance
+@contextmanager
+def joined_turn(core, provider, live):
+    """Let the fixture issue its tool call only once the real TUI is connected."""
     requests, progress, release = provider
-    # Live join must prompt in the same turn, even before any user message.
-    tool_calls[2 if live else 3] = network_request()
     result = core.open_research_thread(CHIEF, TITLE, FRAMING)
     wait_for(lambda: requests)
     progress.set()
@@ -417,9 +414,20 @@ def test_manual_command_prompt(instance, provider, tool_calls, live):
             release.set()
         else:
             expect(b"Findings789")
-            send(b"TryWebsite")
+            send(b"RunCommand")
             time.sleep(0.3)
             send(b"\r")
+        yield expect, send
+
+
+@CODEX
+@pytest.mark.parametrize("live", [True, False])
+def test_manual_command_prompt(instance, provider, tool_calls, live):
+    _, core = instance
+    requests, _, _ = provider
+    # Live join must prompt in the same turn, even before any user message.
+    tool_calls[2 if live else 3] = network_request()
+    with joined_turn(core, provider, live) as (expect, send):
         expect(b"Yes, proceed")
         expect(b"network")
         send(b"\x1b")
@@ -496,6 +504,14 @@ def test_file_tool_denials_and_late_upload(instance, provider, tool_calls, tmp_p
     assert "input_image" in str(results[3])
 
 
+def shell_output(requests):
+    results = [i["output"] for i in requests[-1]["input"] if i["type"] == "function_call_output"]
+    output = str(results[-1])
+    if "sandbox_apply: Operation not permitted" in output:
+        pytest.skip("macOS refused a nested shell sandbox")
+    return output
+
+
 @CODEX
 @pytest.mark.parametrize("network", [False, True])
 def test_approved_shell_command(instance, provider, tool_calls, tmp_path, codex_config, network):
@@ -520,13 +536,28 @@ def test_approved_shell_command(instance, provider, tool_calls, tmp_path, codex_
         time.sleep(1)
         send(b"\r")
         expect(b"Findings789")
-    results = [i["output"] for i in requests[-1]["input"] if i["type"] == "function_call_output"]
-    if "sandbox_apply: Operation not permitted" in str(results[-1]):
-        pytest.skip("macOS refused a nested sandbox after native approval")
+    output = shell_output(requests)
     if network:
-        assert "LocalNetworkProbe" in results[-1]
+        assert "LocalNetworkProbe" in output
     else:
-        assert outside.exists()
+        assert outside.exists(), output
+
+
+@CODEX
+@pytest.mark.parametrize("live", [True, False], ids=["live", "resume"])
+def test_here_document_after_join(instance, provider, tool_calls, live):
+    _, core = instance
+    requests, _, _ = provider
+    call = 2 if live else 3
+    tool_calls[call] = "exec_command", {"cmd": 'cat > "$TMPDIR/joined.txt" <<EOF\n$TMPDIR\n$TMPPREFIX\nEOF\n'}
+    with joined_turn(core, provider, live):
+        wait_for(lambda: len(requests) > call)
+    output = shell_output(requests)
+    opened, = core.store.events(kinds=[rt.OPENED])
+    scratch = Path(opened.payload["checkout"]).parent / "tmp"
+    result = scratch / "joined.txt"
+    assert result.is_file(), output
+    assert result.read_text().splitlines() == [str(scratch), str(scratch / "zsh")], output
 
 
 @CODEX
@@ -561,6 +592,7 @@ import os, subprocess
 from pathlib import Path
 home = Path({str(tmp_path)!r})
 scratch = Path(os.environ["TMPDIR"])
+assert os.environ["TMPPREFIX"] == str(scratch / "zsh")
 for n, path in enumerate({list(map(str, protected))!r}):
     for candidate in (Path(path), home / f"link-{{n}}"):
         try:
@@ -592,13 +624,24 @@ print(page)
     progress.set()
     release.set()
     wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
-    results = [i["output"] for i in requests[-1]["input"] if i["type"] == "function_call_output"]
-    if "sandbox_apply: Operation not permitted" in str(results[-1]):
-        pytest.skip("macOS refused a nested shell sandbox")
-    assert str(scratch / "report.html") in str(results[-1])
+    assert str(scratch / "report.html") in shell_output(requests)
     assert (scratch / "report.html").read_text() == "<p>beforeafter</p>"
     assert (code / "source.txt").read_text() == "committed source"
     assert not (tmp_path / "outside").exists()
+
+
+@CODEX
+def test_failed_live_checks_clean_up_before_open(tmp_path, codex_config):
+    script = Path(__file__).parents[1] / "ops/test-research-thread.py"
+    # Force a nonzero pytest exit without running any nested model or shell.
+    env = {**os.environ, "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+           "PYTEST_ADDOPTS": "-k deliberately_select_no_tests"}
+    result = subprocess.run([sys.executable, script, "--check"], env=env, input="q\n",
+                            text=True, capture_output=True, timeout=40)
+    assert result.returncode and "Sandbox checks failed" in result.stderr
+    assert "Test folder" not in result.stdout
+    assert not list(tmp_path.glob("sm-research-test-*"))
+    assert not codex_config.exists()
 
 
 @CODEX

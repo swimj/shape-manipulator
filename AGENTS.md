@@ -195,7 +195,9 @@ project codebases ("codelines") and manages the work that flows into them:
   Share the background researcher's named sm reads. Allow broad local reads
   including files named at open and uploads that arrive later. Keep credential
   denials in `research_permissions.py`. Check linked credentials on open and join.
-  The shell starts offline and writes only in `$TMPDIR`. Use installed tools there
+  The shell starts offline and writes only in `$TMPDIR`. At open, set `TMPDIR`
+  to the absolute scratch path and `TMPPREFIX` to that path plus `/zsh` so
+  here-documents work at open, join and resume. Use installed tools
   for scripts and visual explanations. Give Justin absolute paths to the results.
   Decline requests immediately without a terminal. Report the missing access.
   Relay native Codex command approvals once Justin joins. A shell website request,
@@ -1352,10 +1354,13 @@ The desktop app's bundled app-server (0.179.0-alpha.5.1) resumed by ID with
 manual approvals, saw a new label and lost access at close. This checks the runtime.
 
 To exercise interactive research from the source checkout on the mini, run
-`uv run --frozen ops/test-research-thread.py --check`. Four sandbox tests use fake
-credentials, local Responses fixtures and a loopback website. The interactive
-test uses the normal Codex login and its own temporary project, instance and
-server. Use Enter to join and `s` to check the first turn. Exit terminal Codex
+`uv run --frozen ops/test-research-thread.py --check`. The sandbox checks use fake
+credentials, local Responses fixtures and a loopback website. They exercise
+here-documents unattended, during a live join and on terminal resume.
+A failed check cleans up the temporary files and stops before opening the
+interactive thread. The live test uses the normal Codex login and its own
+temporary project, instance and server. Use Enter to join and `s` to check
+the first turn. Exit terminal Codex
 before pressing `q` at the menu to archive the thread and remove the test data.
 
 **Monitoring.** Follow the run in the sm Mac app's Work view or tail the per-run log shown by
