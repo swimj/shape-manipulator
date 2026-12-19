@@ -123,14 +123,36 @@ Return your outcome and a complete reply to Justin. Use "answered" when no chang
 "needs_decision" with your question for Justin."""
 
 
+def _target(stack: Restack, p: dict, job: dict, pr: dict) -> tuple[str, str] | None:
+    """Allow only a stacked child's move from its parent to the project base."""
+    from .restack import InvalidTarget
+
+    target = pr["baseRefName"]
+    if stack.stacked(p) and target == stack.project.base and job["base_branch"] in (p["base_branch"], target):
+        parent = Core(stack.store)._packet(p["builds_on"])
+        if parent["branch"] != p["base_branch"]:
+            raise InvalidTarget("The recorded parent branch changed")
+        return stack.landing(stack.view(parent))
+    if target != job["base_branch"]:
+        raise InvalidTarget("PR target changed during feedback")
+    return None
+
+
 def check_before_send(stack: Restack, p: dict, job: dict) -> None:
     pr = stack.view(p)
     if (pr["state"] != "OPEN" or pr["url"] != job["pr_url"] or pr.get("isCrossRepository") is not False
-            or pr["baseRefName"] != job["base_branch"] or pr["headRefName"] != job["branch"]):
-        raise CommandError("PR state, repository, branch or target changed before the feedback turn")
+            or pr["headRefName"] != job["branch"]):
+        raise CommandError("PR state, repository or branch changed before the feedback turn")
     local_head = stack.worktree_head(p, allow_edits=job["allow_edits"])
     if pr["headRefOid"] != job["lease"] or local_head != job["worktree_head"]:
         raise CommandError("PR or worktree head moved before the feedback turn")
+    _target(stack, p, job, pr)
+    if pr["baseRefName"] != job["base_branch"]:
+        # Pin the new target across delivery and receipt recovery. The checkout
+        # still inherits the old parent until we verify the turn's actual push.
+        job["base_branch"] = pr["baseRefName"]
+        stack.store.append("pr_feedback_progress", actor=stack.actor, subject=p["id"],
+                           payload={"job": job, "note": p["restack_note"]})
 
 
 def reply_turn(stack: Restack, p: dict, job: dict, *, release: Callable[[], None] | None = None) -> codex_app.ReplyTurn:
@@ -190,29 +212,32 @@ def _local_head(stack: Restack, p: dict, outcome: str, *, may_be_merged: bool) -
     return stack.worktree_head(p, allow_edits=outcome == "needs_decision", allow_detached=detached)
 
 
-def finish(stack: Restack, p: dict, job: dict, *, head: str | None = None, reason: str | None = None) -> str:
+def finish(stack: Restack, p: dict, job: dict, *, head: str | None = None, reason: str | None = None,
+           base_commit: str | None = None) -> str:
     outcome = None if reason else job["outcome"]
     stack.store.append("pr_feedback_finished", actor=stack.actor, subject=p["id"], payload={
         "request_seq": job["request_seq"], "result": head, "reason": reason,
         "outcome": outcome, "reply": job.get("reply") or job.get("last_message"),
+        **({"base_branch": stack.project.base, "base_commit": base_commit} if base_commit else {}),
         **({"merged": True} if job.get("merged") else {}),
     })
     return reason or feedback_reply.LABELS[outcome]
 
 
 def verify(stack: Restack, p: dict, job: dict) -> str:
-    from .restack import PRIdentityChanged
+    from .restack import InvalidTarget, PRIdentityChanged
 
     outcome = job.get("outcome")
     if job.get("error") or outcome not in feedback_reply.OPEN_OUTCOMES:
         return finish(stack, p, job, reason=job.get("error") or "Missing PR feedback outcome")
     try:
         pr = stack.view(p)
-    except PRIdentityChanged as exc:
+        if (pr["state"] not in ("OPEN", "MERGED") or pr["url"] != job["pr_url"]
+                or pr.get("isCrossRepository") is not False or pr["headRefName"] != job["branch"]):
+            return finish(stack, p, job, reason="The PR closed or changed during the feedback turn")
+        landing = _target(stack, p, job, pr)
+    except (PRIdentityChanged, InvalidTarget) as exc:
         return finish(stack, p, job, reason=str(exc))
-    if (pr["state"] not in ("OPEN", "MERGED") or pr["url"] != job["pr_url"] or pr.get("isCrossRepository") is not False
-            or pr["baseRefName"] != job["base_branch"] or pr["headRefName"] != job["branch"]):
-        return finish(stack, p, job, reason="The PR closed or changed during the feedback turn")
     head = pr.get("headRefOid")
     if not head:
         raise CommandError("Waiting for GitHub to report the PR head")
@@ -237,4 +262,16 @@ def verify(stack: Restack, p: dict, job: dict) -> str:
         return finish(stack, p, job, reason="Agent reported a fix but the PR head did not change")
     if local != head:
         return finish(stack, p, job, reason="PR head differs from the feedback turn's commit")
-    return finish(stack, p, job, head=head)
+    boundary = None
+    if landing:
+        merge, tip = landing
+        inherited = stack.is_ancestor(p["base_commit"], head)
+        if stack.is_ancestor(merge, head):
+            # The project may have advanced since the turn rebased.
+            boundary = stack.git(stack.project.repo, "merge-base", tip, head)
+            if inherited and not stack.is_ancestor(p["base_commit"], boundary):
+                return finish(stack, p, job, reason="The result still contains the old parent's commits")
+        elif not inherited:
+            return finish(stack, p, job, reason="Feedback push contains neither the inherited parent nor its merge")
+        # A push still based on the old parent needs the ordinary harvest restack.
+    return finish(stack, p, job, head=head, base_commit=boundary)

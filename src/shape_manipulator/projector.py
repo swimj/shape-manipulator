@@ -1069,9 +1069,12 @@ def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
                     feedback_question=_str(e.payload.get("reason")) or None)
         return
     question = _str(e.payload.get("reason")) or (reply if outcome == "needs_decision" else None)
+    push = {"pr_head": head, "pr_conflicting": 0} if head else {}
+    branch, commit = _str(e.payload.get("base_branch")), _str(e.payload.get("base_commit"))
+    if head and branch and commit:
+        push.update(base_branch=branch, base_commit=commit)
     _set_packet(conn, e, restack_job=None, restack_note=None, restack_attention=0,
-                feedback_question=question, feedback_outcome=outcome, feedback_reply=reply,
-                **({"pr_head": head, "pr_conflicting": 0} if head else {}))
+                feedback_question=question, feedback_outcome=outcome, feedback_reply=reply, **push)
 
 
 @_on("pr_rebase_requested", "pr_restack_pending", "pr_feedback_progress")

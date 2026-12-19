@@ -17,7 +17,7 @@ from shape_manipulator.overview import heartbeat, snapshot
 from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, approve, git, propose, world
-from test_restack import commit_file, handoffs, open_handoff, stack
+from test_restack import commit_file, handoffs, open_handoff, stack, tick
 
 
 @pytest.fixture(autouse=True)
@@ -365,6 +365,122 @@ def test_feedback_push_on_review_parent_uses_existing_child_sync(stack, monkeypa
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert core._packet(child)["base_commit"] == core._packet(root)["pr_head"] == gh.head(p["branch"])
     assert len(gh.prs[1]["comments"]) == 1 and not gh.prs[0]["comments"]
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize(("when", "action"), [
+    ("queued", "rebase"), ("running", "rebase"), ("running", "push"), ("queued", "answer"),
+])
+def test_feedback_during_stack_merge(stack, monkeypatch, archive_codex, when, action):
+    cfg, core, home, gh, root, child = stack
+    monkeypatch.setattr(pr_feedback, "request", partial(pr_feedback.request, cmd=gh))
+    parent, pr = gh.prs
+    p = core._packet(child)
+    wt = Path(p["worktree"])
+    core.pr_feedback(CHIEF, child, "Check the child.")
+
+    def land():
+        gh.squash(parent, stack=True)
+        parent["baseRefName"] = "grandparent"
+        pr["baseRefName"] = "main"
+        commit_file(gh.repo, "sibling", "next layer")
+        git("push", "origin", "main", cwd=gh.repo)
+
+    if when == "queued":
+        land()
+        tick(stack)
+
+    def work(_):
+        if when == "running":
+            land()
+        if action == "answer":
+            return
+        if action == "rebase":
+            git("rebase", "--onto", gh.head("main"), p["base_commit"], cwd=wt)
+        commit_file(wt, "fix", "feedback")
+        ref = "refs/heads/" + p["branch"]
+        git("push", f"--force-with-lease={ref}:{p['pr_head']}", "origin", f"HEAD:{ref}", cwd=wt)
+
+    outcome = "answered" if action == "answer" else "fixed"
+    server = FeedbackServer(p, archive_codex, work, report(outcome, "Checked."), None)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+    if when == "queued" and action == "rebase":
+        merge = parent.pop("mergeCommit")
+        assert "retry" in dispatch_once(cfg, core.store, home, cmd=gh)
+        assert not server.receipt and not core._packet(child)["feedback_question"]
+        core.store.rebuild_index()
+        parent["mergeCommit"] = merge
+    assert "verifying" in dispatch_once(cfg, core.store, home, cmd=gh)
+    pushed = gh.head(p["branch"])
+    boundary = gh.head("main")
+    # Main can advance past the turn's actual replay boundary before verification.
+    commit_file(gh.repo, "unrelated", "later")
+    git("push", "origin", "main", cwd=gh.repo)
+    if when == "running" and action == "rebase":
+        merge = parent.pop("mergeCommit")
+        tick(stack)
+        assert core._packet(child)["restack_job"]["stage"] == "verify"
+        parent["mergeCommit"] = merge
+    tick(stack)
+    core.store.rebuild_index()
+    tick(stack)
+    after = core._packet(child)
+    assert after["feedback_outcome"] == outcome and not after["feedback_question"]
+    assert not after["restack_job"] and not after["restack_attention"]
+    assert after["base_branch"] == "main" and after["start_commit"] == p["start_commit"]
+    assert after["pr_head"] == gh.head(p["branch"]) == git("rev-parse", "HEAD", cwd=wt).strip()
+    assert p["base_commit"] not in git("rev-list", "HEAD", cwd=wt).splitlines()
+    assert (wt / "child").exists() and (wt / "fix").exists() == (action != "answer")
+    if action == "rebase":
+        assert after["pr_head"] == pushed and after["base_commit"] == boundary
+        assert not core.store.events(kinds=["pr_restacked"]) and not pr["comments"]
+    else:
+        assert after["base_commit"] == gh.head("main")
+        restacked, = core.store.events(kinds=["pr_restacked"])
+        assert restacked.payload["lease"] == pushed and restacked.payload["old_base"] == p["base_commit"]
+    assert server.methods.count("turn/start") == 1
+    assert cli.main(["verify"]) == 0
+
+
+@pytest.mark.parametrize("case", ["open parent", "off base", "other base", "unrelated push", "moved head",
+                                  "mixed history", "joined"])
+def test_feedback_rejects_unverified_stack_change(stack, monkeypatch, archive_codex, case):
+    cfg, core, home, gh, root, child = stack
+    monkeypatch.setattr(pr_feedback, "request", partial(pr_feedback.request, cmd=gh))
+    parent, pr = gh.prs
+    p = core._packet(child)
+    wt = Path(p["worktree"])
+    core.pr_feedback(CHIEF, child, "Fix it.")
+    if case == "open parent":
+        pr["baseRefName"] = "main"
+
+    def work(_):
+        gh.squash(parent)
+        pr["baseRefName"] = "release" if case == "other base" else "main"
+        if case == "off base":
+            parent["mergeCommit"] = {"oid": parent["headRefOid"]}
+        if case == "unrelated push":
+            git("rebase", "--onto", "main^", p["base_commit"], cwd=wt)
+        if case == "mixed history":
+            git("merge", "--no-edit", "main", cwd=wt)
+        commit_file(wt, "fix", "feedback")
+        git("push", f"--force-with-lease=refs/heads/{p['branch']}:{p['pr_head']}", "origin", p["branch"], cwd=wt)
+
+    server = FeedbackServer(p, archive_codex, work, report("fixed", "Pushed."), None)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+    dispatch_once(cfg, core.store, home, cmd=gh)
+    if case == "moved head":
+        ref = "refs/heads/" + p["branch"]
+        git("push", f"--force-with-lease={ref}:{gh.head(p['branch'])}", "origin", f"main:{ref}", cwd=gh.repo)
+    if case == "joined":
+        core.store.append("run_joined", actor="human", subject=child)
+    tick(stack)
+    after = core._packet(child)
+    assert ("turn/start" in server.methods) == (case != "open parent")
+    assert after["feedback_question"] and not after["feedback_outcome"] and not after["restack_job"]
+    assert (after["pr_head"], after["base_branch"], after["base_commit"]) == (
+        p["pr_head"], p["base_branch"], p["base_commit"])
+    assert not core.store.events(kinds=["pr_restacked"])
     assert core.store.verify() == []
 
 
