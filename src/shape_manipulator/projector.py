@@ -298,6 +298,12 @@ CREATE TABLE IF NOT EXISTS chief_usage_receipts (
     id      TEXT PRIMARY KEY,
     counts  TEXT NOT NULL                -- JSON token counts for a response, empty object for a tool call
 );
+CREATE TABLE IF NOT EXISTS chief_context (
+    id        TEXT PRIMARY KEY,
+    first_seq INTEGER NOT NULL,
+    position  INTEGER NOT NULL,
+    data      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS interventions (
     seq           INTEGER PRIMARY KEY,
     packet_id     TEXT NOT NULL,
@@ -326,7 +332,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 44
+INDEX_VERSION = 45
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -349,6 +355,7 @@ INDEX_TABLES: dict[str, str] = {
     "wiki_gaps": "seq",
     "runs": "run_id",
     "chief_usage_receipts": "id",
+    "chief_context": "id",
     "interventions": "seq",
     "lesson_proposals": "seq",
 }
@@ -984,6 +991,17 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
     if p.get("role") == "chief" and isinstance(receipts, dict):
         conn.executemany("INSERT OR REPLACE INTO chief_usage_receipts (id, counts) VALUES (?, ?)",
                          ((key, _json(counts)) for key, counts in receipts.items() if isinstance(counts, dict)))
+
+
+@_on("chief_context_measured")
+def _chief_context(conn: sqlite3.Connection, e: Event) -> None:
+    # Corrections to provisional usage retain the response's original position.
+    conn.executemany("""
+        INSERT INTO chief_context (id, first_seq, position, data) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET data = excluded.data
+    """, ((f"{row['kind']}:{row['id']}", e.seq, i, _json(row))
+          for i, row in enumerate(_list(e.payload.get("records")))
+          if isinstance(row, dict) and _str(row.get("id")) and _str(row.get("kind"))))
 
 
 @_on("run_started")

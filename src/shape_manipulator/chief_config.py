@@ -17,7 +17,7 @@ from . import command_log, config
 
 SOCKET_ENV = "_SM_CHIEF_READ_SOCKET"
 CHANGE_TOOL = "mcp__chief_settings__change"
-READ_COMMANDS = frozenset({"status", "work", "events", "runs", "routes", "spend", "snapshot", "heartbeat"})
+READ_COMMANDS = frozenset({"status", "work", "events", "runs", "routes", "spend", "chief-tokens", "snapshot", "heartbeat"})
 
 
 def split_instance(words: list[str]) -> tuple[str | None, list[str]]:

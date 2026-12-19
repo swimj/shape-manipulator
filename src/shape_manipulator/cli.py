@@ -996,6 +996,19 @@ def cmd_spend(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_chief_tokens(args: argparse.Namespace) -> int:
+    from . import chief_tokens
+
+    if args.days < 1:
+        return _failure(args, 2, "--days must be positive", "error: ")
+    report = chief_tokens.report(config.load().db_path, args.days)
+    if args.json:
+        _print(report)
+    else:
+        print(chief_tokens.render(report, args.calls))
+    return 0
+
+
 def cmd_record_chief(args: argparse.Namespace) -> int:
     from . import agents, chief_usage
 
@@ -1954,7 +1967,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("packet", help="packet handle or full id")
     p.set_defaults(func=cmd_attach)
 
-    command("record-chief", "one instance", "record new usage from chief transcripts").set_defaults(func=cmd_record_chief)
+    command("record-chief", "one instance", "record chief usage and backfill transcript measurements"
+            ).set_defaults(func=cmd_record_chief)
+
+    p = command("chief-tokens", "one instance", "chief tool bytes, input tokens, cache reuse and estimated cost",
+                description="Read main chief measurements collected hourly by record-chief. Show largest results, "
+                "median and p90 input, session starts, compactions, rapid refill and likely cache expiry.")
+    p.add_argument("--days", type=int, default=30, metavar="N", help="UTC calendar days including today (default 30)")
+    p.add_argument("--calls", action="store_true", help="include each call's model, token counts and estimated cost")
+    p.add_argument("--json", action="store_true", help="include every result and call as JSON (null means unknown)")
+    p.set_defaults(func=cmd_chief_tokens)
 
     p = command("runs", "one instance", "recent runs with tokens, cost and chief code reads")
     p.add_argument("--last", type=int, default=20)
