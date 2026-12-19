@@ -132,12 +132,13 @@ class AppServer:
             self.proc.kill()
             self.proc.wait()
 
-    def initialize(self, timeout: float = 120, *, experimental: bool = False) -> None:
+    def initialize(self, timeout: float = 120, *, experimental: bool = False) -> dict:
         params = {"clientInfo": CLIENT_INFO}
         if experimental:
             params["capabilities"] = {"experimentalApi": True}
-        self.request("initialize", params, timeout=timeout)
+        result = self.request("initialize", params, timeout=timeout)
         self.send({"method": "initialized"})
+        return result
 
 
 def _archived(request: Callable, cwd: Path | None, thread_id: str) -> bool:

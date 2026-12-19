@@ -115,7 +115,7 @@ def cmd_call(args: argparse.Namespace) -> int:
                 "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
     verbatim = {"pr_feedback": "message", "guidance_add": "message", "guidance_edit": "message",
-                "pr_read": "path", "research_ask": "question", "open_research_thread": "topic"}
+                "pr_read": "path", "research_ask": "question", "open_research_thread": "framing"}
     kwargs = json.loads(args.json) if args.json else _parse_kv(
         args.args, text_key=text_key, verbatim=verbatim.get(args.handle))
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
@@ -157,6 +157,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
     from .dependencies import ordered_packets, pr_stacks
     from .projector import OPEN_PACKET
+    from .research_threads import list_threads
     from .steering import RECENT_STEERS
 
     name = cfg.name
@@ -255,6 +256,13 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             pin = " · pinned" if source["pinned"] else ""
             cited = f" · {n(source['citations'], 'citation')}" if source["citations"] else ""
             out.append(f"  {source['id']}  {source['summary']}{pin}{cited}")
+        out.append("")
+    if threads := list_threads(store, cfg.name, since=store.get_cursor("chief:research"), peek=True):
+        out.append("Interactive research")
+        for thread in threads:
+            reason = f" · {thread['reason']}" if thread["reason"] else ""
+            out.append(f"  {thread['title']}  ({thread['first_turn']}{reason})  "
+                       f"{thread['join_command'] or 'closed'}")
         out.append("")
     research = research_status(store, store.get_cursor("chief:research"), all_answers=True)
     for group, heading in (("open", "Open research"), ("answered", "Answered research"), ("stopped", "Stopped research")):
@@ -758,11 +766,13 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
 
 def cmd_check_shaper(args: argparse.Namespace) -> int:
     from . import agents
+    from .research_threads import list_threads
 
     cfg = config.load()
     with closing(_store(cfg)) as store:
         now = datetime.now(UTC)
         observe_due_sync(store, now)
+        list_threads(store, cfg.name)  # Recover lost first-turn owners and wake the chief.
         agents.wake_shaper(store, cfg, config.home())
         try:
             handin_files.cleanup(store, cfg.instance_dir or config.home(), now)
@@ -1616,7 +1626,18 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
     with closing(_store(cfg)) as store:
         if args.action == "open":
             core = Core(store, instance_dir=cfg.instance_dir)
-            result = core.open_research_thread(Caller("chief", "human:cli"), args.topic, args.ref)
+            framing = ""
+            if args.framing_file:
+                try:
+                    data = sys.stdin.buffer.read() if args.framing_file == "-" else Path(args.framing_file).read_bytes()
+                    framing = data.decode("utf-8")
+                except (OSError, UnicodeError):
+                    raise HandleError("Cannot read the UTF-8 framing file") from None
+            elif not args.idle:
+                raise HandleError("Supply --framing-file PATH (or - for stdin), or use --idle")
+            result = core.open_research_thread(Caller("chief", "human:cli"), args.title, framing, args.ref, args.idle)
+            if result["reason"]:
+                print(result["reason"], file=sys.stderr)
             print(result["join_command"])
             return 0
         if args.action == "close":
@@ -1628,11 +1649,17 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
             return 0
         if args.action == "list":
             for thread in research_threads.list_threads(store, cfg.name):
-                print(f"{thread['state']}  {thread['topic']}  {thread['join_command'] or thread['thread_id']}")
+                reason = f" ({thread['reason']})" if thread["reason"] else ""
+                print(f"{thread['state']}  {thread['first_turn']}{reason}  {thread['title']}  "
+                      f"{thread['join_command'] or thread['thread_id']}")
             return 0
         try:
             with research_threads.join(cfg, store, args.thread_id) as (argv, lock_fd):
-                return _interactive(argv, pass_fds=(lock_fd,))
+                status = _interactive(argv, pass_fds=(lock_fd,))
+                if "--remote" in argv:
+                    # The TUI's own reconnect hint points at a temporary socket.
+                    print(f"Rejoin with {research_threads.join_command(cfg.name, args.thread_id)}")
+                return status
         except (OSError, AppServerError) as exc:
             return _failure(args, 2, exc, "error: ", "Could not join the research thread")
 
@@ -1744,8 +1771,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("research-thread", "one instance", "open, list, join or close interactive Codex research")
     actions = p.add_subparsers(dest="action", required=True)
-    start = actions.add_parser("open", help="prepare a read-only session for Justin")
-    start.add_argument("topic")
+    start = actions.add_parser("open", help="start an interactive investigation and print the join command")
+    start.add_argument("title", help="short name for lists, Codex and hand-ins")
+    start.add_argument("--framing-file", metavar="PATH", help="Justin's exact UTF-8 framing, or - for stdin")
+    start.add_argument("--idle", action="store_true", help="wait for Justin's first message instead of starting a turn")
     start.add_argument("--ref", action="append", default=[],
                        help="item or tension ID, wiki path, packet handle or ID, answered question (q-…) "
                             "or hand-in (hin_…) accepted or filed as a reference")

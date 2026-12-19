@@ -185,11 +185,13 @@ def registered_tools() -> list[Tool]:
     # -- chief ---------------------------------------------------------------
 
     @registry.add_tool
-    async def open_research_thread(ctx: Context, topic: str, refs: list[str] | None = None) -> dict:
-        """Prepare an idle Codex thread with live sm reads and return its terminal join command.
+    async def open_research_thread(ctx: Context, title: str, framing: str = "", refs: list[str] | None = None,
+                                   idle: bool = False) -> dict:
+        """Start one interactive Codex turn and return the terminal join command. Give a short title and
+        Justin’s full framing verbatim. Use idle=true to wait for his first message (framing optional).
         Seed with item or tension IDs, wiki paths, packet handles or IDs, answered questions (q-…)
         and accepted hand-ins or filed references (hin_…). [chief]"""
-        return await call(ctx, "open_research_thread", topic=topic, refs=refs)
+        return await call(ctx, "open_research_thread", title=title, framing=framing, refs=refs, idle=idle)
 
     @registry.add_tool
     async def close_research_thread(ctx: Context, id: str) -> dict:

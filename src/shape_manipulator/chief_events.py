@@ -54,7 +54,7 @@ def _feedback_notice(payload: dict) -> str | None:
 def wakes_chief(kind: str, payload: dict) -> bool:
     if kind == "pr_feedback_finished":
         return _feedback_notice(payload) is not None
-    return (kind in SERVICE_OUTCOMES or kind in ("packet_merged", "run_blocked", "sync_due")
+    return (kind in SERVICE_OUTCOMES or kind in ("packet_merged", "run_blocked", "sync_due", "research_thread_finished")
             or (kind == "research_finished" and payload.get("state") == "answered")
             or (kind == "run_recorded" and payload.get("role") == "shaper"))
 
@@ -140,14 +140,14 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
         unjoined = "p.joined=0"
     sql = f"""
         SELECT e.seq, e.ts, e.kind, e.actor, p.handle, p.title, p.execution, e.subject,
-               CASE WHEN e.kind='pr_feedback_finished' OR e.kind LIKE 'service_%'
+               CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
                     THEN e.payload END AS detail,
                CASE WHEN e.kind='packet_proposed' THEN json_extract(e.payload,'$.go_on_clear') END AS fast,
                CASE WHEN e.kind='run_blocked' THEN json_extract(e.payload,'$.question') END AS question
         FROM events e
         LEFT JOIN packets p ON p.id=e.subject
         WHERE e.seq>? AND e.seq<=? AND (
-            e.kind IN ('packet_merged', 'sync_due') OR
+            e.kind IN ('packet_merged', 'sync_due', 'research_thread_finished') OR
             (e.kind='run_blocked' AND (p.execution='handoff' OR
              (p.execution='attached' AND json_extract(e.payload,'$.stop_reason')='plan_ready'))) OR
             (e.kind='pr_feedback_finished' AND p.execution='handoff' AND {unjoined}) OR
@@ -161,6 +161,16 @@ def _label(row: sqlite3.Row) -> str | None:
     kind = row["kind"]
     if kind == "sync_due":
         return "Sync due"
+    if kind == "research_thread_finished":
+        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["subject"]):
+            return None
+        from .research_turn import FAILURE_REASONS
+
+        payload = json.loads(row["detail"])
+        if payload.get("state") == "finished":
+            return "Research thread first turn finished"
+        reason = payload.get("reason")
+        return "Research thread first turn failed" + (f" · {reason}" if reason in FAILURE_REASONS else "")
     if kind == "research_finished":
         if re.fullmatch(r"q-[1-9][0-9]{0,18}", row["subject"]):
             return "Research answered"
@@ -231,7 +241,7 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 break
             reply = (kind in DECISION_EVENTS or kind == "run_blocked" or
                      label in (feedback_reply.LABELS["needs_decision"], feedback_reply.FAILURE_LABEL))
-            if kind == "research_finished":
+            if kind in ("research_finished", "research_thread_finished"):
                 label += f" · {row['subject']}"
             items.append({
                 "seq": row["seq"], "ts": row["ts"], "kind": kind, "project": cfg.name,
@@ -258,6 +268,8 @@ def notices(store: Store, after: int, through: int) -> list[str]:
         elif label := _label(row):
             if kind == "sync_due":
                 messages.append(f"sm event. {label}.")
+            elif kind == "research_thread_finished":
+                messages.append(f"sm event. {label} · {row['subject']}. See status.")
             else:
                 groups[label].append(row["subject"] if kind == "research_finished" else row["handle"])
 

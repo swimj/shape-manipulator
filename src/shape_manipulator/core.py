@@ -560,21 +560,33 @@ class Core:
     # -- chief -----------------------------------------------------------
 
     @handle("chief", writes=True)
-    def open_research_thread(self, caller: Caller, topic: str, refs: list[str] | None = None) -> dict:
+    def open_research_thread(self, caller: Caller, title: str, framing: str = "", refs: list[str] | None = None,
+                             idle: bool = False) -> dict:
         from . import config, research_threads
         from .codex_app import AppServerError
         from .dispatch import CommandError
 
-        _nonempty(topic, "topic")
-        _require(all(c.isprintable() or c.isspace() for c in topic), "topic contains a control character")
+        _nonempty(title, "title")
+        _require(title.isprintable() and len(title) <= 100, "title must be one line of at most 100 characters")
+        _require(type(idle) is bool, "idle must be a boolean")
+        if not idle or framing:
+            _nonempty(framing, "framing")
         _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) and r for r in refs),
                  "refs must be a list of nonempty strings")
         refs = refs or []
         context = research_threads.references(self, caller, refs)
         cfg = config.load(self.instance_dir / "config.toml")
         try:
-            return research_threads.prepare(cfg, self.store, caller, topic, refs, context)
-        except (AppServerError, CommandError, OSError) as exc:
+            if idle:
+                with research_threads.prepare(cfg, self.store, caller.actor, title, refs, context,
+                                              idle=True, framing=framing) as (event, _, _):
+                    return research_threads.receipt(cfg, event)
+            from . import research_turn
+
+            return research_turn.launch(cfg, caller.actor, title, refs, context, framing)
+        except AppServerError:
+            raise HandleError("Codex could not prepare the research thread. Check the Codex configuration.") from None
+        except (CommandError, OSError) as exc:
             raise HandleError(f"Could not prepare research thread: {exc}") from exc
 
     @handle("chief", writes=True)
@@ -981,6 +993,10 @@ class Core:
                  "revisit_at": i["revisit_at"], **holds.details(self.store, i, utc_iso(now))}
                 for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
             ]
+            if caller.role == "chief":
+                from .research_threads import list_threads
+
+                threads = list_threads(self.store, settings.name, since=self.store.get_cursor("chief:research"), peek=peek)
             through = self.store.max_seq()
             merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
             inbox = pending_handins(self.store, last_look, now) if caller.role != "shaper" else None
@@ -1074,6 +1090,7 @@ class Core:
             result["holds_due_since_last_look"] = due_holds
         if questions is not None:
             result["research"] = questions
+            result["research_threads"] = threads
         if service_status is not None:
             result["service"] = service_status
         if caller.role == "chief" and (context := project_context.status(self.store, settings.project or self.project)):
