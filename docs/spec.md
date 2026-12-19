@@ -858,7 +858,11 @@ When a harvest pass records one or more merges, it checks the remaining open, un
 
 Justin can also ask the chief for a rebase or run `sm rebase <handle-or-id>` or `sm decide <handle-or-id> rebase`. These requests use `pr_rebase` and work under either merge policy, including when the PR is simply behind. Both automatic and explicit requests append `pr_rebase_requested`. A repeat request reports the pending job. sm reports an already-current PR without pushing or commenting. An attached packet, a joined packet, a missing open PR, or a head that moved since discovery or the last verified rebase gets a reason. A conflict with no resumable Codex thread needs Justin.
 
-For an ordinary PR, sm fetches its current GitHub base and uses its merge base with the head as the replay boundary. Harvest also keeps open review children current whenever their parent moves. A stacked child uses its recorded inherited commit as the boundary. After a parent squash-merges into the project base, sm fetches the base containing that merge, replays only the child commits and retargets the PR. If the parent is still open, its branch and head supply the target.
+For an ordinary PR, sm fetches its current GitHub base and uses its merge base with the head as the replay boundary. Harvest also keeps open review children current whenever their parent moves. A stacked child uses its recorded inherited commit as the boundary. If the parent is still open, its branch and head supply the target.
+
+For restacking, stack merges and PR feedback, a merged PR has landed on the project base when its GitHub `mergeCommit` is an ancestor of or equal to the freshly fetched base tip. An upper PR in a GitHub stack can still name its parent branch in `baseRefName`. Harvest retries a missing merge SHA or an unavailable commit without requesting attention. A known merge commit outside the fetched history stops the restack and names the commit and project base. PR discovery and completion still follow the ordinary harvest rules.
+
+After the parent lands, sm replays only the child's commits onto the fetched tip. It retargets the child PR unless GitHub already moved it to the project base. A base change alone leaves the inherited commit in place until the rebase succeeds. Harvest checks every open stacked review child, including one with an attention note and no job. A rebase request runs the same checks. Success updates the branch, boundary and head and clears the attention flag.
 
 sm checks the PR identity, repository, recorded head branch and clean packet worktree before rebasing. For an older PR without a recorded SHA, the worktree head must match GitHub. Pending events pin the PR, lease, target and replay boundary across retries. After verifying the rebased history, sm pushes just the recorded PR branch with `--force-with-lease` pinned to the observed head SHA. For agent-named branches, sm verifies that origin’s fetch and push URLs resolve to the PR repository and pins the push destination for retries. Managed stack branches use their recorded ownership and origin. A mechanical rebase leaves merging to the existing policy flow. An open auto PR remains visible for Justin until merged, closed or joined.
 
@@ -866,7 +870,7 @@ An unmerged Git index causes sm to abort the mechanical rebase and queue the ori
 
 If a review parent closes unmerged, harvest blocks its stacked children and waiting review hand-offs with a question for the shaper. After the chief records Justin’s answer the shaper calls `restack_onto_base` to continue on the project base, or `packet_abandon` to retire the child. An unstarted child keeps its go when the dependency is cleared.
 
-Justin invokes `sm merge-stack <handle>` to squash-merge one review path into the project base. The handle selects its open ancestors and its unambiguous descendants. At a fork Justin selects a child path. The command verifies one PR per packet, checks the target and head, waits for mergeability and checks, submits a head-matched squash and confirms the merge before restacking the next child. Harvest records each packet’s completion through the usual merge path.
+Justin invokes `sm merge-stack <handle>` to squash-merge one review path into the project base. The handle selects its open ancestors and its unambiguous descendants. At a fork Justin selects a child path. The command reports already landed PRs along the path and continues with the open ones. It verifies one PR per packet, checks the target and head, waits for mergeability and checks, submits a head-matched squash and confirms the merge on the fetched project base before restacking the next child. Harvest records each packet’s completion through the usual merge path.
 
 The CLI prints each step as it starts and each confirmed merge as `<handle>: merged · <PR URL>`. It announces a wait for harvest if the lock is busy and allows two minutes to acquire it. Each git or gh call has a three-minute timeout. GitHub checks and merge confirmation share a fifteen-minute polling window per PR. A conflict, failed check, required review or timeout stops the command at the affected packet. A timeout names the step that stalled. Selecting a merged packet reports its merge. If the parent has merged and the selected child is the only PR left on the path and already targets the project base, the command names both packets and directs Justin to merge the child normally.
 
@@ -911,10 +915,12 @@ turn’s final assistant message without sending again. Dispatch saves the parse
 and local head in the verification job with the run record, then archives the unjoined
 thread. Harvest retries unavailable GitHub reads and a lagging head before processing a merge.
 
-Harvest checks the PR identity, branch and target and compares the worktree at turn end
-and verification with the observed PR head.
+Dispatch checks the queued target before sending. Harvest checks it again with the PR
+identity, branch and worktree at turn end and verification. The only allowed target
+change is from a stacked child's recorded parent branch to the project base after the
+parent's merge commit lands there. This leaves the head lease and worktree checks intact.
 
-- `answered` requires an unchanged open PR and a clean worktree at the pinned head.
+- `answered` requires an open PR and a clean worktree, both at the pinned head.
 - `fixed` requires a clean checkout and a new PR head matching the turn’s commit.
   A merged auto PR can leave the checkout detached at that commit. Update `pr_head`
   and sync review children through the usual restack pass. The reply describes the
@@ -925,7 +931,13 @@ and verification with the observed PR head.
 `pr_feedback_finished` links the request sequence to the verified outcome and reply.
 On a delivery error, failed turn, missing or unreadable report or conflicting evidence,
 record a reason and any reply without claiming a successful outcome. A verified push
-carries its SHA in `result`. Events with only `result` or `reason` replay as recorded.
+carries its SHA in `result`. For a retargeted child rebased by the turn, the head must
+contain the parent's landed merge and exclude any superseded parent history. Record
+`base_branch` and `base_commit` in the same event. Use the merge base of the verified
+head and fetched project tip so later changes to the project base stay outside the
+child's inherited history. If the head still builds on the original parent alone,
+keep that boundary for the usual harvest restack. Events with only `result` or `reason`
+replay as recorded.
 `packet_get.pr_feedback` lists all completed exchanges in order, including after merge.
 The chief catches up from `status.pr_feedback_since_last_look`. Only a plain chief
 status read advances `chief:pr_feedback`. Both CLI status formats preserve this cursor.
