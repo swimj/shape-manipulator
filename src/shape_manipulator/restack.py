@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import agents, codex_app, feedback_reply, implementer, launchd, pr_feedback
+from . import agents, codex_app, implementer, launchd, pr_feedback
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, origin_push_url, push_destination, run_cmd
@@ -442,27 +442,11 @@ class Restack:
                 job = {**job, "previous_turn": turn}
                 pending(self.store, p, self.actor, job, p["restack_note"])
 
-            def before_send() -> None:
-                # Recovery checks the receipt first. Validate the lease only for a fresh send.
-                if job.get("turn_id"):
-                    raise CommandError("The thread history is missing the recorded feedback turn")
-                pr_feedback.check_before_send(self, p, job)
-
-            def delivered(turn_id: str) -> None:
-                if job.get("turn_id") and job["turn_id"] != turn_id:
-                    raise CommandError("The feedback receipt points to a different turn")
-                if not job.get("turn_id"):
-                    self.store.append("pr_feedback_delivered", actor=self.actor, subject=pid,
-                                      payload={"request_seq": job["request_seq"], "turn_id": turn_id})
-                    job["turn_id"] = turn_id
-                joining.close()
-
             if feedback:
                 plan.defer_answer = "Justin is away. Stop and return needs_decision with your question in the reply."
-            plan.reply = codex_app.ReplyTurn(
-                p["thread_id"], job["previous_turn"], job["run_id"],
-                before_send=before_send if feedback else None, on_receipt=delivered if feedback else None,
-                output_schema=feedback_reply.SCHEMA if feedback else None)
+                plan.reply = pr_feedback.reply_turn(self, p, job, release=joining.close)
+            else:
+                plan.reply = codex_app.ReplyTurn(p["thread_id"], job["previous_turn"], job["run_id"])
             return agents.execute_app_thread(
                 plan, git_dirs=self.project.git_writable_roots(wt, self.cmd),
                 network_access=bool(job.get("agent_push")),

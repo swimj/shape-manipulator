@@ -476,6 +476,19 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
     with ExitStack() as locks, store.transaction():
         if upgrade_pending.is_pending(instance_dir):
             raise _UpgradePending
+        # Merged questions own neither a lane nor a packet worktree. Claim
+        # them independently even while harvest or a dependent run is busy.
+        merged = _row(store.query_one(
+            "SELECT * FROM packets WHERE state='merged' AND joined=0 AND execution='handoff'"
+            " AND restack_job IS NOT NULL AND json_extract(restack_job,'$.merged')=1"
+            " AND id NOT IN (SELECT value FROM json_each(?))"
+            " ORDER BY updated_seq LIMIT 1", (json.dumps(list(active)),)))
+        if merged:
+            job = merged["restack_job"]
+            if job["stage"] == "queued":
+                job.update(stage="agent", context_version=project_context.version(store))
+                store.append("pr_feedback_progress", actor=actor, subject=merged["id"], payload={"job": job})
+            return DispatchClaim(merged, Project.from_config(cfg, instance_dir), pr_turn=True)
         lanes = cfg.handoff_lanes
         amendment = pending_reply(store, attempted, lanes=lanes)
         pr_turn = None if amendment else _pending_pr_turn(store, active, _free_lanes(store, lanes))
@@ -563,7 +576,15 @@ def dispatch_once(
                 if claim:
                     if not drain:
                         return run(claim, cfg)
-                    active[workers.submit(run, claim, cfg)] = claim.packet["id"]
+                    pid = claim.packet["id"]
+                    if claim.packet["state"] == "merged":
+                        # Keep the app-server's stdio client alive across dispatcher restarts.
+                        from .merged_feedback import supervise
+
+                        future = workers.submit(supervise, instance_dir, pid, actor)
+                    else:
+                        future = workers.submit(run, claim, cfg)
+                    active[future] = pid
                     if claim.amendment:
                         # A disconnected reply is recovered on the next invocation.
                         attempted.add(claim.amendment["seq"])
@@ -605,7 +626,12 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
     packet, proj, amendment = claim.packet, claim.project, claim.amendment
     if claim.pr_turn:
         from .restack import Restack
-        result = Restack(proj, store, instance_dir, cmd, actor).resolve(cfg, packet["id"])
+        stack = Restack(proj, store, instance_dir, cmd, actor)
+        if packet["state"] == "merged":
+            from .merged_feedback import resolve
+
+            return resolve(cfg, stack, packet["id"])
+        result = stack.resolve(cfg, packet["id"])
         reconnecting = store.query_one("SELECT 1 FROM packets WHERE id=? AND json_extract(restack_job,'$.stage')='agent'",
                                        (packet["id"],))
         if not reconnecting:

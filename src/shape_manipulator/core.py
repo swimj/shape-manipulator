@@ -160,7 +160,8 @@ def can_prioritize(packet: dict) -> bool:
 
 def feedback_stage(p: dict) -> str | None:
     job = p.get("restack_job") or {}
-    if p["state"] in ("pr_open", "merge_blocked") and not p["joined"] and job.get("kind") == "feedback":
+    if (p["state"] in ("pr_open", "merge_blocked", "merged") and not p["joined"]
+            and job.get("kind") == "feedback"):
         return job["stage"]
     return None
 

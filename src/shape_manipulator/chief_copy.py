@@ -102,6 +102,13 @@ def _clean_checkout(path: Path, revision: str | None = None) -> bool:
         return False
 
 
+def _clone(path: Path, repo: Path) -> None:
+    _remove(path)
+    # This remote names Justin's local clone. Its local branches can lag the upstream origin.
+    run_cmd(["git", "clone", "--shared", "--no-checkout", "--no-tags", "--origin", "codeline",
+             "--", str(repo), str(path)])
+
+
 def _prepare(path: Path, repo: Path, revision: str) -> None:
     checkout = [*_git(path), "checkout", "--detach", revision]
     if _clean_checkout(path):
@@ -110,11 +117,27 @@ def _prepare(path: Path, repo: Path, revision: str) -> None:
             return
         except CommandError:
             pass  # the source repo or its object store may have moved
-    _remove(path)
-    # This remote names Justin's local clone. Its local branches can lag the upstream origin.
-    run_cmd(["git", "clone", "--shared", "--no-checkout", "--no-tags", "--origin", "codeline",
-             "--", str(repo), str(path)])
+    _clone(path, repo)
     run_cmd(checkout, cwd=path)
+
+
+def private_checkout(path: Path, repo: Path, revision: str, *, fetch_missing: bool = False) -> None:
+    """Borrow objects but keep a private index and refs, without any remote."""
+    _clone(path, repo)
+    run_cmd([*_git(path), "remote", "remove", "codeline"], cwd=path)
+    if fetch_missing:
+        # A merge can be newer than the local clone. Fetch into the private
+        # object store, leaving the project's objects, refs and FETCH_HEAD alone.
+        try:
+            run_cmd([*_git(path), "cat-file", "-e", revision + "^{commit}"], cwd=path)
+        except CommandError:
+            url = run_cmd(["git", "remote", "get-url", "origin"], cwd=repo).rstrip("\n")
+            try:
+                run_cmd([*_git(path), "fetch", "--no-tags", "--no-write-fetch-head", "--", url, revision], cwd=repo)
+            except CommandError:
+                # The origin URL in Git's diagnostic can include credentials.
+                raise CommandError(f"Could not fetch merge commit {revision} from origin") from None
+    run_cmd([*_git(path), "checkout", "--detach", revision], cwd=path)
 
 
 @contextmanager
@@ -127,9 +150,7 @@ def scratch(cfg: Config, home: Path, snapshot: dict[str, str] | None):
         work = root / "work"
         if snapshot:
             # Use the launch SHA, even if another publisher has rotated current.
-            # A shared clone borrows objects but owns its index and all its refs.
-            _prepare(work, Project.from_config(cfg, home).repo.resolve(), snapshot["commit"])
-            run_cmd([*_git(work), "remote", "remove", "codeline"], cwd=work)
+            private_checkout(work, Project.from_config(cfg, home).repo.resolve(), snapshot["commit"])
         else:
             work.mkdir(mode=0o700)
         yield root

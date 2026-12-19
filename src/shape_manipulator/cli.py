@@ -1519,7 +1519,7 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[s
         if packet["execution"] == "handoff":
             locks.enter_context(implementer.join_lock(instance_dir, packet["id"]))
             argv = implementer.app_server_argv(cfg)
-            codex_app.set_thread_archived(argv, worktree, thread_id, archived=False)
+            codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
         with store.transaction():
             resume_argv.extend(_codex_resume_settings(cfg, store, packet["id"]))
             resume_argv.append(thread_id)
@@ -1569,7 +1569,15 @@ def cmd_attach(args: argparse.Namespace) -> int:
             with closing(_store(cfg)) as store:
                 packet = Core(store)._packet(args.packet)
                 # Multiple terminals can join. Link needs this lock exclusively.
-                lock = session.enter_context(locked(instance_dir, f"attach-{packet['id']}", wait=True, shared=True))
+                try:
+                    lock = session.enter_context(locked(instance_dir, f"attach-{packet['id']}",
+                                                        wait=packet["state"] != "merged", shared=True))
+                except config.LockBusy:
+                    raise ValueError("The merged thread is busy. Retry after the current operation finishes.") from None
+                # A question can be queued or awaiting recovery between workers.
+                packet = Core(store)._packet(packet["id"])
+                if (packet["restack_job"] or {}).get("merged"):
+                    raise ValueError("A read-only question about this merge is pending. Retry after the reply.")
                 argv, held_lane = _join_thread(cfg, store, packet)
                 if held_lane:
                     nudge_if_waiting(store, instance_dir)
@@ -1790,7 +1798,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
 
-    p = command("feedback", "one instance", "ask about, check or revise an unjoined Codex hand-off's open PR")
+    p = command("feedback", "one instance", "ask about an unjoined Codex hand-off, check it or revise an open PR")
     p.add_argument("packet", help="packet handle or full id")
     p.add_argument("message", help="Justin's exact question or feedback, quoted as one argument")
     p.set_defaults(func=cmd_feedback)
