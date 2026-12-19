@@ -88,7 +88,13 @@ def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str
     kickoff = tuple(g["message"] for g in packet.get("guidance", []) if g["status"] == "kickoff")
     parts = ["## The brief the coding agent was given", "", agents.packet_task(packet, kickoff)]
     delivered = [s for s in packet.get("steers", []) if s["actor"] == "human:chief" and s["status"] == "delivered"]
-    feedback = [{**entry, "pr_feedback": True} for entry in packet.get("pr_feedback", [])]
+    # Harvest supplies delivered messages. A full packet also includes the
+    # implementer's replies, undelivered requests and no-change answers.
+    feedback = [
+        {"seq": entry.get("request_seq", entry.get("seq", 0)), "message": entry["message"], "pr_feedback": True}
+        for entry in packet.get("pr_feedback", [])
+        if entry.get("delivered_seq", True) and entry.get("outcome") != "answered"
+    ]
     guidance = [*packet.get("amendments", []), *delivered, *feedback]
     for entry in sorted(guidance, key=lambda g: g.get("seq", 0)):
         if "reply" in entry:

@@ -71,6 +71,10 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     event("pr_feedback_delivered", "a", turn_id="t1")
     event("run_recorded", "a", run_id="feedback", role="implementer", input_tokens=3, output_tokens=1)
     event("pr_feedback_finished", "a")
+    question = event("pr_feedback_requested", "a", message="Why?")
+    event("pr_feedback_delivered", "a", request_seq=question.seq, turn_id="t2")
+    event("run_recorded", "a", run_id="answer", role="implementer", input_tokens=4, output_tokens=3)
+    event("pr_feedback_finished", "a", request_seq=question.seq, outcome="answered", reply="For consistency.")
     event("packet_merged", "a")
     event("run_recorded", "a", role="completion", input_tokens=999)
 
@@ -105,14 +109,14 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     default = "default · stronger/xhigh"
     assert packets["a"] == {"id": "a", "handle": "1234", "title": "Pin the token", "size": "S", "state": "merged",
                             "started_at": "2026-12-02T00:00:00Z", **choice, "requested": choice, "route": pinned,
-                            "input_tokens": 20, "output_tokens": 7, "cache_tokens": 8,
+                            "input_tokens": 24, "output_tokens": 10, "cache_tokens": 8,
                             "blocked_stops": 1, "pr_feedback_turns": 1, "steers": 1}
     assert packets["b"]["route"] == packets["fallback"]["route"] == default
     assert packets["fallback"]["requested"] == choice and packets["fallback"]["model"] == "stronger"
     assert packets["unknown"]["route"] == "unverified" and packets["unknown"]["input_tokens"] is None
     totals = {g["route"]: g for g in report["totals"]}
     assert totals[pinned] == {"route": pinned, "handoffs": 2, "outcomes": {"merged": 1, "running": 1},
-                              "input_tokens": 21, "output_tokens": 9, "cache_tokens": 8,
+                              "input_tokens": 25, "output_tokens": 12, "cache_tokens": 8,
                               "blocked_stops": 1, "pr_feedback_turns": 1, "steers": 1}
     assert totals[default] == {"route": default, "handoffs": 2, "outcomes": {"abandoned": 1, "failed": 1},
                                "input_tokens": 71, "output_tokens": 9, "cache_tokens": 7,

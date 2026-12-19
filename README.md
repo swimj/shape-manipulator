@@ -72,7 +72,8 @@ this command. In the Mac app, reopen Chief (⌘1) after the host stops when idle
 
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
-conversation. It delegates questions about open PRs and active packet worktrees.
+conversation. It uses the investigator for independent PR reviews and active packet
+worktree reads. Questions about an open, unjoined Codex hand-off PR go to its implementer.
 With `project.repo_path` set, the chief and shaper use the wiki for orientation and project context for intent
 and read the published base for precise details. The chief reads `current/` and the shaper
 gets a checkout pinned for each pass. Both report missing project facts for the wiki.
@@ -167,7 +168,8 @@ use the saved routes without a restart. Any `sm config` key accepts `--restart` 
 want to restart the managed server after active work finishes.
 Use `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
 feedback turns, steer requests and outcomes by route and kickoff settings. Each combination
-has its own total, such as `default · gpt-6.3-astra/high`. A missing model or effort appears
+has its own total, such as `default · gpt-6.3-astra/high`. Answers that need no change
+contribute tokens but don't count as rework. A missing model or effort appears
 as `unverified`. Add `--json` for packet-level data and totals.
 
 ### Hand a thread’s findings to the chief
@@ -344,12 +346,22 @@ Open the packet in **Work** to see each entry and its delivery state. An unconfi
 message may have arrived. sm checks the receipt without sending it again. Answer a
 blocked hand-off through the chief or join the thread. For a PR, give feedback below.
 
-### Revising or rebasing a hand-off PR
+### Asking about, revising or rebasing a hand-off PR
 
-To revise an open hand-off PR, tell the chief “on k7’s PR: change the label to Apply” or run
-`sm -i <project> feedback k7 "change the label to Apply"`. Dispatch sends your exact words to
-the original Codex thread. Work and `sm status` show the revision. If the agent asks a
-question without pushing, open the packet in Needs you to read the question. You can answer the same way.
+Tell the chief “On k7’s PR, why did you choose Apply?” or run
+`sm -i <project> feedback k7 "Why did you choose Apply?"`. Your exact words go to the
+original Codex thread while its hand-off PR is open and you haven't joined it.
+
+- Ask why and the implementer explains without changing anything.
+- Ask “Does Apply work with the keyboard?” and it checks. It explains how the shortcut
+  works or fixes a gap, pushes to the same PR and explains the fix.
+- Ask “Change the label to Save” and it makes the change. After a push, the original
+  merge policy applies. An answer alone leaves the PR open even under `auto`.
+- If the work needs a decision or goes beyond the brief, the implementer asks you.
+
+The chief brings you the reply. **Work** and `sm status` show the latest result.
+Only decisions and delivery or verification problems need your attention. You can answer
+or send another message the same way. Read all exchanges in `sm -i <project> call packet_get id=k7`.
 
 Tell the chief “this PR needs rebasing” or run `sm -i <project> rebase <handle>`. sm fetches
 the PR’s current base, rebases the packet’s branch and pushes with a lease pinned to its
@@ -402,8 +414,8 @@ Chief, Inbox and Project Settings work independently of the snapshot, even if it
 
 **Inbox** collects arrivals from **All projects** on this host. Choose **Current project**
 to narrow the list. **Needs a reply** shows only decisions, blocked hand-offs, attached plans
-and PR feedback questions still waiting for you. When a request is resolved, it moves to
-**Updates** alongside PRs opening, fixes, merges, failures,
+and PR decisions or feedback problems still waiting for you. When a request is resolved, it moves to
+**Updates** alongside PRs opening, answers, fixes, merges, failures,
 brief revisions, research answers and due syncs. Each group shows the newest arrivals first.
 
 Click to select a notice. Command-click toggles individual notices, Shift-click selects

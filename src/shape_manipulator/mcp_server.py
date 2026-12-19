@@ -261,7 +261,9 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def pr_feedback(ctx: Context, id: str, message: str) -> dict[str, Any]:
-        """Queue Justin's exact feedback for an unjoined Codex hand-off's open PR. Chief only."""
+        """Send Justin's verbatim question, check or change request about an open, unjoined Codex hand-off PR.
+        The original implementer answers, fixes and pushes, or asks for a decision. Match the returned seq
+        to request_seq in packet_get.pr_feedback for the outcome and reply. [chief]"""
         return await call(ctx, "pr_feedback", id=id, message=message)
 
     @registry.add_tool
@@ -366,7 +368,7 @@ def registered_tools() -> list[Tool]:
                      peek: bool = False) -> dict[str, Any]:
         """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
         active lessons, lesson proposals, and completions since this role last looked. Chiefs also see pending
-        outside hand-ins, the next sync and whether it is due, holds that came due and Mac app decisions
+        outside hand-ins, the next sync and whether it is due, holds that came due, PR replies and Mac app decisions
         since their last look, project context binding, open or stopped research and newly answered questions. Set peek=true to
         include older answers and preserve the
         last-look cursor. Chiefs pass their current guidance_version and
@@ -377,7 +379,7 @@ def registered_tools() -> list[Tool]:
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
         """Read a packet by id or handle, including its state, recorded worktree path, body,
         partial_item_ids, items with their packet_links and states, amendments, guidance and steers
-        with their authors and delivery states. [all roles]"""
+        with their authors and delivery states, and pr_feedback history with outcomes and replies. [all roles]"""
         return await call(ctx, "packet_get", id=id)
 
     @registry.add_tool

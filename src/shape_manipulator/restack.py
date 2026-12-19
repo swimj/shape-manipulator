@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import agents, codex_app, implementer, launchd, pr_feedback
+from . import agents, codex_app, feedback_reply, implementer, launchd, pr_feedback
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, origin_push_url, push_destination, run_cmd
@@ -376,7 +376,7 @@ class Restack:
     def git(self, wt: Path, *args: str) -> str:
         return self.cmd(["git", *args], cwd=wt).strip()
 
-    def worktree_head(self, p: dict, *, allow_edits: bool = False) -> str:
+    def worktree_head(self, p: dict, *, allow_edits: bool = False, allow_detached: bool = False) -> str:
         if not p["worktree"]:
             raise CommandError("Missing packet worktree")
         wt = Path(p["worktree"])
@@ -386,10 +386,17 @@ class Restack:
             raise CommandError("Packet checkout is not a separate project worktree")
         if p["owned_branch"] and (p["owned_branch"] != p["branch"] or not p["owned_remote"]):
             raise CommandError("The PR head or push destination differs from its managed stack record")
-        destination = p["owned_remote"] or (p["restack_job"] or {}).get("destination")
+        job = p["restack_job"] or {}
+        destination = p["owned_remote"] or job.get("destination")
         if destination and push_destination(origin_push_url(wt, self.cmd)) != destination:
             raise CommandError("The origin push destination changed")
-        if self.git(wt, "branch", "--show-current") != p["branch"] or (not allow_edits and self.git(wt, "status", "--porcelain")):
+        branch = self.git(wt, "branch", "--show-current")
+        status = ["status", "--porcelain"]
+        if job.get("kind") == "feedback":
+            # A local status.showUntrackedFiles setting must not hide unfinished work.
+            status.append("--untracked-files=normal")
+        if ((branch != p["branch"] and not (allow_detached and not branch))
+                or (not allow_edits and self.git(wt, *status))):
             raise CommandError("Packet worktree is dirty or on a different branch")
         git_dir = Path(self.git(wt, "rev-parse", "--absolute-git-dir"))
         if any((git_dir / name).exists() for name in ("rebase-merge", "rebase-apply", "MERGE_HEAD",
@@ -399,7 +406,7 @@ class Restack:
 
     def turn_prompt(self, p: dict, job: dict) -> str:
         if job.get("kind") == "feedback":
-            prompt = pr_feedback.prompt(self.store, job)
+            return pr_feedback.prompt(self.store, job, auto=p["merge_policy"] == "auto")
         else:
             prompt = (f"Rebase your current branch onto {job['base_commit']} ({job['base_branch']}) with "
                       f"git -c rebase.updateRefs=false rebase --onto {job['base_commit']} {job['old_base']}. "
@@ -442,15 +449,20 @@ class Restack:
                 pr_feedback.check_before_send(self, p, job)
 
             def delivered(turn_id: str) -> None:
+                if job.get("turn_id") and job["turn_id"] != turn_id:
+                    raise CommandError("The feedback receipt points to a different turn")
                 if not job.get("turn_id"):
                     self.store.append("pr_feedback_delivered", actor=self.actor, subject=pid,
                                       payload={"request_seq": job["request_seq"], "turn_id": turn_id})
                     job["turn_id"] = turn_id
                 joining.close()
 
+            if feedback:
+                plan.defer_answer = "Justin is away. Stop and return needs_decision with your question in the reply."
             plan.reply = codex_app.ReplyTurn(
                 p["thread_id"], job["previous_turn"], job["run_id"],
-                before_send=before_send if feedback else None, on_receipt=delivered if feedback else None)
+                before_send=before_send if feedback else None, on_receipt=delivered if feedback else None,
+                output_schema=feedback_reply.SCHEMA if feedback else None)
             return agents.execute_app_thread(
                 plan, git_dirs=self.project.git_writable_roots(wt, self.cmd),
                 network_access=bool(job.get("agent_push")),
@@ -491,16 +503,17 @@ class Restack:
                 if result.exit_code and not (feedback and result.turn_id):
                     agents.record(self.store, plan, result)
                     raise CommandError(result.text or f"Agent exited with {result.exit_code}")
+                if feedback:
+                    verify = pr_feedback.verification_job(self, p, job, result)
+                    with self.store.transaction():
+                        agents.record(self.store, plan, result)
+                        return pending(self.store, p, self.actor, verify, "PR feedback · verifying the reply")
                 if job.get("agent_push"):
                     # An auto merge can delete the branch before the turn ends. GitHub retains the PR head.
                     ref = "refs/heads/" + p["branch"]
                     head = self.git(wt, "for-each-ref", "--format=%(objectname)", ref)
                     verify = {**job, "stage": "verify", "method": "agent", "result": head or None}
-                    if feedback:
-                        verify["last_message"] = result.text or agents.stop_message(result)
-                        note = "Revising PR · verifying the feedback turn's push"
-                    else:
-                        note = f"Agent finished · waiting to verify the push onto {job['base_branch']}"
+                    note = f"Agent finished · waiting to verify the push onto {job['base_branch']}"
                     with self.store.transaction():
                         agents.record(self.store, plan, result)
                         return pending(self.store, p, self.actor, verify, note)

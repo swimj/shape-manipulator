@@ -198,7 +198,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             detail_fields += ",p.restack_note"
             run_fields += ",restack_attention,restack_job"
         if index_version >= 25:
-            run_fields += ",feedback_question"
+            detail_fields += ",p.feedback_question"
         if index_version >= 31:
             run_fields += ",pr_conflicting"
         if index_version >= 33:
@@ -212,6 +212,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                 WHERE subject=p.id AND kind IN ('packet_proposed','packet_revised','packet_revised_after_go',
                     'packet_reproposed_after_go','packet_go','packet_routed') AND json_type(payload,'$.implementer')='object'
                 ORDER BY seq DESC LIMIT 1) END AS route"""
+        if index_version >= 42:
+            detail_fields += ",p.feedback_outcome,p.feedback_reply"
         fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
         if index_version >= 30:
@@ -256,6 +258,9 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                                                packet.pop("pending_seq") is not None)
         if index_version >= 41:
             for packet in packets + completed:
+                if not packet.get("feedback_reply"):
+                    packet.pop("feedback_outcome", None)
+                    packet.pop("feedback_reply", None)
                 if guidance := rows(PACKET_GUIDANCE, (packet["id"],)):
                     packet["guidance"] = guidance
         events = rows("""
