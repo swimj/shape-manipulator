@@ -582,15 +582,14 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         chief_shell.configure(settings, cfg, instance_dir, shell_guard)
         if scratch and not code:
             facts.append(f"Use the absolute path {memory} for memory reads and searches.")
-    chief_tools = [f"mcp__sm__{name}" for name, spec in available_handles(cfg.service_runbook).items()
+    chief_tools = [f"mcp__sm__{name}" for name, spec in available_handles(cfg).items()
                    if "chief" in spec.roles and name != "pr_read"]
     definitions = {
         # An empty main-agent prompt preserves Claude's system prompt and our appended chief instructions.
         "chief": {"description": "Interactive chief of staff", "prompt": "",
                   "tools": ["Agent(investigator)", *tools, *chief_tools]},
         "investigator": {"description": "Research a focused question about code, public facts or sm state.",
-                         "prompt": research.investigator_prompt(code, service=bool(cfg.service_runbook),
-                                                               attachments=handins_granted),
+                         "prompt": research.investigator_prompt(cfg, code, attachments=handins_granted),
                          "model": "inherit", "omitClaudeMd": True,
                          "mcpServers": [{"packet_files": research.packet_file_server(cfg)}],
                          "tools": research.investigator_tools(cfg)},
@@ -606,7 +605,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     flags = {"dangerously-load-development-channels": "server:sm", "agents": json.dumps(definitions),
              "agent": "chief"}
     allowed = ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS]
-    guidance = chief_guidance.build(cfg.project, cfg.service_runbook, hosted=hosted)
+    guidance = chief_guidance.build(cfg.project, cfg, hosted=hosted)
     # Hash the actual grants, hooks, sandbox and agent definitions before binding
     # the boot ID, published revision, scratch directory and private read socket.
     # Tokens affect MCP authentication and redaction. Keep this digest in memory.

@@ -30,7 +30,7 @@ class Session:
         self.home = home
         self.sm_version = version("shape-manipulator")  # The installation can change while we run.
         self.target_version = self.sm_version
-        self.server_definitions: tuple[bool, str] | None = None
+        self.server_definitions: str | None = None
         self.launch = None
         self.recheck = asyncio.Event()
         self.transcript = transcript
@@ -91,12 +91,9 @@ class Session:
         if upgrade_pending.is_pending(self.home):
             return False
         cfg = config.load(self.home / "config.toml")
-        # A replacement server can have different in-memory Python definitions
-        # even at the same sm version. Only compare like service tool sets.
-        server = self.server_definitions
-        if server and server[0] == bool(cfg.service_runbook):
-            if server[1] != chief_guidance.server_version(cfg.service_runbook):
-                return True
+        # A replacement server can have different Python definitions at the same version.
+        if self.server_definitions and self.server_definitions != chief_guidance.server_version():
+            return True
         current = chief_launch_config(cfg, self.home, session=self.launch.session, hosted=True)
         return current.fingerprint != self.launch.fingerprint
 
@@ -274,11 +271,11 @@ class Session:
                 writer.write(wire.encode(self.status()))
                 return
             if hello.get("type") == "reconcile":
-                if hello.keys() == {"type", "service", "definitions"}:
-                    service, stamp = hello["service"], hello["definitions"]
-                    if type(service) is not bool or not isinstance(stamp, str) or not re.fullmatch("[0-9a-f]{64}", stamp):
+                if hello.keys() == {"type", "definitions"}:
+                    stamp = hello["definitions"]
+                    if not isinstance(stamp, str) or not re.fullmatch("[0-9a-f]{64}", stamp):
                         return
-                    self.server_definitions = service, stamp
+                    self.server_definitions = stamp
                 elif len(hello) != 1:
                     return
                 self.recheck.set()

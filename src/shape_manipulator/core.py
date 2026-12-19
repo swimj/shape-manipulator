@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import command_log, handin_files, holds, inspection, lessons, project_context
+from . import command_log, diagnostics, handin_files, holds, inspection, lessons, project_context
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
@@ -87,7 +87,7 @@ class Caller:
     role: str
     actor: str
     hosted: bool = False  # Chief presentation only. Never changes authority or attribution.
-    read_grant: frozenset[str] | None = None
+    tool_grant: frozenset[str] | None = None
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
@@ -108,11 +108,11 @@ class HandleSpec:
 HANDLES: dict[str, HandleSpec] = {}
 
 
-def available_handles(service_runbook: str | None) -> dict[str, HandleSpec]:
+def available_handles(cfg: Config | None) -> dict[str, HandleSpec]:
     """Discovery and agent grants. Calls still check the role and live declaration."""
-    if service_runbook:
-        return HANDLES
-    return {name: spec for name, spec in HANDLES.items() if not name.startswith("service_")}
+    return {name: spec for name, spec in HANDLES.items()
+            if (not name.startswith("service_") or (cfg and cfg.service_runbook))
+            and (not name.startswith("diagnostic_") or (cfg and cfg.diagnostics))}
 
 
 def handle(*roles: str, writes: bool = False) -> Callable:
@@ -129,8 +129,8 @@ def handle(*roles: str, writes: bool = False) -> Callable:
                 raise RoleError(
                     f"role {caller.role!r} may not call {spec.name}; allowed: {', '.join(spec.roles)}"
                 )
-            if caller.read_grant is not None and (spec.writes or spec.name not in caller.read_grant):
-                raise RoleError(f"{spec.name} is outside the research thread's read grant")
+            if caller.tool_grant is not None and spec.name not in caller.tool_grant:
+                raise RoleError(f"{spec.name} is outside the research tool grant")
             return fn(self, caller, *args, **kwargs)
 
         wrapper.spec = spec  # type: ignore[attr-defined]
@@ -692,6 +692,20 @@ class Core:
                  f"lines must be between 1 and {inspection.MAX_LINES}")
         return inspection.handoff_run(self.store, self.instance_dir, self._packet(id), lines)
 
+    @handle("chief", "research")
+    def diagnostic_list(self, caller: Caller) -> list[dict]:
+        try:
+            return diagnostics.list_endpoints(self._settings())
+        except diagnostics.DiagnosticError as exc:
+            raise HandleError(str(exc)) from None
+
+    @handle("chief", "research")
+    def diagnostic_call(self, caller: Caller, endpoint: str, params: dict[str, str] | None = None) -> dict:
+        try:
+            return diagnostics.call(self._settings(), endpoint, params)
+        except diagnostics.DiagnosticError as exc:
+            raise HandleError(str(exc)) from None
+
     @contextmanager
     def _service(self, caller: Caller):
         from .service import Service
@@ -801,7 +815,7 @@ class Core:
     def chief_reload(self, caller: Caller, tools_version: str = "") -> dict[str, Any]:
         from . import chief_guidance
 
-        guidance = chief_guidance.build(self.project, self._settings().service_runbook, hosted=caller.hosted)
+        guidance = chief_guidance.build(self.project, self._settings(), hosted=caller.hosted)
         result = {
             "notice": "These chief instructions supersede the chief prompt and sm server instructions "
                       "you started with, and any earlier reload, wherever they conflict.",
@@ -1098,7 +1112,7 @@ class Core:
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
-            guidance = chief_guidance.build(self.project, settings.service_runbook, hosted=caller.hosted)
+            guidance = chief_guidance.build(self.project, settings, hosted=caller.hosted)
             if notice := guidance.restart_notice(self.instance_dir.name, tools_version or ""):
                 result["chief_guidance_stale"] = notice
             elif guidance_version != guidance.version:
