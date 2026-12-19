@@ -202,12 +202,31 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def open_research_thread(ctx: Context, title: str, framing: str = "", refs: list[str] | None = None,
-                                   idle: bool = False) -> dict:
+                                   idle: bool = False, allow_server: str | None = None, unattended: bool = False) -> dict:
         """Start one interactive Codex turn and return the terminal join command. Give a short title and
         Justin’s full framing verbatim. Use idle=true to wait for his first message (framing optional).
         Seed with item or tension IDs, wiki paths, packet handles or IDs, answered questions (q-…)
-        and accepted hand-ins or filed references (hin_…). [chief]"""
-        return await call(ctx, "open_research_thread", title=title, framing=framing, refs=refs, idle=idle)
+        and accepted hand-ins or filed references (hin_…). Only on Justin's explicit word set allow_server
+        for one personal MCP server. Include unattended use only if he explicitly asks. Relay the warning. [chief]"""
+        return await call(ctx, "open_research_thread", title=title, framing=framing, refs=refs, idle=idle,
+                          allow_server=allow_server, unattended=unattended)
+
+    @registry.add_tool
+    async def research_thread_servers(ctx: Context, id: str | None = None, after: int | str = 0) -> dict:
+        """List personal Codex MCP server names and, with a thread ID, its allowed and unattended names.
+        Follow next_after as after. [chief]"""
+        return await call(ctx, "research_thread_servers", id=id, after=after)
+
+    @registry.add_tool
+    async def research_thread_allow(ctx: Context, id: str, server: str, unattended: bool = False) -> dict:
+        """Only on Justin's explicit word, allow one personal MCP server for this thread at the next join.
+        Include unattended use only on his explicit request. Relay effect and warning. [chief]"""
+        return await call(ctx, "research_thread_allow", id=id, server=server, unattended=unattended)
+
+    @registry.add_tool
+    async def research_thread_remove(ctx: Context, id: str, server: str) -> dict:
+        """Only on Justin's explicit word, remove one personal MCP server from this thread at the next join. [chief]"""
+        return await call(ctx, "research_thread_remove", id=id, server=server)
 
     @registry.add_tool
     async def close_research_thread(ctx: Context, id: str) -> dict:

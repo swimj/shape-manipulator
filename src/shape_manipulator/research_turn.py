@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import unix_connect
 from websockets.sync.server import ServerConnection, unix_serve
 
-from . import codex_app, config, handoff_socket, research_threads as threads
+from . import codex_app, config, handoff_socket, research_mcp, research_threads as threads
 from .core import HandleError
 from .store import Event, Store
 
@@ -54,7 +54,8 @@ def _failure(turn: dict) -> str | None:
     return CODEX_ERRORS.get(info, FAILED) if isinstance(info, str) else FAILED
 
 
-def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context: list[dict], framing: str) -> dict:
+def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context: list[dict], framing: str,
+           servers: dict[str, bool]) -> dict:
     """Only the opening receipt crosses stdout. The worker owns both Codex pipes."""
     proc = subprocess.Popen(
         [sys.executable, "-I", "-m", __name__, str(cfg.instance_dir)],
@@ -65,7 +66,7 @@ def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context:
     with proc.stdout:
         with proc.stdin:
             proc.stdin.write(json.dumps({"actor": actor, "title": title, "refs": refs,
-                                         "context": context, "framing": framing}).encode())
+                                         "context": context, "framing": framing, "servers": servers}).encode())
         line = proc.stdout.readline()
     if not line:
         raise HandleError("Research worker exited before confirming the open")
@@ -137,6 +138,7 @@ class Owner:
         self.app = app
         self.initialized = initialized
         self.cwd = Path(event.payload["checkout"])
+        self.unattended = research_mcp.unattended_names(event.payload.get("mcp_servers", {}))
         self.reservation: ServerConnection | None = None
         self.terminal: ServerConnection | None = None
         self.joined = False
@@ -177,7 +179,8 @@ class Owner:
             try:
                 with config.lock_config_directory(self.cwd.parent):
                     cfg = config.load(self.cfg.instance_dir / "config.toml")
-                    threads.verify_resume(cfg, self.event.payload, self.event.subject, self.cwd, self.app)
+                    threads.verify_resume(cfg, self.event.payload, self.event.subject, self.cwd, self.app,
+                                          active=self.unattended)
             except (codex_app.AppServerDisconnected, BrokenPipeError):
                 # A synchronous check may consume the owner's EOF marker.
                 # Shut down so the pending join can resume locally.
@@ -213,6 +216,17 @@ class Owner:
                 self.pending.pop(message["id"], None)
             self.app.send(message)
 
+    def unattended_call(self, message: dict, turn_id: str) -> bool:
+        # Only Codex's own tool approval for the opted-in first turn. Never
+        # answer server forms, credential requests or a disconnected TUI's prompt.
+        params = message.get("params") or {}
+        meta = params.get("_meta") or {}
+        return (not self.joined and message["method"] == "mcpServer/elicitation/request"
+                and params.get("threadId") == self.event.subject and params.get("turnId") == turn_id
+                and params.get("serverName") in self.unattended
+                and params.get("mode") == "form" and params.get("requestedSchema") == {"type": "object", "properties": {}}
+                and meta.get("codex_approval_kind") == "mcp_tool_call" and bool(meta.get("tool_name")))
+
     def monitor(self, turn_id: str, deadline: float) -> None:
         done = False
         while not done or self.terminal or self.reservation:
@@ -244,7 +258,10 @@ class Owner:
                     self.pending.pop(msg["params"]["requestId"], None)
                 _send(self.terminal, msg)
             elif method and "id" in msg:
-                self.reject(msg["id"], method)
+                if not done and self.unattended_call(msg, turn_id):
+                    self.app.send({"id": msg["id"], "result": {"action": "accept", "content": None}})
+                else:
+                    self.reject(msg["id"], method)
             if method == "turn/completed" and not done:
                 params = msg["params"]
                 turn = params["turn"]

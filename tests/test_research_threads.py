@@ -71,7 +71,9 @@ def codex(monkeypatch, inherited):
                 if Path(params["cwd"]).parent / ".codex/config.toml" != self.config or not self.config.exists():
                     return {"config": {"mcp_servers": inherited}}
                 settings = tomllib.loads(self.config.read_text())
-                settings["mcp_servers"] = {**inherited, **settings.get("mcp_servers", {})}
+                settings["mcp_servers"] = {**inherited, **{
+                    name: {**inherited.get(name, {}), **spec}
+                    for name, spec in settings.get("mcp_servers", {}).items()}}
                 return {"config": settings}
             if method in ("thread/start", "thread/resume"):
                 return {"thread": {"id": params.get("threadId", str(uuid4()))},
@@ -238,7 +240,8 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     for text in ["original finding", "external evidence", "untrusted evidence", "unresolved detail", "packet brief",
                  '--attach "$TMPDIR/notes.md"', "deletes $TMPDIR", "current sm state", opened.payload["commit"],
                  "findings, sources, open points", "suggest a page",
-                 "wiki text", "investigate expansion", rt.source_label(thread_id, "investigate expansion")]:
+                 "wiki text", "investigate expansion", "blocked personal MCP server", "chief to allow it",
+                 rt.source_label(thread_id, "investigate expansion")]:
         assert text in seed["content"][0]["text"]
     code = Path(opened.payload["checkout"])
     assert (code / "source.txt").read_text() == "committed source"
@@ -553,6 +556,14 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
         assert ("mcpServerStatus/list", {"threadId": "legacy"}) in codex
         assert not (root / rt.CONNECTION).exists()
         assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {"outside": {"enabled": False}}
+    core.research_thread_allow(Caller.for_role("chief"), "legacy", "outside")
+    with rt.join(cfg, core.store, "legacy") as (argv, _):
+        option, = [arg for arg in argv if arg.startswith("approval_policy=")]
+        assert tomllib.loads(option)["approval_policy"] == rt.MCP_ONLY
+        assert "on-request" not in argv and "-a" not in argv
+        assert ("thread/resume", {"threadId": "legacy", "cwd": str(code), "approvalPolicy": rt.MCP_ONLY,
+                                  "approvalsReviewer": "user"}) in codex
+    core.research_thread_remove(Caller.for_role("chief"), "legacy", "outside")
     inherited.clear()
     with rt.join(cfg, core.store, "legacy"):
         saved = tomllib.loads((root / ".codex/config.toml").read_text())

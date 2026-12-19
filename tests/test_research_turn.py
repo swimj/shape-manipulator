@@ -86,7 +86,9 @@ def provider(instance, codex_config, tool_calls):
                 if n in tool_calls:
                     release.wait(25)
                     name, args = tool_calls[n]
+                    namespace, _, name = name.rpartition(".")
                     emit(type="response.output_item.done", item={"type": "function_call", "name": name,
+                         **({"namespace": namespace} if namespace else {}),
                          "call_id": f"call_{n}", "arguments": json.dumps(args)})
                 elif n == 1:
                     progress.wait(25)
