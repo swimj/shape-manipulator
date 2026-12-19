@@ -85,7 +85,8 @@ def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> 
 
 
 def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str, str], wiki_pages: list[str]) -> str:
-    parts = ["## The brief the coding agent was given", "", agents.packet_task(packet)]
+    kickoff = tuple(g["message"] for g in packet.get("guidance", []) if g["status"] == "kickoff")
+    parts = ["## The brief the coding agent was given", "", agents.packet_task(packet, kickoff)]
     delivered = [s for s in packet.get("steers", []) if s["actor"] == "human:chief" and s["status"] == "delivered"]
     feedback = [{**entry, "pr_feedback": True} for entry in packet.get("pr_feedback", [])]
     guidance = [*packet.get("amendments", []), *delivered, *feedback]

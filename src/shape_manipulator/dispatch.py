@@ -38,7 +38,7 @@ from .config import Config
 from .core import HOLDS_HANDOFF_LANE, STARTED_HANDOFF_LANE, _row
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets
 from .ids import new_id
-from .steering import STEERS_WITH_ACTOR, Steering
+from .steering import STEERS_WITH_ACTOR, Kickoff, Steering
 from .store import Store, now_iso
 
 
@@ -327,14 +327,27 @@ def notify_merge_blocked(cfg: Config, packet: dict, payload: dict) -> None:
     agents.notify(cfg, f"sm: {cfg.name} needs you", f"{packet['title']}: {payload['reason']} {payload['pr_url']}")
 
 
-def _recover_steers(cfg: Config, store: Store, instance_dir: Path, actor: str) -> None:
+def _recover_guidance(cfg: Config, store: Store, instance_dir: Path, actor: str) -> None:
     """Under the dispatcher lock, retire orphaned turns and check missing acknowledgements."""
     runs_dir = instance_dir / "runs"
-    for row in store.query("SELECT id, run_id FROM packets WHERE steer_turn_id IS NOT NULL"):
+    for row in store.query("SELECT id, run_id FROM packets WHERE steer_turn_id IS NOT NULL OR awaiting_turn"
+                           " UNION SELECT packet_id, run_id FROM run_steers WHERE status IN ('pending','sending')"):
         Steering(store, row["id"], row["run_id"], actor, runs_dir).close("the owning dispatcher exited")
 
+    kickoffs = {}
+    for row in store.query("SELECT DISTINCT packet_id,run_id,thread_id,status FROM kickoff_guidance"
+                           " WHERE status IN ('committed','sending','unconfirmed')"):
+        kickoff = Kickoff(store, row["packet_id"], row["run_id"], actor)
+        if row["status"] == "committed":
+            kickoff.record("undelivered", "the dispatcher exited before sending the kickoff")
+            continue
+        if row["status"] == "sending":
+            kickoff.record("unconfirmed", "the dispatcher exited before confirming the kickoff")
+        if row["thread_id"]:
+            kickoffs[row["thread_id"]] = kickoff
+
     unresolved = store.query(f"SELECT * FROM {STEERS_WITH_ACTOR} WHERE status='unconfirmed' ORDER BY thread_id,seq")
-    if not unresolved:
+    if not unresolved and not kickoffs:
         return
     # Reading stored turns does not resume the worker or start a turn. The receipt
     # is the client id, since a human or another steer could have used identical text.
@@ -342,21 +355,24 @@ def _recover_steers(cfg: Config, store: Store, instance_dir: Path, actor: str) -
     try:
         with closing(AppServer(argv, env={}, cwd=instance_dir)) as server:
             server.initialize()
-            for thread_id, group in groupby(unresolved, key=lambda row: row["thread_id"]):
+            steers = {thread: list(group) for thread, group in groupby(unresolved, key=lambda row: row["thread_id"])}
+            for thread_id in dict.fromkeys([*kickoffs, *steers]):
                 try:
                     history = server.request("thread/read", {"threadId": thread_id, "includeTurns": True}, timeout=5)
                 except AppServerDisconnected:
                     break
                 except AppServerError:
                     continue  # leave unconfirmed visible for a later read
+                if thread_id in kickoffs:
+                    kickoffs[thread_id].reconcile(history["thread"]["turns"])
                 turns = {t["id"]: t for t in history["thread"]["turns"]}
-                for steer in group:
+                for steer in steers.get(thread_id, []):
                     turn = turns.get(steer["turn_id"])
                     if turn:
                         delivery = Steering(store, steer["packet_id"], steer["run_id"], actor, runs_dir)
                         delivery.reconcile(steer, turn)
     except (OSError, AppServerError) as exc:
-        print(f"Could not check Codex steer receipts: {exc}", flush=True)
+        print(f"Could not check Codex guidance receipts: {exc}", flush=True)
 
 
 def _orphaned_kickoffs(store: Store, instance_dir: Path) -> Iterator[tuple[Row, Path]]:
@@ -524,7 +540,7 @@ def dispatch_once(
     if upgrade_pending.is_pending(instance_dir):
         return upgrade_pending.PAUSED
     actor = f"dispatcher:{new_id('run')}"
-    _recover_steers(cfg, store, instance_dir, actor)
+    _recover_guidance(cfg, store, instance_dir, actor)
     run = partial(_run_packet, store=store, instance_dir=instance_dir, actor=actor, cmd=cmd,
                   run_agent=run_agent, worktree_setup=Lock())
     active: dict[Future[str], str] = {}
@@ -651,8 +667,9 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
 
     kickoff_settings: implementer.KickoffSettings | None = None
 
-    def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> None:
+    def record_start(thread_id: str | None = None, effective: dict[str, str] | None = None) -> Kickoff | None:
         nonlocal queued_seq
+        kickoff = None
         payload: dict[str, Any] = {"run_id": plan.run_id, "harness": Path(plan.argv[0]).name,
                                    "base_commit": plan.base_commit, **(effective or {})}
         if amendment:
@@ -681,6 +698,14 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 plan.env["GIT_TRACE_SETUP"] = str(trace.resolve())
             if not amendment:
                 plan.context_version = project_context.version(store)
+                # Only this transaction cuts off changes to the opening message.
+                # packet_queued reserves the lane and can be lost or reclaimed.
+                entries = store.query("SELECT seq,message FROM kickoff_guidance WHERE packet_id=?"
+                                      " AND status='waiting' ORDER BY seq", (packet["id"],))
+                if entries:
+                    payload["guidance_seqs"] = [r["seq"] for r in entries]
+                    plan.task = agents.kickoff_task(cfg, packet, tuple(r["message"] for r in entries))
+                    kickoff = Kickoff(store, packet["id"], plan.run_id, actor, plan.task)
             payload["context_version"] = plan.context_version
             store.append("run_started", actor=actor, subject=packet["id"], payload=payload)
             queued_seq = None
@@ -693,20 +718,22 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 raise CommandError("Could not confirm creation of the child PR branch")
             store.append("pr_branch_created", actor=actor, subject=packet["id"],
                          payload={"branch": packet["owned_branch"], "destination": destination})
-        if not amendment and packet["execution"] == "handoff":
+        if not amendment:
             plan.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=plan.log_path.parent) as kickoff:
-                kickoff.write(plan.task.encode("utf-8"))
-                kickoff.flush()
-                plan.log_path.with_suffix(".kickoff.txt").hardlink_to(kickoff.name)
+            with NamedTemporaryFile(dir=plan.log_path.parent) as saved:
+                saved.write(plan.task.encode("utf-8"))
+                saved.flush()
+                plan.log_path.with_suffix(".kickoff.txt").hardlink_to(saved.name)
+        return kickoff
 
     print(f"Starting implementer for {packet['id']}. Follow the log with tail -f {plan.log_path}", flush=True)
     try:
         with agents.locked(instance_dir, f"implementer-{packet['id']}") as lock:
-            if not amendment and (run_agent or before is not None):
-                record_start()
+            kickoff = record_start() if not amendment and (run_agent or before is not None) else None
             if run_agent:
                 result = run_agent(cfg, plan)
+                if kickoff and (result.turn_id or result.exit_code == 0):
+                    kickoff.record("kickoff")
             elif before is None:
                 git_dirs = proj.git_writable_roots(plan.cwd, cmd)
                 steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent)
@@ -723,7 +750,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                                                    pass_fds=(lock.f.fileno(),),
                                                    steering=steering, settings=settings, on_thread_started=record_start)
             else:
-                result = agents.execute(cfg, plan, pass_fds=(lock.f.fileno(),))
+                result = agents.execute(cfg, plan, pass_fds=(lock.f.fileno(),), kickoff=kickoff)
     except AppServerDisconnected as exc:
         if amendment:
             return f"{packet['id']}: will check the thread for the reply on the next dispatch: {exc}"

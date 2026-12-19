@@ -27,6 +27,7 @@ from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, n
 from .ids import new_id
 from .lessons import close_merged_lessons
 from .restack import PRIdentityChanged, Restack, pending
+from .steering import PACKET_GUIDANCE
 from .store import Store
 
 
@@ -269,6 +270,7 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         elif merged:
             packet["amendments"] = packet_amendments(store, pid)
             packet["steers"] = packet_steers(store, pid)
+            packet["guidance"] = _rows(store.query(PACKET_GUIDANCE, (pid,)))
             packet["pr_feedback"] = _rows(store.query(
                 "SELECT e.seq,json_extract(e.payload,'$.message') AS message FROM events e"
                 " JOIN events d ON d.subject=e.subject AND json_extract(d.payload,'$.request_seq')=e.seq"
