@@ -856,6 +856,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
 - **Chief memory** lives in `<instance>/chief-code/memory/`. With Bash enabled the chief launches
   in the write-denied `chief-code/.shell/` with links to `../memory` and `../current`.
   Without Bash it launches in `chief-code/`. Refresh rotates the checkout slots beside memory.
+  With Bash and a repo, prepare both slot directories under the publication lock.
+  Grant `current/`, `.checkout-a/` and `.checkout-b/` to Claude's file tools and
+  deny sandbox writes to all three. Keep the workspace itself out of the write roots.
   On launch, sm moves `<instance>/chief-memory/` into place. If both
   directories contain files, sm imports that tree into a unique subdirectory of `memory/`
   and prints the path. Claude Code receives `memory/`'s absolute path as `autoMemoryDirectory`.

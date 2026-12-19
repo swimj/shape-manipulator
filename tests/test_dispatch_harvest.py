@@ -376,6 +376,46 @@ def test_chief_publishes_first_copy_on_launch(world, monkeypatch, legacy):
     assert "Use code for precision" in prompt and "direction.md" in prompt
 
 
+@pytest.mark.parametrize("client", ["chief", "chief-host"])
+@pytest.mark.parametrize("shell", [True, False])
+def test_chief_launch_grants_survive_publication_switches(world, monkeypatch, client, shell):
+    from shape_manipulator import chief_copy
+
+    cfg, _, home, repo = world
+    monkeypatch.setenv("HOME", str(home.parent))
+    cfg.policy["chief_shell"] = shell
+    (home / "config.toml").write_text(config.render(cfg))
+    current = chief_copy.current(home)
+    a, b = (current.parent / slot for slot in chief_copy.CHECKOUT_SLOTS)
+    chief_copy.refresh(cfg, home)
+    assert current.resolve() == a and not b.exists()
+    with ExitStack() as stack:
+        launch, cfg = cli._prepare_chief(cli.build_parser().parse_args([client]), stack)
+        # Claude resolves existing working directories just once, at startup.
+        directories = map(Path, launch.settings["permissions"]["additionalDirectories"])
+        roots = {launch.cwd} | {p.resolve() for p in directories if p.is_dir()}
+        if shell:
+            assert current.parent not in roots
+
+        def check(slot, content):
+            path = launch.cwd / "current/README.md"
+            resolved = path.resolve(strict=True)
+            assert resolved == slot / "README.md"
+            assert any(resolved.is_relative_to(root) for root in roots)
+            assert path.read_text().strip() == content
+            if client == "chief-host":
+                rebuilt = cli.chief_launch_config(cfg, home, session=launch.session, hosted=True)
+                assert rebuilt.fingerprint == launch.fingerprint
+
+        check(a, "hi")
+        for slot, content in ((b, "second"), (a, "third")):
+            (repo / "README.md").write_text(content + "\n")
+            git("commit", "-qam", content, cwd=repo)
+            git("push", "-q", "origin", "main", cwd=repo)
+            chief_copy.refresh(cfg, home)
+            check(slot, content)
+
+
 def test_chief_launch_keeps_publish_evidence_across_refresh_and_failure(world, monkeypatch):
     cfg, core, instance, repo = world
     (instance / "config.toml").write_text(config.render(cfg))

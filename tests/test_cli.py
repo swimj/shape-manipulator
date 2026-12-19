@@ -715,6 +715,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     assert "Edit(~/.claude/uploads/**)" in permissions["deny"]
     assert permissions["additionalDirectories"] == [str(Path.home() / ".claude/uploads" / session_id),
                                                      str(sm_home / "handins"), str(copy / "memory"),
+                                                     str(copy / ".checkout-a"), str(copy / ".checkout-b"),
                                                      str(copy / "current")]
     assert not copy.exists()
 
@@ -818,7 +819,7 @@ def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bas
     uploads = Path.home() / ".claude/uploads" / sid
     expected = [uploads, sm_home / "handins"]
     if not bash_args:
-        expected.extend([workspace / "memory", workspace / "current"])
+        expected.extend(workspace / name for name in ("memory", ".checkout-a", ".checkout-b", "current"))
     assert settings["permissions"]["additionalDirectories"] == list(map(str, expected))
     start, = settings["hooks"]["SessionStart"]
     assert str(uploads) in subprocess.check_output(shlex.split(start["hooks"][0]["command"]), text=True)

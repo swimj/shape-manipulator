@@ -708,7 +708,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
         try:
             imported = chief_copy.prepare_memory(instance_dir)
             if allow_bash:
-                chief_copy.prepare_shell(instance_dir)
+                chief_copy.prepare_shell(instance_dir, with_code=bool(cfg.project.get("repo_path")))
             if imported:
                 print(f"Both chief memory directories contained files. Imported chief-memory/ into {imported}.",
                       file=sys.stderr, flush=True)
