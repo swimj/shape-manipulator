@@ -118,13 +118,15 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
 
 
 def event_page(store: Store, kinds: list[str], subject: str | None, after: int, limit: int,
-               since: str | None = None) -> dict:
+               since: str | None = None, *, include_candidates: bool = False) -> dict:
     # Limit what leaves SQLite even when a single wiki event contains an entire rebuild.
     sql = """SELECT seq, ts, kind,
                     CASE WHEN length(actor)>512 THEN substr(actor,1,512)||'…' ELSE actor END AS actor,
                     CASE WHEN length(subject)>1024 THEN substr(subject,1,1024)||'…' ELSE subject END AS subject,
                     substr(CAST(payload AS BLOB),1,?) AS payload FROM events WHERE seq > ?"""
     params: list[Any] = [PAYLOAD_BYTES + 1, after]
+    if not include_candidates:
+        sql += " AND ledger != 'candidate'"
     if since is not None:
         sql += " AND ts >= ?"
         params.append(since)

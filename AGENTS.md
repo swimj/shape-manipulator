@@ -75,13 +75,13 @@ project codebases ("codelines") and manages the work that flows into them:
   catches mistakes, the blast radius is small and the change stays within one surface.
   Event schema, projector, concurrency, async code, locks, permissions, security, Git,
   dispatch and merge work are never light.
-- **Chief**: the one Claude session Justin talks to, his right hand for the project. It reads
+- **Chief**: Justin's right hand across terminal and hosted Claude conversations. It reads
   all control state, connects recent work with his thinking about direction and captures intake
   when he asks or concrete work clearly emerges. Justin can ask for a sync anytime. He and
-  the chief agree on the first time. When it comes due the chief nudges him once. In a
-  sync they review due holds together, outstanding decisions, merges, follow-ups,
-  interventions and lessons. It works through the shaper's
-  questions with him and records his go, no-go, discuss or defer on shaped packets. Defer parks a proposed or
+  the chief agree on the first time. When it comes due the chief nudges him once. Each sync
+  starts with all open context candidates. Then they review due holds together,
+  outstanding decisions, merges, follow-ups, interventions and lessons. The chief
+  works through the shaper's questions with him and records his go, no-go, discuss or defer on shaped packets. Defer parks a proposed or
   discuss packet with its brief and items intact and frees its proposal slot. On Justin's
   word the chief can decide it directly or use `undefer` to restore it to proposed even
   when the cap is full. The shaper sees deferred packets to avoid duplicating their work.
@@ -213,6 +213,16 @@ project codebases ("codelines") and manages the work that flows into them:
   When the instance manages the sm issue repository, approving an sm draft creates local
   intake with its title and body. Lessons linked to local intake keep guiding the shaper
   until harvest sees all parts of that item merge.
+- **Context candidates** stay in a private instance backlog shared by all chiefs.
+  For lasting principles, product decisions and shifts in direction, check
+  `candidate_list` first. Use `candidate_edit` to add evidence to a match or
+  `candidate_add` without approval. Keep hand-in review separate. With Justin's
+  agreement, transfer each held `context-candidate` item before dropping it.
+  At sync he can reword, keep, adopt or drop each candidate. Use `candidate_review`
+  on his word. Kept entries stay open. Record adoption only after a successful
+  approved `context_write` or `direction_write`. On his word `candidate_merge`
+  preserves both sets of evidence. Keep candidates out of publication, intake,
+  shaper context and wake checks.
 - **Project context** holds Justin's product intent, including audience, principles,
   attitudes, feel, architecture direction and release vision. Only the chief on his word
   publishes agent-safe Markdown with `context_write` and `context_delete`. Each change

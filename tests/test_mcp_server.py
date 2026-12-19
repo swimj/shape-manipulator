@@ -611,6 +611,9 @@ def test_chief_recovery_follows_the_requesting_surface(tmp_path, monkeypatch):
                 loaded = payload(await client.call_tool("chief_reload", args))
                 assert loaded["prompt"] == launch.prompt
                 assert "If Read refuses an attachment" in launch.prompt
+                assert "candidate_add" in launch.prompt and "candidate_edit" in launch.prompt
+                sync = launch.prompt.split("## Syncs with Justin")[1]
+                assert sync.index("candidate_list()") < sync.index("held_items")
                 args["guidance_version"] = loaded["guidance_version"]
                 notice = payload(await client.call_tool("status", args))["chief_guidance_stale"]
                 assert notice == loaded["tools_require_restart"]
@@ -1516,3 +1519,32 @@ def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, cap
         assert not agents.has_work(core.store, "shaper")
         assert not core.store.query("SELECT * FROM items")
         assert cli.main(["verify"]) == 0
+
+
+def test_candidate_backlog_across_chief_clients(tmp_path, monkeypatch):
+    home = tmp_path / "demo"
+    monkeypatch.setenv("SM_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg, _ = config.init(home / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+
+    async def hosted_review(cid):
+        headers = {"Authorization": f"Bearer {cfg.tokens['chief']}", "X-SM-Surface": "hosted"}
+        transport = streamable_http_client(cfg.mcp_url, http_client=create_mcp_http_client(headers=headers))
+        async with Client(transport) as client:
+            digest = payload(await client.call_tool("status", {}))["context_candidates"]
+            assert digest == {"count": 1, "open": [{"id": cid, "target": "project", "change": "A " + "x" * 97 + "…"}]}
+            entry, = payload(await client.call_tool("candidate_list", {}))
+            assert entry["change"] == change and entry["evidence"][0]["refs"] == ["source"]
+            payload(await client.call_tool("candidate_edit", {"id": cid, "change": "New wording"}))
+            payload(await client.call_tool("candidate_review", {"id": cid, "outcome": "kept"}))
+
+    change = "A\n  " + "x" * 300
+    with serving(cfg, core):
+        args = {"target": "project", "change": change, "reason": "why", "prompted_by": "chat", "refs": ["source"]}
+        cid = payload(call(cfg, "chief", "candidate_add", args))["id"]
+        assert call(cfg, "shaper", "candidate_list").is_error
+        asyncio.run(hosted_review(cid))
+        entry, = payload(call(cfg, "chief", "candidate_list"))
+        assert entry["id"] == cid and entry["change"] == "New wording" and entry["reviewed_at"]
+    core.store.close()

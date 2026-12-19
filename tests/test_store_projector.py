@@ -17,6 +17,7 @@ from shape_manipulator.ids import new_id, ulid
 from shape_manipulator.store import KIND_TO_LEDGER, LEDGER_KINDS, Store
 
 # Small id pools so random events collide with each other's subjects.
+CANDIDATES = [f"cand_{i}" for i in range(3)]
 ITEMS = [f"itm_{i}" for i in range(6)]
 PACKETS = [f"pkt_{i}" for i in range(4)]
 TENSIONS = [f"ten_{i}" for i in range(3)]
@@ -30,6 +31,10 @@ seqs = st.lists(st.integers(min_value=1, max_value=60), max_size=4)
 
 def payload_for(kind: str) -> st.SearchStrategy[dict]:
     p = {
+        "candidate_added": st.fixed_dictionaries({"target": text, "change": text, "evidence": junk}),
+        "candidate_edited": st.fixed_dictionaries({"target": text, "change": text, "evidence": junk}),
+        "candidate_reviewed": st.fixed_dictionaries({"outcome": text, "note": text}),
+        "candidate_merged": st.fixed_dictionaries({"duplicate_id": st.sampled_from(CANDIDATES)}),
         "item_added": st.fixed_dictionaries({"text": text, "refs": st.lists(text, max_size=2)},
                                             optional={"labels": st.lists(text, max_size=2)}),
         "item_labels_changed": st.fixed_dictionaries({"added": st.lists(text, max_size=2), "removed": st.lists(text, max_size=2)}),
@@ -122,6 +127,8 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
 
 
 def subject_for(kind: str) -> st.SearchStrategy[str]:
+    if kind.startswith("candidate_"):
+        return st.sampled_from(CANDIDATES)
     if kind.startswith("item_"):
         return st.sampled_from(ITEMS)
     if kind.startswith("tension"):

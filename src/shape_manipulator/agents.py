@@ -27,7 +27,7 @@ from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
 from .config import DEFAULT_AGENTS, Config, LockBusy, RoleSettings, load_for_server
 from .core import (
-    BLOCKED_WITHOUT_TENSION, EXPLICIT_SHAPE_REQUEST, HANDLES, VISIBLE_TO_SHAPER,
+    BLOCKED_WITHOUT_TENSION, EXPLICIT_SHAPE_REQUEST, EXTERNAL_WORK, HANDLES, VISIBLE_TO_SHAPER,
     Caller, Core, intake_created_cutoff,
 )
 from .ids import new_id
@@ -102,8 +102,7 @@ class RunResult:
 def has_work(store: Store, role: str, *, now: datetime | None = None) -> bool:
     """New external events, or a blocked question still waiting for its first tension."""
     cursor = store.get_cursor(role)
-    if store.query_one("SELECT 1 FROM events e WHERE seq > ? AND ledger NOT IN ('inbox','research','sync','service')"
-                       " AND actor NOT GLOB 'research:*' AND actor NOT GLOB ?"
+    if store.query_one(f"SELECT 1 FROM events e WHERE seq > ? AND {EXTERNAL_WORK} AND actor NOT GLOB ?"
                        f" AND (? != 'shaper' OR (e.kind NOT IN ('item_revisit_due', 'hold_review_requested')"
                        f" AND {VISIBLE_TO_SHAPER})) LIMIT 1",
                        (cursor, f"{role}:*", role, utc_iso(now or datetime.now(UTC)))):
@@ -183,6 +182,7 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
     result = core.call(caller, name, **kwargs)
     if not HANDLES[name].writes or name in (
         "open_research_thread", "close_research_thread", "research_ask", "research_report",
+        "candidate_add", "candidate_edit", "candidate_review", "candidate_merge",
         "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
     ):
         return result

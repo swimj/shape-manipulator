@@ -35,6 +35,18 @@ NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR state IN ('blocked', 'merge_blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS context_candidates (
+    id          TEXT PRIMARY KEY,
+    target      TEXT NOT NULL,
+    change      TEXT NOT NULL,
+    evidence    TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'open',
+    reviewed_at TEXT,
+    note        TEXT,
+    merged_into TEXT,
+    created_seq INTEGER NOT NULL,
+    updated_seq INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chief_sync (
     id           INTEGER PRIMARY KEY CHECK (id = 1),
     next_at      TEXT NOT NULL,
@@ -313,10 +325,11 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 43
+INDEX_VERSION = 44
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
+    "context_candidates": "id",
     "research_questions": "id",
     "handins": "id",
     "items": "id",
@@ -467,6 +480,49 @@ def _refresh_packet_items(conn: sqlite3.Connection, e: Event) -> None:
             new_state = "in_packet"  # Whole-item failures and dismissals stay with the packet.
         if (new_state, latest) != (state, packet_id):
             _set_item(conn, e, item_id, state=new_state, packet_id=latest)
+
+
+@_on("candidate_added")
+def _candidate_added(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute("""
+        INSERT OR IGNORE INTO context_candidates (id, target, change, evidence, created_seq, updated_seq)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (e.subject, _str(p.get("target")), _str(p.get("change")), _json([p.get("evidence")]), e.seq, e.seq))
+
+
+@_on("candidate_edited")
+def _candidate_edited(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    conn.execute("""
+        UPDATE context_candidates SET target = COALESCE(?, target), change = COALESCE(?, change),
+            evidence = CASE WHEN ? THEN json_insert(evidence, '$[#]', json(?)) ELSE evidence END,
+            updated_seq = ? WHERE id = ?
+    """, (_str(p.get("target")) or None, _str(p.get("change")) or None,
+          "evidence" in p, _json(p.get("evidence")), e.seq, e.subject))
+
+
+@_on("candidate_reviewed")
+def _candidate_reviewed(conn: sqlite3.Connection, e: Event) -> None:
+    outcome = _str(e.payload.get("outcome"))
+    conn.execute("""
+        UPDATE context_candidates SET state = ?, reviewed_at = ?, note = ?, updated_seq = ? WHERE id = ?
+    """, ("open" if outcome == "kept" else outcome, e.ts, _str(e.payload.get("note")) or None, e.seq, e.subject))
+
+
+@_on("candidate_merged")
+def _candidate_merged(conn: sqlite3.Connection, e: Event) -> None:
+    # Preserve each reason together with its trigger and refs, even across successive merges.
+    duplicate = _str(e.payload.get("duplicate_id"))
+    rows = dict(conn.execute("SELECT id, evidence FROM context_candidates WHERE id IN (?, ?)",
+                             (e.subject, duplicate)))
+    if len(rows) != 2:
+        return
+    combined = json.loads(rows[e.subject]) + json.loads(rows[duplicate])
+    conn.execute("UPDATE context_candidates SET evidence = ?, updated_seq = ? WHERE id = ?",
+                 (_json(combined), e.seq, e.subject))
+    conn.execute("UPDATE context_candidates SET state = 'merged', merged_into = ?, updated_seq = ? WHERE id = ?",
+                 (e.subject, e.seq, duplicate))
 
 
 @_on("sync_scheduled", "sync_held", "sync_skipped")

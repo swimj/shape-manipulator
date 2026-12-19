@@ -404,6 +404,42 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "item_label", id=id, add=add, remove=remove)
 
     @registry.add_tool
+    async def candidate_list(ctx: Context, include_closed: bool = False, id: str | None = None) -> list[dict]:
+        """Read open context candidates before adding one and first at every sync. Include closed
+        records too with include_closed=true, or pass one ID for its full history in any state. [chief]"""
+        return await call(ctx, "candidate_list", include_closed=include_closed, id=id)
+
+    @registry.add_tool
+    async def candidate_add(ctx: Context, target: str, change: str, reason: str, prompted_by: str,
+                            refs: list[str] | None = None) -> dict:
+        """Note a private possible change to project context (project) or direction.md (direction).
+        No approval needed. Check candidate_list first and use candidate_edit for a match. [chief]"""
+        return await call(ctx, "candidate_add", target=target, change=change, reason=reason,
+                          prompted_by=prompted_by, refs=refs)
+
+    @registry.add_tool
+    async def candidate_edit(ctx: Context, id: str, change: str | None = None, target: str | None = None,
+                             reason: str | None = None, prompted_by: str | None = None,
+                             refs: list[str] | None = None) -> dict:
+        """Reword an open candidate, change its target (project or direction), or append evidence
+        with reason, prompted_by and optional refs. Leaves it open and publishes nothing. [chief]"""
+        return await call(ctx, "candidate_edit", id=id, change=change, target=target, reason=reason,
+                          prompted_by=prompted_by, refs=refs)
+
+    @registry.add_tool
+    async def candidate_review(ctx: Context, id: str, outcome: str, note: str | None = None) -> dict:
+        """Only on Justin's word, record kept (open for next sync), adopted or dropped.
+        Closing requires a short note. Record adopted only after the separate approved write succeeds.
+        This tool never writes context or direction.md. [chief]"""
+        return await call(ctx, "candidate_review", id=id, outcome=outcome, note=note)
+
+    @registry.add_tool
+    async def candidate_merge(ctx: Context, id: str, duplicate_id: str) -> dict:
+        """On Justin's word fold an open duplicate into id, preserving all evidence.
+        Both must have the same target. Only id stays open. [chief]"""
+        return await call(ctx, "candidate_merge", id=id, duplicate_id=duplicate_id)
+
+    @registry.add_tool
     async def sync_schedule(ctx: Context, at: str | None = None, outcome: str | None = None) -> dict[str, Any]:
         """Set or move the next sync to the ISO 8601 time agreed with Justin (include a UTC offset or Z).
         Alternatively, pass outcome='held' after a sync or 'skipped' when Justin skips one.
@@ -422,9 +458,8 @@ def registered_tools() -> list[Tool]:
         """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
         active lessons, lesson proposals, and completions since this role last looked. Chiefs also see pending
         outside hand-ins, the next sync and whether it is due, holds that came due, PR replies and Mac app decisions
-        since their last look, project context binding, open or stopped research and newly answered questions. Set peek=true to
-        include older answers and preserve the
-        last-look cursor. Chiefs pass their current guidance_version and
+        since their last look, open context candidates, project context binding, open or stopped research
+        and newly answered questions. Set peek=true to include older answers and preserve the last-look cursor. Chiefs pass their current guidance_version and
         tools_version={tools_version}. [chief, shaper, research]"""
         return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version, peek=peek)
 
