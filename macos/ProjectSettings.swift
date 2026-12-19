@@ -358,6 +358,9 @@ private struct EditSetting: View {
                         }
                     }
                     if row.modelEfforts == true, row.key.hasSuffix("_model"), let options = selection?.options {
+                        if let levels = options.reasoning_effort, !levels.isEmpty {
+                            Text("Efforts · \(levels.joined(separator: ", "))")
+                        }
                         if let effort = options.default_effort {
                             Text("Default effort · \(effort)")
                         } else if options.reasoning_effort == [] {

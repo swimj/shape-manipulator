@@ -272,3 +272,31 @@ workerDraft.remove(workerModel.key, research: workerModels)
 precondition(workerDraft.value(workerEffort.key) == "high")
 workerDraft.remove(workerAgent.key, research: workerModels)
 precondition(workerDraft.edits.isEmpty)
+
+// Interactive threads always use the research adapter's Codex catalog, even without an agent picker.
+let threadJSON = #"""
+{"revision":"threads","groups":[{"title":"Research","rows":[
+  {"key":"policy.research_thread_model","title":"Model","note":"New threads.","role":"research_thread",
+   "catalogDefault":true,"modelEfforts":true,"editable":true},
+  {"key":"policy.research_thread_effort","title":"Effort","note":"New threads.","role":"research_thread",
+   "catalogDefault":true,"modelEfforts":true,"editable":true}
+]}]}
+"""#
+let threadSettings = try JSONDecoder().decode(InstanceSettings.self, from: Data(threadJSON.utf8))
+var threadDraft = SettingsDraft(threadSettings)
+var threadModel = SettingEdit(threadSettings.groups[0].rows[0])
+var threadEffort = SettingEdit(threadSettings.groups[0].rows[1])
+let threadCatalog = threadDraft.modelCatalog(for: threadModel.setting, codex: nil, research: workerModels)!
+precondition(threadDraft.usesCodex(threadModel.setting) && threadEffort.setting.displayed == "Catalog default")
+precondition(!threadDraft.hasNoEffort(threadEffort.setting, research: workerModels))
+precondition(ModelSelection(edit: threadEffort, draft: threadDraft, catalog: threadCatalog).values == ["low"])
+threadModel.value = "first"
+threadDraft.stage(threadModel, replacing: threadModel.key, research: workerModels)
+precondition(ModelSelection(edit: threadEffort, draft: threadDraft, catalog: threadCatalog).values == ["low", "high"])
+precondition(threadDraft.value(threadEffort.key) == "high")
+let defaultThread = try changes(threadDraft.arguments(restart: false))
+precondition(defaultThread == [threadModel.key: ["value":"first"]])
+threadEffort.value = "low"
+threadDraft.stage(threadEffort, replacing: threadEffort.key, research: workerModels)
+let explicitThread = try changes(threadDraft.arguments(restart: false))
+precondition(explicitThread == [threadModel.key: ["value":"first"], threadEffort.key: ["value":"low"]])
