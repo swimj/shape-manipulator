@@ -208,6 +208,7 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         assert sid == commands[-1][commands[-1].index("--session-id") + 1]
         assert first["launch_kind"] == "fresh" and first["publish"]["status"] == "not_attempted"
         assert first["channel_notices"] and first["allow_bash"] and not first["resume_selected"]
+        assert first["requested_permission_mode"] == "auto"
         assert first["previous_session_launch_id"] is None
         assert first["code_copy_at_launch"]["exists"] is False
 
@@ -222,12 +223,15 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         assert second["previous_session_launch_id"] == first["launch_id"]
         assert str(transcript) == commands[-1][commands[-1].index("--resume") + 1]
         assert cli.main(["config", "policy.chief_shell", "false"]) == 0
-        assert payload(call(cfg, "chief", "config_view"))["policy"]["chief_shell"] is False
+        assert cli.main(["config", "policy.chief_permission_mode", "manual"]) == 0
+        policy = payload(call(cfg, "chief", "config_view"))["policy"]
+        assert policy["chief_shell"] is False and policy["chief_permission_mode"] == "manual"
         other = launch()
         assert other["allow_bash"] is False
         assert other["previous_session_launch_id"] is None and other["session_id"] != sid
         third = launch("--resume", sid, "--allow-bash")
         assert third["allow_bash"] is True
+        assert third["requested_permission_mode"] == "manual"
         assert third["launch_kind"] == "resume" and third["previous_session_launch_id"] == second["launch_id"]
         assert payload(call(cfg, "chief", "chief_launch")) == third
         assert payload(call(cfg, "chief", "chief_launch", {"launch_id": first["launch_id"]})) == first

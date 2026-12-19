@@ -21,7 +21,7 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import StreamEvent
 
-from . import chief_config, chief_reads, chief_uploads, config, inspection
+from . import chief_config, chief_reads, chief_shell, chief_uploads, config, inspection
 from .chief_attach import FRAME_LIMIT, decode, valid_request
 
 if TYPE_CHECKING:
@@ -99,7 +99,7 @@ def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
         setting_sources=[], strict_mcp_config=True, mcp_servers=launch.mcp_path,
         settings=json.dumps(launch.settings), tools=launch.tools, allowed_tools=launch.allowed,
         extra_args=launch.flags, model=launch.role.model, effort=launch.role.effort,
-        include_partial_messages=True, can_use_tool=permission,
+        permission_mode=launch.permission_mode, include_partial_messages=True, can_use_tool=permission,
         # Claude may return image content, e.g. in Read results. The public socket stays at 1 MiB.
         max_buffer_size=chief_uploads.SDK_MESSAGE_BYTES, stderr=lambda line: None,
     )
@@ -146,8 +146,18 @@ class Conversation:
     async def permission(self, tool, inputs, context):
         # SDK control requests run concurrently with the session event reader.
         await self.initialized.wait()
-        command = inputs.get("command") if tool in ("Bash", "Monitor") else None
-        if tool == chief_config.CHANGE_TOOL:
+        command = None
+        reason = context.decision_reason or context.description or "Claude needs your permission."
+        if tool in ("Bash", "Monitor"):
+            command = inputs.get("command")
+            # The SDK's decision reason can omit the requested hosts.
+            if network := chief_shell.network_decision(inputs):
+                if network.action == "deny":
+                    return PermissionResultDeny(message=network.reason)
+                reason = network.reason
+                if context.decision_reason and context.decision_reason != reason:
+                    reason += "\n" + context.decision_reason
+        elif tool == chief_config.CHANGE_TOOL:
             args = inputs.get("args")
             if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
                 return PermissionResultDeny(message="Expected sm config arguments.")
@@ -156,7 +166,6 @@ class Conversation:
         answer = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             summary = command or context.title or tool
-            reason = context.decision_reason or context.description or "Claude needs your permission."
             self.emit("permission", id=key, tool=self.clean(tool), text=self.clean(summary), reason=self.clean(reason))
             if await answer:
                 return PermissionResultAllow(updated_input=inputs)

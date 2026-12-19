@@ -39,6 +39,7 @@ DEFAULT_ROUTE_ALIASES = {f"implementer.{key}" for key in PACKET_IMPLEMENTER_KEYS
 DEFAULT_ROUTE_REQUIRED = "Cannot remove routes.default. Set its model and effort instead."
 
 DEFAULT_MERGE_POLICY = "review"
+CHIEF_PERMISSION_MODES = ("auto", "manual")
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ DEFAULT_PORT = 8737
 
 DEFAULT_POLICY: dict[str, Any] = {
     "research_agent": "claude",
+    "chief_permission_mode": "auto",
     "chief_shell": True,
     "chief_idle_seconds": 12 * 3600,
     "build_bias_hours": 4,
@@ -168,6 +170,12 @@ def validate_handoff_lanes(value: Any, merge_policy: str) -> int:
         raise ValueError("policy.handoff_lanes must be a positive integer")
     if value > 1 and merge_policy != "review":
         raise ValueError('policy.handoff_lanes above 1 requires project.merge_policy = "review"')
+    return value
+
+
+def validate_chief_permission_mode(value: Any) -> str:
+    if value not in CHIEF_PERMISSION_MODES:
+        raise ValueError("policy.chief_permission_mode must be auto or manual")
     return value
 
 
@@ -616,6 +624,7 @@ def from_document(path: Path, data: dict) -> Config:
         runbook = validate_service_runbook(service["runbook"])
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
+    validate_chief_permission_mode(policy.get("chief_permission_mode", DEFAULT_POLICY["chief_permission_mode"]))
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
         raise ValueError("policy.chief_shell must be true or false")
     validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))

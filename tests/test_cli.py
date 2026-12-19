@@ -779,7 +779,8 @@ def test_chief_refuses_linked_memory_paths(sm_home, tmp_path, capsys, linked):
 
 @pytest.mark.parametrize("resume", [False, True])
 @pytest.mark.parametrize("bash_args", [[], ["--no-bash"]])
-def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bash_args):
+@pytest.mark.parametrize("mode, expected_mode", [(None, "auto"), ("manual", "default")])
+def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bash_args, mode, expected_mode):
     from shape_manipulator import config
 
     cfg = config.load()
@@ -790,11 +791,18 @@ def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bas
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(projects.parent))
     transcript = projects / slug / f"{sid}.jsonl"
     transcript.parent.mkdir(parents=True)
-    transcript.write_text(json.dumps({"type": "user", "cwd": str(workspace)}) + "\n")
+    transcript.write_text(json.dumps({"type": "user", "cwd": str(workspace),
+                                      "permissionMode": "auto" if mode else "default"}) + "\n")
     cfg.project.update(repo_path="/tmp/code")
+    if mode:
+        cfg.policy["chief_permission_mode"] = mode
+    else:
+        del cfg.policy["chief_permission_mode"]
     (sm_home / "config.toml").write_text(config.render(cfg))
+    cfg = config.load()
     code, plain, _ = run(capsys, "chief", "--dry-run", *bash_args)
     assert code == 0
+    assert f"--permission-mode {expected_mode}" in plain
     _, argv, _ = cli.chief_command(cfg, sm_home)
     assert argv[-1].splitlines()[-1] in plain
     assert "--add-dir" not in plain
@@ -803,6 +811,7 @@ def test_chief_dry_run_selects_session(sm_home, capsys, monkeypatch, resume, bas
     code, resumed, _ = run(capsys, "chief", "--dry-run", *bash_args, *session_args)
     assert code == 0
     resumed_cmd = shlex.split(resumed.splitlines()[1])
+    assert resumed_cmd[resumed_cmd.index("--permission-mode") + 1] == expected_mode
     assert resumed_cmd[-4:] == ["--resume", sid if resume else str(transcript), "--system-prompt-snapshot", "off"]
     assert "--session-id" not in resumed_cmd and "--add-dir" not in resumed_cmd
     settings = json.loads(resumed_cmd[resumed_cmd.index("--settings") + 1])
@@ -889,9 +898,10 @@ def test_chief_shell_permissions(sm_home, capsys, configured, flags, enabled):
     assert shell.isdisjoint(definitions["investigator"]["tools"])
     allowed = argv[argv.index("--allowedTools") + 1 : argv.index("--model")]
     assert shell.isdisjoint(allowed)
-    assert "--permission-mode" not in argv
+    assert argv[argv.index("--permission-mode") + 1] == "auto"
     settings = json.loads(argv[argv.index("--settings") + 1])
     permissions = settings["permissions"]
+    assert "defaultMode" not in permissions
     assert not any(token in out for token in config.load().tokens.values())
     assert not (sm_home / "chief-code").exists()
     if not enabled:
@@ -899,7 +909,6 @@ def test_chief_shell_permissions(sm_home, capsys, configured, flags, enabled):
         assert "mcpServers" not in definitions["chief"]
         assert "mcp__chief_settings__change" not in definitions["chief"]["tools"]
         return
-    assert permissions["defaultMode"] == "default"
     assert "allow" not in permissions
     assert permissions["ask"] == ["mcp__chief_settings__change"]
     sandbox = settings["sandbox"]
@@ -910,6 +919,28 @@ def test_chief_shell_permissions(sm_home, capsys, configured, flags, enabled):
     assert {"~/.claude/uploads", "~/Library/Application Support/rex/uploads"} <= set(files["denyWrite"])
     assert {str(sm_home / x) for x in ("config.toml", "mcp-chief.json")} <= set(files["denyRead"])
     assert str(sm_home / "config.toml") not in files["allowRead"]
+
+
+def test_chief_permission_mode_existing_instance_and_invalid_settings(sm_home, capsys):
+    from shape_manipulator import config
+
+    key = "policy.chief_permission_mode"
+    path = sm_home / "config.toml"
+    with config.edit_config(path) as doc:
+        del doc["policy"]["chief_permission_mode"]
+    before = path.read_bytes()
+    assert run(capsys, "config", key) == (0, f"{key} = auto\n", "")
+    for value in ("default", "bypassPermissions", "dontAsk", "other"):
+        code, _, err = run(capsys, "config", key, value)
+        assert code == 1 and "auto or manual" in err
+    assert path.read_bytes() == before
+    assert run(capsys, "config", key, "manual") == (0, f"{key} = manual\n", "")
+    assert run(capsys, "config", key) == (0, f"{key} = manual\n", "")
+    assert run(capsys, "config", key, "auto") == (0, f"{key} = auto\n", "")
+    with config.edit_config(path) as doc:
+        doc["policy"]["chief_permission_mode"] = True
+    code, out, err = run(capsys, "chief", "--dry-run")
+    assert code and not out and f"{key} must be auto or manual" in err
 
 
 def test_chief_shell_per_instance_and_bulk_config(monkeypatch, capsys):

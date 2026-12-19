@@ -236,6 +236,7 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
     return {
         "launched_at": launched_at, "session_id": session_id, "launch_kind": session.kind,
         "role_settings": vars(cfg.role_settings("chief")),
+        "requested_permission_mode": cfg.policy["chief_permission_mode"],
         "resume_selected": session.resume_arg is not None,
         "running_session_check": {"status": check.status, "source": check.source},
         "sm": {"version": public(sm_version), "executable": public(os.path.abspath(sys.argv[0])),

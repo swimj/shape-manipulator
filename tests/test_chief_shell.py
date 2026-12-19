@@ -73,6 +73,7 @@ def test_contained_commands_run_without_approval(shell, command):
 ])
 def test_obvious_writes_and_credentials_are_refused(shell, command):
     assert shell(command).action == "deny"
+    assert shell(command, allowed_domains=["example.org"]).action == "deny"
 
 
 def test_no_unsandboxed_retry_or_hard_link_to_role_credentials(shell, instance):
@@ -105,6 +106,33 @@ def hook(launch, tool, tool_input, **overrides):
              "tool_name": tool, "tool_input": tool_input, **overrides}
     return subprocess.run(shlex.split(entry["hooks"][0]["command"]), text=True,
                           capture_output=True, input=json.dumps(event))
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+@pytest.mark.parametrize("tool", ["Bash", "Monitor"])
+def test_auto_mode_requires_approval_for_extra_hosts(instance, hosted, tool):
+    home, cfg = instance
+    launch = cli.chief_launch_config(cfg, home, hosted=hosted)
+    assert launch.permission_mode == "auto"
+
+    def check(domains, **options):
+        # A subprocess or redirect can contact hosts absent from the command text.
+        args = {"command": "make test", "allowed_domains": domains, **options}
+        result = hook(launch, tool, args, permission_mode="auto")
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["hookSpecificOutput"]
+
+    for domains in ([], ["pypi.org", "files.pythonhosted.org"]):
+        assert check(domains)["permissionDecision"] == "allow"
+    extra = ["pypi.org", "pypi.org.example.com", "*.example.org:443"]
+    question = check(extra)
+    assert question["permissionDecision"] == "ask"
+    assert all(host in question["permissionDecisionReason"] for host in extra[1:])
+    assert check(extra, dangerouslyDisableSandbox=True)["permissionDecision"] == "deny"
+    assert check(extra, command="git push")["permissionDecision"] == "deny"
+    assert check(extra, command="sm mcp-config chief")["permissionDecision"] == "deny"
+    assert check("example.org")["permissionDecision"] == "deny"
+    assert check(["host\nother"])["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize("hosted", [False, True])
@@ -313,7 +341,8 @@ def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monk
         with closing(Store(cfg.db_path)) as store:
             assert store.get_cursor("chief:status") == 0
         assert [row["caller"] for row in command_log.recent(home, "status", 10)] == ["chief"] * 4
-        assert "policy.chief_shell = true" in sm("config")
+        settings = sm("config")
+        assert "policy.chief_shell = true" in settings and "policy.chief_permission_mode = auto" in settings
         assert cli.main(["-i", "demo", "config", "policy.handoff_lanes", "2"]) == 0
         assert sm("--instance=dem", "config", "policy.handoff_lanes") == "policy.handoff_lanes = 2\n"
         for args in (("mcp-config", "chief"), ("call", "status", "--role", "shaper"), ("-i", "other", "status"),
@@ -372,7 +401,8 @@ for line in sys.stdin:
         params = StdioServerParameters(**server["chief_settings"], env={**os.environ, **launch.settings["env"]})
         async with stdio_client(params) as (r, w), ClientSession(r, w) as client:
             await client.initialize()
-            assert {tool.name for tool in (await client.list_tools()).tools} == {"change"}
+            change, = (await client.list_tools()).tools
+            assert change.name == "change" and change.meta["anthropic/requiresUserInteraction"] is True
 
             async def run(*args, code=0):
                 result = await client.call_tool("change", {"args": args})
@@ -386,7 +416,10 @@ for line in sys.stdin:
                 await run(*args, code=2)
             before = path.read_bytes()
             assert "Unsupported" in await run("routes.light", "unknown", code=1)
+            assert "auto or manual" in await run("policy.chief_permission_mode", "default", code=1)
             assert before == path.read_bytes()
+            assert "manual" in await run("policy.chief_permission_mode", "manual")
+            assert config.load(path).policy["chief_permission_mode"] == "manual"
             assert "sonnet" in await run("policy.shaper_model", "sonnet")
             assert config.load(path).role_settings("shaper").model == "sonnet"
             assert "Available agents: claude" in await run("policy.chief_agent", "codex", code=1)

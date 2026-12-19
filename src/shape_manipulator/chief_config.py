@@ -120,7 +120,7 @@ def server(home: Path):
 
     mcp = MCPServer("chief_settings")
 
-    @mcp.tool()
+    @mcp.tool(meta={"anthropic/requiresUserInteraction": True})
     def change(args: list[str]) -> dict:
         """On Justin's explicit request, run sm config with these arguments on this instance.
         Supply the key, value and any flags as separate strings. Read the key before and after.

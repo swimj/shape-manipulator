@@ -10,6 +10,7 @@ from . import adapters, config, inspection, research
 
 # The parser and the editor share these canonical keys.
 CHIEF = "The host stops when idle. Reopen Chief to apply changes."
+CHIEF_LAUNCH = CHIEF + " Terminal chiefs pick up changes at launch or resume."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 EDITABLE = {
     "project.merge_policy": "At the next hand-off kickoff.",
@@ -19,10 +20,10 @@ EDITABLE = {
                         "Reopen Chief after the host stops when idle. Relaunch terminal chiefs. "
                         "Run sm install-launchd to add or retire the job."),
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
-    "policy.chief_shell": CHIEF + " Terminal chiefs pick up changes at launch or resume.",
+    "policy.chief_permission_mode": CHIEF_LAUNCH + " If auto is unavailable, Claude Code starts in manual.",
+    "policy.chief_shell": CHIEF_LAUNCH,
     "policy.chief_idle_seconds": CHIEF,
-    **{key: (CHIEF + " Terminal chiefs pick up changes at launch or resume." if role == "chief"
-             else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
+    **{key: (CHIEF_LAUNCH if role == "chief" else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
     "policy.research_model": "At the next run. A model change uses its default unless you also set effort.",
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
     "policy.research_thread_model": "For new Codex threads. Changing the model selects its default effort.",
@@ -209,6 +210,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             "Chief",
             "The chief helps you plan work. Reopen Chief after an idle stop or relaunch in Terminal to apply changes.",
             *role_rows("chief", "Chief"),
+            row("policy.chief_permission_mode", "Starting permission mode", choices=list(config.CHIEF_PERMISSION_MODES)),
             row("policy.chief_shell", "Shell access", choices=["true", "false"]),
             row("policy.chief_idle_seconds", "Idle timeout (seconds)"),
             row("policy.sync_interval_days", "Time between syncs (days)", "When a sync is next held or skipped."),

@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import RESEARCH_AGENTS
+from .config import CHIEF_PERMISSION_MODES, RESEARCH_AGENTS
 from .ids import is_handle
 from .store import now_iso
 
@@ -32,6 +32,7 @@ CHOICE_FIELDS = {
 }
 PUBLIC_SETTINGS = {
     "merge_policy": ("review", "auto"), "project.merge_policy": ("review", "auto"),
+    "policy.chief_permission_mode": CHIEF_PERMISSION_MODES,
     "policy.chief_shell": ("true", "false"),
     "policy.research_agent": RESEARCH_AGENTS,
     "implementer.reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),

@@ -20,9 +20,11 @@ a disposable checkout of the launch commit, or an empty directory without a repo
 It stays pinned when `current/` refreshes. Cite the commit you tested. Keep build
 output in scratch or `$TMPDIR`. Everything there disappears on exit. Never edit
 project code, even in scratch, commit or push. If a check needs a code change,
-take it through a packet. Respect sandbox denials. Stay out of production services
-and data. Operate the instance's managed local app only through its sm MCP tools.
-Never use the shell to reach the app or its `service/` directory.
+take it through a packet. Respect sandbox denials. In auto mode, request only
+the extra hosts the command needs in `allowed_domains`. Justin approves those
+hosts for that command. Stay out of production services and data. Operate the
+instance's managed local app only through its sm MCP tools. Never use the shell
+to reach the app or its `service/` directory.
 
 Use `sm status`, `work`, `events`, `runs`, `routes`, `spend`, `snapshot`,
 `heartbeat` or `sm config KEY` for local reads. Use `handoff_run` for run logs and
@@ -179,6 +181,11 @@ Justin approves this call. Read the same key back and report
 Report validation failures. Don't bypass catalog checks or change another setting
 to make an edit work without his say-so.
 
+- The chief starts in `auto` unless `policy.chief_permission_mode` is `manual`
+  or Claude Code can't use auto. To change the starting mode, pass
+  `args=["policy.chief_permission_mode", "manual"]` or use `"auto"`.
+  The change applies on the next launch or resume. The launch record's
+  `requested_permission_mode` shows what sm requested at startup.
 - Read `config_view.agents` for the agent, model and effort of `chief`, `shaper`,
   `compactor`, `completion`, `reviewer` and `research`. Use `policy.<role>_agent`,
   `policy.<role>_model` or `policy.<role>_effort`, for example

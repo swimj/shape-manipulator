@@ -19,18 +19,18 @@ from .dispatch import run_cmd
 if TYPE_CHECKING:
     from .chief_reads import ReadScope
 
+ALLOWED_DOMAINS = ("pypi.org", "files.pythonhosted.org")
+
 
 def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
-    # Keep classifier approval out of network and settings decisions. There is
-    # deliberately no Bash(*) rule that could also approve an unsandboxed call.
+    # No Bash(*) rule that could also approve an unsandboxed call.
     permissions = settings["permissions"]
-    permissions["defaultMode"] = "default"
     permissions.setdefault("deny", []).extend([
         "Bash(sm mcp-config *)", "Bash(sm * mcp-config *)",
         "Bash(git push *)", "Bash(git commit *)",
     ])
     settings["hooks"]["PreToolUse"].append(
-        {"matcher": "^(Bash|Monitor)$", "hooks": [{"type": "command", "command": guard}]})
+        {"matcher": "^(Bash|Monitor)$", "hooks": [{"type": "command", "command": guard, "onFailure": "block"}]})
 
     # Claude grants writes to its cwd and additionalDirectories. A deny on
     # the workspace would also override the memory grant, so launch inside
@@ -100,7 +100,7 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
         "credentials": {"envVars": [{"name": key, "mode": "deny"} for key in sorted(secrets)]},
         "network": {
             "allowUnixSockets": [],
-            "allowedDomains": ["pypi.org", "files.pythonhosted.org"],
+            "allowedDomains": list(ALLOWED_DOMAINS),
             "deniedDomains": ["github.com", "*.github.com"],
         },
         "filesystem": {
@@ -140,8 +140,20 @@ def bind_resources(settings: dict, endpoint: str | None, scratch: Path | None) -
 
 @dataclass(frozen=True)
 class Decision:
-    action: Literal["allow", "deny"]
+    action: Literal["allow", "ask", "deny"]
     reason: str
+
+
+def network_decision(args: dict) -> Decision | None:
+    # Auto mode refuses undeclared hosts. Each allowed_domains grant can cover
+    # indirect connections, so check the grant itself, never the command text.
+    domains = args.get("allowed_domains", [])
+    if not isinstance(domains, list) or not all(isinstance(d, str) and d and d.isprintable() for d in domains):
+        return Decision("deny", "Invalid sandbox host list.")
+    extra = [domain for domain in domains if domain not in ALLOWED_DOMAINS]
+    if extra:
+        return Decision("ask", f"Allow this command to reach {', '.join(extra)} outside the sandbox allowlist?")
+    return None
 
 
 _CREDENTIALS = Decision("deny", "The chief cannot read role credentials.")
@@ -225,5 +237,8 @@ def permission_decision(event: dict, scope: ReadScope) -> Decision:
             if word and len(os.fsencode(word)) < 1024 and (cwd / word).resolve() in private:
                 return _CREDENTIALS
 
+    # Keep refusals above the ask. Even a classifier approval must still prompt.
+    if decision := network_decision(args):
+        return decision
     # Claude's sandbox auto-allow alone misses Monitor and some Bash syntax.
     return Decision("allow", "Run in the required chief sandbox.")

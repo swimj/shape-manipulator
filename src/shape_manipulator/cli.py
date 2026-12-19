@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 import tomlkit
@@ -472,12 +472,13 @@ class ChiefLaunch:
     flags: dict[str, str]
     fingerprint: str
     role: config.RoleSettings
+    permission_mode: Literal["auto", "default"]
 
     def argv(self) -> list[str]:
         selector = (["--session-id", self.session.id] if self.session.resume_arg is None else [])
         argv = [
             "claude", *selector, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(self.mcp_path),
-            "--settings", json.dumps(self.settings),
+            "--settings", json.dumps(self.settings), "--permission-mode", self.permission_mode,
             *(word for name, value in self.flags.items() for word in ("--" + name, value)),
             "--tools", ",".join(self.tools), "--allowedTools", *self.allowed, *self.role.flags(),
             "--append-system-prompt", self.prompt,
@@ -528,9 +529,9 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "env": {"CLAUDE_CODE_FORK_SUBAGENT": "0"},
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [
-            {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]},
+            {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard, "onFailure": "block"}]},
             {"matcher": "^(Read|Grep|Glob|mcp__sm__status|mcp__sm__pr_read|mcp__sm__service_.*)$",
-             "hooks": [{"type": "command", "command": read_guard}]},
+             "hooks": [{"type": "command", "command": read_guard, "onFailure": "block"}]},
         ]},
     }
     facts = []
@@ -602,9 +603,12 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     # the boot ID, published revision, scratch directory and private read socket.
     # Tokens affect MCP authentication and redaction. Keep this digest in memory.
     role = cfg.role_settings("chief")
+    # An explicit mode overrides the transcript on both path and UUID resumes.
+    # Claude Code falls back to manual ("default") when auto is unavailable.
+    permission_mode = "auto" if cfg.policy["chief_permission_mode"] == "auto" else "default"
     fingerprint = hashlib.sha256(dumps([
         version("shape-manipulator"), guidance.version, guidance.tools_version,
-        settings, flags, tools, allowed, vars(role),
+        settings, flags, tools, allowed, vars(role), permission_mode,
         cfg.mcp_url, cfg.tokens, cfg.base_branch if repo else None, cfg.policy["chief_idle_seconds"],
     ]).encode()).hexdigest()
     if facts:
@@ -612,7 +616,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if allow_bash:
         chief_shell.bind_resources(settings, read_socket, scratch)
     return ChiefLaunch(chief_copy.launch_dir(instance_dir, allow_bash), session, mcp_path, settings, ["Agent", *tools],
-                       allowed, guidance.prompt, flags, fingerprint, role)
+                       allowed, guidance.prompt, flags, fingerprint, role, permission_mode)
 
 
 def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
@@ -1177,6 +1181,12 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
             return (f"{before['model']} (effort: {before['effort'] or 'not available'})",
                     f"{after['model']} (effort: {after['effort'] or 'not available'})")
         return old, value
+    if key == "policy.chief_permission_mode":
+        old = config.load(path).policy["chief_permission_mode"]
+        if doc is None:
+            return old, old
+        doc.setdefault("policy", {})["chief_permission_mode"] = config.validate_chief_permission_mode(value)
+        return old, value
     if key == "policy.chief_idle_seconds":
         old = str(config.load(path).policy["chief_idle_seconds"])
         if doc is None:
@@ -1434,6 +1444,7 @@ def cmd_config(args: argparse.Namespace) -> int:
                                                               until=until, show_choices=key is None, offline=args.offline)
         if key is None:
             print(f"project.merge_policy = {cfg.merge_policy}")
+            print(f"policy.chief_permission_mode = {cfg.policy['chief_permission_mode']}")
             print(f"policy.chief_shell = {str(cfg.policy['chief_shell']).lower()}")
             print(f"policy.chief_idle_seconds = {cfg.policy['chief_idle_seconds']}")
             for role in config.ROLE_DEFAULTS:
@@ -1775,7 +1786,8 @@ def build_parser() -> argparse.ArgumentParser:
                    'e.g. {"policy.handoff_lanes":{"value":"2"}}')
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
-                   help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
+                   help="project.merge_policy, policy.handoff_lanes, policy.chief_permission_mode (auto or manual), "
+                        "policy.chief_shell (true or false), "
                         "policy.chief_idle_seconds, policy.ROLE_agent/model/effort, project.context_path, "
                         "service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")

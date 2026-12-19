@@ -41,8 +41,10 @@ def instance(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("shell", [True, False])
-def test_shared_launch(instance, shell):
+@pytest.mark.parametrize("mode, expected", [("auto", "auto"), ("manual", "default")])
+def test_shared_launch(instance, shell, mode, expected):
     cfg, home = instance
+    cfg.policy["chief_permission_mode"] = mode
     session = chief_launch.Session.select(home, resume=str(uuid4()))
     (home.parent / "claude").touch(mode=0o755)
     cwd, argv, mcp = cli.chief_command(cfg, home, shell, session=session)
@@ -58,12 +60,17 @@ def test_shared_launch(instance, shell):
     assert sdk.system_prompt == {"type": "preset", "preset": "claude_code",
                                  "append": flag("append-system-prompt"), "snapshot": False}
     assert sdk.model == flag("model") and sdk.effort == flag("effort")
+    assert sdk.permission_mode == flag("permission-mode") == expected
+    assert "permission-mode" not in sdk.extra_args
     for name in ("agent", "agents", "dangerously-load-development-channels"):
         assert sdk.extra_args[name] == flag(name)
     assert sdk.tools == flag("tools").split(",")
     assert sdk.allowed_tools == argv[argv.index("--allowedTools") + 1:argv.index("--model")]
     assert sdk.settings == flag("settings")
     settings = json.loads(sdk.settings)
+    assert "defaultMode" not in settings["permissions"]
+    assert settings["permissions"].get("ask", []) == (["mcp__chief_settings__change"] if shell else [])
+    assert all(hook["onFailure"] == "block" for rule in settings["hooks"]["PreToolUse"] for hook in rule["hooks"])
     assert ("sandbox" in settings) == shell
     guard = next(h["hooks"][0]["command"] for h in settings["hooks"]["PreToolUse"] if "Read" in h["matcher"])
     cwd.mkdir(parents=True, exist_ok=True)
@@ -92,6 +99,9 @@ def test_fingerprint_tracks_the_effective_launch(instance, monkeypatch):
         assert launch().fingerprint != boot.fingerprint
     with monkeypatch.context() as change:
         change.setitem(cfg.policy, "chief_shell", False)
+        assert launch().fingerprint != boot.fingerprint
+    with monkeypatch.context() as change:
+        change.setitem(cfg.policy, "chief_permission_mode", "manual")
         assert launch().fingerprint != boot.fingerprint
     with monkeypatch.context() as change:
         change.setitem(cfg.policy, "chief_idle_seconds", 1800)
@@ -142,6 +152,8 @@ if "--resume" in sys.argv and "--output-format" not in sys.argv:
 sid = next(a.split("=",1)[1] for a in sys.argv if a.startswith(("--session-id=", "--resume=")))
 if os.environ.get("TEST_CAPTURE_TOOLS"):
     Path(__file__).with_name("tools").write_text(sys.argv[sys.argv.index("--agents") + 1])
+    mode, = [a.split("=",1)[1] for a in sys.argv if a.startswith("--permission-mode=")]
+    Path(__file__).with_name("mode").write_text(mode)
 account = {"apiProvider": "firstParty", "subscriptionType": "Claude Pro", "email": "private@example.org"}
 account.update(json.loads(os.environ.get("TEST_ACCOUNT", "{}")))
 for line in sys.stdin:
@@ -188,12 +200,15 @@ for line in sys.stdin:
         if text == "settings":
             request.update(tool_name="mcp__chief_settings__change", input={"args":["policy.handoff_lanes","2"]},
                            decision_reason="Confirm settings change")
+        if text in ("network Bash", "network Monitor"):
+            request.update(tool_name=text.split()[1], decision_reason="Classifier reviewed command")
+            request["input"].update(command="make test", allowed_domains=["example.org", "cdn.example.org:443"])
         send(type="control_request", request_id="p", request=request)
     elif frame["type"] == "control_response":
         answer = frame["response"]["response"]
         Path(__file__).with_name("answer").write_text(answer["behavior"])
         if answer["behavior"] == "allow":
-            assert answer["updatedInput"]["private"] == "never on wire"
+            assert answer["updatedInput"] == request["input"]
         send(type="assistant",message={"model":"opus","content":[{"type":"text","text":answer["behavior"] + "."}]})
         send(type="result", subtype="success", is_error=False, duration_ms=1, duration_api_ms=1,
              num_turns=1, session_id=sid)
@@ -345,19 +360,27 @@ def detached(instance, binary):
     assert not binary.with_name("leaked").exists()
 
 
-def test_sandbox_commands_skip_approval_and_setting_change_shows_command(detached):
+def test_host_displays_settings_and_extra_host_approvals(detached, binary):
     start, _ = detached
     host, client = start()
     client.read("ready")
     for tool in ("Bash", "Monitor"):
         client.send("message", text=tool)
         assert all(e["type"] != "permission" for e in client.through("end"))
-    client.send("message", text="settings")
-    question = client.through("permission")[-1]
-    assert question["reason"] == "Confirm settings change"
-    assert question["text"] == "sm config policy.handoff_lanes 2"
-    client.send("permission", id=question["id"], allow=False)
-    client.through("end")
+    for message in ("settings", "network Bash", "network Monitor"):
+        for allow in (False, True):
+            client.send("message", text=message)
+            question = client.through("permission")[-1]
+            if message == "settings":
+                assert question["reason"] == "Confirm settings change"
+                assert question["text"] == "sm config policy.handoff_lanes 2"
+            else:
+                assert "example.org, cdn.example.org:443" in question["reason"]
+                assert "Classifier reviewed command" in question["reason"]
+                assert question["text"] == "make test"
+            client.send("permission", id=question["id"], allow=allow)
+            assert any(e["type"] == "resolved" and e["id"] == question["id"] for e in client.through("end"))
+            assert binary.with_name("answer").read_text() == ("allow" if allow else "deny")
     client.send("stop")
     assert host.wait(timeout=10) == 0
 
@@ -482,13 +505,14 @@ def test_tab_cannot_resume_conversation_locked_by_terminal(detached, instance):
         assert host.wait(timeout=10) == 1
 
 
-def test_only_chief_role_edits_stop_the_idle_host(detached, instance):
+@pytest.mark.parametrize("key, value", [("policy.chief_effort", "high"), ("policy.chief_permission_mode", "manual")])
+def test_only_chief_role_edits_stop_the_idle_host(detached, instance, key, value):
     start, _ = detached
     host, client = start()
     sid = client.read("ready")["session"]
     assert cli.main(["config", "policy.shaper_model", "sonnet"]) == 0
     assert not select.select([client.proc.stdout], [], [], .25)[0]
-    assert cli.main(["config", "policy.chief_effort", "high"]) == 0
+    assert cli.main(["config", key, value]) == 0
     assert host.wait(timeout=10) == 0
     assert chief_attach.handover(client.read("ended"), client.stream, sid)
 
@@ -503,6 +527,7 @@ def test_idle_settings_change_resumes_with_new_grants_and_history(detached, inst
     host, first = start()
     sid = first.read("ready")["session"]
     assert "Bash" in json.loads(binary.with_name("tools").read_text())["chief"]["tools"]
+    assert binary.with_name("mode").read_text() == "auto"
     first.send("message", text="Bash")
     live = first.through("end")
     # Stand in for Claude Code persisting the completed turn on the mini.
@@ -522,7 +547,7 @@ def test_idle_settings_change_resumes_with_new_grants_and_history(detached, inst
         first.proc.wait(timeout=5)
         wait_for(lambda: not status()["attached"])
         revision = cli.settings_view(cfg, home)["revision"]
-        edits = json.dumps({"policy.chief_shell": {"value": "false"}})
+        edits = json.dumps({"policy.chief_shell": {"value": "false"}, "policy.chief_permission_mode": {"value": "manual"}})
         assert cli.main(["-i", home.name, "config", "--if-current", revision, "--batch", edits]) == 0
     assert host.wait(timeout=10) == 0
     if attached:
@@ -537,6 +562,7 @@ def test_idle_settings_change_resumes_with_new_grants_and_history(detached, inst
     ready = resumed.read("ready")
     assert ready["session"] == sid and ready["before"] == path.stat().st_size
     assert "Bash" not in json.loads(binary.with_name("tools").read_text())["chief"]["tools"]
+    assert binary.with_name("mode").read_text() == ("auto" if attached else "default")
     resumed.send("history", before=ready["before"])
     assert resumed.read("history")["frames"] == [
         {"type": "user", "text": "Bash"}, {"type": "text", "text": "checking."}]
