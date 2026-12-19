@@ -23,7 +23,7 @@ from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, pa
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS, LIVE_PACKET_STATES
-from .steering import RECENT_STEERS, STEERS_WITH_ACTOR
+from .steering import GUIDANCE, PACKET_GUIDANCE, RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
 ALL_ROLES = (*ROLES, "research")  # Research credentials exist only for the assigned run.
@@ -198,6 +198,11 @@ def _require(cond: bool, message: str) -> None:
 def _nonempty(value: str | None, name: str) -> str:
     _require(isinstance(value, str) and value.strip() != "", f"{name} must be a non-empty string")
     return value  # type: ignore[return-value]
+
+
+def _check_guidance(message: str) -> None:
+    _nonempty(message, "message")
+    _require(not SM_ID.search(message), "guidance message must not cite sm ids")
 
 
 def _utc_timestamp(value: str, name: str) -> str:
@@ -1080,6 +1085,7 @@ class Core:
         p["route"] = self._route(p)
         p["amendments"] = packet_amendments(self.store, p["id"])
         p["steers"] = packet_steers(self.store, p["id"])
+        p["guidance"] = _rows(self.store.query(PACKET_GUIDANCE, (p["id"],)))
         p["items"] = [
             {k: i[k] for k in ("id", "text", "state", "refs", "labels", "packet_id")}
             for i in _rows(
@@ -1747,27 +1753,79 @@ class Core:
 
     @handle("shaper", writes=True)
     def run_steer(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
-        return self._queue_steer(caller, packet_id, message)
-
-    @handle("chief", writes=True)
-    def chief_steer(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
-        return self._queue_steer(caller, packet_id, message)
-
-    def _queue_steer(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
-        _nonempty(message, "message")
-        _require(not SM_ID.search(message), "steer message must not cite sm ids")
+        _check_guidance(message)
         with self.store.transaction():
             p = self._packet(packet_id)
             _require(p["state"] == "running", f"steering requires a running packet ({p['handle']} is {p['state']})")
-            _require(p["execution"] == "handoff", "attached packets cannot be steered through the hand-off dispatcher")
             _require(not p["joined"], "Justin has joined this thread")
-            _require(p["harness"] == "codex", f"steering requires a Codex app-server hand-off (harness: {p['harness']})")
-            _require(p["thread_id"], "the packet has no recorded thread for a Codex app-server hand-off")
-            _require(p["steer_turn_id"], "the dispatcher has no active Codex app-server turn for this packet")
-            event = self.store.append("run_steer_requested", actor=caller.actor, subject=p["id"], payload={
-                "run_id": p["run_id"], "thread_id": p["thread_id"], "turn_id": p["steer_turn_id"], "message": message,
-            })
-            return {"id": p["id"], "seq": event.seq, "status": "pending"}
+            event = self._queue_steer(caller, p, message)
+            return {"id": event.subject, "seq": event.seq, "status": "pending"}
+
+    @handle("chief", writes=True)
+    def guidance_add(self, caller: Caller, packet_id: str, message: str) -> dict[str, Any]:
+        _check_guidance(message)
+        with self.store.transaction():
+            p = self._packet(packet_id)
+            _require(not p["joined"], "Justin has joined this thread")
+            if p["state"] in ("approved", "queued") and p["run_started_at"] is None:
+                event = self.store.append("guidance_added", actor=caller.actor, subject=p["id"],
+                                          payload={"message": message})
+                delivery = "kickoff"
+            else:
+                if p["execution"] == "attached" and p["run_started_at"]:
+                    raise HandleError("attached packets cannot be steered after start. Join the thread instead")
+                if p["state"] == "blocked":
+                    if p["stop_reason"] == "parent_closed":
+                        raise HandleError("packet is blocked by a closed parent. Answer its tension with tension_resolve")
+                    if not p["thread_id"]:
+                        raise HandleError("packet is blocked without a resumable thread. Reply to the implementer manually")
+                    raise HandleError("packet is blocked. Answer its tension with tension_resolve for the shaper's run_reply")
+                if p["state"] in ("pr_open", "merge_blocked"):
+                    raise HandleError("packet has an open PR. Use pr_feedback for an unjoined Codex hand-off")
+                _require(p["state"] == "running",
+                         f"guidance requires an approved, queued or running packet ({p['handle']} is {p['state']})")
+                event = self._queue_steer(caller, p, message)
+                delivery = "steer"
+            return {"id": p["id"], "seq": event.seq, "delivery": delivery, "status": "waiting"}
+
+    def _queue_steer(self, caller: Caller, p: dict, message: str) -> Event:
+        _require(p["execution"] == "handoff", "attached packets cannot be steered through the hand-off dispatcher")
+        _require(p["harness"] == "codex", f"steering requires a Codex app-server hand-off (harness: {p['harness']})")
+        _require(p["thread_id"] and p["run_id"], "the packet has no recorded thread for a Codex app-server hand-off")
+        _require(p["steer_turn_id"] or (caller.role == "chief" and p["awaiting_turn"]),
+                 "the dispatcher has no active Codex app-server turn for this packet")
+        return self.store.append("run_steer_requested", actor=caller.actor, subject=p["id"], payload={
+            "run_id": p["run_id"], "thread_id": p["thread_id"], "turn_id": p["steer_turn_id"], "message": message,
+        })
+
+    @handle("chief", writes=True)
+    def guidance_edit(self, caller: Caller, packet_id: str, seq: int, message: str) -> dict[str, Any]:
+        _check_guidance(message)
+        return self._change_guidance(caller, packet_id, seq, message)
+
+    @handle("chief", writes=True)
+    def guidance_withdraw(self, caller: Caller, packet_id: str, seq: int) -> dict[str, Any]:
+        return self._change_guidance(caller, packet_id, seq, None)
+
+    def _change_guidance(self, caller: Caller, packet_id: str, seq: int, message: str | None) -> dict[str, Any]:
+        _require(type(seq) is int and 0 < seq < 2**63, "seq must be a guidance request sequence")
+        with self.store.transaction():
+            p = self._packet(packet_id)
+            entry = self.store.query_one(f"SELECT * FROM {GUIDANCE} WHERE packet_id=? AND seq=?", (p["id"], seq))
+            _require(entry, f"no guidance entry {seq} on {p['handle']}")
+            _require(entry["actor"] == caller.actor, "the chief can only change Justin's own guidance")
+            delivery, status = entry["delivery"], entry["status"]
+            if status != "waiting":
+                if delivery == "kickoff" and status == "sending":
+                    raise HandleError(f"cannot change guidance {seq} because the kickoff is locked at run start")
+                raise HandleError(f"cannot change guidance {seq} with status '{status}'")
+            if message is None:
+                self.store.append("guidance_withdrawn", actor=caller.actor, subject=p["id"], payload={"seq": seq})
+                status = "withdrawn"
+            else:
+                self.store.append("guidance_edited", actor=caller.actor, subject=p["id"],
+                                  payload={"seq": seq, "message": message})
+            return {"id": p["id"], "seq": seq, "delivery": delivery, "status": status}
 
     @handle("shaper", writes=True)
     def restack_onto_base(self, caller: Caller, tension_id: str) -> dict[str, Any]:

@@ -2368,7 +2368,7 @@ def test_dispatch_resumes_after_crash_and_harvest_uses_all_replies(world):
         assert plan.context_version == resume_version
         core.store.append("run_steering_opened", actor="dispatcher", subject=pid,
                           payload={"run_id": plan.run_id, "turn_id": "second"})
-        steer = core.chief_steer(CHIEF, pid, "  Add a dark palette too.\n")
+        steer = core.guidance_add(CHIEF, pid, "  Add a dark palette too.\n")
         core.store.append("run_steer_result", actor=CHIEF.actor, subject=pid,
                           payload={"steer_seq": steer["seq"], "status": "delivered"})
         core.store.append("run_steering_closed", actor="dispatcher", subject=pid, payload={"run_id": plan.run_id})
@@ -2604,7 +2604,7 @@ def test_dispatch_recovers_steer_receipts_without_resending(world, monkeypatch):
     store.append("run_started", actor="dispatcher", subject=pid, payload={"run_id": "r", "thread_id": "thread"})
     delivery = Steering(store, pid, "r", "dispatcher", runs)
     delivery.open("turn_1")
-    core.chief_steer(CHIEF, pid, "Same text")
+    core.guidance_add(CHIEF, pid, "Same text")
     core.run_steer(SHAPER, pid, "Same text")
     connection = Mock()
     connection.start_request.side_effect = [1, 2]

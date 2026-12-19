@@ -65,7 +65,12 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "packet_no_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_discuss": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_dismissed": st.fixed_dictionaries({"note": text}),
-        "run_started": st.fixed_dictionaries({"run_id": text, "branch": text}, optional={"worktree": text, "thread_id": text}),
+        "run_started": st.fixed_dictionaries({"run_id": text, "branch": text},
+                                             optional={"worktree": text, "thread_id": text, "guidance_seqs": seqs}),
+        "guidance_added": st.fixed_dictionaries({"message": text}),
+        "guidance_edited": st.fixed_dictionaries({"seq": st.integers(1, 60), "message": text}),
+        "guidance_withdrawn": st.fixed_dictionaries({"seq": st.integers(1, 60)}),
+        "kickoff_guidance_status": st.fixed_dictionaries({"run_id": text, "status": text, "reason": text}),
         "run_blocked": st.fixed_dictionaries({"question": text, "thread_id": text, "turn_id": text}),
         "run_resumed": st.fixed_dictionaries({"run_id": text}),
         "run_steering_opened": st.fixed_dictionaries({"run_id": text, "turn_id": text}),
@@ -374,6 +379,35 @@ def test_old_index_version_rebuilds_on_open(tmp_path):
         intervention.seq, "pkt_old", "redid packaging", "signing was unsettled", "active",
     )
     assert reopened.verify() == []
+
+
+def test_existing_steers_remain_readable_across_guidance_upgrade(tmp_path):
+    from shape_manipulator.config import Config
+    from shape_manipulator.overview import snapshot
+
+    cfg = Config(db_path=tmp_path / "old.db")
+    store = Store(cfg.db_path)
+    store.append("packet_proposed", actor="shaper", subject="p")
+    store.append("run_started", actor="dispatcher", subject="p", payload={"run_id": "r", "thread_id": "t"})
+    store.append("run_steering_opened", actor="dispatcher", subject="p", payload={"run_id": "r", "turn_id": "turn"})
+    request = store.append("run_steer_requested", actor="human:chief", subject="p",
+                           payload={"run_id": "r", "thread_id": "t", "turn_id": "turn", "message": "Legacy"})
+    store.append("run_steer_result", actor="human:chief", subject="p", payload={"steer_seq": request.seq, "status": "delivered"})
+    store.append("run_steering_closed", actor="dispatcher", subject="p", payload={"run_id": "r"})
+    store.conn.execute("DROP TABLE kickoff_guidance")
+    store.conn.execute("ALTER TABLE packets DROP COLUMN awaiting_turn")
+    store.conn.execute("PRAGMA user_version=40")
+    store.close()
+
+    before = snapshot(cfg)
+    assert "guidance" not in before["packets"][0]
+    rebuilt = Store(cfg.db_path)
+    after = snapshot(cfg)
+    assert before["recent_steers"] == after["recent_steers"]
+    assert after["packets"][0]["guidance"] == [{"seq": request.seq, "actor": "human:chief", "message": "Legacy",
+                                                "delivery": "steer", "status": "steered", "reason": None}]
+    assert rebuilt.verify() == []
+    rebuilt.close()
 
 
 def test_research_agent_before_and_after_version_37_replay(tmp_path):

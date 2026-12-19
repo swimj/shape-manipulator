@@ -110,8 +110,10 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 def cmd_call(args: argparse.Namespace) -> int:
     text_key = {"event_query": "subject", "service_deploy": "commit", "handoff_run": "id", "pr_read": "id",
                 "pr_rebase": "id", "pr_feedback": "id",
+                "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
-    verbatim = {"pr_feedback": "message", "pr_read": "path", "research_ask": "question", "open_research_thread": "topic"}
+    verbatim = {"pr_feedback": "message", "guidance_add": "message", "guidance_edit": "message",
+                "pr_read": "path", "research_ask": "question", "open_research_thread": "topic"}
     kwargs = json.loads(args.json) if args.json else _parse_kv(
         args.args, text_key=text_key, verbatim=verbatim.get(args.handle))
     return _invoke(args, config.load(), args.role, args.handle, kwargs)

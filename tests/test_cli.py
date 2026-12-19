@@ -538,6 +538,14 @@ def test_inspect_by_numeric_handle(capsys):
     assert code == 0 and json.loads(out)["events"][0]["subject"] == "pkt_12"
     code, out, _ = run(capsys, "call", "handoff_run", "id=12")
     assert code == 0 and json.loads(out)["packet_id"] == "pkt_12"
+    store.append("packet_go", subject="pkt_12", actor="human:chief")
+    code, out, _ = run(capsys, "call", "guidance_add", "packet_id=12", 'message="quoted"')
+    assert code == 0
+    seq = json.loads(out)["seq"]
+    assert store.query_one("SELECT message FROM kickoff_guidance WHERE seq=?", (seq,))[0] == '"quoted"'
+    assert run(capsys, "call", "guidance_edit", "packet_id=12", f"seq={seq}", "message=  true  ")[0] == 0
+    assert store.query_one("SELECT message FROM kickoff_guidance WHERE seq=?", (seq,))[0] == "  true  "
+    assert run(capsys, "call", "guidance_withdraw", "packet_id=12", f"seq={seq}")[0] == 0
 
 
 def test_link_reports_an_unknown_packet(capsys):
