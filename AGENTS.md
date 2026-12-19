@@ -811,8 +811,12 @@ target. An auto parent must merge first. Once the parent merges, the child uses 
 base. A failed, rejected, abandoned or dismissed parent surfaces the child under Needs you. Work and `sm status`
 group open PR stacks in parent-first order. For stacked review hand-offs, dispatch creates the
 child branch on origin. Harvest rebases from the recorded parent commit when the parent moves
-or squash-merges. It pushes with a lease pinned to the observed child head. Joined packets and
-managed stack branches without an ownership record need Justin. A closed parent goes through a shaper question. Justin can run
+or squash-merges. Use `Restack.landing` for restacks, stack merges and feedback. GitHub can
+keep the parent branch name on a merged PR. Check that its merge commit is on the fetched
+project base. Retry missing evidence. Restack open siblings even when GitHub has already
+retargeted them or an earlier attempt needs attention. Push with a lease pinned to the
+observed child head. Joined packets and managed stack branches without an ownership record
+need Justin. A closed parent goes through a shaper question. Justin can run
 `sm merge-stack <handle>` to squash a review path in order, one PR per packet. It prints
 each step live and each merged handle with its PR URL. A timeout names the packet and step.
 The harvest lock wait is limited to two minutes and each git or gh call to three minutes.
@@ -838,7 +842,11 @@ lease for rewrites. Only a push invokes the original merge policy. Ask Justin ab
 decisions and work beyond the brief.
 
 Verify `answered` against a clean worktree at the unchanged open PR head and `fixed`
-against the new head. Keep the reply even on failure. Only `needs_decision` and
+against the new head. Allow a queued or running turn's target to move only from the parent
+branch to the project base after the parent lands. For a verified rebase record the new
+branch and actual merge base with the pushed head in `pr_feedback_finished`. Keep the
+inherited boundary for harvest if the head still builds on the old parent.
+Keep the reply even on failure. Only `needs_decision` and
 delivery or verification failures set `feedback_question`. Work and `sm status` show
 the latest reply. Live and Inbox notices use fixed labels only, including when a fix
 and merge arrive together. The chief catches up with `status.pr_feedback_since_last_look`.
