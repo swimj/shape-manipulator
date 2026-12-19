@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, completion, config, wiki
+from shape_manipulator import agents, cli, codex_app, completion, config, headless_codex, research, wiki
 from shape_manipulator.core import Caller
 from shape_manipulator.harvest import harvest_once
 from shape_manipulator.settings_view import settings_view
@@ -64,6 +64,9 @@ def codex(monkeypatch):
                 return {"requiresOpenaiAuth": True, "account": None if self.mode == "signed-out" else {"type": "chatgpt"}}
             if method == "config/read":
                 self.settings.setdefault("mcp_servers", {"foreign": {"enabled": True}})
+                if self.mode.startswith("inherit-") and "model_catalog_json" in self.settings:
+                    key = self.mode.removeprefix("inherit-")
+                    self.settings[key] = ["private-command"] if key == "notify" else "private-value"
                 if self.mode == "web":
                     self.settings["web_search"] = "live"
                 return {"config": self.settings}
@@ -141,6 +144,22 @@ def codex(monkeypatch):
 
     monkeypatch.setattr(codex_app, "AppServer", Server)
     return Server
+
+
+@pytest.mark.parametrize("key", ["notify", "developer_instructions", "instructions",
+                                 "model_instructions_file", "experimental_compact_prompt_file"])
+def test_ignored_override_stops_before_thread_and_redacts_value(worker, codex, capsys, key):
+    _, home = worker
+    codex.mode = f"inherit-{key}"
+    assert cli.main(["config", "policy.compactor_agent", "codex"]) != 0
+    error = capsys.readouterr().err
+    assert key in error and "private-" not in error
+    cfg = config.load()
+    cfg.policy["completion_agent"] = "codex"
+    run = completion.plan(cfg, home, {"id": "packet"}, "Task")
+    result = agents.execute(cfg, run, timeout=20)
+    assert result.exit_code and key in result.text and "private-" not in result.text + run.log_path.read_text()
+    assert not any(hasattr(s, "start") for s in codex.instances)
 
 
 def test_settings_and_preflight(worker, codex, capsys):
@@ -278,19 +297,44 @@ def test_rebuild_with_codex_compactor_uses_claude_defaults(worker, monkeypatch):
 
 
 @pytest.mark.skipif(not shutil.which("codex"), reason="requires the Codex CLI")
-def test_model_facing_tools_with_installed_app_server(worker, codex_config):
-    """Check both tool surfaces on the wire. An empty MCP inventory alone is insufficient."""
+def test_model_facing_tools_with_installed_app_server(worker, codex_config, tmp_path):
+    """Check both tool surfaces and instructions on the wire with a populated user config."""
     core, home = worker
     requests = []
+    notified = tmp_path / "notified"
+    model = tmp_path / "model.md"
+    model.write_text("PERSONAL_MODEL")
+    compact_prompt = tmp_path / "compact.md"
+    compact_prompt.write_text("PERSONAL_COMPACT")
 
     class Provider(BaseHTTPRequestHandler):
         def do_POST(self):
             requests.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
-            self.send_error(400, "End of fixture")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            message = {"type": "message", "role": "assistant", "id": "msg_1",
+                       "content": [{"type": "output_text", "text": json.dumps(COMPLETION)}]}
+            if len(requests) == 1:
+                batch = {"through_seq": start, "seqs": [], "pages": [], "summary": "No changes"}
+                message = {"type": "function_call", "name": "wiki_publish", "call_id": "call_1",
+                           "arguments": json.dumps(batch)}
+            usage = {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}
+            for event in [
+                {"type": "response.created", "response": {"id": "resp_1"}},
+                {"type": "response.output_item.done", "item": message},
+                {"type": "response.completed", "response": {"id": "resp_1", "usage": usage}},
+            ]:
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         codex_config.parent.mkdir()
         codex_config.write_text(f"""
+notify = ["/usr/bin/touch", "{notified}"]
+developer_instructions = "PERSONAL_DEVELOPER"
+instructions = "PERSONAL_INSTRUCTIONS"
+model_instructions_file = "{model}"
+experimental_compact_prompt_file = "{compact_prompt}"
 model_provider = "fixture"
 [model_providers.fixture]
 name = "fixture"
@@ -301,15 +345,20 @@ stream_max_retries = 0
 [mcp_servers.inherited]
 command = "false"
 """)
+        original = codex_config.read_bytes()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             cfg = config.load()
+            for role, policy in (("compactor", wiki.CODEX), ("completion", completion.CODEX), ("research", research.CODEX)):
+                headless_codex.probe(policy, config.ROLE_DEFAULTS[role]["codex"])
+            assert not requests and codex_config.read_bytes() == original
             # Persistent effort can enable a native clock independently of model metadata.
             cfg.policy.update(compactor_agent="codex", compactor_effort="persistent", completion_agent="codex")
-            wiki.compact(cfg, core.store, home, force=True, scheduled=False, dry_run=False, timeout=20)
+            start = core.store.max_seq() + 1
+            assert wiki.compact(cfg, core.store, home, force=True, scheduled=False, dry_run=False, timeout=20) == 0
             write = completion.writer(cfg, core.store, home, lambda pr: "", timeout=20)
-            write({"id": "packet", "title": "Test", "body_md": "Brief"}, [])
+            assert write({"id": "packet", "title": "Test", "body_md": "Brief"}, []) == COMPLETION
         finally:
             server.shutdown()
             thread.join()
@@ -318,8 +367,17 @@ command = "false"
         nested = [t for item in request["input"] for t in item.get("tools", [])]
         return [*request.get("tools", []), *nested]
 
-    compact, complete = requests
-    assert {t["name"] for t in tools(compact)} == {"wiki_pending", "wiki_read", "wiki_publish"}
+    compact, follow_up, complete = requests
+    assert not notified.exists() and codex_config.read_bytes() == original
+    assert "PERSONAL_" not in json.dumps(requests)
+    for request, role in ((compact, "compactor"), (complete, "completion")):
+        developer = [block["text"] for item in request["input"] if item.get("role") == "developer"
+                     for block in item["content"]]
+        assert headless_codex.BASE_INSTRUCTIONS in developer
+        guidance = agents.prompt(f"{role}.md").replace("{project}", cfg.name).strip()
+        assert any(guidance in text for text in developer)
+    for request in (compact, follow_up):
+        assert {t["name"] for t in tools(request)} == {"wiki_pending", "wiki_read", "wiki_publish"}
     assert not tools(complete)
     output = complete["text"]["format"]
     assert output["type"] == "json_schema" and output["strict"] and output["schema"] == completion.SCHEMA

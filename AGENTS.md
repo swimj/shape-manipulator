@@ -1045,6 +1045,13 @@ Codex app-server (the default implementer):
   Keep the shell, environment access, project instructions, integrations and inherited
   servers off. Test the provider request's `tools` and any `additional_tools` in
   `input`. Never log raw protocol errors. Count cumulative token updates once.
+- For both catalog discovery and worker startup, pass `notify=[]`,
+  `developer_instructions=""` and `instructions=""` with `-c`. Codex 0.178.0
+  requires nonempty regular files for `model_instructions_file` and
+  `experimental_compact_prompt_file`. Point them at sm's base instructions and
+  context summary prompt beside the temporary catalog. Check all five values
+  with `config/read` on each start. On a mismatch report only the key. Keep
+  the normal Codex home and login. Send role guidance in `thread/start`.
 - Research allows live web search and two scoped MCP servers. Repeat disabled
   entries in `thread/start` because its MCP table replaces the command-line override.
   Only this request receives the assignment bearer over private stdin.
