@@ -898,7 +898,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   The chief and its investigator can read `<instance>/handins/` with Read, Grep and Glob.
   The chief shell shares that read scope. The write hook and sandbox protect the files.
   Read refusals explain the agent's scope and identify a readable code copy or in-flight
-  worktree when relevant.
+  worktree when relevant. For an attachment outside known folders, the chief names the
+  requested parent folder, explains the access limit and passes on the hook's advice
+  for that client. Keep file existence and contents out of this refusal.
 - **Chief permissions.** `policy.chief_permission_mode` defaults to `auto`, including
   on existing instances. Set it to `manual` with `sm config`, Project Settings or
   the approved settings tool. Both clients apply it on every launch and resume,

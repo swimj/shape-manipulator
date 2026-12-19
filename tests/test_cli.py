@@ -1089,6 +1089,37 @@ def test_service_guard_reserves_changes_for_the_main_chief(sm_home):
         check("chief", tool, False, agent_id="subagent")
 
 
+@pytest.mark.parametrize("hosted", [False, True])
+@pytest.mark.parametrize("with_repo", [False, True])
+def test_unknown_attachment_folder_refusal(sm_home, tmp_path, hosted, with_repo):
+    from shape_manipulator import config
+
+    cfg = config.load()
+    if with_repo:
+        cfg.project.update(repo_path=str(tmp_path / "repo"))
+    check = chief_read_check(cfg, sm_home, hosted=hosted)
+    folder = tmp_path / "New App" / "uploads"
+    path = folder / "private.txt"
+    message = check("chief", "Read", False, file_path=str(path))
+    folder.mkdir(parents=True)
+    path.write_text("private contents")
+    assert check("chief", "Read", False, file_path=str(path)) == message
+    assert str(folder) in message and "chief has no access" in message
+    assert path.name not in message and "private contents" not in message
+    assert "If this is an attachment" in message and "new app" in message
+    if not with_repo:
+        assert "no published code copy" in message
+    if hosted:
+        assert "paperclip" in message
+        assert "terminal" not in message and "sm chief" not in message and "--continue" not in message
+    else:
+        assert "attach it through Claude Code" in message
+
+    investigator = check("investigator", "Read", False, file_path=str(path))
+    assert "The investigator can read" in investigator
+    assert "attach it" not in investigator and "paperclip" not in investigator
+
+
 def test_hosted_chief_reads_only_its_own_regular_uploads(sm_home):
     from shape_manipulator import chief_reads, chief_uploads, config
 

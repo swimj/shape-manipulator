@@ -210,9 +210,9 @@ class ReadScope:
                 if root.resolve(strict=True) == root and path.resolve().is_relative_to(root):
                     return None
                 return "A symlink takes the requested path outside the chief's workspace."
-        return self.code_refusal(path, agent)
+        return self.code_refusal(path, agent, tool)
 
-    def code_refusal(self, path: Path, agent: str) -> str | None:
+    def code_refusal(self, path: Path, agent: str, tool: str) -> str | None:
         published = self.published_root()
         if published and (path.is_relative_to(self.code) or path.is_relative_to(published)):
             if not path.resolve().is_relative_to(published):
@@ -240,9 +240,20 @@ class ReadScope:
 
         if agent == "investigator" and path.is_relative_to(self.memory):
             return "Chief memory is private to the main chief."
-        if agent == "chief" and self.chief_root == self.memory and not published:
-            return "This path is outside memory and attachments. This instance has no published code copy."
-        return "The requested path falls outside the readable directories."
+        no_copy = agent == "chief" and self.chief_root == self.memory and not published
+        if agent == "chief" and tool == "Read":
+            # Name the requested folder without probing the file or following links.
+            route = "use the paperclip in Chief" if self.hosted else "attach it through Claude Code"
+            reason = (f"The chief has no access to the folder {str(path.parent)!r}. "
+                      f"If this is an attachment, {route}. "
+                      "If a new app uses this folder for uploads, ask to have it added to sm.")
+        elif no_copy:
+            reason = "This path is outside memory and attachments."
+        else:
+            return "The requested path falls outside the readable directories."
+        if no_copy:
+            reason += " This instance has no published code copy."
+        return reason
 
     def checkout_refusal(self, relative: Path, published: Path | None, agent: str) -> str:
         if self.chief_root == self.memory.parent and agent == "chief":
