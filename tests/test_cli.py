@@ -692,7 +692,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     investigator = definitions["investigator"]
     assert investigator["model"] == "inherit" and str(copy / "current") in investigator["prompt"]
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
-    reads -= {"chief_launch", "chief_refresh", "chief_reload", "research_get"}  # Reserved for the main chief.
+    reads -= {"chief_launch", "chief_refresh", "chief_reload", "research_get", "candidate_list"}  # Reserved for the main chief.
     reads -= {"service_logs", "service_status"}  # No managed service.
     reads -= {"diagnostic_list", "diagnostic_call"}
     assert set(investigator["tools"]) == {

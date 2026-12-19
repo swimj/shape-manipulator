@@ -265,3 +265,20 @@ def test_protect_instance_checkout_and_unrelated_files(project, tmp_path):
     assert sensitive.read_bytes() == before
     assert cli.main(["context", "bind"]) != 0
     assert project_context.binding(core.project) is None
+
+
+def test_private_candidates_cannot_change_either_destination(project):
+    core, _, folder = project
+    core.context_write(CHIEF, "DIGEST.md", "Public product")
+    core.direction_write(CHIEF, "Working preferences")
+    before = files(folder)
+    direction = core.wiki_read(CHIEF, "direction.md")
+    context = core.context_read(CHIEF, history=True)
+    for target in ("project", "direction"):
+        cid = core.candidate_add(CHIEF, target, "Private", "Reason", "Chat", ["source"])["id"]
+        core.candidate_edit(CHIEF, cid, change="Updated privately")
+        core.candidate_review(CHIEF, cid, "adopted", "Decision only")
+    assert core.context_read(CHIEF, history=True) == context
+    assert core.wiki_read(CHIEF, "direction.md") == direction
+    assert cli.main(["context", "publish"]) == 0
+    assert files(folder) == before

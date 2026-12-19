@@ -45,6 +45,8 @@ RESEARCH_REPORT_BYTES = 16 * 1024
 ITEMS_WITH_BRIEFS = """(SELECT i.*, h.id AS handin_id, h.body FROM items i
                        LEFT JOIN handins h ON h.item_id = i.id)"""
 EXPLICIT_SHAPE_REQUEST = "kind = 'shape_requested' AND subject NOT GLOB 'ten_*'"
+EXTERNAL_WORK = """e.ledger NOT IN ('inbox', 'research', 'sync', 'service', 'candidate')
+                   AND e.actor NOT GLOB 'research:*'"""
 VISIBLE_TO_SHAPER = """NOT EXISTS (SELECT 1 FROM items i WHERE i.id = e.subject
                                     AND (i.state = 'dropped' OR (i.revisit_due_seq IS NULL AND i.revisit_at > ?)))"""
 PACKET_SIZES = ("S", "M", "L")
@@ -69,7 +71,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"referenced_by", "restack_job", "implementer", "refs", "labels", "item_ids",
+JSON_COLUMNS = {"evidence", "referenced_by", "restack_job", "implementer", "refs", "labels", "item_ids",
                 "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 
@@ -204,6 +206,15 @@ def _nonempty(value: str | None, name: str) -> str:
     return value  # type: ignore[return-value]
 
 
+def _candidate_evidence(reason: str | None, prompted_by: str | None, refs: list[str] | None) -> dict:
+    _nonempty(reason, "reason")
+    _nonempty(prompted_by, "prompted_by")
+    if refs is not None:
+        _require(isinstance(refs, list) and all(isinstance(r, str) and r.strip() for r in refs),
+                 "refs must be a list of nonempty strings")
+    return {"reason": reason, "prompted_by": prompted_by, "refs": refs or []}
+
+
 def _check_guidance(message: str) -> None:
     _nonempty(message, "message")
     _require(not SM_ID.search(message), "guidance message must not cite sm ids")
@@ -217,6 +228,15 @@ def _utc_timestamp(value: str, name: str) -> str:
         return utc_iso(instant)
     except (TypeError, ValueError, OverflowError):
         raise HandleError(f"{name} must be an ISO 8601 timestamp with a UTC offset or Z") from None
+
+
+def candidate_status(store: Store) -> dict:
+    candidates = []
+    for row in store.query("SELECT id, target, change FROM context_candidates WHERE state = 'open' ORDER BY created_seq"):
+        line = " ".join(row["change"].split())
+        candidates.append({"id": row["id"], "target": row["target"],
+                           "change": line if len(line) <= 100 else line[:99] + "…"})
+    return {"count": len(candidates), "open": candidates}
 
 
 def sync_status(store: Store, now: datetime) -> dict[str, Any]:
@@ -684,7 +704,8 @@ class Core:
         _require(subject is None or isinstance(subject, str), "subject must be a string")
         if since is not None:
             since = _utc_timestamp(since, "since")
-        return inspection.event_page(self.store, filters or [], subject, after, limit, since)
+        return inspection.event_page(self.store, filters or [], subject, after, limit, since,
+                                     include_candidates=caller.role == "chief")
 
     @handle("chief", "research")
     def handoff_run(self, caller: Caller, id: str, lines: int = 40) -> dict[str, Any]:
@@ -935,6 +956,78 @@ class Core:
                                    payload={"added": added, "removed": removed})
             return {"id": id, "labels": self._item(id)["labels"], "seq": ev.seq}
 
+    @handle("chief")
+    def candidate_list(self, caller: Caller, include_closed: bool = False, id: str | None = None) -> list[dict]:
+        if id is None:
+            where = "" if include_closed else " WHERE state = 'open'"
+            return _rows(self.store.query("SELECT * FROM context_candidates" + where + " ORDER BY created_seq"))
+        with self.store.transaction():
+            candidate = _row(self.store.query_one("SELECT * FROM context_candidates WHERE id = ?", (id,)))
+            if candidate is None:
+                raise HandleError(f"no candidate {id!r}")
+            candidate["history"] = [Event.from_row(row).as_dict() for row in self.store.query("""
+                SELECT * FROM events WHERE ledger = 'candidate' AND
+                    (subject = ? OR (kind = 'candidate_merged' AND json_extract(payload, '$.duplicate_id') = ?))
+                ORDER BY seq
+            """, (id, id))]
+            return [candidate]
+
+    def _open_candidate(self, id: str) -> sqlite3.Row:
+        row = self.store.query_one("SELECT target, state FROM context_candidates WHERE id = ?", (id,))
+        if row is None:
+            raise HandleError(f"no candidate {id!r}")
+        _require(row["state"] == "open", f"candidate {id} is already {row['state']}")
+        return row
+
+    @handle("chief", writes=True)
+    def candidate_add(self, caller: Caller, target: str, change: str, reason: str, prompted_by: str,
+                      refs: list[str] | None = None) -> dict:
+        _require(target in ("project", "direction"), "target must be project or direction")
+        payload = {"target": target, "change": _nonempty(change, "change"),
+                   "evidence": _candidate_evidence(reason, prompted_by, refs)}
+        ev = self.store.append("candidate_added", actor=caller.actor, subject=new_id("cand"), payload=payload)
+        return {"id": ev.subject, "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def candidate_edit(self, caller: Caller, id: str, change: str | None = None, target: str | None = None,
+                       reason: str | None = None, prompted_by: str | None = None,
+                       refs: list[str] | None = None) -> dict:
+        payload = {}
+        if change is not None:
+            payload["change"] = _nonempty(change, "change")
+        if target is not None:
+            _require(target in ("project", "direction"), "target must be project or direction")
+            payload["target"] = target
+        if reason is not None or prompted_by is not None or refs is not None:
+            payload["evidence"] = _candidate_evidence(reason, prompted_by, refs)
+        _require(bool(payload), "supply new wording, target or evidence")
+        with self.store.transaction():
+            self._open_candidate(id)
+            ev = self.store.append("candidate_edited", actor=caller.actor, subject=id, payload=payload)
+            return {"id": id, "seq": ev.seq}
+
+    @handle("chief", writes=True)
+    def candidate_review(self, caller: Caller, id: str, outcome: str, note: str | None = None) -> dict:
+        _require(outcome in ("kept", "adopted", "dropped"), "outcome must be kept, adopted or dropped")
+        if outcome != "kept" or note is not None:
+            _nonempty(note, "note")
+        with self.store.transaction():
+            self._open_candidate(id)
+            ev = self.store.append("candidate_reviewed", actor=caller.actor, subject=id,
+                                   payload={"outcome": outcome, "note": note})
+            return {"id": id, "seq": ev.seq, "state": "open" if outcome == "kept" else outcome}
+
+    @handle("chief", writes=True)
+    def candidate_merge(self, caller: Caller, id: str, duplicate_id: str) -> dict:
+        _require(id != duplicate_id, "choose two different candidates")
+        with self.store.transaction():
+            survivor = self._open_candidate(id)
+            duplicate = self._open_candidate(duplicate_id)
+            _require(survivor["target"] == duplicate["target"], "candidates must have the same target")
+            ev = self.store.append("candidate_merged", actor=caller.actor, subject=id,
+                                   payload={"duplicate_id": duplicate_id})
+            return {"id": id, "seq": ev.seq, "merged": duplicate_id}
+
     @handle("chief", writes=True)
     def sync_set_interval(self, caller: Caller, days: int) -> dict[str, int]:
         from . import config
@@ -991,6 +1084,7 @@ class Core:
             last_look = self.store.get_cursor(cursor_role)
             now = self.clock()
             sync = sync_status(self.store, now) if caller.role == "chief" else None
+            candidates = candidate_status(self.store) if caller.role == "chief" else None
             due_holds = None
             if caller.role == "chief":
                 due_holds = [{"id": row["id"], "text": row["text"], **json.loads(row["payload"])}
@@ -1093,6 +1187,8 @@ class Core:
         }
         if sync is not None:
             result["sync"] = sync
+        if candidates is not None:
+            result["context_candidates"] = candidates
         if inbox is not None:
             result["handin_inbox"] = inbox
             result["reference_sources"] = sources
@@ -1546,7 +1642,7 @@ class Core:
                                                 " AND revisit_due_seq IS NULL")[0]
             background = project_context.overview(self.store)
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
-                AND e.ledger NOT IN ('inbox', 'research', 'sync', 'service') AND e.actor NOT GLOB 'research:*'
+                AND {EXTERNAL_WORK}
                 AND e.kind NOT IN ('shaper_input_measured', 'hold_review_requested')
                 AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
         for item in items:
