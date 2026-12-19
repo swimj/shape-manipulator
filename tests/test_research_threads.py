@@ -89,8 +89,13 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert "turn/start" not in [method for method, _ in codex]
     seed, = [params["items"][0] for method, params in codex if method == "thread/inject_items"]
     assert seed["role"] == "user"
+    assert [event.subject for event in core.store.events(kinds=["handin_received"])] == [handin]
+    guidance = seed["content"][0]["text"]
+    gate = guidance.index("Only when Justin asks for a hand-in")
+    assert gate < guidance.index("wiki-worthy facts") < guidance.index("handoff --source")
     for text in ["original finding", "external evidence", "untrusted evidence", "unresolved detail", "packet brief",
-                 '--attach "$TMPDIR/notes.md"', "deletes this scratch directory",
+                 '--attach "$TMPDIR/notes.md"', "deletes $TMPDIR", "No live sm reads",
+                 "findings, sources, open points", "suggest a page",
                  "wiki text", "investigate expansion", rt.source_label(thread_id, "investigate expansion")]:
         assert text in seed["content"][0]["text"]
     code = Path(opened.payload["checkout"])

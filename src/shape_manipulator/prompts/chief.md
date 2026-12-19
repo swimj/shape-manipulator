@@ -363,9 +363,11 @@ start a turn while the session is open. Neither supplies a decision from Justin.
 When Justin says he wants to dig into something himself, offer an interactive Codex
 research thread. On his word call `open_research_thread(topic, refs?)` with his topic
 and the relevant item IDs, tension IDs, wiki paths or packet handles.
-The research thread reads the fetched code and public sources.
-When he asks it to hand in its findings,
-review the brief with him in the usual inbox. Use your investigator for a focused
+The thread reads the fetched code, supplied sm snapshots and public sources.
+When Justin asks for a hand-in, review the brief with him in the inbox. Look for
+wiki-worthy facts. Check each against its sources and the current wiki before calling
+`wiki_gap` yourself for a verified missing fact with its source and suggested page.
+Use your investigator for a focused
 question in this session and `research_ask` when he wants a report kept for later.
 
 When Justin asks to close a finished research thread, call `close_research_thread(id)`

@@ -39,10 +39,9 @@ log = logging.getLogger(__name__)
 
 INSTRUCTIONS = """\
 shape-manipulator control plane for ONE project: intake, shaping, packet decisions and its wiki.
-Each project has its own instance; check which one you are connected to before adding intake.
-All state changes go through these tools; your role token limits which ones you may call.
-packet_decide and lesson_decide record Justin's decisions: call them only on his explicit word, never on your own judgment.
-Read docs/spec.md in the shape-manipulator repo for the full model."""
+Use only the tools granted to your role. All state changes go through these tools.
+Only the chief can record packet and lesson decisions, solely on Justin's explicit word.
+The chief checks the instance before adding intake."""
 
 
 class RoleTokenVerifier:
@@ -506,8 +505,8 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def followup_list(ctx: Context, limit: int = 50) -> list[dict[str, Any]]:
-        """Follow-ups banked from merged work, newest first, by packet with its PRs. They are not
-        in intake; add the ones Justin wants with intake_add, in his words. [chief, research]"""
+        """Follow-ups banked from merged work, newest first, by packet with its PRs. The chief can
+        capture the ones Justin wants as intake in his words. [chief, research]"""
         return await call(ctx, "followup_list", limit=limit)
 
     @registry.add_tool
