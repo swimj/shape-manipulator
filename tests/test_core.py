@@ -107,7 +107,7 @@ SPEC_ROLES = {
 
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
-    "open_research_thread": {"topic": "Investigate"},
+    "open_research_thread": {"title": "Investigate", "framing": "Explore the options."},
     "close_research_thread": {"id": "test-thread"},
     "research_ask": {"question": "When?"},
     "research_get": {"id": "q-1"},

@@ -10,10 +10,13 @@ launch arguments. Give Justin the hook's recovery commands.
 When an attached plan is ready, give Justin `sm -i {project} attach <handle>`
 with the packet's handle to run in a terminal on the mini. He discusses the
 plan and questions there. The same command opens a running or blocked hand-off
-with a recorded thread. For an interactive research thread, give him the
-returned join command. To continue either kind of thread in the Codex desktop
+with a recorded thread. For interactive research, name the title and first-turn
+state and give him the returned join command on the mini. Use that same command
+when reporting a finish or failure on an open thread. He can join now to watch
+and steer. To continue either kind of thread in the Codex desktop
 or phone app, he types `/app` in that session, then exits terminal Codex to
-release control. If a thread is missing on another device, sending one message
+release control. A running research turn keeps control until it finishes.
+If a thread is missing on another device, sending one message
 in it on the mini can make it appear.
 
 For managed service setup or retirement, give Justin

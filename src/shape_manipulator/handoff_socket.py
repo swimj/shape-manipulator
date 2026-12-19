@@ -31,6 +31,13 @@ def path(home: Path) -> Path:
     return Path("/tmp").resolve() / f"sm-handoff-{os.getuid()}" / key
 
 
+def check_directory(directory: Path) -> None:
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise PermissionError(f"expected a private socket directory at {directory}")
+
+
 def _check_name(name: str) -> None:
     if (not isinstance(name, str) or not name.strip() or len(name) > 255 or not name.isprintable()
             or name == "." or ".." in name or "/" in name or "\\" in name):
@@ -88,14 +95,14 @@ def _authorize(store: Store, project: str, message: dict) -> str:
         if not isinstance(message[key], list) or not all(isinstance(x, str) for x in message[key]):
             raise HandleError(f"{key} must be a list of strings")
     opened = store.query_one(
-        "SELECT subject, json_extract(payload, '$.topic') AS topic FROM events"
+        "SELECT subject, coalesce(json_extract(payload, '$.title'), json_extract(payload, '$.topic')) AS title FROM events"
         " WHERE kind=? AND json_extract(payload, '$.handoff_key_hash')=?",
         (OPENED, token_hash(message["key"])),
     )
     if not opened:
         raise HandleError("invalid research hand-in credential")
     require_open(store, opened["subject"])
-    if message["source"] != source_label(opened["subject"], opened["topic"]):
+    if message["source"] != source_label(opened["subject"], opened["title"]):
         raise HandleError("use the research thread source from the seed brief")
     return opened["subject"]
 
@@ -182,10 +189,7 @@ async def listen(store: Store, home: Path, project: str):
             await writer.wait_closed()
 
     endpoint = path(home)
-    endpoint.parent.mkdir(mode=0o700, exist_ok=True)
-    info = endpoint.parent.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise PermissionError(f"expected a private socket directory at {endpoint.parent}")
+    check_directory(endpoint.parent)
     # asyncio replaces stale socket files on restart. sm serve owns the listener
     # for the lifetime of the instance, including while Justin switches to /app.
     with locked(home, "research-handoff-socket"):

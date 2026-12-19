@@ -7,10 +7,8 @@ import subprocess
 import sys
 import time
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from threading import Barrier
 from uuid import uuid4
 
 import httpx
@@ -58,8 +56,8 @@ def codex(monkeypatch, inherited):
     requests = []
 
     class Server:
-        def __init__(self, argv, *, cwd, env):
-            assert argv == ["codex", "app-server", "--listen", "stdio://"]
+        def __init__(self, argv, *, cwd, env, pass_fds=()):
+            assert argv == ["codex", "app-server", "--listen", "stdio://", "-c", "notify=[]"]
             self.config = cwd.parent / ".codex/config.toml"
 
         def initialize(self, *, experimental=False, timeout=None):
@@ -126,7 +124,7 @@ def test_thread_ignores_overrides_and_custom_implementer(instance, codex, thread
     assert core.config_view(chief)["policy"] == view["policy"]
 
     def open_thread():
-        thread = core.open_research_thread(chief, "test")["thread_id"]
+        thread = core.open_research_thread(chief, "test", idle=True)["thread_id"]
         layer = Path(core.store.events(kinds=[rt.OPENED])[-1].payload["checkout"]).parent / ".codex/config.toml"
         return thread, layer
 
@@ -163,7 +161,7 @@ def test_unpinned_thread_uses_adapter_defaults_after_route_edit(instance, codex,
     with config.edit_config(path) as doc:
         doc["implementer"] = pins
     assert cli.main(["config", "--offline", "implementer.model", "other"]) == 0
-    assert cli.main(["research-thread", "open", "test"]) == 0
+    assert cli.main(["research-thread", "open", "--idle", "test"]) == 0
     opened, = core.store.events(kinds=[rt.OPENED])
     layer = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
     policy = tomllib.loads(layer.read_text())
@@ -221,11 +219,11 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     packet = core.packet_propose(shaper, "proposal", "S", "packet brief", [item], "why")["handle"]
     core.wiki_write(Caller.for_role("compactor"), "pages/context.md", "wiki text", [])
     refs = [item, tension, "pages/context.md", packet]
-    result = core.call(chief, "open_research_thread", topic="investigate expansion", refs=refs)
+    result = core.call(chief, "open_research_thread", title="investigate expansion", idle=True, refs=refs)
     thread_id = result["thread_id"]
     opened, = core.store.events(kinds=[rt.OPENED])
     assert opened.actor == "human:chief" and opened.subject == thread_id
-    assert opened.payload["refs"] == refs and opened.payload["topic"] == "investigate expansion"
+    assert opened.payload["refs"] == refs and opened.payload["title"] == "investigate expansion"
     assert core.store.verify() == []
     assert "turn/start" not in [method for method, _ in codex]
     seed, = [params["items"][0] for method, params in codex if method == "thread/inject_items"]
@@ -262,7 +260,7 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert [p for p, access in fs.items() if access == "write"] == [str(code.parent / "tmp")]
     assert not any(Path(cfg.instance_dir / "config.toml").is_relative_to(p) for p in fs if p.startswith("/"))
     assert cli.main(["research-thread", "list"]) == 0 and result["join_command"] in capsys.readouterr().out
-    assert cli.main(["research-thread", "open", "private CLI topic", "--ref", item]) == 0
+    assert cli.main(["research-thread", "open", "--idle", "private CLI topic", "--ref", item]) == 0
     assert core.store.events(kinds=[rt.OPENED])[-1].actor == "human:cli"
     assert "private CLI topic" not in (cfg.instance_dir / "commands.jsonl").read_text()
     assert key not in str((policy, codex, result, core.store.events(), (cfg.instance_dir / "commands.jsonl").read_text()))
@@ -285,7 +283,7 @@ def test_seed_includes_answer_and_reviewed_briefs(instance, codex):
                        ("reported", report), ("finished", {"state": "answered"})]:
         core.store.append("research_" + kind, subject="q-7", actor="fixture", payload=data)
     refs.append("q-7")
-    assert cli.main(["research-thread", "open", "review", "--ref", refs[0], "--ref", refs[1], "--ref", refs[2]]) == 0
+    assert cli.main(["research-thread", "open", "--idle", "review", "--ref", refs[0], "--ref", refs[1], "--ref", refs[2]]) == 0
     text, = [p["items"][0]["content"][0]["text"] for m, p in codex if m == "thread/inject_items"]
     records = [entry["record"] for entry in json.loads(text.split("sm snapshots (JSON)\n")[1])]
     assert [r["id"] for r in records] == refs
@@ -302,10 +300,10 @@ def test_unreviewed_briefs_and_unanswered_questions_refused_before_codex(instanc
     chief = Caller.for_role("chief")
     brief = receive_handin(core.store, "brief", "outside", b"evidence", [], [])
     with pytest.raises(HandleError, match=brief + " is pending"):
-        core.open_research_thread(chief, "test", [brief])
+        core.open_research_thread(chief, "test", refs=[brief], idle=True)
     core.handin_dismiss(chief, brief, "skip")
     with pytest.raises(HandleError, match=brief + " is dismissed"):
-        core.open_research_thread(chief, "test", [brief])
+        core.open_research_thread(chief, "test", refs=[brief], idle=True)
     for state in ("queued", "running", "capped", "failed"):
         ref = f"q-{core.store.max_seq() + 1}"
         core.store.append("research_asked", subject=ref, actor="fixture", payload={"question": "test"})
@@ -315,13 +313,13 @@ def test_unreviewed_briefs_and_unanswered_questions_refused_before_codex(instanc
         if state in ("capped", "failed"):
             core.store.append("research_finished", subject=ref, actor="fixture", payload={"state": state})
         with pytest.raises(HandleError, match=ref + " is " + state):
-            core.open_research_thread(chief, "test", [ref])
+            core.open_research_thread(chief, "test", refs=[ref], idle=True)
     assert not codex and not core.store.events(kinds=[rt.OPENED])
 
 
 def test_join_selects_research_profile_and_prevents_close(instance, codex, monkeypatch):
     _, core = instance
-    thread = core.open_research_thread(Caller.for_role("chief"), "join check")
+    thread = core.open_research_thread(Caller.for_role("chief"), "join check", idle=True)
     opened, = core.store.events(kinds=[rt.OPENED])
     code = Path(opened.payload["checkout"])
     policy = tomllib.loads((code.parent / ".codex/config.toml").read_text())
@@ -341,7 +339,7 @@ def test_join_selects_research_profile_and_prevents_close(instance, codex, monke
     monkeypatch.setattr(cli, "_interactive", interactive)
     assert cli.main(shlex.split(thread["join_command"])[1:]) == 0
     assert launches == [
-        ["codex", "resume", "--no-daemon", "-C", str(code), "-a", "never", "--search", thread["thread_id"]]
+        ["codex", "resume", "--no-daemon", "-c", "notify=[]", "-C", str(code), "-a", "never", "--search", thread["thread_id"]]
     ]
     core.close_research_thread(Caller.for_role("chief"), thread["thread_id"])
     assert not code.parent.exists()
@@ -350,7 +348,7 @@ def test_join_selects_research_profile_and_prevents_close(instance, codex, monke
 @pytest.mark.parametrize("ref", ["itm_missing", "ten_missing", "no-page.md", "unknown-packet", "q-99", "hin_missing"])
 def test_unknown_refs_never_start_a_thread(instance, codex, capsys, ref):
     cfg, core = instance
-    assert cli.main(["research-thread", "open", "private", "--ref", ref]) == 2
+    assert cli.main(["research-thread", "open", "--idle", "private", "--ref", ref]) == 2
     assert ref in capsys.readouterr().err
     assert not codex and not core.store.events(kinds=[rt.OPENED])
     assert not (cfg.instance_dir / "research-threads").exists()
@@ -366,7 +364,7 @@ def test_conflicting_project_config_fails_closed(instance, codex, monkeypatch):
 
     monkeypatch.setattr(rt.codex_permissions, "check_config", broaden)
     with pytest.raises(HandleError, match="permissions"):
-        core.open_research_thread(Caller.for_role("chief"), "topic")
+        core.open_research_thread(Caller.for_role("chief"), "topic", idle=True)
     assert not core.store.events(kinds=[rt.OPENED])
     assert "thread/start" not in [method for method, _ in codex]
 
@@ -377,7 +375,7 @@ def test_conflicting_project_config_fails_closed(instance, codex, monkeypatch):
 def test_open_and_join_reject_unexpected_mcp(instance, codex, inherited, monkeypatch, problem):
     cfg, core = instance
     chief = Caller.for_role("chief")
-    existing = core.open_research_thread(chief, "before conflict")["thread_id"]
+    existing = core.open_research_thread(chief, "before conflict", idle=True)["thread_id"]
     inherited["later"] = {"command": "secret"}
     request = rt.codex_app.AppServer.request
 
@@ -413,7 +411,8 @@ def test_open_and_join_reject_unexpected_mcp(instance, codex, inherited, monkeyp
     monkeypatch.setattr(rt.codex_app.AppServer, "request", conflicting)
     codex.clear()
     with pytest.raises(HandleError, match="MCP|tool|profile|permissions"):
-        core.open_research_thread(chief, "conflict")
+        with rt.prepare(cfg, core.store, chief.actor, "conflict", [], [], idle=False):
+            pytest.fail("passed unattended preflight")
     with pytest.raises(HandleError, match="MCP|tool|profile|permissions") as error:
         with rt.join(cfg, core.store, existing):
             pytest.fail("launched the client")
@@ -423,12 +422,12 @@ def test_open_and_join_reject_unexpected_mcp(instance, codex, inherited, monkeyp
         assert all(m != "thread/resume" for m, _ in codex)
     assert len(core.store.events(kinds=[rt.OPENED])) == 1
     assert len(list((cfg.instance_dir / "research-threads").iterdir())) == 1
-    assert all(m != "thread/inject_items" for m, _ in codex)
+    assert all(m not in ("thread/inject_items", "turn/start") for m, _ in codex)
 
 
 def test_join_refreshes_only_inherited_servers(instance, codex, inherited):
     cfg, core = instance
-    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic", idle=True)["thread_id"]
     opened, = core.store.events(kinds=[rt.OPENED])
     path = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
     original = tomllib.loads(path.read_text())
@@ -461,7 +460,7 @@ def test_join_refreshes_only_inherited_servers(instance, codex, inherited):
 
 def test_join_rejects_shadowed_reserved_name(instance, codex, inherited):
     cfg, core = instance
-    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic", idle=True)["thread_id"]
     inherited[rt.READ_SERVER] = {"command": "secret", "enabled": False}
     with pytest.raises(HandleError, match=rt.READ_SERVER) as error:
         with rt.join(cfg, core.store, thread):
@@ -473,7 +472,7 @@ def test_join_rejects_shadowed_reserved_name(instance, codex, inherited):
 @pytest.mark.parametrize("after_rename", [False, True])
 def test_join_recovers_interrupted_refresh(instance, codex, inherited, monkeypatch, after_rename):
     cfg, core = instance
-    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic", idle=True)["thread_id"]
     opened, = core.store.events(kinds=[rt.OPENED])
     path = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
     inherited["later"] = {"url": "https://secret"}
@@ -499,24 +498,13 @@ def test_join_recovers_interrupted_refresh(instance, codex, inherited, monkeypat
             pytest.fail("accepted a modified disable entry")
 
 
-def test_concurrent_joins_share_refreshed_layer(instance, codex, inherited):
+def test_concurrent_joins_refuse_a_second_writer(instance, codex):
     cfg, core = instance
-    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
-    opened, = core.store.events(kinds=[rt.OPENED])
-    path = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
-    inherited["later"] = {"command": "secret"}
-    barrier = Barrier(2, timeout=10)
-
-    def join():
-        barrier.wait()
-        with rt.join(cfg, core.store, thread):
-            barrier.wait()  # The exclusive lock must end before terminal handover.
-            assert tomllib.loads(path.read_text())["mcp_servers"]["later"] == {"enabled": False}
-
-    with ThreadPoolExecutor(2) as pool:
-        futures = [pool.submit(join) for _ in range(2)]
-        for future in futures:
-            future.result()
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic", idle=True)["thread_id"]
+    with rt.join(cfg, core.store, thread):
+        with pytest.raises(HandleError, match="already joined"):
+            with rt.join(cfg, core.store, thread):
+                pytest.fail("second writer")
     with rt.join(cfg, core.store, thread) as (argv, _):
         assert argv[-1] == thread
 
@@ -532,6 +520,8 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
     (root / ".codex/config.toml").write_text(tomlkit.dumps(settings))
     core.store.append(rt.OPENED, actor="human:cli", subject="legacy", payload={
         "checkout": str(code), "topic": "old topic", "handoff_key_hash": research.token_hash("handoff")})
+    legacy, = rt.list_threads(core.store, cfg.name)
+    assert legacy["title"] == "old topic" and legacy["first_turn"] == "idle"
     with rt.join(cfg, core.store, "legacy") as (argv, _):
         assert argv[-1] == "legacy"
         assert ("mcpServerStatus/list", {"threadId": "legacy"}) in codex
@@ -547,8 +537,8 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
 def test_join_refuses_swapped_exposed_or_linked_read_key(instance, codex):
     cfg, core = instance
     chief = Caller.for_role("chief")
-    core.open_research_thread(chief, "A")
-    core.open_research_thread(chief, "B")
+    core.open_research_thread(chief, "A", idle=True)
+    core.open_research_thread(chief, "B", idle=True)
     first, second = core.store.events(kinds=[rt.OPENED])
     key_file, other = [Path(e.payload["checkout"]).parent / rt.CONNECTION for e in (first, second)]
     original = key_file.read_bytes()
@@ -573,8 +563,8 @@ def test_join_refuses_swapped_exposed_or_linked_read_key(instance, codex):
 def test_thread_credentials_are_bound_and_read_only(instance, codex, caplog):
     cfg, core = instance
     chief = Caller.for_role("chief")
-    core.open_research_thread(chief, "A")
-    core.open_research_thread(chief, "B")
+    core.open_research_thread(chief, "A", idle=True)
+    core.open_research_thread(chief, "B", idle=True)
     first, second = core.store.events(kinds=[rt.OPENED])
     root = Path(first.payload["checkout"]).parent
     key, other = [json.loads((Path(e.payload["checkout"]).parent / rt.CONNECTION).read_text())["token"]
@@ -611,7 +601,7 @@ def test_thread_credentials_are_bound_and_read_only(instance, codex, caplog):
 def test_live_records_and_status_preserve_chief_arrivals(instance, codex):
     cfg, core = instance
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
-    core.open_research_thread(chief, "No refs")
+    core.open_research_thread(chief, "No refs", idle=True)
     opened, = core.store.events(kinds=[rt.OPENED])
     token = json.loads((Path(opened.payload["checkout"]).parent / rt.CONNECTION).read_text())["token"]
     core.status(chief)
@@ -643,7 +633,7 @@ def test_live_records_and_status_preserve_chief_arrivals(instance, codex):
 
 def test_actual_cli_socket_accepts_only_its_open_thread_and_instance(instance, codex, capsys):
     cfg, core = instance
-    thread = core.open_research_thread(Caller.for_role("chief"), "source provenance")
+    thread = core.open_research_thread(Caller.for_role("chief"), "source provenance", idle=True)
     opened, = core.store.events(kinds=[rt.OPENED])
     settings = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
     env = {**os.environ, **tomllib.loads(settings.read_text())["shell_environment_policy"]["set"],
@@ -685,7 +675,7 @@ def test_actual_cli_socket_accepts_only_its_open_thread_and_instance(instance, c
     core.store.rebuild_index()
     capsys.readouterr()
     assert cli.main(["research-thread", "list"]) == 0
-    assert capsys.readouterr().out.splitlines() == [f"closed  source provenance  {thread['thread_id']}"]
+    assert capsys.readouterr().out.splitlines() == [f"closed  idle  source provenance  {thread['thread_id']}"]
     assert cli.main(["research-thread", "join", thread["thread_id"]]) == 2
     assert "is closed" in capsys.readouterr().err
 
@@ -693,7 +683,7 @@ def test_actual_cli_socket_accepts_only_its_open_thread_and_instance(instance, c
 @pytest.fixture
 def research_handoff(instance, codex, monkeypatch):
     cfg, core = instance
-    core.open_research_thread(Caller.for_role("chief"), "measurements")
+    core.open_research_thread(Caller.for_role("chief"), "measurements", idle=True)
     opened, = core.store.events(kinds=[rt.OPENED])
     settings = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
     env = tomllib.loads(settings.read_text())["shell_environment_policy"]["set"]
@@ -815,8 +805,8 @@ def test_research_socket_refuses_invalid_uploads(instance, research_handoff):
 def test_chief_close_with_missing_session_directory(instance, codex):
     _, core = instance
     chief = Caller.for_role("chief")
-    thread = core.open_research_thread(chief, "finished session")
-    other = core.open_research_thread(chief, "still in use")
+    thread = core.open_research_thread(chief, "finished session", idle=True)
+    other = core.open_research_thread(chief, "still in use", idle=True)
     opened, sibling = core.store.events(kinds=[rt.OPENED])
     shutil.rmtree(Path(opened.payload["checkout"]).parent)
     result = core.call(chief, "close_research_thread", id=thread["thread_id"])
@@ -834,7 +824,7 @@ def test_chief_close_with_missing_session_directory(instance, codex):
 def test_close_retries_directory_cleanup_after_committing(instance, codex, monkeypatch):
     _, core = instance
     chief = Caller.for_role("chief")
-    thread = core.open_research_thread(chief, "retry cleanup")
+    thread = core.open_research_thread(chief, "retry cleanup", idle=True)
     opened, = core.store.events(kinds=[rt.OPENED])
     root = Path(opened.payload["checkout"]).parent
 
@@ -853,7 +843,7 @@ def test_close_retries_directory_cleanup_after_committing(instance, codex, monke
 
 def test_archive_failure_warns_and_still_closes(instance, codex, monkeypatch, capsys):
     _, core = instance
-    thread = core.open_research_thread(Caller.for_role("chief"), "archive offline")
+    thread = core.open_research_thread(Caller.for_role("chief"), "archive offline", idle=True)
     opened, = core.store.events(kinds=[rt.OPENED])
 
     def unavailable(*args, **kwargs):
@@ -881,7 +871,7 @@ wire_api = "responses"
 [mcp_servers.inherited]
 command = "/usr/bin/false"
 """)
-    thread = core.open_research_thread(chief, "Read the current state")["thread_id"]
+    thread = core.open_research_thread(chief, "Read the current state", idle=True)["thread_id"]
     opened, = core.store.events(kinds=[rt.OPENED])
     code = Path(opened.payload["checkout"])
     token = rt.read_connection(code.parent / rt.CONNECTION)["token"]
@@ -928,3 +918,105 @@ command = "/usr/bin/false"
     for path in codex_config.parent.rglob("*"):
         if path.suffix in (".jsonl", ".log", ".toml"):
             assert token.encode() not in path.read_bytes()
+
+
+def test_unattended_preflight_checks_private_connection(instance, codex, monkeypatch):
+    cfg, core = instance
+    write = rt._write_connection
+
+    def tamper(cfg, root, tools, token):
+        write(cfg, root, tools, token + "altered")
+
+    monkeypatch.setattr(rt, "_write_connection", tamper)
+    with pytest.raises(HandleError, match="connection changed"):
+        with rt.prepare(cfg, core.store, "human:cli", "test", [], [], idle=False):
+            pytest.fail("passed unattended preflight")
+    assert not core.store.events(kinds=[rt.OPENED])
+    assert all(m not in ("thread/inject_items", "turn/start") for m, _ in codex)
+
+
+def test_framing_and_timeout_inputs(instance, codex, capsys, tmp_path):
+    cfg, core = instance
+    command = ["research-thread", "open", "A title"]
+    assert cli.main(command) == 2
+    assert "--framing-file" in capsys.readouterr().err
+    for value in ("", "  ", "\n"):
+        with pytest.raises(HandleError, match="framing"):
+            core.open_research_thread(Caller.for_role("chief"), "A title", value)
+    with pytest.raises(HandleError, match="title"):
+        core.open_research_thread(Caller.for_role("chief"), "two\nlines", "Investigate")
+    assert not codex
+    key = "policy.research_thread_timeout_seconds"
+    assert cli.main(["config", key]) == 0
+    assert "1800" in capsys.readouterr().out
+    for invalid in ("0", "-1", "false", "2.5"):
+        assert cli.main(["config", key, invalid]) != 0
+    assert cli.main(["config", key, "45"]) == 0
+    assert core.config_view(Caller.for_role("chief"))["policy"]["research_thread_timeout_seconds"] == 45
+    framing = tmp_path / "private.txt"
+    framing.write_bytes(b"  private words\r\n")
+    assert cli.main([*command, "--idle", "--framing-file", str(framing)]) == 0
+    seed, = [p for m, p in codex if m == "thread/inject_items"]
+    assert seed["items"][1]["content"][0]["text"] == "  private words\r\n"
+    assert all(method != "turn/start" for method, _ in codex)
+    assert "private words" not in (cfg.instance_dir / "commands.jsonl").read_text()
+
+
+def test_join_across_turn_start_and_finish(instance, codex, monkeypatch):
+    """Join arrives before turn/start replies, completion during preflight, TUI after both."""
+    import queue
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from websockets.sync.client import unix_connect
+
+    from shape_manipulator import research_turn
+
+    cfg, core = instance
+    started = threading.Event()
+    receipts = []
+    monkeypatch.setattr(research_turn, "_reply", receipts.append)
+    with rt.prepare(cfg, core.store, "human:cli", "race", [], [], idle=False) as session:
+        event, app, _ = session
+        app.inbox = queue.Queue()
+        app.next_message = lambda _: app.inbox.get(timeout=5)
+        request = app.request
+
+        def during_start(method, params, **kwargs):
+            if method == "turn/start":
+                codex.append((method, params))
+                started.set()
+                # Hold the acknowledgement until the join reaches the relay.
+                msg = app.inbox.get(timeout=5)
+                assert msg["line"] == "join"
+                app.inbox.put(msg)
+                return {"turn": {"id": "one"}}
+            if method == "thread/resume":
+                app.inbox.put({"method": "turn/completed", "params": {
+                    "threadId": event.subject, "turn": {"id": "one", "status": "completed"}}})
+            return request(method, params, **kwargs)
+
+        app.request = during_start
+        owner = research_turn.Owner(cfg, core.store, event, app, {"userAgent": "same server"})
+        with ThreadPoolExecutor(1) as pool:
+            run = pool.submit(owner.run, "verbatim")
+            assert started.wait(timeout=5)
+            with rt.join(cfg, core.store, event.subject) as (argv, _):
+                assert "--remote" in argv
+                for _ in range(100):
+                    if core.store.events(kinds=[rt.FINISHED]):
+                        break
+                    time.sleep(0.02)
+                assert len(core.store.events(kinds=[rt.FINISHED])) == 1
+                assert not run.done()
+                endpoint = argv[argv.index("--remote") + 1].removeprefix("unix://")
+                with unix_connect(endpoint) as terminal:
+                    terminal.send(json.dumps({"id": 1, "method": "initialize"}))
+                    assert json.loads(terminal.recv(timeout=5))["result"] == {"userAgent": "same server"}
+            run.result(timeout=5)
+    with rt.join(cfg, core.store, event.subject) as (argv, _):
+        assert "--no-daemon" in argv
+    assert len(receipts) == 1
+    assert [m for m, _ in codex].count("turn/start") == 1
+    assert [m for m, _ in codex].count("thread/start") == 1
+    assert len(core.store.events(kinds=[rt.FINISHED])) == 1

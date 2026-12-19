@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import secrets
@@ -11,7 +12,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Iterator
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +26,14 @@ from .codex_trust import trust_worktree
 from .config import Config, LockBusy, lock_config_directory
 from .core import Caller, Core, HandleError
 from .dispatch import Project, run_cmd
-from .store import Store
+from .store import Event, Store
 
-APP_SERVER = ["codex", "app-server", "--listen", "stdio://"]
+# A personal notify hook could receive the full framing as an argument.
+APP_SERVER = ["codex", "app-server", "--listen", "stdio://", "-c", "notify=[]"]
 OPENED = "research_thread_opened"
 CLOSED = "research_thread_closed"
+FINISHED = "research_thread_finished"
+LOST = "First-turn worker exited without reporting an outcome"
 READ_SERVER = "sm_research"
 CONNECTION = "reads.json"
 
@@ -59,14 +63,18 @@ def references(core: Core, caller: Caller, refs: list[str]) -> list[dict]:
     return result
 
 
-def source_label(thread_id: str, topic: str) -> str:
-    return f"Research thread {thread_id}: {' '.join(topic.split())}"[:160]
+def source_label(thread_id: str, title: str) -> str:
+    return f"Research thread {thread_id}: {' '.join(title.split())}"[:160]
 
 
-def seed(project: str, thread_id: str, topic: str, context: list[dict], commit: str, tools: list[str]) -> str:
-    command = shlex.join(["sm", "-i", project, "handoff", "--source", source_label(thread_id, topic)])
+def seed(project: str, thread_id: str, title: str, context: list[dict], commit: str, tools: list[str]) -> str:
+    command = shlex.join(["sm", "-i", project, "handoff", "--source", source_label(thread_id, title)])
     return (
-        f"Justin leads this research on {topic}\n"
+        f"Justin leads this research. The thread title is {title}.\n"
+        "Investigate Justin's framing in the next user message. Finish your first turn with your findings, "
+        "sources, open questions and promising next steps, then wait for Justin to direct further work. "
+        "Opening a thread does not request a hand-in. Only send one if Justin explicitly asks for it "
+        "in his framing or later.\n"
         f"The read-only checkout stays pinned to the opening commit {commit}. "
         "The supplied sm records below are snapshots from opening. Use live web search for public facts.\n"
         f"Use {READ_SERVER} for current sm state, including records outside those snapshots. "
@@ -89,16 +97,66 @@ def join_command(project: str, thread_id: str) -> str:
     return shlex.join(["sm", "-i", project, "research-thread", "join", thread_id])
 
 
-def list_threads(store: Store, project: str) -> list[dict]:
+def receipt(cfg: Config, event: Event, reason: str | None = None) -> dict:
+    return {"thread_id": event.subject, "seq": event.seq, "title": event.payload["title"],
+            "first_turn": "failed" if reason else event.payload["first_turn"], "reason": reason,
+            "join_command": join_command(cfg.name, event.subject)}
+
+
+def finish(store: Store, thread_id: str, reason: str | None) -> None:
+    with store.transaction():
+        if not store.query_one("SELECT 1 FROM events WHERE subject=? AND kind IN (?,?)", (thread_id, FINISHED, CLOSED)):
+            store.append(FINISHED, actor="system:research-thread", subject=thread_id,
+                         payload={"state": "failed" if reason else "finished", "reason": reason})
+
+
+def owned(root: Path) -> bool:
+    # The worker and its app-server share one open file description. A crash
+    # releases it only after Codex has also stopped writing the conversation.
+    try:
+        with (root / "owner.lock").open("rb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def list_threads(store: Store, project: str, *, peek: bool = False, since: int | None = None) -> list[dict]:
+    """Chief status includes open sessions and any unseen outcomes, even after close."""
     rows = store.query("""
-        SELECT o.subject AS thread_id, json_extract(o.payload, '$.topic') AS topic,
-               o.ts AS opened_at, c.seq AS closed_seq
+        SELECT o.subject AS thread_id, coalesce(json_extract(o.payload,'$.title'),json_extract(o.payload,'$.topic')) AS title,
+               o.ts AS opened_at, c.seq AS closed_seq, json_extract(o.payload,'$.checkout') AS checkout,
+               coalesce(json_extract(f.payload,'$.state'),json_extract(o.payload,'$.first_turn'),'idle') AS first_turn,
+               f.seq AS finished_seq, json_extract(f.payload,'$.reason') AS reason
         FROM events o LEFT JOIN events c ON c.subject=o.subject AND c.kind=?
+                      LEFT JOIN events f ON f.subject=o.subject AND f.kind=?
         WHERE o.kind=? ORDER BY o.seq
-    """, (CLOSED, OPENED))
-    return [{"thread_id": r["thread_id"], "topic": r["topic"], "opened_at": r["opened_at"],
-             "state": "closed" if r["closed_seq"] else "open",
-             "join_command": None if r["closed_seq"] else join_command(project, r["thread_id"])} for r in rows]
+    """, (CLOSED, FINISHED, OPENED))
+    result = []
+    for row in rows:
+        thread = row["thread_id"]
+        state, reason, seq = row["first_turn"], row["reason"], row["finished_seq"]
+        if state == "running" and not owned(Path(row["checkout"]).parent):
+            # Recheck after acquiring the lock. The worker may have committed
+            # its result between this read and its exit.
+            if not peek:
+                finish(store, thread, LOST)
+            outcome = store.query_one("SELECT seq,payload FROM events WHERE subject=? AND kind=?", (thread, FINISHED))
+            if outcome:
+                seq, data = outcome["seq"], json.loads(outcome["payload"])
+                state, reason = data["state"], data["reason"]
+            else:
+                state, reason = "failed", LOST
+        new = since is not None and seq is not None and seq > since
+        if since is not None and row["closed_seq"] and not new:
+            continue
+        result.append({"thread_id": thread, "title": row["title"], "opened_at": row["opened_at"],
+                       "state": "closed" if row["closed_seq"] else "open", "first_turn": state,
+                       "reason": reason, "new_since_last_look": new,
+                       "join_command": None if row["closed_seq"] else join_command(project, thread)})
+    return result
 
 
 def require_open(store: Store, thread_id: str) -> None:
@@ -181,7 +239,7 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
         settings["service_tier"] = cfg.implementer["service_tier"]
     policy = codex_permissions.settings(profile)
     policy["features"]["mcp_connection_sharing"] = False
-    return {**policy, "mcp_servers": servers,
+    return {**policy, "mcp_servers": servers, "notify": [],
             "shell_environment_policy": {"inherit": "none", "set": env},
             **settings}
 
@@ -201,7 +259,9 @@ def _check_thread(server: codex_app.AppServer, response: dict, allowed: dict, di
     codex_permissions.check_tools(status, allowed, disabled)
 
 
-def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[str], context: list[dict]) -> dict:
+@contextmanager
+def prepare(cfg: Config, store: Store, actor: str, title: str, refs: list[str], context: list[dict],
+            *, idle: bool, framing: str = "") -> Iterator[tuple[Event, codex_app.AppServer, dict]]:
     home = cfg.instance_dir or cfg.db_path.parent
     project = Project.from_config(cfg, home)
     revision = project.fetch_base()
@@ -213,15 +273,21 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
     handoff_key = secrets.token_urlsafe(32)
     read_key = research.THREAD_TOKEN_PREFIX + secrets.token_urlsafe(32)
     tools = research.read_handles(cfg)
-    thread_id = None
-    try:
-        code = _checkout(root, project, revision)
-        (root / "tmp").mkdir(mode=0o700)
-        layer = root / ".codex"
-        layer.mkdir()
-        trust_worktree(root)
-        with closing(codex_app.AppServer(APP_SERVER, cwd=code, env={})) as server:
-            server.initialize(experimental=True)
+    with ExitStack() as resources:
+        thread_id = None
+        try:
+            code = _checkout(root, project, revision)
+            (root / "tmp").mkdir(mode=0o700)
+            layer = root / ".codex"
+            layer.mkdir()
+            trust_worktree(root)
+            pass_fds = ()
+            if not idle:
+                owner = resources.enter_context((root / "owner.lock").open("xb"))
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                pass_fds = (owner.fileno(),)
+            server = resources.enter_context(closing(codex_app.AppServer(APP_SERVER, cwd=code, env={}, pass_fds=pass_fds)))
+            initialized = server.initialize(experimental=True)
             disabled = _disabled_servers(server, code)
             allowed = _read_server(root, tools)
             settings = _settings(cfg, root, handoff_socket.path(home), {**disabled, **allowed}, handoff_key)
@@ -233,23 +299,32 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
             response = server.request("thread/start", {"cwd": str(code), "permissions": PROFILE, "approvalPolicy": "never"})
             thread_id = response["thread"]["id"]
             _check_thread(server, response, allowed, disabled)
+            opened = {"thread_id": thread_id, "title": title, "refs": refs,
+                      "checkout": str(code), "commit": revision,
+                      "handoff_key_hash": research.token_hash(handoff_key),
+                      "read_key_hash": research.token_hash(read_key), "read_tools": tools,
+                      "config_hash": research.token_hash(layer_text), "first_turn": "idle" if idle else "running",
+                      "timeout_seconds": cfg.policy["research_thread_timeout_seconds"]}
+            _verified_layer(layer / "config.toml", root / "config.sha256", opened["config_hash"])
+            _connection(cfg, root, opened)
+            messages = [seed(cfg.name, thread_id, title, context, revision, tools)]
+            if idle and framing:
+                messages.append(framing)
             server.request("thread/inject_items", {"threadId": thread_id, "items": [
-                {"type": "message", "role": "user", "content": [
-                    {"type": "input_text", "text": seed(cfg.name, thread_id, topic, context, revision, tools)}]}]})
-            server.request("thread/name/set", {"threadId": thread_id, "name": f"Research: {topic}"})
-        event = store.append(OPENED, actor=caller.actor, subject=thread_id,
-                             payload={"thread_id": thread_id, "topic": topic, "refs": refs,
-                                      "checkout": str(code), "commit": revision,
-                                      "handoff_key_hash": research.token_hash(handoff_key),
-                                      "read_key_hash": research.token_hash(read_key), "read_tools": tools,
-                                      "config_hash": research.token_hash(layer_text)})
-        return {"thread_id": thread_id, "seq": event.seq, "join_command": join_command(cfg.name, thread_id)}
-    except BaseException:
-        if thread_id is not None:
-            with suppress(OSError, codex_app.AppServerError):
-                codex_app.set_thread_archived(APP_SERVER, code, thread_id, archived=True)
-        shutil.rmtree(root)
-        raise
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+                for text in messages]})
+            server.request("thread/name/set", {"threadId": thread_id, "name": f"Research: {title}"})
+            if idle:
+                resources.close()  # Release the conversation before publishing it for local resume.
+            event = store.append(OPENED, actor=actor, subject=thread_id, payload=opened)
+        except BaseException:
+            resources.close()
+            if thread_id is not None:
+                with suppress(OSError, codex_app.AppServerError):
+                    codex_app.set_thread_archived(APP_SERVER, code, thread_id, archived=True)
+            shutil.rmtree(root)
+            raise
+        yield event, server, initialized
 
 
 @contextmanager
@@ -261,9 +336,11 @@ def _session_lock(cfg: Config, store: Store, thread_id: str, *, joining: bool) -
         raise HandleError(f"no research thread {thread_id!r} in {cfg.name}")
     home = cfg.instance_dir or cfg.db_path.parent
     try:
-        with locked(home, f"research-join-{row['seq']}", shared=joining, wait=joining) as lock:
+        with locked(home, f"research-join-{row['seq']}") as lock:
             yield json.loads(row["payload"]), lock
     except LockBusy as exc:
+        if joining:
+            raise HandleError(f"research thread {thread_id} is already joined or closing") from exc
         raise HandleError(f"research thread {thread_id} is in use. Exit any terminal join and retry close.") from exc
 
 
@@ -275,6 +352,11 @@ def close(cfg: Config, store: Store, caller: Caller, thread_id: str) -> dict:
         if closed:
             seq, details = closed["seq"], json.loads(closed["payload"])
         else:
+            if opened.get("first_turn") == "running":
+                from . import research_turn
+
+                research_turn.stop(cwd.parent)
+                finish(store, thread_id, LOST)
             details = {}
             try:
                 codex_app.set_thread_archived(APP_SERVER, home, thread_id, archived=True)
@@ -298,17 +380,27 @@ def close(cfg: Config, store: Store, caller: Caller, thread_id: str) -> dict:
 def join(cfg: Config, store: Store, thread_id: str) -> Iterator[tuple[list[str], int]]:
     with _session_lock(cfg, store, thread_id, joining=True) as (opened, lock):
         require_open(store, thread_id)
-        # Serialize preflight only. Terminal sessions can still overlap.
         cwd = Path(opened["checkout"])
         if not cwd.is_dir():
             raise HandleError(f"research checkout is missing: {cwd}")
+        if opened.get("first_turn") == "running":
+            from . import research_turn
+
+            with research_turn.reserve(cwd.parent) as endpoint:
+                if endpoint:
+                    # The owner checked the live thread's profile and tools.
+                    yield ["codex", "resume", "--remote", f"unix://{endpoint}", "-C", str(cwd), thread_id], lock.f.fileno()
+                    return
+            finish(store, thread_id, LOST)
         with lock_config_directory(cwd.parent):
             try:
-                command = _resume(cfg, opened, thread_id, cwd)
+                verify_resume(cfg, opened, thread_id, cwd)
             except codex_app.AppServerError:
                 # Protocol errors may include the contents of inherited settings.
                 raise HandleError("Codex could not verify the research thread. "
                                   "Check the MCP configuration and retry.") from None
+        command = ["codex", "resume", "--no-daemon", "-c", "notify=[]",
+                   "-C", str(cwd), "-a", "never", "--search", thread_id]
         yield command, lock.f.fileno()
 
 
@@ -377,30 +469,37 @@ def _refresh_layer(path: Path, journal: Path, text: str, disabled: dict) -> dict
     return settings
 
 
-def _resume(cfg: Config, opened: dict, thread_id: str, cwd: Path) -> list[str]:
-    layer = cwd.parent / ".codex/config.toml"
-    journal = cwd.parent / "config.sha256"
-    layer_text = _verified_layer(layer, journal, opened.get("config_hash"))
+def _connection(cfg: Config, root: Path, opened: dict) -> dict:
     allowed = {}
     if "read_key_hash" in opened:
-        connection = read_connection(cwd.parent / CONNECTION)
+        connection = read_connection(root / CONNECTION)
         if (research.token_hash(connection["token"]) != opened["read_key_hash"]
                 or connection["tools"] != opened["read_tools"] or connection["url"] != cfg.mcp_url):
             raise HandleError("Research thread read connection changed since opening")
-        allowed = _read_server(cwd.parent, opened["read_tools"])
-    with closing(codex_app.AppServer(APP_SERVER, env={}, cwd=cwd)) as server:
-        server.initialize(experimental=True)
+        allowed = _read_server(root, opened["read_tools"])
+    return allowed
+
+
+def verify_resume(cfg: Config, opened: dict, thread_id: str, cwd: Path,
+                  server: codex_app.AppServer | None = None) -> None:
+    layer = cwd.parent / ".codex/config.toml"
+    journal = cwd.parent / "config.sha256"
+    layer_text = _verified_layer(layer, journal, opened.get("config_hash"))
+    allowed = _connection(cfg, cwd.parent, opened)
+    with ExitStack() as resources:
+        local = server is None
+        if server is None:
+            server = resources.enter_context(closing(codex_app.AppServer(APP_SERVER, env={}, cwd=cwd)))
+            server.initialize(experimental=True)
         # Read outside the project. Its layer can mask a reserved name, or fail
         # to load if a removed server's disable entry now lacks a transport.
         disabled = _disabled_servers(server, cwd.parent.parent)
         settings = _refresh_layer(layer, journal, layer_text, disabled)
         effective = server.request("config/read", {"cwd": str(cwd)})["config"]
         codex_permissions.check_config(effective, settings, allowed=allowed)
-        codex_app.restore_thread(server.request, cwd, thread_id)
+        if local:
+            codex_app.restore_thread(server.request, cwd, thread_id)
         response = server.request("thread/resume", {"threadId": thread_id, "cwd": str(cwd)})
         if response["thread"]["id"] != thread_id:
             raise HandleError("Codex resumed a different research thread")
         _check_thread(server, response, allowed, disabled)
-    # account/read loads config without the project layer that defines PROFILE.
-    # Keep default_permissions in that layer so it resolves with the definition.
-    return ["codex", "resume", "--no-daemon", "-C", str(cwd), "-a", "never", "--search", thread_id]

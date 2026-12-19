@@ -91,7 +91,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | --- | --- | --- |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | outside:handoff on submission, chief on Justin's word for review and pin changes |
-| research | research_thread_opened, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
+| research | research_thread_opened, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
@@ -340,9 +340,22 @@ Justin’s decision to act becomes intake through the usual chief flow, in his w
 
 Justin can drive an investigation himself in Codex. Use the chief’s investigator for a
 question in the open chief session, or `research_ask` for a report kept in the instance store.
-The chief calls `open_research_thread(topic, refs?)` for an interactive session. The equivalent
-CLI is `sm -i <project> research-thread open "<topic>" [--ref <ref> ...]`. A ref can name
-an intake item, tension, wiki page, packet (handle or full ID), answered background
+The chief calls `open_research_thread(title, framing, refs?, idle?)`. Give the thread
+a short title (one printable line of up to 100 characters) and copy Justin's framing
+in his exact words. The title names the Codex conversation, the list entry and
+the hand-in source. The equivalent CLI is
+`sm -i <project> research-thread open "<title>" --framing-file PATH [--ref <ref> ...]`.
+Read UTF-8 bytes from a file or from stdin with `--framing-file -`. Preserve whitespace
+and line endings. Keep the framing out of process arguments, command history, sm
+events and run logs. Disable the Codex notification command.
+
+Opening starts one turn. It investigates the framing, reports its findings with
+sources, identifies open questions and possible next steps, then waits for Justin.
+Only an explicit request in the framing or a later message authorizes a hand-in.
+Use `idle=true` or `--idle` to seed without a model call. In that case the framing
+is optional and becomes part of the opening context if supplied.
+
+A ref can name an intake item, tension, wiki page, packet (handle or full ID), answered background
 question (`q-…`) or hand-in (`hin_…`) Justin accepted or filed as a reference. Include
 the question and its report, or the brief's text and attachment metadata. Stop before starting Codex
 if a ref is unknown, the question lacks a final answer or the hand-in is pending or
@@ -392,16 +405,39 @@ digest to an open thread on every request and tool call. Run headers cannot chan
 its identity. Limit the credential to the recorded names that remain research reads.
 Refuse all writes including `research_report`. The hand-in key is separate.
 
-sm injects the seed as a user message without starting a model turn. The open event
-`research_thread_opened` records the Codex thread ID, topic, refs, checkout, commit,
-read grant, digests of the project configuration and both keys, and the chief or CLI
-actor. Both entry points return `sm -i <project> research-thread join <thread-id>`.
-At open and join, check the effective configuration, active permission profile and
-connected inventory before sending the seed or handing over the session. Disable
-inherited MCP servers and connection sharing. A conflicting server definition, extra
+At open and join, check the private read credential, effective configuration,
+active permission profile, approvals and connected inventory before sending
+the seed or handing over the session. Disable inherited MCP servers and connection
+sharing. A conflicting server definition, extra
 or missing tool, failed connection to the adapter or incomplete inventory stops
 the operation. Threads without a recorded read key join with all MCP servers disabled
 and keep their hand-in and close commands.
+
+Inject the seed as a user message. The opening event `research_thread_opened`
+records the Codex thread ID, title, refs, checkout, commit, read grant, digests
+of the project configuration and both keys, first-turn state, timeout and chief
+or CLI actor. Both entry points return `sm -i <project> research-thread join <thread-id>`.
+
+For an active open, a separate worker in its own session owns the app-server's
+stdio from preflight onward. It receives input by pipe. After the opening event
+authorizes live reads and hand-ins, it sends the framing alone in `turn/start`.
+Return the join command on startup acknowledgement, without waiting for findings.
+Keep the worker independent of the opener's lifetime. Refuse unattended client
+requests. Never retry a turn, even after an uncertain acknowledgement.
+
+The worker enforces `policy.research_thread_timeout_seconds` (positive whole
+seconds, default 1800) until Justin joins. Joining lifts the limit permanently.
+A timeout interrupts the turn. Keep the conversation, checkout and grants for
+continuation after any failure. Record one `research_thread_finished` event per
+attempt, matched to the first turn even when Justin continues in the same session.
+It records `finished` or `failed` with a safe failure reason. Raw provider errors
+stay out of events and notices.
+
+The worker and Codex inherit the same exclusive file lock before the opening
+becomes visible. Release ownership only after Codex exits. If a running thread
+loses its owner, record failure on the next minute check, list, chief status,
+join or close. A peek reports the failure without writing. Recheck for an outcome
+under the store write lock before appending. No recovery path starts a turn.
 
 Each join verifies the saved project layer against its latest digest and checks
 the read credential before starting Codex. Ask Codex for inherited server names
@@ -413,7 +449,7 @@ alone. Run all configuration, permission and inventory checks before handing ove
 the terminal. If a server stays enabled, name it and suggest disabling or removing
 it in Codex. Keep commands, arguments, environment values and URLs out of errors.
 
-Serialize join checks per session, releasing the exclusive lock before terminal
+Allow one terminal join per session. Release the configuration lock before terminal
 handover. Start with the digest in the opening event when present. During an
 update, save the verified and proposed digests in `config.sha256` beside the
 checkout, outside the shell's grants. Atomically replace the layer, then retain
@@ -421,23 +457,47 @@ only the new digest. After an interruption accept only the matching side of the
 replacement and finish the checks on retry. Threads without an opening digest
 also use this record on their first update.
 
-Join resumes terminal Codex with `--no-daemon -C <checkout> -a never --search`.
+When the first turn is running, join reserves the worker across preflight and
+terminal startup. On the owner, check the live session and its tool inventory.
+Run `codex resume --remote unix://<socket> -C <checkout> <thread-id>`. The worker
+relays app-server messages on a private Unix WebSocket outside the shell's grants.
+It returns the existing initialization response and forwards the terminal's resume,
+progress notifications and native steering on the same app-server. Keep that
+server alive through terminal exit even if the first turn ends during handover.
+If completion wins before the reservation, confirm that ownership has ended
+before resuming locally. A terminal disconnect during the first turn leaves the
+worker in control.
+
+For idle or released threads, join runs
+`codex resume --no-daemon -c notify=[] -C <checkout> -a never --search <thread-id>`.
+Neither path supplies a new prompt.
 The checkout’s project layer both defines and selects the `sm-research` permission profile.
-To continue in the desktop or phone app, Justin types `/app` in that session, then
-exits terminal Codex to give the app control. Lookups require the app to resume on
+To continue in the desktop or phone app, Justin types `/app` in the terminal
+session and exits terminal Codex. If the first turn is still running, its worker
+retains control until the turn ends. Lookups require the app to resume on
 the mini with that project layer. In a terminal join on Codex CLI 0.179.0, a live
 read reached the model. After terminal exit, the desktop app's bundled app-server
 (0.179.0-alpha.5.1) resumed by thread ID alone, read a subsequent change and lost
 access on close. The test used a local Responses fixture. The graphical `/app` link and
 phone UI are unverified. If the thread is missing on another device, Justin can send
 one message in it on the mini first.
-`research-thread list` shows each thread's state and topic, with a join command for open
-threads and the ID for closed threads. Topics and seeds stay out of CLI command history.
+
+`research-thread list` shows the title, open or closed state, first turn
+(`idle`, `running`, `finished` or `failed`), any failure reason and the join command
+or closed ID. An opening with only a topic uses it as the title and defaults to
+idle. The chief's `status.research_threads` includes open threads and unseen outcomes
+even if closed. Mark arrivals using the `chief:research` cursor. Each outcome
+wakes the chief once with the thread ID and any safe failure reason. Catch up
+through status and skip outcomes already relayed. The terminal chief gives Justin
+the join command. The hosted chief reports title and state without shell commands.
 
 When Justin finishes a thread, he runs `sm -i <project> research-thread close <thread-id>`
-or asks the chief to call `close_research_thread(id)`. A terminal join holds a shared lock
-for the session. Close requires that lock exclusively and tells Justin to exit a joined
-terminal first. After a transfer to the app, closing also takes away that session’s
+or asks the chief to call `close_research_thread(id)`. Terminal Codex inherits the
+join command's exclusive session lock, so it survives an sm client crash. Close needs
+the same lock and tells Justin to exit a joined terminal first. When closing
+during an unattended turn, signal the worker to interrupt Codex and wait for
+ownership to end before archiving or removing the session. After a transfer to
+the app, closing also takes away that session’s
 checkout, scratch space, live reads and hand-in access.
 
 Close asks Codex to archive the thread and records `research_thread_closed` with the
@@ -986,8 +1046,8 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `service_deploy(commit?)` | chief | On Justin's explicit word, start deploying the fetched base tip or the requested reachable SHA. |
 | `service_restart()` | chief | On Justin's explicit word, start a restart and health check of the current release. |
 | `service_rollback()` | chief | On Justin's explicit word, start restoring the previous release or recover an interrupted switch. |
-| `open_research_thread(topic, refs?)` | chief | Prepare a seeded interactive Codex research session and return its ID and terminal join command |
-| `close_research_thread(id)` | chief | Close a finished interactive thread, revoke its reads and hand-in key and remove its checkout and scratch space |
+| `open_research_thread(title, framing, refs?, idle?)` | chief | Investigate Justin's framing in a new interactive Codex thread or seed it idle. Return the state, ID and terminal join command |
+| `close_research_thread(id)` | chief | Stop and close an unjoined interactive thread, revoke its reads and hand-in key and remove its checkout and scratch space |
 | `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
 | `research_get(id)` | chief | Read the full question and report, agent, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | background research only | Submit the bounded report for the active assignment |
@@ -999,7 +1059,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
@@ -1411,7 +1471,7 @@ Each row names its project. Each group sorts newest first by event timestamp.
   stop must still be a plan ready to join. For an open, unjoined hand-off PR,
   include only the latest outstanding decision or feedback delivery or verification failure.
 - **Updates** includes PR openings, blocked merges, PR answers, reported gaps and verified fixes, answered research,
-  packet merges, due syncs, run and service failures, ordinary revisions before or after go
+  interactive first-turn outcomes, packet merges, due syncs, run and service failures, ordinary revisions before or after go
   and requests that no longer need a reply.
 
 `sm -i <instance> notices --after SEQ --limit N --json` reads one SQLite transaction in
@@ -1779,7 +1839,7 @@ the chief checks which value was saved and reports the failure separately.
 | --- | --- |
 | Reopen Chief after an idle stop, or relaunch the terminal chief | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
-| Next interactive research thread | Open reads the thread model, effort and saved service tier. Existing threads keep their settings. |
+| Next interactive research thread | Open reads the thread model, effort, unattended timeout and saved service tier. Existing threads keep their settings. |
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
 | Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Reopen Chief after the host stops when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
@@ -1795,6 +1855,7 @@ the chief checks which value was saved and reports the failure separately.
 - `[policy]`: `hold_revisit_days`, `hold_safety_net_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - `sm -i <project> config policy.research_agent codex` sets the background research default. Set it to `claude` to restore the default. Use `sm config policy.research_model MODEL [--effort LEVEL]` to set the pair or `sm config policy.research_effort LEVEL` to edit effort alone. Read both agents’ model choices with `sm config --json --catalog policy.research_model`.
 - Use `sm config policy.research_thread_model MODEL [--effort LEVEL]` for interactive Codex research or `sm config policy.research_thread_effort LEVEL` to change effort alone. Read the choices with `sm config --json --catalog policy.research_thread_model`. Offline settings reads identify unpinned fields as catalog defaults.
+- Use `sm config policy.research_thread_timeout_seconds 1800` to set the unattended first-turn limit for new interactive research threads. Use a positive whole number of seconds.
 - Each top-level `[routes.NAME]` table contains exactly one `model` and one `reasoning_effort`. Route names start with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens. The built-in `default` comes from the effective instance implementer settings. The name `pinned` identifies a packet-specific choice. The shaper reads the current route map in `shaper_context.routes`. Choosing a named route or pinning settings checks the combination against the Codex catalog.
 - `sm config routes` lists hand-off models and efforts with `default` first. Read one with `sm config routes.default`. Set any route with `sm config routes.default MODEL --effort high`, substituting its name. The default route cannot be removed. Editing it replaces the saved pair together and preserves active overrides. Omitting the effort selects and stores the model's catalog default. The catalog check includes the inherited service tier. With `--offline`, provide both model and effort. `sm config routes.light --clear` removes just that name. Waiting packets retain their route name and use the dispatch fallback if it is missing at kickoff.
 - Any `sm config` key accepts an optional `--restart` on a read or edit. With `--all-instances`, each instance whose configuration changed gets a restart, including servers that share a config file. If nothing changed, sm requests a restart for every selected instance.
@@ -2390,7 +2451,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - The interactive chief receives live notices over its authenticated `/mcp` connection.
   A completed shaper pass reports the handles it left awaiting a decision together.
   Merges, hand-offs blocked on a question, attached stops with `stop_reason = "plan_ready"`,
-  answered research questions and due syncs also send notices. For an unjoined hand-off,
+  answered research questions, interactive first-turn outcomes and due syncs also send notices. For an unjoined hand-off,
   live and Inbox labels are “PR feedback answered”, “PR feedback found a gap”, “PR feedback fixed and pushed”
   and “PR feedback needs your decision”. A delivery or verification failure sends
   “PR feedback needs you”. Notices contain neither Justin’s message nor the agent’s reply.
@@ -2404,7 +2465,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   including through Remote Control. For an attached plan the terminal chief gives him
   `sm -i <project> attach <handle>`. The hosted chief points him to the packet in Work. Only Justin's explicit
   word authorizes a decision or reply.
-  Notices contain fixed text, generated references and service steps. The server reads committed events
+  Notices contain fixed text, generated references, service steps and allowlisted first-turn failure reasons. The server reads committed events
   after a nonblocking wake on the store's private FIFO. Each connected stream starts at
   the current event sequence. Across a server restart at the same endpoint with the
   same token, HTTP tool calls resume and Claude Code reopens the notice stream
@@ -2449,6 +2510,8 @@ shape-manipulator/
     agents.py          # shared run plans, execution and usage
     adapters/          # headless flow requirements, Claude Code and Codex adapters
     research.py        # queued questions, scoped grants and reports
+    research_threads.py # interactive research, grants, checkout and joins
+    research_turn.py   # unattended turn and live terminal connection
     cli.py             # the sm command
   prompts/             # role prompts: chief, shaper, reviewer, compactor, completion, attached brief
   ops/launchd/         # plist templates

@@ -32,6 +32,8 @@ def check_config(effective: dict, required: dict, *, allowed: dict | None = None
                 "project_doc_max_bytes", "shell_environment_policy"):
         if effective.get(key) != required[key]:
             raise HandleError(f"Codex configuration did not apply {key}")
+    if "notify" in required and effective.get("notify") != required["notify"]:
+        raise HandleError("Codex configuration did not apply notify")
     profile = required["default_permissions"]
     if effective.get("permissions", {}).get(profile) != required["permissions"][profile]:
         raise HandleError("Codex did not load the required filesystem and network permissions")
