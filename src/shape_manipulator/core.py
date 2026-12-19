@@ -589,11 +589,14 @@ class Core:
                  "refs must be a list of strings")
         payload = {"question": question, "refs": refs or []}
         _require(len(dumps(payload).encode()) <= 16 * 1024, "question and refs exceed 16 KiB")
+        cfg = load_for_server(self.instance_dir)
+        default = (cfg.policy if cfg else self.policy)["research_agent"]
         if agent is None:
-            cfg = load_for_server(self.instance_dir)
             if cfg is None and (self.instance_dir / "config.toml").exists():
                 raise HandleError("Cannot read policy.research_agent from the current instance settings")
-            agent = (cfg.policy if cfg else self.policy)["research_agent"]
+            agent = default
+        elif agent != default:
+            payload["agent_override"] = True
         research.require_available(agent)
         payload["agent"] = agent
         with self.store.transaction():

@@ -25,7 +25,7 @@ from typing import Any, Callable
 
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
-from .config import DEFAULT_AGENTS, Config, LockBusy, load_for_server
+from .config import DEFAULT_AGENTS, Config, LockBusy, RoleSettings, load_for_server
 from .core import (
     BLOCKED_WITHOUT_TENSION, EXPLICIT_SHAPE_REQUEST, HANDLES, PENDING_REVISITS, VISIBLE_TO_SHAPER,
     Caller, Core, intake_created_cutoff,
@@ -73,7 +73,11 @@ class RunPlan:
     mcp_servers: dict[str, Any] | None = field(default=None, repr=False)
     base_commit: str | None = None
     context_version: int | None = None
-    agent: str | None = None
+    settings: RoleSettings | None = None
+
+    def __post_init__(self) -> None:
+        if self.settings and self.settings.agent == "claude" and self.argv:
+            self.argv[2:2] = self.settings.flags()
 
 
 @dataclass
@@ -228,7 +232,8 @@ def plan_shaper(cfg: Config, instance_dir: Path, *, dry_run: bool = False) -> Ru
         if "--allowedTools" in argv:
             i = argv.index("--allowedTools") + 1
             argv[i:i] = READ_TOOLS
-    return RunPlan("shaper", run_id, cwd, argv, task, instance_dir / "runs" / f"{run_id}.log", mcp_path)
+    return RunPlan("shaper", run_id, cwd, argv, task, instance_dir / "runs" / f"{run_id}.log", mcp_path,
+                   settings=cfg.role_settings("shaper"))
 
 
 def plan_reviewer(cfg: Config, instance_dir: Path) -> RunPlan:
@@ -237,7 +242,7 @@ def plan_reviewer(cfg: Config, instance_dir: Path) -> RunPlan:
     argv = _fill(cfg, "reviewer", {"mcp_config": str(mcp_path), "mcp_url": cfg.mcp_url,
                                    "prompt_text": prompt("reviewer.md").replace("{project}", cfg.name)})
     return RunPlan("reviewer", run_id, instance_dir, argv, "Review the eligible lessons in review_context.",
-                   instance_dir / "runs" / f"{run_id}.log", mcp_path)
+                   instance_dir / "runs" / f"{run_id}.log", mcp_path, settings=cfg.role_settings("reviewer"))
 
 
 def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], repo: Path,
@@ -368,6 +373,14 @@ def parse_claude_json(stdout: str) -> tuple[str, dict[str, Any]]:
         "cache_write_tokens": usage.get("cache_creation_input_tokens"),
         "is_error": data.get("is_error"),
     }
+    # Command output is untrusted. Only numeric counters and boolean flags
+    # belong in usage, even if a custom tool echoes its arguments here.
+    out = {k: v for k, v in out.items() if isinstance(v, (int, float))}
+    models = data.get("modelUsage")
+    if isinstance(data.get("model"), str) and data["model"]:
+        out["model"] = data["model"]
+    elif isinstance(models, dict) and models:
+        out["model"] = next(iter(models))
     if data.get("subtype") == "error_max_turns":
         out["turn_limit_reached"] = True
     result = data.get("structured_output")
@@ -442,6 +455,7 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
     activity_path = plan.log_path.with_suffix(".activity.jsonl") if plan.role == "implementer" else None
     activity = RunActivity(log, activity_path, plan.cwd)
     log.write(f"# {plan.role} run {plan.run_id}{' for ' + plan.subject if plan.subject else ''}\n# cwd: {plan.cwd}\n\n")
+    custom = plan.settings and plan.settings.agent == "custom"
     if plan.revision_note:
         activity.record("revision", plan.revision_note)
     try:
@@ -470,7 +484,8 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
                 proc.stdin.write(plan.task)
             for line in proc.stdout:
                 out_lines.append(line)
-                _log_harness_line(activity, line)
+                if not custom:
+                    _log_harness_line(activity, line)
             code = proc.wait()
             if timed_out.is_set():
                 code = 124
@@ -484,15 +499,22 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
         plan.mcp_path.unlink(missing_ok=True)  # it holds the role token
     duration = round(time.monotonic() - started, 1)
     text, usage = parse_output(plan.argv, "".join(out_lines))
+    if "model" in usage:
+        from .inspection import public_identifier
+
+        model = public_identifier(cfg, usage["model"], r"[\w./+~\[\]-]+")
+        if not plan.settings or custom or not model or model == "[redacted]":
+            usage.pop("model")
     if plan.last_message_path and plan.last_message_path.exists():
         text = plan.last_message_path.read_text() or text
         plan.last_message_path.unlink(missing_ok=True)
     log.write(f"\n# exit {code}, {duration}s\n")
     if usage:
         log.write(f"# usage: {json.dumps(usage)}\n")
-    log.write("\n## final message\n\n" + text + "\n")
-    if "".join(err_lines).strip():
-        log.write("\n## stderr\n" + "".join(err_lines)[-4000:])
+    if not custom:
+        log.write("\n## final message\n\n" + text + "\n")
+        if "".join(err_lines).strip():
+            log.write("\n## stderr\n" + "".join(err_lines)[-4000:])
     log.close()
     return RunResult(plan.run_id, code, text, duration, usage)
 
@@ -505,7 +527,7 @@ def record(store: Store, plan: RunPlan, result: RunResult) -> None:
         payload={
             "run_id": plan.run_id,
             "role": plan.role,
-            **({"agent": plan.agent} if plan.agent else {}),
+            **(vars(plan.settings) if plan.settings else {}),
             **({"base_commit": plan.base_commit} if plan.base_commit else {}),
             **({"context_version": plan.context_version} if plan.context_version is not None else {}),
             **({"thread_id": result.thread_id} if result.thread_id else {}),

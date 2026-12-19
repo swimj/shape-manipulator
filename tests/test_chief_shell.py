@@ -383,6 +383,9 @@ for line in sys.stdin:
             before = path.read_bytes()
             assert "Unsupported" in await run("routes.light", "unknown", code=1)
             assert before == path.read_bytes()
+            assert "sonnet" in await run("policy.shaper_model", "sonnet")
+            assert config.load(path).role_settings("shaper").model == "sonnet"
+            assert "Available agents: claude" in await run("policy.chief_agent", "codex", code=1)
             await run("implementer.model", "demo")
             await run("routes.light", "demo")
             assert '"reasoning_effort": "high"' in await run("routes.light")

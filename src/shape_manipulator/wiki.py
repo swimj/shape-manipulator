@@ -78,7 +78,8 @@ def plan(cfg: Config, home: Path, *, rebuild: bool = False) -> agents.RunPlan:
             i = argv.index("--allowedTools") + 1
             argv[i:i+1] = agents.READ_TOOLS
     return agents.RunPlan("compactor", run_id, home, argv, "", home / "runs" / f"{run_id}.log",
-                          mcp_config, subject="weekly rebuild" if rebuild else "", use_mcp=not rebuild)
+                          mcp_config, subject="weekly rebuild" if rebuild else "", use_mcp=not rebuild,
+                          settings=cfg.role_settings("compactor"))
 
 
 def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bool, dry_run: bool, timeout: int) -> int:
@@ -87,7 +88,7 @@ def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bo
         return 0
     run = plan(cfg, home)
     if dry_run:
-        print(f"cd {run.cwd}\n{' '.join(run.argv)}")
+        print("compactor: custom command" if cfg.custom("compactor") else f"cd {run.cwd}\n{' '.join(run.argv)}")
         return 0
     actor = f"compactor:{run.run_id}"
     with store.transaction():

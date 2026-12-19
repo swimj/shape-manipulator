@@ -35,7 +35,7 @@ def public_identifier(cfg: config.Config, value: Any, pattern: str = r"[\w./+~-]
         return None
     if (not isinstance(value, str) or len(value) > 1024 or not re.fullmatch(pattern, value)
             or any(token and token in value for token in cfg.tokens.values())
-            or re.search(TOKEN_PATTERN, value)):
+            or "sm-research." in value or re.search(TOKEN_PATTERN, value)):
         return "[redacted]"
     return value
 
@@ -65,8 +65,9 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
         return result
 
     repo_slug = r"[\w.-]+/[\w.-]+"
-    agents = {role: agent(cfg.agents[role]) for role in config.DEFAULT_AGENTS}
-    agents["chief"] = agent(["claude", *config.JUDGMENT_MODEL])
+    agents = {"implementer": agent(cfg.agents["implementer"])}
+    for role in config.ROLE_DEFAULTS:
+        agents[role] = {"harness": "custom"} if cfg.custom(role) else vars(cfg.role_settings(role))
     policy = {}
     for key, default in config.DEFAULT_POLICY.items():
         if type(default) in (int, float, bool):

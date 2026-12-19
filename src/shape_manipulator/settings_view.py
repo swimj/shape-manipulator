@@ -21,6 +21,8 @@ EDITABLE = {
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
     "policy.chief_shell": CHIEF + " Terminal chiefs pick up changes at launch or resume.",
     "policy.chief_idle_seconds": CHIEF,
+    **{key: (CHIEF + " Terminal chiefs pick up changes at launch or resume." if role == "chief"
+             else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
     **{f"implementer.{key}": "At the next turn using instance defaults." for key in config.IMPLEMENTER_KEYS},
     "routes.NAME": "At the next shaping pass or hand-off kickoff.",
@@ -120,9 +122,27 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
         if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned")):
             result["editable"] = True
-            result["restart"] = (managed and key not in ("service.runbook", "project.context_path", "policy.research_agent")
+            result["restart"] = (managed and key not in ("service.runbook", "project.context_path")
                                  and not key.startswith("policy.chief_"))
         return result
+
+    def role_rows(role, title):
+        values = public["agents"][role]
+        if values.get("harness") == "custom":
+            yield dict(key=f"agents.{role}", title=title, value="custom",
+                       note="A custom command controls this role.")
+            return
+        for field in ("agent", "model", "effort"):
+            key = f"policy.{role}_{field}"
+            result = dict(key=key, role=role, title=f"{title} {field}", value=values[field],
+                          note=EDITABLE[key], editable=True, restart=False)
+            if field == "agent":
+                result["choices"] = list(config.ROLE_DEFAULTS[role])
+                result["defaults"] = {name: {"model": entry.model, "effort": entry.effort}
+                                      for name, entry in config.ROLE_DEFAULTS[role].items()}
+            elif field == "effort":
+                result["claudeEfforts"] = list(config.CLAUDE_EFFORTS)
+            yield result
 
     def group(title, description, *rows):
         return {"title": title, "description": description, "rows": list(rows)}
@@ -146,7 +166,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Chief",
             "The chief helps you plan work. Reopen Chief after an idle stop or relaunch in Terminal to apply changes.",
-            row("agents.chief", "Chief model"),
+            *role_rows("chief", "Chief"),
             row("policy.chief_shell", "Shell access", choices=["true", "false"]),
             row("policy.chief_idle_seconds", "Idle timeout (seconds)"),
             row("policy.sync_interval_days", "Time between syncs (days)", "When a sync is next held or skipped."),
@@ -156,7 +176,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Shaper",
             "The shaper turns intake into proposals. It reads the rules at each check or run.",
-            row("agents.shaper", "Shaper model"),
+            *role_rows("shaper", "Shaper"),
             row("policy.max_pending_proposals", "Proposal limit", "On the next shaping pass or proposal."),
             row("policy.build_bias_hours", "Build bias (hours)", "On the next shaping pass."),
             row("policy.shape_on_request", "Check after writes", "On the next server write."),
@@ -173,7 +193,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Wiki",
             "The compactor updates the wiki after merges. It reads the rules at each check.",
-            row("agents.compactor", "Compactor model"),
+            *role_rows("compactor", "Compactor"),
             row("policy.compactor_pending_threshold", "Pending changes before compaction", "On the next compactor check."),
             row("policy.compactor_interval_hours", "Compaction interval (hours)", "On the next compactor check."),
             row("timer_seconds.compactor", "Compaction check interval (seconds)", LAUNCHD),
@@ -182,8 +202,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Lessons and research",
             "Choose the default agent for new questions and the repository for lesson proposals.",
-            row("agents.reviewer", "Lesson reviewer model"),
-            row("policy.research_agent", "Background research agent", choices=list(config.RESEARCH_AGENTS)),
+            *role_rows("reviewer", "Lesson reviewer"),
+            *role_rows("research", "Background research"),
             row("policy.lesson_issue_repo", "Lesson issue repository", "On the next preview or approval."),
             row("timer_seconds.reviewer", "Lesson review interval (seconds)", LAUNCHD),
             row("timer_seconds.research", "Research queue check interval (seconds)", LAUNCHD),
@@ -191,7 +211,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Harvest and dispatch",
             "Harvest checks PRs and records merges. Refresh LaunchAgents to change the schedule.",
-            row("agents.completion", "Completion record model"),
+            *role_rows("completion", "Completion record"),
             row("policy.harvest_interval_seconds", "Harvest interval (seconds)", LAUNCHD),
         ),
         group(

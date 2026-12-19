@@ -37,7 +37,28 @@ IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
 
 DEFAULT_MERGE_POLICY = "review"
-RESEARCH_AGENTS = ("claude", "codex")
+
+
+@dataclass(frozen=True)
+class RoleSettings:
+    agent: str
+    model: str
+    effort: str
+
+    def flags(self) -> list[str]:
+        return ["--model", self.model, "--effort", self.effort]
+
+
+# Each entry is both an available adapter and its independent launch defaults.
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+ROLE_DEFAULTS = {
+    role: {"claude": RoleSettings("claude", "opus" if role in ("chief", "shaper") else "claude-opus-5-5", "medium")}
+    for role in ("chief", "shaper", "compactor", "completion", "reviewer", "research")
+}
+ROLE_DEFAULTS["research"]["codex"] = RoleSettings("codex", "gpt-6.1-terra", "high")
+RESEARCH_AGENTS = tuple(ROLE_DEFAULTS["research"])
+ROLE_KEYS = {f"policy.{role}_{key}": (role, key) for role in ROLE_DEFAULTS for key in ("agent", "model", "effort")}
+
 
 DEFAULT_PORT = 8737
 
@@ -67,14 +88,11 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 # Verified against claude 2.1.326 and codex-cli 0.167.2; see AGENTS.md.
 # {placeholders} are filled in by the agent launcher (milestone 4+).
-# The chief and the shaper carry the project's coherence, so they get the strongest model.
-JUDGMENT = {"model": "opus", "effort": "medium"}
-JUDGMENT_MODEL = [word for name, value in JUDGMENT.items() for word in ("--" + name, value)]
 
 DEFAULT_AGENTS: dict[str, list[str]] = {
     "shaper": [
         "claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", "{mcp_config}",
-        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json", *JUDGMENT_MODEL,
+        "--tools", "", "--allowedTools", "mcp__sm", "--output-format", "json",
         "--append-system-prompt", "{prompt_text}",
     ],
     "reviewer": [
@@ -131,12 +149,6 @@ def validate_packet_implementer(choice: dict[str, str]) -> None:
     if not isinstance(choice, dict) or choice.keys() - PACKET_IMPLEMENTER_KEYS:
         raise ValueError("packet implementer accepts only model and reasoning_effort")
     validate_identifiers(choice)
-
-
-def validate_research_agent(value: str) -> str:
-    if value not in RESEARCH_AGENTS:
-        raise ValueError('policy.research_agent must be "claude" or "codex"')
-    return value
 
 
 def validate_merge_policy(value: str) -> str:
@@ -353,10 +365,42 @@ class Config:
     implementer: dict[str, Any] = field(default_factory=dict)
     routes: dict[str, dict[str, str]] = field(default_factory=dict)
     service_runbook: str | None = None
+    custom_commands: set[str] = field(default_factory=set)
 
     @property
     def route_settings(self) -> dict[str, dict[str, str]]:
         return {"default": route_defaults(self.implementer), **self.routes}
+
+    def custom(self, role: str) -> bool:
+        return role in DEFAULT_AGENTS and (role in self.custom_commands or self.agents[role] != DEFAULT_AGENTS[role])
+
+    def role_settings(self, role: str, agent: str | None = None) -> RoleSettings:
+        from .inspection import public_identifier
+
+        if self.custom(role):
+            return RoleSettings("custom", "custom", "custom")
+        choices = ROLE_DEFAULTS[role]
+        selected = self.policy.get(f"{role}_agent", "claude")
+        if not isinstance(selected, str) or selected not in choices:
+            raise ValueError(f"Unsupported policy.{role}_agent. Available agents: {', '.join(choices)}")
+        if agent is not None and agent != selected:
+            if agent not in choices:
+                raise ValueError(f"Unsupported {role} agent. Available agents: {', '.join(choices)}")
+            return choices[agent]
+        default = choices[selected]
+        model = self.policy.get(f"{role}_model", default.model)
+        effort = self.policy.get(f"{role}_effort", default.effort)
+        if selected == "claude":
+            pattern = r"(?:opus|sonnet|haiku|claude-[a-zA-Z0-9][a-zA-Z0-9._-]*)(?:\[1m\])?"
+            if effort not in CLAUDE_EFFORTS:
+                raise ValueError(f"Unsupported policy.{role}_effort. Available efforts: {', '.join(CLAUDE_EFFORTS)}")
+        else:
+            pattern = r"[a-zA-Z0-9][\w./+~-]*"
+            if not effort or public_identifier(self, effort) == "[redacted]":
+                raise ValueError(f"Invalid policy.{role}_effort")
+        if not model or public_identifier(self, model, pattern) == "[redacted]":
+            raise ValueError(f"Invalid policy.{role}_model. Supply a public {selected} model identifier.")
+        return RoleSettings(selected, model, effort)
 
     @property
     def name(self) -> str:
@@ -532,7 +576,6 @@ def from_document(path: Path, data: dict) -> Config:
         runbook = validate_service_runbook(service["runbook"])
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
-    validate_research_agent(policy.get("research_agent", DEFAULT_POLICY["research_agent"]))
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
         raise ValueError("policy.chief_shell must be true or false")
     validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))
@@ -547,7 +590,7 @@ def from_document(path: Path, data: dict) -> Config:
     old_interval = policy.pop("shaper_interval_hours", 3)
     if old_interval != 3:
         policy.setdefault("shaper_custodial_interval_hours", old_interval)
-    return Config(
+    cfg = Config(
         instance_dir=path.resolve().parent,
         host=server.get("host", "127.0.0.1"),
         port=int(server.get("port", DEFAULT_PORT)),
@@ -555,9 +598,13 @@ def from_document(path: Path, data: dict) -> Config:
         tokens={k: v for k, v in dict(data.get("roles", {})).items() if k in ROLES},  # old configs list "implementer"
         project=project, service_runbook=runbook,
         policy={**DEFAULT_POLICY, **policy},
-        agents={**DEFAULT_AGENTS, **data.get("agents", {})},
+        agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **data.get("agents", {})},
+        custom_commands=set(data.get("agents", {})),
         implementer=dict(data.get("implementer", {})), routes=routes,
     )
+    for role in ROLE_DEFAULTS:
+        cfg.role_settings(role)
+    return cfg
 
 
 def load_for_server(instance_dir: Path) -> Config | None:
@@ -586,6 +633,7 @@ def _toml_value(value: Any) -> str:
 
 
 def render(cfg: Config) -> str:
+    commands = {k: v for k, v in cfg.agents.items() if k in cfg.custom_commands or v != DEFAULT_AGENTS.get(k)}
     lines = [
         "# shape-manipulator config. Holds role tokens: keep private, never commit.",
         "",
@@ -601,11 +649,7 @@ def render(cfg: Config) -> str:
         *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()),
         "",
         "# [agents]: override the shaper / reviewer / compactor / completion / implementer command lines here.",
-        *(
-            ["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in cfg.agents.items() if v != DEFAULT_AGENTS.get(k))]
-            if any(v != DEFAULT_AGENTS.get(k) for k, v in cfg.agents.items())
-            else []
-        ),
+        *(["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in commands.items())] if commands else []),
         "",
     ]
     if cfg.routes:

@@ -241,7 +241,9 @@ CREATE TABLE IF NOT EXISTS wiki_gaps (
 CREATE TABLE IF NOT EXISTS runs (
     run_id        TEXT PRIMARY KEY,
     role          TEXT NOT NULL,
-    agent         TEXT,                  -- harness recorded for a research run
+    agent         TEXT,
+    model         TEXT,
+    effort        TEXT,
     subject       TEXT NOT NULL,         -- packet, question, or other role-specific subject
     base_commit   TEXT,
     context_version INTEGER,
@@ -289,7 +291,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 39
+INDEX_VERSION = 40
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -810,8 +812,8 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO runs (run_id, role, subject, exit_code, duration_s, cost_usd,"
         " input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, num_turns, code_reads,"
-        " base_commit, context_version, recorded_seq, agent)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " base_commit, context_version, recorded_seq, agent, model, effort)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             _str(p.get("run_id")) or f"seq{e.seq}",
             _str(p.get("role")),
@@ -828,7 +830,9 @@ def _run_recorded(conn: sqlite3.Connection, e: Event) -> None:
             _str(p.get("base_commit")) or None,
             num("context_version", int),
             e.seq,
-            _str(p.get("agent", "claude")) if p.get("role") == "research" else None,
+            _str(p.get("agent", "claude" if p.get("role") == "research" else "")) or None,
+            _str(p.get("model")) or None,
+            _str(p.get("effort")) or None,
         ),
     )
     receipts = p.get("receipts")

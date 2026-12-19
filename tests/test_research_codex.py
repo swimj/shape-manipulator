@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, config, overview, research
+from shape_manipulator import agents, cli, codex_app, config, implementer, overview, research
 from shape_manipulator.core import Caller, HandleError, available_handles
 from test_mcp_server import call, free_port, payload, serving
 
@@ -66,7 +66,8 @@ def codex(instance, monkeypatch, research_binaries):
                 assert self.servers["other"] == {"enabled": False}
                 if not self.pass_fds:
                     assert set(self.servers) == {"other"}  # Preflight gets no tools or assignment.
-                return {"thread": {"id": "thread"}, "activePermissionProfile": {"id": "sm-research"},
+                return {"thread": {"id": "thread"}, "model": "resolved-model", "reasoningEffort": "high",
+                        "activePermissionProfile": {"id": "sm-research"},
                         "approvalPolicy": "never", "instructionSources": [],
                         "sandbox": {"type": "readOnly", "networkAccess": self.mode == "network"}}
             if method == "mcpServerStatus/list":
@@ -109,6 +110,9 @@ def codex(instance, monkeypatch, research_binaries):
         def close(self):
             self.closed = True
 
+    monkeypatch.setattr(implementer, "read_catalog", lambda *_, **kwargs: ([
+        {"model": "gpt-6.1-terra", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
+    ], {}))
     monkeypatch.setattr(codex_app, "AppServer", Server)
     return Server
 
@@ -135,6 +139,8 @@ def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
     server, = codex.turns
     assert server.declined and server.closed and not server.cwd.exists()
     assert server.task == {"id": asked["id"], "question": "Which option?", "refs": ["guide.md"]}
+    assert server.options["model"] == "gpt-6.1-terra"
+    assert server.options["config"]["model_reasoning_effort"] == "high"
     settings = server.settings
     assert settings["permissions"]["sm-research"] == {"filesystem": {":minimal": "read"}}
     assert settings["web_search"] == "live" and settings["project_doc_max_bytes"] == 0
@@ -157,6 +163,7 @@ def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
     status = core.status(CHIEF)
     assert status["research"]["answered"][0]["agent"] == "codex"
     run, = status["runs"]["recent"]
+    assert (run["model"], run["effort"]) == ("resolved-model", "high")
     assert (run["agent"], run["input_tokens"], run["cache_read_tokens"], run["output_tokens"],
             run["num_turns"], run["cost_usd"]) == ("codex", 120, 80, 10, 2, None)
     snapshot = overview.snapshot(cfg)
@@ -225,3 +232,17 @@ def test_codex_run_stops_once(instance, codex, mode, state):
     before = core.store.max_seq()
     assert cli.main(["tick", "research"]) == 0 and core.store.max_seq() == before
     assert core.store.verify() == []
+
+
+def test_question_override_keeps_defaults_after_switch(instance, codex):
+    _, core, home = instance
+    core.research_ask(CHIEF, "Override", agent="codex")
+    with config.edit_config(home / "config.toml") as doc:
+        doc["policy"].update(research_agent="codex", research_model="another", research_effort="low")
+    core.store.rebuild_index()
+    codex.mode = "no-report"
+    assert cli.main(["tick", "research"]) != 0
+    server, = codex.turns
+    assert server.options["model"] == "gpt-6.1-terra"
+    assert server.options["config"]["model_reasoning_effort"] == "high"
+    assert server.task["question"] == "Override" and "agent_override" not in server.task
