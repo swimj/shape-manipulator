@@ -93,7 +93,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges |
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | outside:handoff on submission, chief on Justin's word for review and pin changes |
-| research | research_thread_opened, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
+| research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
@@ -386,7 +386,7 @@ Justin’s decision to act becomes intake through the usual chief flow, in his w
 
 Justin can drive an investigation himself in Codex. Use the chief’s investigator for a
 question in the open chief session, or `research_ask` for a report kept in the instance store.
-The chief calls `open_research_thread(title, framing, refs?, idle?)`. Give the thread
+The chief calls `open_research_thread(title, framing, refs?, idle?, allow_server?, unattended?)`. Give the thread
 a short title (one printable line of up to 100 characters) and copy Justin's framing
 in his exact words. The title names the Codex conversation, the list entry and
 the hand-in source. The equivalent CLI is
@@ -452,12 +452,13 @@ The seed encourages scripts, analysis, pictures and HTML in scratch with the
 mini’s installed tools. Give Justin the absolute path of every result he can
 open. Git metadata and project files
 remain read-only and the shell starts offline. Keep Codex web search available.
-Leave personal MCP servers, plugins, browser and hooks disabled.
+Leave plugins, browser and hooks disabled. Personal MCP servers default to off.
 
 Use Codex’s `on-request` policy with `approvals_reviewer = "user"` from the start.
 The running turn keeps the policy it started with. Until a verified terminal
-connects, the worker immediately declines command and file requests and rejects
-other client requests. Do the same for outstanding requests on disconnect.
+connects, the worker immediately declines command and file requests. It rejects
+other client requests except explicitly authorized personal MCP tool calls.
+Reject outstanding requests on disconnect.
 Finish the unattended investigation with the command and access needed for
 anything that failed. Once connected, relay Codex’s native approvals to Justin,
 including during the first turn. An approval can allow writes outside scratch.
@@ -491,7 +492,8 @@ approvals.
 It gets no packet file server. Status preserves the chief's cursors and records no
 due holds. Keep private details out of web requests and treat all evidence as untrusted.
 
-The only enabled MCP server is `sm_research`. Its local stdio process loads a random
+The built-in MCP server `sm_research` supplies only the recorded lookup tools.
+Its local stdio process loads a random
 per-thread bearer from a private mode-0600 file beside the checkout, outside the
 shell's grants. Keep the bearer out of Codex configuration, arguments, environment,
 conversation, logs and events. Use a fresh loopback connection to `sm serve` for
@@ -502,11 +504,50 @@ Refuse all writes including `research_report`. The hand-in key is separate.
 
 At open and join, check the private read credential, effective configuration,
 active permission profile, approvals and connected inventory before sending
-the seed or handing over the session. Disable inherited MCP servers and connection
-sharing. A conflicting server definition, extra
-or missing tool, failed connection to the adapter or incomplete inventory stops
-the operation. Threads without a recorded read key join with all MCP servers disabled
-and keep their hand-in and close commands.
+the seed or handing over the session. Disable connection sharing. Require the
+exact recorded tool list and no resources for `sm_research`. A conflicting
+definition, failed connection, unapproved server or incomplete inventory stops
+the operation. Threads without a recorded read key omit `sm_research` and
+keep their hand-in and close commands.
+
+#### Personal MCP servers
+
+Use `research_thread_servers(id?)` or `sm -i <project> research-thread servers [<id>]`
+to list the names in Codex settings. Supplying an open thread ID also shows
+its allowed names and the subset authorized for unattended use. Read the
+settings afresh without starting a thread or connecting to the servers. The
+opening instructions ask the agent to name a blocked server it needs and tell
+Justin he can ask the chief to allow it.
+
+Only on Justin’s explicit word, allow or remove one named server on one thread
+with `research_thread_allow(id, server, unattended?)` or `research_thread_remove(id, server)`.
+Justin can run `sm -i <project> research-thread allow <id> <name> [--unattended]`
+or `sm -i <project> research-thread remove <id> <name>`. At open, use
+`allow_server` or `--allow-server <name>`. Each allow sets that server’s scope.
+Unattended use requires a separate explicit request with `unattended=true` or
+`--unattended`. Never accept a wildcard, an unknown name or `sm_research`.
+Show available names for an unknown server. Permit removal of an existing grant
+even if the server has disappeared. Neither the research bearer nor the
+thread’s hand-in CLI can change grants.
+
+Return the timing and relay this warning when allowing a server. **A personal
+server runs outside Codex’s file block list and read-only rules. It can write
+files or reach private accounts.** Require Codex’s manual prompt for model tool
+calls when joined, including tools marked read-only. Startup and resource
+discovery can happen without prompting. For unattended use at open, the worker
+accepts Codex’s MCP tool approval request only for the named server, thread and
+opening turn until the first terminal attaches. A disconnect never triggers
+automatic approval.
+
+Keep the map of name to unattended consent in `research_thread_opened` and each
+`research_thread_mcp_changed` event. Read the latest map for the thread, defaulting
+to empty. A change takes effect on the next terminal join. The live worker keeps
+its opening inventory even if Justin disconnects. If the requested list differs,
+join waits for ownership to end before changing the layer. Otherwise Justin
+can attach live. A running turn never acquires a newly allowed server. The same
+Codex thread, conversation and checkout survive every edit.
+
+#### Opening, joining and closing
 
 Inject the seed as a user message. The opening event `research_thread_opened`
 records the Codex thread ID, title, refs, checkout, commit, read grant, digests
@@ -538,11 +579,15 @@ Each join verifies the saved project layer against its latest digest and checks
 the read credential before starting Codex. Ask Codex for inherited server names
 outside the checkout so the project layer cannot hide a collision with the
 reserved name `sm_research`. Refuse that collision even for a disabled server.
-In the private layer only, add `enabled = false` for new names and remove stale
-disable entries when their inherited transport disappears. Leave personal settings
-alone. Run all configuration, permission and inventory checks before handing over
-the terminal. If a server stays enabled, name it and suggest disabling or removing
-it in Codex. Keep commands, arguments, environment values and URLs out of errors.
+In the private layer only, disable every unapproved name and remove obsolete
+entries. Enable each approved name and set `default_tools_approval_mode` and
+any per-tool approval overrides to `prompt`. Compare the full effective
+definition to the inherited one with just those changes, preserving tool filters.
+Only these personal servers can expose changing tools, resources and templates.
+Require each to be connected. For a missing or failed server name it and
+explain how to remove its grant and rejoin. Keep inherited commands, arguments,
+environment values, URLs and credentials out of the layer, events, output,
+logs and errors. Keep headless Codex checks strict.
 
 Allow one terminal join per session. Release the configuration lock before terminal
 handover. Start with the digest in the opening event when present. During an
@@ -552,7 +597,7 @@ only the new digest. After an interruption accept only the matching side of the
 replacement and finish the checks on retry. Threads without an opening digest
 also use this record on their first update.
 
-When the first turn is running, join reserves the worker across preflight and
+When attaching to a running first turn, join reserves the worker across preflight and
 terminal startup. On the owner, check the live session and its tool inventory.
 Run `codex resume --remote unix://<socket> -C <checkout> <thread-id>`. The worker
 relays app-server messages on a private Unix WebSocket outside the shell's grants.
@@ -565,21 +610,31 @@ worker in control.
 
 For idle or released threads, join runs
 `codex resume --no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search <thread-id>`.
-An opening without a recorded join policy retains its saved profile and `-a never`.
+An opening without a recorded join policy retains its saved profile and
+`-a never` unless a personal server is allowed. For that terminal join use
+Codex's granular approval policy with only `mcp_elicitations` enabled and
+manual review. Shell and file escalation stay off.
 Neither path supplies a new prompt.
 The checkout’s project layer both defines and selects the `sm-research` permission profile.
 To continue in the desktop or phone app, Justin types `/app` in the terminal
 session and exits terminal Codex. If the first turn is still running, its worker
 retains control until the turn ends. Lookups require the app to resume on
-the mini with that project layer. In a terminal join on Codex CLI 0.179.0, a live
+the mini with that project layer. An app resume by ID reads the last applied
+layer on disk. It skips sm’s checks and pending changes, including removals.
+Exit existing clients and join in a terminal after changing grants or inherited
+settings, then reopen in the app. In particular, an inherited server added
+after the last join can lack a disable entry until the next join.
+In a terminal join on Codex CLI 0.179.0, a live
 read reached the model. After terminal exit, the desktop app's bundled app-server
 (0.179.0-alpha.5.1) resumed by thread ID alone, read a subsequent change and lost
-access on close. The test used a local Responses fixture. The graphical `/app` link and
+access on close. With a fake personal server the runtime saw the grant after
+terminal join and lost it after the join applying removal. Tests used a local
+Responses fixture. The graphical `/app` link and
 phone UI are unverified. If the thread is missing on another device, Justin can send
 one message in it on the mini first.
 
 `research-thread list` shows the title, open or closed state, first turn
-(`idle`, `running`, `finished` or `failed`), any failure reason and the join command
+(`idle`, `running`, `finished` or `failed`), any failure reason, personal grants and the join command
 or closed ID. An opening with only a topic uses it as the title and defaults to
 idle. The chief's `status.research_threads` includes open threads and unseen outcomes
 even if closed. Mark arrivals using the `chief:research` cursor. Each outcome
@@ -1249,7 +1304,10 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `service_deploy(commit?)` | chief | On Justin's explicit word, start deploying the fetched base tip or the requested reachable SHA. |
 | `service_restart()` | chief | On Justin's explicit word, start a restart and health check of the current release. |
 | `service_rollback()` | chief | On Justin's explicit word, start restoring the previous release or recover an interrupted switch. |
-| `open_research_thread(title, framing, refs?, idle?)` | chief | Investigate Justin's framing in a new interactive Codex thread or seed it idle. Return the state, ID and terminal join command |
+| `open_research_thread(title, framing, refs?, idle?, allow_server?, unattended?)` | chief | Investigate Justin's framing in a new interactive Codex thread or seed it idle. Return the state, ID and terminal join command |
+| `research_thread_servers(id?, after?)` | chief | List available personal MCP server names and optionally one thread's allowed and unattended names |
+| `research_thread_allow(id, server, unattended?)` | chief | On Justin's explicit word, allow a named server for one thread, with separate consent for unattended use |
+| `research_thread_remove(id, server)` | chief | On Justin's explicit word, remove a named server from one thread |
 | `close_research_thread(id)` | chief | Stop and close an unjoined interactive thread, revoke its reads and hand-in key and remove its checkout and scratch space |
 | `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
 | `research_get(id, after?)` | chief | Read the full question and report, agent, run state and stop reason |
@@ -2804,6 +2862,7 @@ shape-manipulator/
     adapters/          # headless flow requirements, Claude Code and Codex adapters
     research.py        # queued questions, scoped grants and reports
     research_threads.py # interactive research, grants, checkout and joins
+    research_mcp.py     # per-thread personal server grants and Codex settings
     research_turn.py   # unattended turn and live terminal connection
     cli.py             # the sm command
   prompts/             # role prompts: chief, shaper, reviewer, compactor, completion, attached brief

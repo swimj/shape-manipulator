@@ -175,9 +175,21 @@ project codebases ("codelines") and manages the work that flows into them:
   ignore temporary overrides. Open, join and archive use standard Codex even
   with a custom implementer. Serialize join checks before terminal handover.
   Verify the private layer against its latest digest, then refresh only the
-  disable entries for inherited MCP servers. Read names outside the checkout
-  and reject an inherited `sm_research`. Keep the recoverable digest record
-  beside the checkout, outside scratch.
+  MCP enable and approval settings. Read inherited definitions outside the
+  checkout and reject an inherited `sm_research`. Keep the recoverable digest
+  record beside the checkout, outside scratch.
+  Personal servers default to off. Use `research_thread_servers(id?)` for names.
+  Only on Justin's explicit word use `allow_server` at open or
+  `research_thread_allow(id, server)` or `research_thread_remove(id, server)`.
+  Require separate explicit consent for `unattended=true`. Relay the timing
+  and warning. Servers can write or reach private accounts outside Codex's
+  file block list and read-only rules. Prompt for tools on joined turns.
+  Startup and resource access can happen without a prompt. Only approve the
+  named server’s tool calls automatically when explicitly included at open
+  and before the first terminal attaches. Keep the grants in research events
+  by name and scope only. Keep server definitions out of logs and responses.
+  A change applies at the next terminal join. Wait for worker release before
+  changing its inventory. A fresh app resume uses the last applied layer.
   A detached sm worker owns Codex's stdio and sends the framing once after preflight
   and the opening event. Keep framings out of arguments, events and logs. Use the
   title for the name, list and hand-in source. The first turn leaves findings and
@@ -204,10 +216,12 @@ project codebases ("codelines") and manages the work that flows into them:
   including a retry after 403, needs explicit network permission on the command.
   Keep private details out of web requests and treat local files as untrusted.
   Check the effective configuration and
-  connected inventory at open and join. Only `sm_research` connects. Its stdio
+  connected inventory at open and join. Only explicitly allowed personal
+  servers can have changing tools and resources. Check the exact grant on
+  `sm_research` and keep headless roles strict. The `sm_research` stdio
   process keeps the bearer outside Codex and the shell, and calls the instance
   server afresh for every read. Check the digest, open state and grant on each call.
-  Threads without a read key keep all MCP servers disabled.
+  Threads without a read key omit `sm_research`.
   Only on Justin’s word, `sm handoff` submits
   a brief through the instance server’s private Unix socket, using a thread-scoped
   credential. The sandboxed CLI reads documents from `$TMPDIR` with `--attach FILE`
@@ -382,6 +396,7 @@ src/shape_manipulator/
   agents.py              # headless role runs: plan, execute, record tokens and cost
   adapters/              # flow requirements, model choices, Claude Code and Codex workers
   research_threads.py    # interactive Codex sessions, private checkouts and joins
+  research_mcp.py        # personal MCP server grants and Codex settings for one thread
   research_permissions.py # interactive read grant, protected credentials and scratch
   research_turn.py       # first-turn worker, live terminal relay and deadline
   thread_reads.py        # private stdio adapter for a thread's scoped live sm reads
@@ -1117,6 +1132,10 @@ sm -i <project> record-chief     # collect usage and backfill chief transcript m
 sm -i <project> research-thread open "Storage options" --framing-file question.md --ref index.md
 sm -i <project> research-thread open "Storage options" --idle  # start from the terminal
 sm -i <project> research-thread list  # first-turn states, titles and join commands
+sm -i <project> research-thread servers [<id>]  # available names and optional thread grants
+sm -i <project> research-thread allow <id> notes  # apply at the next terminal join
+sm -i <project> research-thread remove <id> notes
+sm -i <project> research-thread open "Search notes" --framing-file question.md --allow-server notes --unattended
 sm -i <project> research-thread close <id>  # stop and retire an unjoined session
 sm -i <project> call research_ask 'question=Which options are supported?' agent=codex
 sm -i <project> call research_get id=q-37  # read the question and sourced report
@@ -1351,7 +1370,9 @@ disconnects. The local Responses fixture in `tests/test_research_turn.py` exerci
 both live steering and native approval prompts. For an idle or released thread,
 join resumes at the recorded checkout with
 `--no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search`.
-Keep `-a never` and the saved profile when the opening event lacks `join_policy`.
+When the opening lacks `join_policy`, keep the saved profile and `-a never`
+unless a personal server is allowed. For that join enable only
+`mcp_elicitations` in Codex’s granular approval policy.
 Use the single-command approval in tests. A prefix rule can approve commands
 in future sessions. See [interactive research](docs/spec.md#interactive-research-threads).
 Its project layer selects
@@ -1360,6 +1381,14 @@ line causes `account/read` to fail while loading workspace requirements at TUI s
 With a local Responses fixture, a terminal join read an item created after open.
 The desktop app's bundled app-server (0.179.0-alpha.5.1) resumed by ID with
 manual approvals, saw a new label and lost access at close. This checks the runtime.
+
+With the fake server and local Responses fixture in `tests/test_research_mcp.py`,
+both runtimes merged the private approval settings with the inherited transport.
+Set the server default and per-tool overrides to `prompt`. Codex asked even for
+a read-only tool. A live reload can start discovery without making the server
+usable by the current turn. Keep its list fixed and apply changes on a fresh
+resume. Direct app resumes skip sm's refresh, so rejoin in a terminal after
+changing grants or Codex settings.
 
 To exercise interactive research from the source checkout on the mini, run
 `uv run --frozen ops/test-research-thread.py --check`. The sandbox checks use fake
