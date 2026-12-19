@@ -15,9 +15,9 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief delegates worktree and open-PR questions to the investigator.
 - **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's approach to working with sm in `direction.md`. Project context supplies his product intent. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
-- **Handles, not files.** Internal agent roles change control state through typed MCP tools. The server limits which tools each role may call. Outside threads can submit briefs to the chief's inbox with the local CLI.
+- **Handles, not files.** Internal agent roles change control state through typed sm tools. MCP and the local Codex compactor use the same role-checked handles. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Each headless role rebuilds its context from the store, does one job, and exits. Interactive chief conversations live for the duration of a session.
-- **Codex implements, Claude plans.** Claude fills the chief, shaper, lesson reviewer and wiki compactor roles. The implementer defaults to a Codex app-server thread. Background research defaults to Claude and can run on Codex.
+- **Codex implements, Claude plans.** Claude fills the chief, shaper and lesson reviewer roles. The implementer defaults to a Codex app-server thread. Background research, incremental wiki compaction and completion records each default to Claude and can run on Codex.
 - **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The implementer receives no sm ids, wiki pages, tensions, completion formats, markers or MCP access. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
@@ -40,7 +40,8 @@ flowchart TB
     Shaper["Shaper<br/>claude -p, on signal or daily"] --> MCP
     Research["Researcher<br/>Claude or Codex, one question"] --> MCP
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
-    Compactor["Compactor<br/>claude -p, daily"] --> MCP
+    Compactor["Compactor<br/>Claude or Codex, daily"] -->|Claude| MCP
+    Compactor -->|Codex via local sm handles| Store
     MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
@@ -56,7 +57,7 @@ flowchart TB
   Harvester -->|"harvest pipe: completion record"| Store
 ```
 
-Internal roles use the MCP server for control operations. The chief can inspect live
+Internal roles use role-checked handles for control operations. The chief can inspect live
 state through the sandboxed `sm` CLI and change named settings through a separate
 local tool with your approval. The dispatcher sends approved packets out to the
 implementer as plain briefs, and the harvester brings
@@ -194,6 +195,31 @@ label the shaper chooses execution. `packet_revise` can add an item labelled `at
 only to an attached packet, before or after go. Label edits on existing packet members
 leave the packet unchanged. Justin can override execution on go with `packet_decide`.
 
+### Headless Codex roles
+
+Research, incremental compaction and completion share one app-server launcher.
+Each role supplies its guidance, tool grants, web policy, limits and optional
+output schema. A preflight starts a thread without a task, credential or tool
+grant before saving Codex compactor or completion settings, or queuing Codex
+research. A signed-out account or incompatible configuration stops the operation.
+Repeat the checks at launch before sending any work. Never switch agents on error.
+
+Check the account and the provider's model and effort catalog in an empty directory.
+Start the worker with a temporary single-model catalog outside that directory.
+Disable model-supplied tools including code mode, patching and delegation.
+Disable the shell, project instructions, skills, environment access, hooks, apps,
+plugins and inherited MCP servers. Check the effective configuration and the
+ephemeral thread's active read-only profile with local network access off.
+Verify the MCP inventory against the exact grant before the turn. Decline client
+requests except the role's registered dynamic tools for that thread and turn.
+Only research gets native web search or a bearer. Pass it in `thread/start` on
+private stdin. Keep credentials, raw protocol messages and errors out of logs.
+
+One turn can include multiple model responses. Count distinct cumulative
+`thread/tokenUsage/updated` reports and keep the latest totals, separating
+cached input. A successful run requires usage and a completed turn.
+`run_recorded` includes the agent, model, effort, token counts, duration and exit.
+
 ### Background research
 
 The chief records Justin’s “go find out, tell me later” question verbatim with optional
@@ -225,10 +251,7 @@ The packet file server checks worktree eligibility on every call.
 Claude runs once in print mode with a private temporary MCP configuration, WebSearch
 and WebFetch. Its read hook confines built-in file tools to the published copy.
 
-Codex runs one ephemeral app-server thread in an empty directory. Disable inherited
-MCP servers, project instructions, shell and login shell, hooks, apps, plugins and
-subagents. Check effective settings and the active read-only permission profile with
-local network access off. Use native live web search. The private file server reads
+Codex uses the headless launcher with native live web search. The private file server reads
 published code through the current publication slot and refuses symlinks, hard-linked
 files and Git metadata. Pass the bearer only over stdin in the thread's sm MCP
 configuration. Allow only the named tools on the two research servers and verify
@@ -249,9 +272,7 @@ The run has 20 model responses and a 600-second wall-clock limit. `research_fini
 on a harness error, missing report or interrupted worker. Each claim gets one attempt.
 Stopped questions remain visible with their reason. Justin can ask again as a new question.
 `run_recorded` names the research agent and records usage. Claude reports cost and
-tokens in its JSON result. Codex reports cumulative token totals within its single
-turn. Count distinct usage updates toward the response limit and store the latest
-totals with cached input counted separately. A Codex run without usage cannot succeed.
+tokens in its JSON result. Each distinct Codex usage update counts toward the response limit.
 
 The chief’s `status` lists open questions, stopped attempts and answers since its last look,
 tracked by the `chief:research` cursor. Each entry names the agent, as do `sm runs` and
@@ -618,7 +639,7 @@ deadline. Justin can read the reason later or file the idea as new intake.
 
 The MCP server exposes these tools, and each client's role token decides which ones it can call. Tools record control state by appending events. The projector writes the index. Configuration lives in the instance's private TOML file.
 
-The MCP roles are **chief** (the interactive Claude session you talk to), **research** (headless Claude or Codex), **shaper**, **reviewer** and **compactor** (headless Claude). The implementer has no sm token or tools. The dispatcher, harvester and completion writer call the core library directly.
+The MCP roles are **chief** (the interactive Claude session you talk to), **research** (headless Claude or Codex), **shaper**, **reviewer** and **compactor**. The Codex compactor uses a subset of the same registered tools through the local worker. The implementer and completion model have no sm token or tools. The dispatcher and harvester call the core library directly.
 
 Role checks apply to reads and writes. The chief is your right hand for the project. It reads all control state, brings recent work into discussions about direction and uses your direction and taste to help coordinate the agents. You can move between asking for a fix and thinking through the underlying problem in the same conversation. The chief captures intake when you ask or when concrete work clearly emerges. While you're exploring, it can offer to capture a thought. It records decisions, tension answers and lesson closures only on your explicit word.
 
@@ -733,7 +754,7 @@ Each role has a defined trigger, input and output.
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
 | Research | `claude -p` or an ephemeral Codex app-server thread with `prompts/investigator.md` and `prompts/research.md` | one chief question, picked up on the minute | investigator reads and web tools | the assigned question’s report |
 | Lesson reviewer | `claude -p` with `prompts/reviewer.md` | weekly, with eligible lessons | lessons, packets, later events, wiki and sm guidance | lesson proposals |
-| Wiki compactor | `claude -p` with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with page writes and deletions, a summary, acknowledged sources and the cursor |
+| Wiki compactor | `claude -p` or an ephemeral Codex thread with `prompts/compactor.md` | timer (daily), or 5+ pending deltas, or a compact request | `wiki_pending`, `wiki_read` | one `wiki_publish` with page writes and deletions, a summary, acknowledged sources and the cursor |
 
 Rules that keep runs safe:
 
@@ -857,13 +878,18 @@ The agent receives `# <title>`, the body, and Justin's decision note (in his wor
 
 ### Completion record (written by sm at merge)
 
-When a packet's PRs have merged, the harvester runs a short headless Claude pass (`prompts/completion.md`, no tools, structured output). It reads the brief, then Justin's amendments (the recorded answer and full reply for each) and his delivered chief steers and PR feedback in sequence order. It compares this guidance with the merged PRs' titles, descriptions and diffs and receives the list of wiki pages. Its output includes the following fields.
+When a packet's PRs have merged, the harvester runs one short headless pass on Claude or Codex (`prompts/completion.md`, no tools or web access, structured output). It reads the brief, then Justin's amendments (the recorded answer and full reply for each) and his delivered chief steers and PR feedback in sequence order. It compares this guidance with the merged PRs' titles, descriptions and diffs and receives the list of wiki pages. Its output includes the following fields.
 
 - `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
 - `changes`: notable changes by area
 - `decisions`: choices the brief didn't settle
 - `follow_ups`: work it suggests or leaves undone
 - `wiki_delta`: `{page, change}` facts for the compactor
+
+Codex receives the schema as `turn/start.outputSchema` with both object shapes
+closed to extra properties. Validate the final assistant JSON against that schema
+and pass it through the same field cleanup as Claude. The default deadline is
+900 seconds. Missing or invalid output counts as a failed run.
 
 Follow-ups are banked in the record, not added to intake, so they never reach the shaper on their own (its bias to build would otherwise turn small ones into proposals). When Justin wants to, he reviews them with the chief (`followup_list`), and any worth doing become intake in his words. If the pass fails, the merge is still recorded with the PR titles as the summary and no follow-ups or delta. Reading the diff rather than the agent's own account keeps the wiki tied to what changed, at the cost of one small run per merge.
 
@@ -1028,9 +1054,18 @@ should become intake. Run `sm -i <project> verify` and have Justin read the inde
 
 A managed run records its starting event sequence. The compactor reads pending sources through that boundary, the affected pages and the open tensions. It folds successive deltas on a topic into one description in place. Each page keeps its event provenance in `source_seqs`. One `wiki_publish` call commits the page replacements, any `page_deleted` events, a brief summary, the source acknowledgements and the cursor. A deletion names the page in the event subject. Deleting a missing path is a no-op. When no pages change, the summary explains why the wiki was already current. A later arrival waits for the next batch. A concurrent wiki edit invalidates the starting snapshot and leaves the batch pending for retry. Bootstrap and manual maintenance can still use the individual page handles.
 
+The Codex compactor has only `wiki_pending`, `wiki_read` and `wiki_publish`.
+The worker binds their registered schemas to the local `compactor:<run id>`
+caller and restricts pending reads to the starting sequence. It holds the proposed
+publication in memory until the turn succeeds. It then runs the usual atomic
+`wiki_publish` checks and looks for `wiki_compacted` from that caller. A timeout,
+failed turn, rejected batch or missing publication records a failure and leaves
+the wiki, cursor and pending sources intact. The response limit is 96 and the
+default deadline is one hour. `sm tick compactor --timeout` sets the deadline in seconds.
+
 The per-page unified diff covers all writes and deletions in a publication. The starting sequence identifies the snapshot used for comparison and the `wiki_compacted` sequence identifies the batch. The derived index keeps the five latest diffs, including empty diffs for completed passes with no text changes. The page revisions in the append-only log allow replay without retaining a second permanent copy of every snapshot or patch.
 
-A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. The compactor rebuilds a candidate from those sources, the decision log, open tensions and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. The diff shows PR-by-PR prose replaced by current behavior and any stored `in-flight.md` or `log.md` pages as proposed removals. The comparison leaves the stored pages intact.
+A separate weekly job uses the harvest pipe to export regular tracked files at one fetched base-branch revision into a temporary directory. Weekly and manual rebuilds use Claude. When incremental compaction uses Codex, rebuilds select the compactor’s default Claude model and effort. The compactor rebuilds a candidate from those sources, the decision log, open tensions and the page outline. It receives read-only file tools for this pass and an empty MCP configuration. The job records the revision, wiki sequence, and differences for review. The diff shows PR-by-PR prose replaced by current behavior and any stored `in-flight.md` or `log.md` pages as proposed removals. The comparison leaves the stored pages intact.
 
 The compactor reads Justin's direction for context. Both manual and batch writes refuse edits to `direction.md`, its deletion or removal of its index link. Rebuild comparison and application use only compactor-maintained pages. sm discards generated direction content and includes the link to the stored page in the candidate index.
 
@@ -1137,7 +1172,7 @@ When a model has no tier metadata, its tier accepts text under the CLI's syntax 
 The role rows carry the role name, supported agents and defaults. Switching agents
 replaces draft model and effort choices with that agent’s defaults. Undoing the
 switch clears the dependent edits. Claude uses text entry for the model and a list
-of efforts. Codex research uses the catalog and the draft’s research model.
+of efforts. Codex roles use the catalog and each role’s own draft model.
 The implementer effort and tier menus use the draft’s implementer model. Choosing a model
 shows its supported options. A named route has its own model and effort menus and
 inherits the draft’s implementer tier. The editor flags conflicts and lets Justin
@@ -1767,11 +1802,11 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - On upgrade, sm pins missing hand-off settings for each Codex app-server instance and prints the values. The first plain `sm config` or app-server hand-off also bootstraps them. An ephemeral thread resolves the existing Codex settings in the project without starting a model turn. If Codex returns a null effort, sm looks up the resolved model's default effort in its provider's catalog. A fresh hand-off reads the pins and applies any active instance overrides. A named route supplies its model and effort. A chief pin overrides its explicit keys. Dispatch rechecks the resulting combination against the current catalog. If the named route is absent or the check fails, it records the reason in the run log and starts with the effective instance defaults. For a routed packet, replies and PR turns reuse the latest recorded run settings. Unrouted packets read current instance settings for a new turn. Expiry takes effect on the next read and requires no scheduled job. A running turn keeps the settings it started with.
 - On hand-off thread start and resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. At kickoff it also records the requested model or effort and the applied route for `sm routes`. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. Attached planning uses the harness settings. For interactive joins, see “Joining implementation work”.
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` using a private MCP config file. Research receives a per-run credential. For configured roles, `sm mcp-config <role>` prints the client configuration.
-- `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` control each managed launch. The chief and shaper independently default to Claude with `--model opus --effort medium`. The compactor (including rebuilds), completion writer, lesson reviewer and background research default to Claude with `--model claude-opus-5-5 --effort medium`. Their role keys are `compactor`, `completion`, `reviewer` and `research`. Only research also supports Codex, with `gpt-6.1-terra` and `high` passed to thread start.
+- `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` control each managed launch. The chief and shaper independently default to Claude with `--model opus --effort medium`. The compactor (including rebuilds), completion writer, lesson reviewer and background research default to Claude with `--model claude-opus-5-5 --effort medium`. Their role keys are `compactor`, `completion`, `reviewer` and `research`. Choosing Codex for `compactor` or `completion` selects `gpt-6.3-astra` at `low`. Choosing Codex for `research` selects `gpt-6.1-terra` at `high`.
 - `sm config`, the chief’s approved settings tool and Project Settings use the same edit validation. `config_view.agents` groups the effective fields by role. A custom role command appears as `custom` and disables role edits. Never infer settings from its private arguments. Implementer pins and routes have their own controls.
 - An agent switch clears the model and effort before applying any explicit edits in the same batch. Validate the final pair against the Codex catalog or check Claude model syntax (a `claude-` ID or `opus`, `sonnet`, `haiku`, optionally with `[1m]`) and the CLI effort levels `low`, `medium`, `high`, `xhigh`, `max`. Refuse unsupported agents with the available choices. Never substitute another agent.
 - Only the chief’s own role settings enter its launch fingerprint. Workers resolve settings on the next run. `run_recorded` and `sm runs` use the reported model from Claude JSON, transcript messages or the Codex thread and the requested value if absent. Use the requested effort unless the agent reports one. Mark custom runs as custom. Missing fields in historical records stay unknown except for the research agent default.
-- The shaper without a repo, weekly reviewer and incremental compactor run with only the instance’s MCP tools: `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
+- The shaper without a repo, weekly reviewer and Claude incremental compactor run with only the instance’s MCP tools via `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - For the default Codex app-server implementer, the dispatcher creates a detached worktree at the selected target (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. The first message carries the brief and either the hand-off merge instruction or the attached planning instruction. Attached execution requires the resumable app-server harness. A hand-off can use a configured harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); a hand-off with a dependency or auto policy launches that harness from a detached checkout of its fetched target. The dispatcher identifies the harness's new checkout by its packet-specific name or the worktree paths in that harness's Git setup trace. With concurrent hand-offs, an ambiguous checkout needs Justin. sm finds PRs on the worktree’s current branch and on earlier branches in its stack. It excludes branches checked out in other worktrees. The codeline's own agent guidance governs how the agent sets up, verifies, commits and performs a merge. The agent names its branch unless dispatch supplied a managed stack branch.
 - When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry, which remains after cleanup. Repeated preparation reuses the entry.
 - For dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
