@@ -104,7 +104,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results and harvester for merged project integrations |
 | request | shape_requested, compact_requested, hold_review_requested | chief on explicit request, `system:upgrade` for the one-time hold review |
-| run | run_recorded, shaper_input_measured | headless runners at exit, the hourly chief usage recorder, and the server on a shaper run's context and wiki reads |
+| run | run_recorded, shaper_input_measured, chief_context_measured | headless runners at exit, the hourly chief usage recorder, and the server on a shaper run's context and wiki reads |
 
 ### The derived index
 
@@ -131,10 +131,11 @@ The projector applies each event to the index tables in the same transaction as 
 - **pending_deltas:** completion events not yet ingested into the wiki.
 - **runs** stores the role, subject, exit code when available, duration, tokens, cost and turns for each run. Role runs include the agent, model and effort when recorded. Chief runs also carry a code-read count. Implementer runs carry the base commit and context version when recorded.
 - **chief_usage_receipts** stores the token counts already recorded for each Claude response ID and the IDs of code-reading tool calls. Replay rebuilds these from chief run events.
+- **chief_context** stores main chief transcript measurements in first-observed order, keyed by kind and ID. See [Chief context and cost](#chief-context-and-cost).
 
 Read positions live outside the projection. `cursors` holds the last event sequence processed by each role.
 `shaper_intake_reads` pairs a shaping snapshot's event sequence with its intake creation-time cutoff.
-`run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. The recorder commits its cursor and any run event in one SQLite transaction.
+`run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. `chief_context_cursors` holds the measurement offset, chief agent setting and whether a call has appeared for each opaque transcript ID. The recorder commits the cursors and events in one SQLite transaction.
 
 ### Item coverage
 
@@ -1936,6 +1937,59 @@ bytes, open and held intake, packets outside the merged, rejected, abandoned and
 Ratios show USD per KiB or per entry. The shaper table pairs measured inputs with each
 run's cost. Runs predating measurement still contribute to the other views.
 
+### Chief context and cost
+
+`sm -i <project> chief-tokens --days 30` reads the main chief’s recorded measurements
+for UTC calendar days through today. The chief can run it in the shell. The default
+is 30 days. Add `--calls` for the complete call timeline or `--json` for all results,
+tools, calls and boundaries. The command opens the database read-only. The hourly
+`sm record-chief` pass collects the data. Run that command in Terminal to refresh
+immediately. Investigator runs contribute to `spend` and `runs` separately and stay
+outside `chief-tokens`.
+
+- Use the transcript timestamp of the first response block and the reported model.
+  Count one call per response ID. Keep the maximum observed value for each usage
+  counter across provisional blocks. Total input tokens include uncached input,
+  cache reads and cache writes. Show output, five-minute writes and one-hour writes
+  separately. Derive a missing write bucket only when the total and other bucket
+  establish it or the total is zero. Use the chief price table for estimated USD.
+- Show the median and nearest-rank p90 across measured calls. Cache hit share divides
+  total reads by total input for those calls. Average estimated cost over priced
+  calls. Give both sample sizes. Mark missing values unknown (JSON null). Use
+  transcript time for the window, falling back to the next call for an undated
+  result or boundary. Count records with no usable date separately.
+- Rank the ten largest results and ten tools with the most measured bytes. Pair
+  each user message’s `tool_result` with its `tool_use` by ID and with the next
+  distinct response in that session before a boundary. Count UTF-8 bytes of the
+  delivered text and decoded bytes of base64 blocks. Count the preview when Claude
+  Code persists a large output. Ignore raw `toolUseResult`, saved files and message
+  wrappers. Use the length of a returned JSON array or a recognized collection
+  such as `items`, `result` or `events` when available. Keep byte counts independent
+  of token accounting.
+- Show session starts and `compact_boundary` entries with their timestamp, recorded
+  manual or automatic trigger and actual adjacent calls’ total input. A pre-lookup
+  size requires a first call with no intervening result. Record the summary message’s
+  byte size when present. Claude Code does not itemize instruction, tool definition
+  or summary tokens. List the tools and sizes feeding the next two calls and mark
+  rapid refill when either input rises at least 20,000 tokens from the first
+  post-compaction call.
+- Label **likely expiry** when consecutive calls on the same model and side of a
+  boundary lose cached input and the new writes cover the loss. Compare the previous
+  reads plus writes with current reads. Require an hour between calls, or five
+  minutes when the previous writes were five-minute only or their five-minute
+  portion covers the loss. Report the gap, estimated cost of all writes and estimated
+  call cost. The transcript cannot prove the cause of a miss or isolate the cost of
+  rewriting old content from the cost of adding new content.
+
+On first collection read each surviving main transcript from byte zero, including
+the part before its usage cursor. Only the suffix past that cursor can add usage
+to `runs`. Save up to 250 measurements per `chief_context_measured` event. Keep
+identifiers, names, timestamps, triggers, counts and sizes only. Replay by response,
+tool use, result and boundary IDs preserves the first position of a corrected
+response. Copied history contributes no duplicate observations. Recording the
+events and advancing both cursors is atomic per file. Measurements survive Claude
+Code pruning and index rebuilds.
+
 ### Comparing hand-off routes
 
 `sm -i <project> routes --since YYYY-MM-DD` includes hand-offs whose first recorded
@@ -2543,7 +2597,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   to Justin in Terminal or the Mac app. The grant lasts for that command only.
   No production access is configured.
 - A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
-  `routes`, `spend`, `snapshot`, `heartbeat`, `config` and `config KEY`.
+  `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config` and `config KEY`.
   The launcher validates every request, including those sent directly by
   project code. It runs the installed CLI for the fixed instance, redacts
   role tokens in the response and preserves the usual CLI history with

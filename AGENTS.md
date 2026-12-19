@@ -404,6 +404,8 @@ src/shape_manipulator/
   chief_config.py        # shell read socket and separate chief settings tool
   investigator_files.py  # investigator worktree reads and searches, paged service log
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
+  chief_measurements.py  # content-free transcript measurements and backfill
+  chief_tokens.py        # read-only chief context and cost report
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
@@ -947,8 +949,15 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   Other hosts require Justin's approval in either client. Manual mode uses
   the sandbox network prompt. In auto, check the command's `allowed_domains`
   and show Justin the extra hosts, including those absent from the command text.
+- **Chief context.** The hourly recorder measures the main transcript alongside
+  usage. Backfill from byte zero using the separate measurement cursor. Keep the
+  usage cursor and run totals independent. Batch measurements in
+  `chief_context_measured` events. Keep only identifiers, names, times, triggers,
+  counts and sizes. Measure delivered tool content in bytes. The read-only
+  `chief-tokens` report uses response usage for tokens and the chief price table
+  for estimates. Exclude investigator calls and label inferred expiry.
 - **Chief CLI reads.** The launcher's private Unix socket accepts `sm status`, `work`,
-  `events`, `runs`, `routes`, `spend`, `snapshot`, `heartbeat` and `config [KEY]` for
+  `events`, `runs`, `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat` and `config [KEY]` for
   this instance. Shell status preserves cursors. Help and `sm --version` run locally.
   Use the chief's MCP tools for decisions. No shell command can request a state change
   on the socket or write the live database.
@@ -1081,7 +1090,8 @@ sm -i <project> notices --after 0 --json  # read the first Inbox page
 sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
-sm -i <project> record-chief     # collect new chief transcript usage now
+sm -i <project> chief-tokens     # main chief context and estimated cost (--days N, --calls, --json)
+sm -i <project> record-chief     # collect usage and backfill chief transcript measurements
 sm -i <project> research-thread open "Storage options" --framing-file question.md --ref index.md
 sm -i <project> research-thread open "Storage options" --idle  # start from the terminal
 sm -i <project> research-thread list  # first-turn states, titles and join commands

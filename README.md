@@ -228,6 +228,12 @@ merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The re
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 how much context each measured shaper run received.
 
+Use `sm -i <project> chief-tokens --days 30` to see the main chief’s largest tool
+results in bytes, input tokens per call, estimated cost, compactions and likely
+cache rewrites. Add `--calls` for the full timeline or `--json` for all measurements.
+The hourly recorder backfills surviving transcripts. Run `sm -i <project> record-chief`
+to refresh now. See [Chief context and cost](docs/spec.md#chief-context-and-cost).
+
 Use `sm -i <project> config routes` to list hand-off models and efforts, with `default` first.
 Set any route with `sm -i <project> config routes.default MODEL --effort high`, replacing
 `default` with a name such as `light` or `complex` as needed. Omit `--effort` to use the

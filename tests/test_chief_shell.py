@@ -344,6 +344,8 @@ def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monk
 
         assert sm("--version").startswith("sm ")
         assert "demo: 0 ideas" in sm("status")
+        assert json.loads(sm("chief-tokens", "--days", "7", "--json"))["summary"]["calls"] == 0
+        assert "chief shell" in sm("record-chief", code=2)
         assert cli.main(["-i", "demo", "add", "from outside the shell"]) == 0
         assert "demo: 1 idea" in sm("-i", "demo", "status")
         assert "demo: 1 idea" in sm("-i", "dem", "status")
