@@ -7,11 +7,13 @@ let json = #"""
    "pinned":"second","note":"Next turn.","editable":true},
   {"key":"routes.light","title":"light","value":"first","effort":"low","note":"Next kickoff.","editable":true},
   {"key":"implementer.reasoning_effort","title":"Effort","value":"high","note":"Next turn.","editable":true},
-  {"key":"implementer.service_tier","title":"Tier","value":"fast","note":"Next turn.","editable":true}
+  {"key":"implementer.service_tier","title":"Tier","value":"fast","note":"Next turn.","editable":true},
+  {"key":"routes.default","title":"Default route","value":"first","effort":"high","note":"Uses defaults."}
 ]}]}
 """#
 let settings = try JSONDecoder().decode(InstanceSettings.self, from: Data(json.utf8))
-let rows = settings.groups[0].rows
+let rows = settings.groups[0].visibleRows
+precondition(rows.count == 6 && rows[2].editable == true && !rows.contains { $0.isDefaultRoute })
 precondition(rows[0].editable == nil && rows[0].displayed == "7")
 var route = SettingEdit(rows[1])
 route.name = "small"
@@ -163,3 +165,45 @@ roleDraft.remove(model.key)
 precondition(roleDraft.value(model.key) == "first")
 roleDraft.remove(agent.key)
 precondition(roleDraft.edits.isEmpty && roleDraft.value(model.key) == "sonnet")
+
+let routesJSON = #"""
+{"revision":"routes","groups":[{"title":"Hand-offs and implementers","rows":[
+  {"key":"routes.default","title":"Route · default","value":"second","effort":"low","note":"Next kickoff.",
+   "editable":true,"overrides":{"model":{"until":"2030-01-02T12:00:00Z","pinned":"first"},
+   "reasoning_effort":{"until":"2030-01-02T13:00:00Z","pinned":"high"}}},
+  {"key":"routes.light","title":"Route · light","value":"second","effort":"low","note":"Next kickoff.","editable":true},
+  {"key":"routes.complex","title":"Route · complex","value":"first","effort":"high","note":"Next kickoff.","editable":true},
+  {"key":"routes.NAME","title":"Add route","note":"Next kickoff.","editable":true},
+  {"key":"implementer.service_tier","title":"Service tier (all routes)","value":"default","note":"Next kickoff.","editable":true}
+]}]}
+"""#
+let routeSettings = try JSONDecoder().decode(InstanceSettings.self, from: Data(routesJSON.utf8))
+let routeRows = routeSettings.groups[0].visibleRows
+precondition(routeRows.map(\.key) == ["routes.default", "routes.light", "routes.complex", "routes.NAME", "implementer.service_tier"])
+let standard = routeRows[0]
+precondition(!standard.removable && routeRows[1].removable && routeRows[1].overrideFields.isEmpty)
+precondition(standard.displayed == "second (until 2030-01-02T12:00:00Z, then first) · low (until 2030-01-02T13:00:00Z, then high)")
+var routeDraft = SettingsDraft(routeSettings)
+var savedPair = SettingEdit(standard)
+precondition(savedPair.value == "first" && savedPair.effort == "high" && savedPair.proposed == standard.displayed)
+savedPair.clear = true
+routeDraft.stage(savedPair, replacing: standard.key)
+precondition(routeDraft.edits.isEmpty)
+savedPair.clear = false
+savedPair.effort = "low"
+routeDraft.stage(savedPair, replacing: standard.key)
+let savedChanges = try changes(routeDraft.arguments(restart: false))
+precondition(savedChanges == ["routes.default": ["value":"first", "effort":"low"]])
+precondition(routeDraft.implementerValue("model") == "second")
+precondition(ModelSelection(edit: SettingEdit(routeRows[4]), draft: routeDraft, catalog: catalog).values == ["default"])
+routeDraft.remove(standard.key)
+var temporary = SettingEdit(standard.overrideFields[0])
+temporary.clear = true
+routeDraft.stage(temporary, replacing: temporary.key)
+precondition(routeDraft.implementerValue("model") == "first")
+precondition(temporary.payload.clear == true)
+temporary.clear = false
+temporary.until = "19:00"
+routeDraft.stage(temporary, replacing: temporary.key)
+let timedChanges = try changes(routeDraft.arguments(restart: false))
+precondition(timedChanges == ["implementer.model": ["value":"second", "until":"19:00"]])

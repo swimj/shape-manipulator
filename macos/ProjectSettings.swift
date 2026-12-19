@@ -126,7 +126,7 @@ struct ProjectSettings: View {
             }
             ForEach(current.base.groups, id: \.title) { group in
                 Section {
-                    ForEach(group.rows) { row in
+                    ForEach(group.visibleRows) { row in
                         let change = current.edit(for: row.key)
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
@@ -143,8 +143,18 @@ struct ProjectSettings: View {
                             }.help(row.key)
                             Spacer()
                             if row.editable == true {
+                                if row.isDefaultRoute {
+                                    Menu("Overrides") {
+                                        ForEach(row.overrideFields) { field in
+                                            Button(field.title + "…") {
+                                                selected = current.edit(for: field.key) ?? SettingEdit(field)
+                                            }
+                                        }
+                                    }.fixedSize().disabled(loadingCatalog || change != nil)
+                                }
                                 Button(row.adding ? "Add…" : "Edit…") { selected = change ?? SettingEdit(row) }
-                                    .disabled(loadingCatalog && current.usesCodex(row))
+                                    .disabled((loadingCatalog && current.usesCodex(row)) ||
+                                              row.overrideFields.contains { current.edit(for: $0.key) != nil })
                                     .accessibilityLabel("Edit \(row.title)")
                             }
                         }.padding(.vertical, 4)
@@ -282,7 +292,9 @@ private struct EditSetting: View {
                     if duplicate { Text("That route exists. Edit it from the list.").foregroundStyle(.red) }
                 } else if row.isRunbook && row.value != nil {
                     Toggle("Clear managed service", isOn: $edit.clear)
-                } else if row.isRoute || row.until != nil {
+                } else if row.isDefaultRoute && row.overrides != nil {
+                    Text("Edit the saved route. Temporary overrides stay in effect until they expire.")
+                } else if row.removable || row.until != nil {
                     Toggle(row.isRoute ? "Remove this route" : "Restore permanent pin", isOn: $edit.clear)
                 }
                 if !edit.clear {
@@ -319,8 +331,10 @@ private struct EditSetting: View {
                                 Text("Service tiers · \(tiers.joined(separator: ", "))").font(.caption)
                             }
                         }
-                        TextField("Until", text: $edit.until, prompt: Text("Optional · HH:MM on mini or ISO date and time"))
-                        Text("Leave blank to set a permanent pin and clear any override.").font(.caption)
+                        TextField("Until", text: $edit.until, prompt: Text("HH:MM on mini or ISO date and time"))
+                        if !draft.isRouteOverride(row) {
+                            Text("Leave blank to set a permanent pin and clear any override.").font(.caption)
+                        }
                     }
                     if let conflict = selection?.conflict {
                         Text(verbatim: conflict).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -338,6 +352,7 @@ private struct EditSetting: View {
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
                     .disabled(duplicate || (row.adding && edit.name.isEmpty) || (!edit.clear && edit.value.isEmpty)
+                              || (draft.isRouteOverride(row) && !edit.clear && edit.until.isEmpty)
                               || (draft.edit(for: initial.key) == nil && edit.proposed == row.displayed))
             }
         }.padding(24).frame(width: 460)

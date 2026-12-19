@@ -411,12 +411,21 @@ struct InstanceSettings: Codable {
         let title: String
         let description: String?
         let rows: [Setting]
+
+        var visibleRows: [Setting] {
+            // Older minis edit the two aliases and send a redundant read-only route.
+            guard rows.contains(where: { $0.key == "implementer.model" }) else { return rows }
+            return rows.filter { !$0.isDefaultRoute || $0.editable == true }
+        }
     }
     let revision: String
     let groups: [Group]
 
     func implementerValue(_ key: String) -> String? {
-        groups.lazy.flatMap(\.rows).first { $0.key == "implementer." + key }?.value
+        let rows = groups.lazy.flatMap(\.rows)
+        if let alias = rows.first(where: { $0.key == "implementer." + key }) { return alias.value }
+        let route = rows.first { $0.isDefaultRoute }
+        return key == "model" ? route?.value : key == "reasoning_effort" ? route?.effort : nil
     }
 }
 
@@ -439,6 +448,41 @@ struct Setting: Codable, Identifiable {
     let claudeEfforts: [String]?
     let role: String?
     let editable, restart: Bool?
+    struct Override: Codable {
+        let until: String
+        let pinned: String?
+    }
+    let overrides: [String: Override]?
+
+    var isDefaultRoute: Bool { key == "routes.default" }
+    var removable: Bool { isRoute && !adding && !isDefaultRoute }
+
+    var overrideFields: [Setting] {
+        guard isDefaultRoute && editable == true else { return [] }
+        return ["model", "reasoning_effort"].map { field in
+            let active = overrides?[field]
+            return Setting(key: "implementer." + field,
+                           title: field == "model" ? "Temporary model" : "Temporary effort",
+                           note: "Applies to the default route until the specified time.",
+                           value: field == "model" ? value : effort, effort: nil, pinned: active?.pinned, until: active?.until,
+                           choices: nil, defaults: nil, claudeEfforts: nil, role: nil,
+                           editable: true, restart: restart, overrides: nil)
+        }
+    }
+
+    func saved(_ field: String) -> String? {
+        if let active = overrides?[field] { return active.pinned }
+        return field == "model" ? value : effort
+    }
+
+    func routeLabel(model: String?, effort: String?) -> String {
+        func label(_ field: String, _ saved: String?, _ effective: String?) -> String {
+            let fallback = saved ?? "(unpinned)"
+            guard let active = overrides?[field] else { return fallback }
+            return "\(effective ?? "(unpinned)") (until \(active.until), then \(fallback))"
+        }
+        return label("model", model, value) + " · " + label("reasoning_effort", effort, self.effort)
+    }
 
     var id: String { key }
     var isRoute: Bool { key.hasPrefix("routes.") }
@@ -448,7 +492,7 @@ struct Setting: Codable, Identifiable {
     var displayed: String {
         if adding { return "(unset)" }
         let current = value ?? (isRoute || implementer ? "(unpinned)" : "(unset)")
-        if isRoute { return current + " · " + (effort ?? "(unpinned)") }
+        if isRoute { return routeLabel(model: saved("model"), effort: saved("reasoning_effort")) }
         if let until { return "\(current) (until \(until), then \(pinned ?? "(unpinned)"))" }
         return current
     }
@@ -465,8 +509,8 @@ struct SettingEdit: Identifiable {
 
     init(_ setting: Setting) {
         self.setting = setting
-        value = setting.value ?? ""
-        effort = setting.effort ?? ""
+        value = setting.saved("model") ?? ""
+        effort = setting.saved("reasoning_effort") ?? ""
         until = setting.until ?? ""
     }
 
@@ -474,8 +518,13 @@ struct SettingEdit: Identifiable {
     var proposed: String {
         if clear && setting.isRunbook { return "(unset)" }
         if clear { return setting.isRoute ? "(removed)" : setting.pinned ?? "(unpinned)" }
-        if setting.isRoute { return value + " · " + (effort.isEmpty ? "catalog default" : effort) }
-        if !until.isEmpty { return "\(value) (until \(until), then \(setting.pinned ?? setting.value ?? "unpinned"))" }
+        if setting.isRoute {
+            return setting.routeLabel(model: value, effort: effort.isEmpty ? "catalog default" : effort)
+        }
+        if !until.isEmpty {
+            let saved = setting.until == nil ? setting.value : setting.pinned
+            return "\(value) (until \(until), then \(saved ?? "(unpinned)"))"
+        }
         return value
     }
 
@@ -506,6 +555,11 @@ struct SettingsDraft {
 
     func value(_ key: String) -> String? {
         edit(for: key)?.value ?? base.groups.lazy.flatMap(\.rows).first { $0.key == key }?.value
+    }
+
+    func isRouteOverride(_ row: Setting) -> Bool {
+        (row.key == "implementer.model" || row.key == "implementer.reasoning_effort")
+            && !base.groups.contains { $0.rows.contains { $0.key == row.key } }
     }
 
     func usesCodex(_ row: Setting) -> Bool {
@@ -539,6 +593,8 @@ struct SettingsDraft {
 
     mutating func stage(_ edit: SettingEdit, replacing key: String) {
         guard edit.setting.editable == true, key == edit.key || !contains(edit.key) else { return }
+        if edit.setting.isDefaultRoute && edit.clear { return }
+        if isRouteOverride(edit.setting) && !edit.clear && edit.until.isEmpty { return }
         failure = nil
         edits.removeAll { $0.key == key }
         if edit.setting.defaults != nil {
@@ -559,8 +615,14 @@ struct SettingsDraft {
     }
 
     func implementerValue(_ key: String) -> String? {
-        guard let edit = edit(for: "implementer." + key) else { return base.implementerValue(key) }
-        return edit.clear ? edit.setting.pinned : edit.value
+        if let edit = edit(for: "implementer." + key) {
+            return edit.clear ? edit.setting.pinned : edit.value
+        }
+        if let route = edit(for: "routes.default"), route.setting.overrides?[key] == nil {
+            if key == "model" { return route.value }
+            if key == "reasoning_effort" { return route.effort }
+        }
+        return base.implementerValue(key)
     }
 
     func arguments(restart: Bool) throws -> [String] {
