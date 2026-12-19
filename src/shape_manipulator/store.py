@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import chief_events, projector
+from . import chief_events, holds, projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
     "sync": frozenset({"sync_scheduled", "sync_held", "sync_skipped", "sync_due"}),
@@ -65,7 +65,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
                        "wiki_compacted", "rebuild_diffed", "gap_reported"}),
     "intervention": frozenset({"premature_delegation", "lesson_edited", "lesson_integrated", "lesson_dropped",
                                "lesson_proposed", "lesson_proposal_decided", "lesson_issue_failed"}),
-    "request": frozenset({"shape_requested", "compact_requested"}),
+    "request": frozenset({"shape_requested", "compact_requested", "hold_review_requested"}),
     "run": frozenset({"run_recorded", "shaper_input_measured"}),
 }
 
@@ -237,6 +237,14 @@ class Store:
         payload = payload or {}
         ts = ts or now_iso()
         with self.transaction() as conn:
+            # Every producer uses this path. Freeze elapsed deadlines before the
+            # outcome changes its evidence, and newly resolved waits immediately
+            # afterwards. Replay only projects the resulting events.
+            check_holds = kind in holds.RESOLUTION_EVENTS and conn.execute(
+                "SELECT 1 FROM hold_prerequisites LIMIT 1").fetchone() is not None
+            if check_holds and conn.execute("SELECT 1 FROM items WHERE revisit_due_seq IS NULL"
+                                           " AND revisit_at <= ? LIMIT 1", (ts,)).fetchone():
+                holds.observe(self, ts, linked_only=True)
             cur = conn.execute(
                 "INSERT INTO events (ts, ledger, kind, actor, subject, payload)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
@@ -252,6 +260,8 @@ class Store:
                 payload=json.loads(dumps(payload)),
             )
             projector.apply(conn, event)
+            if check_holds:
+                holds.observe(self, ts, linked_only=True)
             self._wake_chief |= chief_events.wakes_chief(kind, payload)
         return event
 

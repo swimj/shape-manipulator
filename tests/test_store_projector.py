@@ -55,7 +55,14 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
              "packet_id": st.sampled_from(PACKETS), "blocked_seq": st.integers(1, 60), "suggested_reply": text}
         ),
         "tension_resolved": st.fixed_dictionaries({"resolution": text}),
-        "item_held": st.fixed_dictionaries({"reason": text}, optional={"revisit_at": st.just("2026-12-10T00:00:00.000000Z")}),
+        "item_held": st.fixed_dictionaries({"reason": text}, optional={
+            "revisit_at": st.just("2026-12-10T00:00:00.000000Z"),
+            "revisit_kind": st.sampled_from(["interval", "explicit"]),
+            "prerequisites": st.lists(st.one_of(
+                st.fixed_dictionaries({"kind": st.just("packet"), "id": st.sampled_from(PACKETS)}),
+                st.fixed_dictionaries({"kind": st.just("item"), "id": st.sampled_from(ITEMS)})), max_size=3),
+        }),
+        "hold_review_requested": st.fixed_dictionaries({"hold_seqs": seqs, "explicit_seqs": seqs}),
         "item_revisit_due": st.fixed_dictionaries({"hold_seq": st.integers(1, 60)}),
         "item_subsumed": st.fixed_dictionaries({"by": st.sampled_from(ITEMS), "rationale": text}),
         "item_dropped": st.fixed_dictionaries({"reason": text}),
