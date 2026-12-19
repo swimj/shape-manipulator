@@ -1698,7 +1698,9 @@ def build_parser() -> argparse.ArgumentParser:
     actions = p.add_subparsers(dest="action", required=True)
     start = actions.add_parser("open", help="prepare a read-only session for Justin")
     start.add_argument("topic")
-    start.add_argument("--ref", action="append", default=[], help="item or tension ID, wiki path or packet handle")
+    start.add_argument("--ref", action="append", default=[],
+                       help="item or tension ID, wiki path, packet handle or ID, answered question (q-…) "
+                            "or hand-in (hin_…) accepted or filed as a reference")
     actions.add_parser("list", help="show open and closed research threads and commands to join open ones")
     close = actions.add_parser("close", help="retire the session and remove its checkout and scratch space")
     close.add_argument("thread_id")

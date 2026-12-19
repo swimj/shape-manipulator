@@ -17,18 +17,19 @@ from typing import Any
 
 import tomlkit
 
-from . import codex_app, handoff_socket, implementer
+from . import codex_app, codex_permissions, handoff_socket, implementer, inspection, research
 from .agents import locked, prompt
+from .codex_permissions import PROFILE
 from .codex_trust import trust_worktree
 from .config import Config, ImplementerSettings, LockBusy
 from .core import Caller, Core, HandleError
 from .dispatch import Project, run_cmd
-from .research import token_hash
-from .codex_permissions import PROFILE, check_config as _check_config, settings as research_settings
 from .store import Store
 
 OPENED = "research_thread_opened"
 CLOSED = "research_thread_closed"
+READ_SERVER = "sm_research"
+CONNECTION = "reads.json"
 
 
 def references(core: Core, caller: Caller, refs: list[str]) -> list[dict]:
@@ -42,6 +43,14 @@ def references(core: Core, caller: Caller, refs: list[str]) -> list[dict]:
             view = core.item_get(caller, ref)
         elif ref.startswith("ten_"):
             view = core.tension_get(caller, ref)
+        elif ref.startswith("q-"):
+            view = core.research_get(caller, ref)
+            if view["state"] != "answered" or view["report"] is None:
+                raise HandleError(f"research question {ref} is {view['state']} and has no final answer to include")
+        elif ref.startswith("hin_"):
+            view = core.handin_get(caller, ref)
+            if view["state"] not in ("accepted", "reference"):
+                raise HandleError(f"hand-in {ref} is {view['state']}. Use an accepted hand-in or a filed reference.")
         else:
             view = core.packet_get(caller, ref)
         result.append({"ref": ref, "record": view})
@@ -52,11 +61,18 @@ def source_label(thread_id: str, topic: str) -> str:
     return f"Research thread {thread_id}: {' '.join(topic.split())}"[:160]
 
 
-def seed(project: str, thread_id: str, topic: str, context: list[dict]) -> str:
+def seed(project: str, thread_id: str, topic: str, context: list[dict], commit: str, tools: list[str]) -> str:
     command = shlex.join(["sm", "-i", project, "handoff", "--source", source_label(thread_id, topic)])
     return (
         f"Justin leads this research on {topic}\n"
-        "Use the read-only checkout, supplied snapshots and live web search. No live sm reads.\n\n"
+        f"The read-only checkout stays pinned to the opening commit {commit}. "
+        "The supplied sm records below are snapshots from opening. Use live web search for public facts.\n"
+        f"Use {READ_SERVER} for current sm state, including records outside those snapshots. "
+        f"Your read-only tools are {', '.join(tools)}. Use status(peek=true) for the digest. "
+        "Cite the PR and head SHA for pr_read. When it matters, say which findings rely on the pinned "
+        "checkout, opening snapshots or live lookups. If a lookup fails, disclose the limit.\n"
+        "Hand-ins provide text and attachment metadata only. Say when an unopened attachment limits the answer. "
+        "You cannot open attachments, other worktrees or chief memory.\n\n"
         f"{prompt('research-standards.md')}\n"
         "Only when Justin asks for a hand-in, send a self-contained brief to the chief’s inbox with findings, "
         "sources, open points and wiki-worthy facts (suggest a page for each).\n"
@@ -99,6 +115,39 @@ def _checkout(root: Path, project: Project, revision: str) -> Path:
     return code
 
 
+def _read_server(root: Path, tools: list[str]) -> dict:
+    return {READ_SERVER: {
+        "command": sys.executable, "args": ["-I", "-m", "shape_manipulator.thread_reads", str(root / CONNECTION)],
+        "environment_id": "local", "enabled": True, "required": True,
+        "default_tools_approval_mode": "approve", "enabled_tools": tools,
+    }}
+
+
+def _write_connection(cfg: Config, root: Path, tools: list[str], token: str) -> None:
+    # The adapter reads this sibling of code/, .git/ and tmp/. Keep the key out
+    # of Codex configuration, arguments, environment and protocol.
+    if cfg.host not in ("127.0.0.1", "localhost", "::1"):
+        raise HandleError("The research MCP server must be local")
+    fd = os.open(root / CONNECTION, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump({"url": cfg.mcp_url, "token": token, "tools": tools}, stream)
+
+
+def read_connection(path: Path) -> dict:
+    """Reject linked or exposed credentials on sm join and independent app resumes."""
+    try:
+        with inspection.open_readonly(path) as fd, open(fd, closefd=False) as stream:
+            if os.fstat(fd).st_mode & 0o077:
+                raise ValueError
+            data = json.load(stream)
+        if (isinstance(data, dict) and set(data) == {"url", "token", "tools"}
+                and isinstance(data["token"], str) and data["token"].startswith(research.THREAD_TOKEN_PREFIX)):
+            return data
+    except (ValueError, OSError):
+        pass
+    raise HandleError("Missing or invalid private research read connection")
+
+
 def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff_key: str) -> dict[str, Any]:
     # Allow the CLI's interpreter, libraries and package (also for editable dev installs).
     cli_bin = Path(sys.executable).parent
@@ -115,16 +164,27 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
     if rg:
         filesystem[str(Path(rg).resolve())] = "read"
         search_path.append(str(Path(rg).resolve().parent))
+    if any((root / CONNECTION).is_relative_to(path) for path in filesystem if path.startswith("/")):
+        raise HandleError("The research read credential would be accessible to the shell")
     network = {"enabled": True, "allow_local_binding": False, "domains": {}, "unix_sockets": {str(socket_path): "allow"}}
     profile = {"filesystem": filesystem, "network": network}
     env = {"PATH": os.pathsep.join(search_path),
            "TMPDIR": str(root / "tmp"), "SM_HANDOFF_SOCKET": str(socket_path),
            "SM_HANDOFF_KEY": handoff_key, "SM_INSTANCE": cfg.name}
     settings = ImplementerSettings(cfg.implementer).values
-    return {**research_settings(profile),
-            "mcp_servers": {key: {"enabled": False} for key in servers},
+    policy = codex_permissions.settings(profile)
+    policy["features"]["mcp_connection_sharing"] = False
+    return {**policy, "mcp_servers": servers,
             "shell_environment_policy": {"inherit": "none", "set": env},
             **{"model_reasoning_effort" if k == "reasoning_effort" else k: v for k, v in settings.items()}}
+
+
+def _check_thread(server: codex_app.AppServer, response: dict, allowed: dict, disabled: dict) -> None:
+    if ((response.get("activePermissionProfile") or {}).get("id") != PROFILE
+            or response.get("approvalPolicy") != "never"):
+        raise HandleError("Codex did not select the research permission profile")
+    status = server.request("mcpServerStatus/list", {"threadId": response["thread"]["id"]})
+    codex_permissions.check_tools(status, allowed, disabled)
 
 
 def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[str], context: list[dict]) -> dict:
@@ -133,8 +193,12 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
     revision = project.fetch_base()
     folder = home.resolve() / "research-threads"
     folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink():
+        raise HandleError("Expected a private research directory")
     root = Path(tempfile.mkdtemp(prefix="session-", dir=folder))
     handoff_key = secrets.token_urlsafe(32)
+    read_key = research.THREAD_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    tools = research.read_handles(cfg)
     thread_id = None
     try:
         code = _checkout(root, project, revision)
@@ -146,22 +210,30 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
         with closing(codex_app.AppServer(argv, cwd=code, env={})) as server:
             server.initialize(experimental=True)
             config_read = {"cwd": str(code)}
-            inherited = server.request("config/read", config_read)["config"]
-            settings = _settings(cfg, root, handoff_socket.path(home), inherited.get("mcp_servers") or {}, handoff_key)
-            (layer / "config.toml").write_text(tomlkit.dumps(settings))
+            inherited = server.request("config/read", config_read)["config"].get("mcp_servers") or {}
+            if READ_SERVER in inherited:
+                raise HandleError("Codex already defines the reserved sm research MCP server")
+            disabled = {key: {"enabled": False} for key in inherited}
+            allowed = _read_server(root, tools)
+            settings = _settings(cfg, root, handoff_socket.path(home), {**disabled, **allowed}, handoff_key)
+            _write_connection(cfg, root, tools, read_key)
+            layer_text = tomlkit.dumps(settings)
+            (layer / "config.toml").write_text(layer_text)
             effective = server.request("config/read", config_read)["config"]
-            _check_config(effective, settings)
+            codex_permissions.check_config(effective, settings, allowed=allowed)
             response = server.request("thread/start", {"cwd": str(code), "permissions": PROFILE, "approvalPolicy": "never"})
             thread_id = response["thread"]["id"]
-            if (response.get("activePermissionProfile") or {}).get("id") != PROFILE:
-                raise HandleError("Codex did not select the research permission profile")
+            _check_thread(server, response, allowed, disabled)
             server.request("thread/inject_items", {"threadId": thread_id, "items": [
                 {"type": "message", "role": "user", "content": [
-                    {"type": "input_text", "text": seed(cfg.name, thread_id, topic, context)}]}]})
+                    {"type": "input_text", "text": seed(cfg.name, thread_id, topic, context, revision, tools)}]}]})
             server.request("thread/name/set", {"threadId": thread_id, "name": f"Research: {topic}"})
         event = store.append(OPENED, actor=caller.actor, subject=thread_id,
                              payload={"thread_id": thread_id, "topic": topic, "refs": refs,
-                                      "checkout": str(code), "commit": revision, "handoff_key_hash": token_hash(handoff_key)})
+                                      "checkout": str(code), "commit": revision,
+                                      "handoff_key_hash": research.token_hash(handoff_key),
+                                      "read_key_hash": research.token_hash(read_key), "read_tools": tools,
+                                      "config_hash": research.token_hash(layer_text)})
         return {"thread_id": thread_id, "seq": event.seq, "join_command": join_command(cfg.name, thread_id)}
     except BaseException:
         if thread_id is not None:
@@ -172,23 +244,24 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
 
 
 @contextmanager
-def _session_lock(cfg: Config, store: Store, thread_id: str, *, joining: bool) -> Iterator[tuple[Path, locked]]:
+def _session_lock(cfg: Config, store: Store, thread_id: str, *, joining: bool) -> Iterator[tuple[dict, locked]]:
     """Key the lock by the opening event so it outlives the private checkout."""
-    row = store.query_one("SELECT seq, json_extract(payload, '$.checkout') AS checkout FROM events "
+    row = store.query_one("SELECT seq, payload FROM events "
                           "WHERE kind=? AND subject=?", (OPENED, thread_id))
     if not row:
         raise HandleError(f"no research thread {thread_id!r} in {cfg.name}")
     home = cfg.instance_dir or cfg.db_path.parent
     try:
         with locked(home, f"research-join-{row['seq']}", shared=joining, wait=joining) as lock:
-            yield Path(row["checkout"]), lock
+            yield json.loads(row["payload"]), lock
     except LockBusy as exc:
         raise HandleError(f"research thread {thread_id} is in use. Exit any terminal join and retry close.") from exc
 
 
 def close(cfg: Config, store: Store, caller: Caller, thread_id: str) -> dict:
     home = cfg.instance_dir or cfg.db_path.parent
-    with _session_lock(cfg, store, thread_id, joining=False) as (cwd, _):
+    with _session_lock(cfg, store, thread_id, joining=False) as (opened, _):
+        cwd = Path(opened["checkout"])
         closed = store.query_one("SELECT seq, payload FROM events WHERE kind=? AND subject=?", (CLOSED, thread_id))
         if closed:
             seq, details = closed["seq"], json.loads(closed["payload"])
@@ -214,20 +287,37 @@ def close(cfg: Config, store: Store, caller: Caller, thread_id: str) -> dict:
 
 @contextmanager
 def join(cfg: Config, store: Store, thread_id: str) -> Iterator[tuple[list[str], int]]:
-    with _session_lock(cfg, store, thread_id, joining=True) as (cwd, lock):
+    with _session_lock(cfg, store, thread_id, joining=True) as (opened, lock):
         require_open(store, thread_id)
-        yield _resume(cfg, cwd, thread_id), lock.f.fileno()
+        yield _resume(cfg, opened, thread_id), lock.f.fileno()
 
 
-def _resume(cfg: Config, cwd: Path, thread_id: str) -> list[str]:
+def _resume(cfg: Config, opened: dict, thread_id: str) -> list[str]:
+    cwd = Path(opened["checkout"])
     if not cwd.is_dir():
         raise HandleError(f"research checkout is missing: {cwd}")
     argv = implementer.app_server_argv(cfg)
-    settings = tomllib.loads((cwd.parent / ".codex/config.toml").read_text())
+    layer_text = (cwd.parent / ".codex/config.toml").read_text()
+    allowed = {}
+    if "read_key_hash" in opened:
+        if research.token_hash(layer_text) != opened["config_hash"]:
+            raise HandleError("Research thread configuration changed since opening")
+        connection = read_connection(cwd.parent / CONNECTION)
+        if (research.token_hash(connection["token"]) != opened["read_key_hash"]
+                or connection["tools"] != opened["read_tools"] or connection["url"] != cfg.mcp_url):
+            raise HandleError("Research thread read connection changed since opening")
+        allowed = _read_server(cwd.parent, opened["read_tools"])
+    settings = tomllib.loads(layer_text)
+    disabled = {k: v for k, v in settings.get("mcp_servers", {}).items() if v.get("enabled") is False}
     with closing(codex_app.AppServer(argv, env={}, cwd=cwd)) as server:
-        server.initialize()
-        _check_config(server.request("config/read", {"cwd": str(cwd)})["config"], settings)
+        server.initialize(experimental=True)
+        effective = server.request("config/read", {"cwd": str(cwd)})["config"]
+        codex_permissions.check_config(effective, settings, allowed=allowed)
         codex_app.restore_thread(server.request, cwd, thread_id)
+        response = server.request("thread/resume", {"threadId": thread_id, "cwd": str(cwd)})
+        if response["thread"]["id"] != thread_id:
+            raise HandleError("Codex resumed a different research thread")
+        _check_thread(server, response, allowed, disabled)
     # account/read loads config without the project layer that defines PROFILE.
     # Keep default_permissions in that layer so it resolves with the definition.
     return ["codex", "resume", "--no-daemon", "-C", str(cwd), "-a", "never", "--search", thread_id]
