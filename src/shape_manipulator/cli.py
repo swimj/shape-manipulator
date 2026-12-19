@@ -528,7 +528,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "permissions": {"blockReadsOutsideWorkingDirectories": True, "blockWritesOutsideWorkingDirectories": True},
         "hooks": {"PreToolUse": [
             {"matcher": "^(Edit|Write)$", "hooks": [{"type": "command", "command": guard}]},
-            {"matcher": "^(Read|Grep|Glob|mcp__sm__pr_read|mcp__sm__service_.*)$",
+            {"matcher": "^(Read|Grep|Glob|mcp__sm__status|mcp__sm__pr_read|mcp__sm__service_.*)$",
              "hooks": [{"type": "command", "command": read_guard}]},
         ]},
     }

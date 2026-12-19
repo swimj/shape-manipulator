@@ -885,7 +885,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Background research also leaves all cursors alone. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
@@ -2207,7 +2207,12 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   `mcp__packet_files__read` while the service is declared. Both log readers
   reject symlinks, hard links and non-regular files. The grant excludes directory
   searches, releases and data. The interactive investigator shares the chief's
-  token. Its tool list and the PreToolUse hook permit only `service_logs`
+  token. On both terminal and hosted launches, the PreToolUse hook uses Claude
+  Code's agent identity to set `peek=true` on every investigator `status` call,
+  preserving the other arguments. This leaves research answers, Mac app actions,
+  PR feedback, due holds and completions for the chief's next look and records
+  no `item_revisit_due` event. The hook passes the main chief's arguments through
+  unchanged. The investigator's tool list and the hook permit only `service_logs`
   among the service tools. The research role has the same restriction at the server.
   For a hand-off or attached PR, the
   investigator uses `pr_read` to inspect the description, changed paths, diff or a named

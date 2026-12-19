@@ -981,9 +981,65 @@ def chief_read_check(cfg, home, *, hosted=False):
             event["agent_id"] = agent_id
         result = subprocess.run(guard, input=json.dumps(event), text=True, capture_output=True)
         assert result.returncode == (0 if allowed else 2), (event, result.stderr)
+        if allowed:
+            assert not result.stderr
+            return result.stdout
         return result.stderr
 
     return check
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_investigator_status_leaves_arrivals_for_the_chief(sm_home, hosted):
+    from shape_manipulator import config
+    from shape_manipulator.core import Caller, Core
+    from shape_manipulator.store import Store
+
+    cfg = config.load()
+    check = chief_read_check(cfg, sm_home, hosted=hosted)
+    store = Store(cfg.db_path)
+    core = Core(store)
+    chief = Caller("chief", "human:chief", hosted=hosted)
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    core.clock = lambda: now
+    item = core.intake_add(chief, "Review exports")["id"]
+    core.item_hold(chief, item, "Wait for launch", 1)
+    store.append("research_asked", actor=chief.actor, subject="q-1", payload={"question": "Which format?"})
+    store.append("research_started", actor="sm:research", subject="q-1", payload={"run_id": "run-1"})
+    store.append("research_finished", actor="sm:research", subject="q-1", payload={"state": "answered"})
+    store.append("packet_proposed", actor="shaper", subject="pkt_a", payload={"handle": "k7", "title": "Export"})
+    store.append("packet_go", actor="human:app", subject="pkt_a", payload={})
+    store.append("pr_feedback_finished", actor="dispatcher", subject="pkt_a", payload={"outcome": "answered"})
+    store.append("packet_merged", actor="harvester", subject="pkt_a", payload={"pr_url": "u"})
+    now += timedelta(days=1)
+
+    tool = "mcp__sm__status"
+    before = store.max_seq()
+    for args in ({}, {"peek": False, "guidance_version": "g", "tools_version": "t"}, {"peek": True}):
+        output = json.loads(check("investigator", tool, True, **args))["hookSpecificOutput"]
+        assert output["hookEventName"] == "PreToolUse" and output["permissionDecision"] == "allow"
+        assert output["updatedInput"] == {**args, "peek": True}
+        core.status(chief, **output["updatedInput"])
+        assert store.max_seq() == before
+        assert not store.query("SELECT role FROM cursors WHERE role LIKE 'chief:%'")
+
+    check("chief", tool, False, agent_id="child")
+    assert check("chief", tool, True, peek=True) == ""
+    preview = core.status(chief, peek=True)
+    assert store.max_seq() == before
+    assert check("chief", tool, True) == ""
+    digest = core.status(chief)
+    assert digest["research"]["answered"][0]["new_since_last_look"]
+    assert digest["app_actions_since_last_look"][0]["action"] == "go"
+    assert digest["pr_feedback_since_last_look"][0]["outcome"] == "answered"
+    assert digest["holds_due_since_last_look"][0]["id"] == item
+    assert digest["completions_since_last_look"][0]["packet_id"] == "pkt_a"
+    assert len(store.events(kinds=["item_revisit_due"])) == 1
+    seen = core.status(chief)
+    assert seen["research"]["answered"] == []
+    for key in digest:
+        if key.endswith("_since_last_look"):
+            assert digest[key] == preview[key] and seen[key] == []
 
 
 def test_service_guard_reserves_changes_for_the_main_chief(sm_home):
