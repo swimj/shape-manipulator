@@ -213,21 +213,22 @@ def test_shell_settings_and_read_scope(instance, repo, monkeypatch):
         handins = home / "handins"
         grants = {uploads, rex, handins, memory}
         if repo:
-            grants.add(workspace / "current")
+            grants.update(workspace / name for name in (*chief_copy.CHECKOUT_SLOTS, "current"))
         assert set(perms["additionalDirectories"]) == set(map(str, grants))
         assert {str(home / name) for name in ("runs", "locks", "shaper-code", "commands.jsonl.1")} <= set(fs["denyWrite"])
         assert {"~/.claude/uploads", str(chief_reads.REX_UPLOADS), str(handins)} <= set(fs["denyWrite"])
         assert f"Edit(/{handins}/**)" in perms["deny"]
 
 
-@pytest.mark.parametrize("name", [".shell", ".shell/current", ".shell/memory"])
+@pytest.mark.parametrize("name", [".shell", ".shell/current", ".shell/memory", ".checkout-b"])
 def test_shell_refuses_redirected_launch_paths(instance, name):
     home, _ = instance
     path = home / "chief-code" / name
-    path.rename(path.with_suffix(".saved"))
+    if path.exists() or path.is_symlink():
+        path.rename(path.with_suffix(".saved"))
     path.symlink_to(home)
     with pytest.raises(ValueError):
-        chief_copy.prepare_shell(home)
+        chief_copy.prepare_shell(home, with_code=True)
 
 
 @pytest.mark.parametrize("hosted", [False, True])
@@ -237,6 +238,7 @@ def test_shell_writes_only_memory_in_workspace(instance, hosted, repo):
     workspace = home / "chief-code"
     if repo:
         cfg.project["repo_path"] = str(home.parent / "project")
+        chief_copy.prepare_shell(home, with_code=True)
     current = workspace / "current"
     current.symlink_to(".checkout-a")
     launch = cli.chief_launch_config(cfg, home, hosted=hosted)
@@ -264,6 +266,13 @@ def test_shell_writes_only_memory_in_workspace(instance, hosted, repo):
         current.symlink_to(slot)
         target = (launch.cwd / "current/new").resolve()
         assert target == workspace / slot / "new" and not writable(target)
+        for tool in ("Edit", "Write"):
+            assert hook(launch, tool, {"file_path": str(current / "new")}).returncode == 2
+        if repo:
+            for tool, args in (("Read", {"file_path": str(current / "new")}),
+                               ("Grep", {"path": str(current), "pattern": "new"})):
+                result = hook(launch, tool, args, agent_type="investigator", agent_id="child")
+                assert result.returncode == 0, result.stderr
 
 
 def test_memory_grant_is_literal_for_glob_characters(instance):

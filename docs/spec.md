@@ -2263,6 +2263,13 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   path across refreshes. A clean copy at the fetched commit is reused. Refresh replaces a dirty
   or broken copy. The chief calls `chief_refresh` when a judgment needs the latest base.
   Justin can run `sm -i <project> call chief_refresh` from a terminal.
+- With a repo and the shell enabled, terminal and hosted launches grant Claude Code's
+  file tools `current/`, `.checkout-a/` and `.checkout-b/` in `permissions.additionalDirectories`.
+  Claude resolves grants at startup and skips missing directories, so sm creates missing
+  slots under the publication lock. Refresh replaces an empty slot with a checkout before
+  publishing it. The sandbox denies writes to all three paths. Without the shell, the
+  working directory already covers both slots. The chief and investigator can follow
+  `current/` across switches without a relaunch. The host fingerprint stays the same.
 - Each instance supplies `<instance>/chief-code/memory/` as Claude Code's `autoMemoryDirectory`.
   With Bash enabled, sm launches in the write-denied `chief-code/.shell/` with links to `../memory` and `../current`.
   Without Bash it launches in `chief-code/`. Checkout refreshes operate on sibling paths.

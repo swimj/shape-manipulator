@@ -28,12 +28,17 @@ def launch_dir(home: Path, allow_bash: bool) -> Path:
     return workspace / ".shell" if allow_bash else workspace
 
 
-def prepare_shell(home: Path) -> None:
+def prepare_shell(home: Path, *, with_code: bool = False) -> None:
     """Keep relative paths stable without giving Claude the workspace as a write root."""
     cwd = launch_dir(home, True)
     with locked(home, "chief-copy", wait=True):
         _ensure_root(cwd.parent)
         _ensure_root(cwd)
+        if with_code:
+            # Claude skips missing grants at startup. An empty slot has no
+            # .git directory, so _prepare replaces it on first publication.
+            for slot in CHECKOUT_SLOTS:
+                _ensure_root(cwd.parent / slot)
         for target in (memory_dir(home), current(home)):
             link = cwd / target.name
             expected = Path("..") / target.name

@@ -42,8 +42,6 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     # additionalDirectories already grants the exact directory. Never add
     # its spelling as a sandbox pattern if it could match other instances.
     memory_writes = [] if any(c in str(memory) for c in "*?[") else [str(memory)]
-    if cfg.project.get("repo_path"):
-        directories.append(str(chief_copy.current(home)))
     checkouts = [str(workspace / path) for path in (*chief_copy.CHECKOUT_SLOTS, "current")]
     db = str(cfg.db_path.resolve())
     log = str(home / command_log.FILENAME)
@@ -74,7 +72,9 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
         if executable := shutil.which(tool):
             readable.extend([executable, str(Path(executable).resolve())])
     if repo := cfg.project.get("repo_path"):
-        # Keep both slots readable through current across publication switches.
+        # Claude resolves current at startup. Grant both fixed paths to the
+        # file tools and sandbox, keeping all of them in denyWrite above.
+        directories.extend(checkouts)
         readable.extend(checkouts)
         # Both detached clones borrow only the codeline's object store.
         checkout = Path(repo).expanduser().resolve()
