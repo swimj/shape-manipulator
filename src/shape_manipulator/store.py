@@ -67,7 +67,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
     "intervention": frozenset({"premature_delegation", "lesson_edited", "lesson_integrated", "lesson_dropped",
                                "lesson_proposed", "lesson_proposal_decided", "lesson_issue_failed"}),
     "request": frozenset({"shape_requested", "compact_requested", "hold_review_requested"}),
-    "run": frozenset({"run_recorded", "shaper_input_measured"}),
+    "run": frozenset({"run_recorded", "shaper_input_measured", "chief_context_measured"}),
 }
 
 KIND_TO_LEDGER: dict[str, str] = {k: led for led, kinds in LEDGER_KINDS.items() for k in kinds}
@@ -106,6 +106,13 @@ CREATE TABLE IF NOT EXISTS chief_transcript_cursors (
     launch_cwd  TEXT,
     byte_offset INTEGER NOT NULL,
     last_ts     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS chief_context_cursors (
+    transcript_id TEXT PRIMARY KEY,
+    byte_offset   INTEGER NOT NULL,
+    chief_agent   INTEGER,
+    saw_call      INTEGER NOT NULL
 );
 
 -- Local boot diagnostics. These survive projection rebuilds and have no activity events.

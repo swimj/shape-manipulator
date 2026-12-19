@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import agents, chief_copy, chief_uploads, config, inspection
+from .chief_measurements import Measurements
 from .ids import new_id
 from .store import Store
 
@@ -49,7 +50,7 @@ def _usage(usage: dict) -> dict[str, int]:
     }
 
 
-def _cost(model: str, tokens: dict) -> float | None:
+def estimate_cost(model: str, tokens: dict) -> float | None:
     rates = PRICES.get(re.sub(r"-\d{8}$", "", model))
     if rates is None:
         return None
@@ -108,7 +109,7 @@ class UsageDelta:
         self.turns += int(not previous)
         for k, n in delta.items():
             self.tokens[k] += n
-        cost = _cost(str(msg.get("model", "")), delta)
+        cost = estimate_cost(str(msg.get("model", "")), delta)
         self.cost = None if cost is None or self.cost is None else self.cost + cost
         return True
 
@@ -157,8 +158,12 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
         boot = json.loads(entry[0])
         if boot.get("role_settings") and boot["running_session_check"]["status"] != "running":
             launches.append((datetime.fromisoformat(boot["launched_at"]), boot["role_settings"]))
-    stream.seek(start)
-    offset = start
+    # On upgrade the usage cursor can already be at EOF. Backfill only the
+    # measurements before that offset, leaving the interval and receipts alone.
+    measurements = None if subject else Measurements(store, cfg, path)
+    offset = min(start, measurements.offset) if measurements else start
+    initial = offset
+    stream.seek(offset)
     pending = {}
     delta = UsageDelta(store, pending)
     batches = []
@@ -176,7 +181,10 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
             break
         line_offset = offset
         offset += len(raw)
-        if row.get("type") not in ("assistant", "user"):
+        stamp = _timestamp(row)
+        if measurements and line_offset >= measurements.offset:
+            measurements.observe(row, line_offset, stamp)
+        if line_offset < start or row.get("type") not in ("assistant", "user"):
             continue
         cwd = Path(row["cwd"]) if isinstance(row.get("cwd"), str) else launch_cwd
         if owner is None:
@@ -184,7 +192,6 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
             if not cwd.is_relative_to(launch_cwd):
                 return 0
             owner = str(launch_cwd)
-        stamp = _timestamp(row)
         if row["type"] == "assistant":
             requested = next((s for at, s in launches if not stamp or stamp >= at),
                              vars(config.ROLE_DEFAULTS["chief"]["claude"]))
@@ -201,7 +208,7 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
                 start = line_offset
                 first = last = None
             settings = current
-            if not delta.assistant(row, cwd, code, f"{path}:{line_offset}"):
+            if not delta.assistant(row, cwd, code, f"{session}:{path.stem}:{line_offset}"):
                 # Copied history in a resumed transcript must not start a new interval.
                 previous = None
                 continue
@@ -210,9 +217,13 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
                 last = max(last or stamp, stamp)
         previous = stamp or previous
 
-    if offset == start:
+    if offset == initial:
         return 0
     with store.transaction() as conn:
+        if measurements and offset > measurements.offset:
+            measurements.save(offset)
+        if offset <= start:
+            return 0
         if delta.receipts:
             batches.append((settings, delta, start, offset, first, last))
         for settings, delta, start, end, first, last in batches:
