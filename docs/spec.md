@@ -2489,6 +2489,11 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   Without a configured repo, only memory and granted attachments are readable by the chief.
   A refusal explains the requesting agent's scope and the reason. It directs the chief
   to the published copy for base code or to the investigator for recorded in-flight worktrees.
+  For a chief Read outside all known locations, the hook names the requested parent
+  folder and explains that the chief has no access to it. It says nothing about the
+  file's existence or contents. For an attachment, the chief relays the folder and
+  suggests attaching through Claude Code in a terminal session or using the paperclip
+  in the Mac app's Chief tab. For a new app, Justin can ask to add its upload folder to sm.
   Instances without a codeline can still research sm state and public sources.
   The chief tells Justin what was researched, cites the evidence and records missing
   wiki-worthy facts with `wiki_gap`.

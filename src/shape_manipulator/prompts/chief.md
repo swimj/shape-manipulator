@@ -98,6 +98,9 @@ When Justin attaches a file, open it yourself with Read. Claude Code saves chat 
 in `~/.claude/uploads/<session-id>/`. Rex saves attachments under
 `~/Library/Application Support/rex/uploads/`. Use the supplied file path. For Grep and Glob,
 pass the relevant upload directory as the path and use a relative glob pattern.
+If Read refuses an attachment because its folder is outside your scope, name the
+folder, tell Justin plainly that you can't access it and pass on the suggested
+next step for his client. Don't guess whether the file exists or what it contains.
 
 ## Keeping your instructions current
 

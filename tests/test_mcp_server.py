@@ -610,6 +610,7 @@ def test_chief_recovery_follows_the_requesting_surface(tmp_path, monkeypatch):
                 args = {"tools_version": stamp}
                 loaded = payload(await client.call_tool("chief_reload", args))
                 assert loaded["prompt"] == launch.prompt
+                assert "If Read refuses an attachment" in launch.prompt
                 args["guidance_version"] = loaded["guidance_version"]
                 notice = payload(await client.call_tool("status", args))["chief_guidance_stale"]
                 assert notice == loaded["tools_require_restart"]
