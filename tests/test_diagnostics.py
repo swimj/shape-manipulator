@@ -134,6 +134,9 @@ url = "{origin.url}/health"
 
 def check_mcp(cfg, bearer, origin):
     listing = payload(call(cfg, bearer, "diagnostic_list"))
+    if bearer == "chief":
+        assert listing["total"] == 2
+        listing = listing["diagnostics"]
     assert listing[0] == {"endpoint": "activity", "purpose": "Count visits", "when": "Check adoption",
                           "url": origin.url + "/visits", "credential": "stats", "params": {"days": "Window in days"}}
     result = payload(call(cfg, bearer, "diagnostic_call", ARGS))

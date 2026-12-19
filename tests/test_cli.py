@@ -1050,7 +1050,7 @@ def test_investigator_status_leaves_arrivals_for_the_chief(sm_home, hosted):
 
     tool = "mcp__sm__status"
     before = store.max_seq()
-    for args in ({}, {"peek": False, "guidance_version": "g", "tools_version": "t"}, {"peek": True}):
+    for args in ({}, {"peek": False, "since_seq": 0, "guidance_version": "g", "tools_version": "t"}, {"peek": True}):
         output = json.loads(check("investigator", tool, True, **args))["hookSpecificOutput"]
         assert output["hookEventName"] == "PreToolUse" and output["permissionDecision"] == "allow"
         assert output["updatedInput"] == {**args, "peek": True}

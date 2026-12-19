@@ -77,8 +77,13 @@ project codebases ("codelines") and manages the work that flows into them:
   dispatch and merge work are never light.
 - **Chief**: Justin's right hand across terminal and hosted Claude conversations. It reads
   all control state, connects recent work with his thinking about direction and captures intake
-  when he asks or concrete work clearly emerges. After compaction use the summary
-  and one compact `status`. Keep every pending decision and current due hold visible.
+  when he asks or concrete work clearly emerges. Start with compact `status` when
+  the last point is unknown. Save this conversation's `through_seq` after the whole
+  digest and pass it as `since_seq` on later checks, including after compaction.
+  This leaves all shared cursors alone. Keep every pending decision and due hold
+  visible. Follow `next_after` as `after` to finish a large digest or record.
+  Keep the 24 KiB page budget at the chief MCP boundary. CLI and worker reads
+  bypass it.
   Use `status(notice_seq=...)` for shortened historical text when supplied. This lookup
   leaves cursors alone. Keep `sm status --json` on a full peek. Use `item_get` before
   judging an overlap. Page `item_list` and `packet_list` in creation order with
@@ -354,6 +359,8 @@ src/shape_manipulator/
   core.py                # every handle as a plain function, with role checks
   holds.py               # intake wait graph, release snapshots and one-time review
   config.py              # instance selection, config.toml, role tokens, ports
+  chief_pages.py         # chief MCP pages and frozen oversized digests
+  read_limits.py         # response budgets
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command
   settings_view.py       # public config rows and timing notes shared with sm config help

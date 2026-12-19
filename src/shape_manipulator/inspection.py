@@ -16,12 +16,9 @@ from tempfile import TemporaryFile
 from typing import Any
 
 from . import config
+from .read_limits import ARTIFACT_BYTES, MAX_LINES, PAYLOAD_BYTES
 from .store import Store
 
-MAX_EVENTS = 50
-PAYLOAD_BYTES = 2048
-MAX_LINES = 200
-ARTIFACT_BYTES = 16 * 1024
 LOCAL_PATH = r"[\w ./+~()-]+"
 TOKEN_PATTERN = r"(?<!\w)(?:gh[pousr]_|github_pat_|sk[-_]|xox[baprs]-|AKIA)[A-Za-z0-9_-]{12,}"
 
@@ -118,25 +115,27 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
 
 
 def event_page(store: Store, kinds: list[str], subject: str | None, after: int, limit: int,
-               since: str | None = None, *, include_candidates: bool = False) -> dict:
+               since: str | None = None, *, include_candidates: bool = False, paged: bool = False) -> dict:
     # Limit what leaves SQLite even when a single wiki event contains an entire rebuild.
-    sql = """SELECT seq, ts, kind,
+    identity = "actor, subject" if paged else """
                     CASE WHEN length(actor)>512 THEN substr(actor,1,512)||'…' ELSE actor END AS actor,
-                    CASE WHEN length(subject)>1024 THEN substr(subject,1,1024)||'…' ELSE subject END AS subject,
-                    substr(CAST(payload AS BLOB),1,?) AS payload FROM events WHERE seq > ?"""
-    params: list[Any] = [PAYLOAD_BYTES + 1, after]
+                    CASE WHEN length(subject)>1024 THEN substr(subject,1,1024)||'…' ELSE subject END AS subject"""
+    sql = f"SELECT seq, ts, kind, {identity}, substr(CAST(payload AS BLOB),1,?) AS payload FROM events"
+    filters = ""
+    params: list[Any] = []
     if not include_candidates:
-        sql += " AND ledger != 'candidate'"
+        filters += " AND ledger != 'candidate'"
     if since is not None:
-        sql += " AND ts >= ?"
+        filters += " AND ts >= ?"
         params.append(since)
     if kinds:
-        sql += " AND kind IN (SELECT value FROM json_each(?))"
+        filters += " AND kind IN (SELECT value FROM json_each(?))"
         params.append(json.dumps(kinds))
     if subject is not None:
-        sql += " AND subject = coalesce((SELECT id FROM packets WHERE handle = ?), ?)"
+        filters += " AND subject = coalesce((SELECT id FROM packets WHERE handle = ?), ?)"
         params.extend([subject.lower(), subject])
-    rows = store.query(sql + " ORDER BY seq LIMIT ?", [*params, limit + 1])
+    rows = store.query(sql + " WHERE seq > ?" + filters + " ORDER BY seq LIMIT ?",
+                       [PAYLOAD_BYTES + 1, after, *params, limit + 1])
     events = []
     for row in rows[:limit]:
         event = dict(row)
@@ -147,7 +146,10 @@ def event_page(store: Store, kinds: list[str], subject: str | None, after: int, 
         else:
             event["payload"] = json.loads(raw)
         events.append(event)
-    return {"events": events, "next_after": events[-1]["seq"] if len(rows) > limit else None}
+    result = {"events": events, "next_after": events[-1]["seq"] if len(rows) > limit else None}
+    if paged:
+        result["total"] = store.query_one("SELECT count(*) FROM events WHERE 1" + filters, params)[0]
+    return result
 
 
 @contextmanager
@@ -302,7 +304,7 @@ def _file_excerpt(content: bytes, truncated: bool) -> dict:
                 "content_truncated": truncated or len(content) > raw_limit}
 
 
-def pr_read(home: Path, url: str, path: str | None, diff: bool) -> dict:
+def pr_read(home: Path, url: str, path: str | None, diff: bool, *, paged: bool = False) -> dict:
     if path is not None and (not isinstance(path, str) or any(p in ("", ".", "..") for p in path.split("/"))
                              or len(path.encode()) > 4096 or "\\" in path or any(ord(c) < 32 for c in path)):
         raise PRReadError("path must be a repository-relative file path without traversal")
@@ -334,21 +336,29 @@ def pr_read(home: Path, url: str, path: str | None, diff: bool) -> dict:
     for file in meta["files"]:
         name = clean(file["path"])
         cost = len(json.dumps(name, ensure_ascii=False).encode()) + 1
-        if cost > remaining:
+        if not paged and cost > remaining:
             break
         paths.append(name)
         remaining -= cost
     result = {"url": clean(url), "title": clean(meta["title"]), "state": meta["state"], "head_sha": head,
-              "base": clean(meta["baseRefName"]), "body": body[:ARTIFACT_BYTES // 2].decode("utf-8", "ignore"),
-              "body_truncated": len(body) > ARTIFACT_BYTES // 2,
+              "base": clean(meta["baseRefName"]),
+              "body": (body if paged else body[:ARTIFACT_BYTES // 2]).decode("utf-8", "ignore"),
+              "body_truncated": not paged and len(body) > ARTIFACT_BYTES // 2,
               "files": paths, "files_truncated": len(paths) < meta["changedFiles"], "changed_files": meta["changedFiles"]}
 
     # Read beyond the excerpt so a credential straddling its edge is still recognized.
-    limit = ARTIFACT_BYTES + max([256, *map(len, secrets)])
+    limit = -1 if paged else ARTIFACT_BYTES + max([256, *map(len, secrets)])
     if path is not None:
         data = _file_at_head(host, owner, repo, head, path, limit)
         result["path"] = clean(path)
-        result.update(_file_excerpt(redact(data), len(data) == limit))
+        content = redact(data)
+        if paged:
+            try:
+                result.update(content=content.decode(), encoding="utf-8", content_truncated=False)
+            except UnicodeDecodeError:
+                result.update(content=base64.b64encode(content).decode("ascii"), encoding="base64", content_truncated=False)
+        else:
+            result.update(_file_excerpt(content, len(data) == limit))
     elif diff:
         data = _gh_read(["pr", "diff", url, "--color", "never"], limit=limit)
         # The PR diff endpoint follows the live PR, so verify both tips before citing it.
@@ -356,6 +366,6 @@ def pr_read(home: Path, url: str, path: str | None, diff: bool) -> dict:
         if any(tips[key] != meta[key] for key in ("headRefOid", "baseRefOid")):
             raise PRReadError("The PR changed while reading its diff. Retry pr_read.")
         content = redact(data).decode("utf-8", "replace").encode()
-        result["diff"] = content[:ARTIFACT_BYTES].decode("utf-8", "ignore")
-        result["diff_truncated"] = len(content) > ARTIFACT_BYTES or len(data) == limit
+        result["diff"] = (content if paged else content[:ARTIFACT_BYTES]).decode("utf-8", "ignore")
+        result["diff_truncated"] = not paged and (len(content) > ARTIFACT_BYTES or len(data) == limit)
     return result

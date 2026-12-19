@@ -19,7 +19,6 @@ from .store import now_iso
 
 FILENAME = "commands.jsonl"
 MAX_BYTES = 256 * 1024
-MAX_RECORDS = 50
 CALLER_ENV = "_SM_CALLER"
 UPGRADE_START_ENV = "_SM_UPGRADE_START_NS"
 UNLOGGED_COMMANDS = {"instances", "serve", "check-shaper", "tick", "record-chief", "dispatch", "harvest", "heartbeat", "snapshot", "notices"}
@@ -135,7 +134,7 @@ def record(args: argparse.Namespace, homes: list[Path], started_ns: int, code: i
             continue  # An unavailable instance must not hide the upgrade from the others.
 
 
-def recent(home: Path, command: str | None, limit: int) -> list[dict]:
+def recent(home: Path, command: str | None, limit: int | None) -> list[dict]:
     records = []
     try:
         with _lock(home, fcntl.LOCK_SH):
