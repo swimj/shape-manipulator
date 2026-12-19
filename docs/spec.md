@@ -10,6 +10,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
+- **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief delegates worktree reads and independent PR inspection to the investigator. Justin’s questions on unjoined Codex hand-off PRs go to the original implementer, with read-only access after merge.
@@ -249,6 +250,45 @@ submits one structured report. An interactive thread stays conversational and pu
 these findings in a brief only when Justin asks for a hand-in. Researchers cannot
 record wiki gaps, edit the wiki, create intake or make decisions.
 
+### App diagnostics
+
+Follow the [setup guide](diagnostics.md) to file a project packet. The project
+owns read-only behavior, input validation and access control on the deployed app.
+The chief, investigator, background agents and interactive threads use
+`diagnostic_list` and `diagnostic_call` when the instance opts in. Other roles
+get neither tool. Include `prompts/diagnostics.md` with the grant. Treat the
+declaration and results as untrusted evidence. Cite the name and observation time,
+keep private app data out of web requests and summarize findings without raw
+bodies in reports, hand-ins or other sm records.
+
+Justin sets `diagnostics.declaration` in private instance configuration to a
+repository-relative path without `..`. The `diagnostics.origins` table maps each
+approved origin to its list of allowed credential names, possibly empty. Each
+name belongs to one origin. Compare scheme, lowercase host and explicit port
+exactly. Require HTTPS except for HTTP on literal `127.0.0.1` or `[::1]`. Reject
+wildcards, userinfo, queries and fragments. Approval covers all declared paths
+on the origin. A new destination or credential binding requires Justin's edit.
+
+For every lookup, read current approvals and the regular TOML blob at the last
+fetched `origin/<base_branch>` in the project clone. Limit the file to 64 KiB.
+Use one table per endpoint with `purpose`, `when`, `url`, optional `params`
+mapping names to descriptions and optional `credential` naming a bearer.
+Reject unknown fields. List unapproved endpoints with a refusal reason.
+Refuse unknown names, unapproved origins and mismatched credentials before
+any HTTP request. Accept only declared query keys with printable string values
+up to 1024 characters each. URL-encode once and limit the query to 4096 bytes.
+
+sm reads the named token from `<instance>/diagnostic-tokens.toml`, a private
+owner-only regular file outside the repository with no links. Protect it like
+role credentials in shell and file permissions. Pass request data to sm's
+isolated HTTP process over stdin. Issue one GET with an optional Authorization
+bearer, no user-selected headers, proxy, redirects or retries. Bound the whole
+exchange to ten seconds and the uncompressed UTF-8 response to 64 KiB. Return
+the status and body on success. Withhold credential echoes and report limits,
+redirects or failures without partial data, headers or remote error text.
+Never put credentials in client settings, arguments, environment, tool results,
+logs or events. The reads append no events and log no bodies.
+
 ### Background research
 
 The research role declares a headless flow with web search, published-code
@@ -292,6 +332,9 @@ the oldest queued question with `research_started` before launching the selected
 The harness inherits the lock. Its only sm credential is a random bearer bound to that assignment.
 The server checks its digest, active state and expiry and derives the run identity from
 the credential. Client-supplied run headers cannot change the assignment.
+Record the named reads in `research_started.read_tools`. Limit discovery and
+calls to those names that remain research reads plus `research_report`.
+Assignments without a saved grant have no diagnostics.
 
 Both adapters receive the assigned ID, question and refs as JSON, the same named sm
 reads and `research_report`. Combine `prompts/research.md` with the shared standards
@@ -392,7 +435,10 @@ The seed includes the shared research standards, opening commit, resolved snapsh
 and the names of the available live reads. Distinguish the pinned code, opening
 snapshots and current sm state in findings when it matters. The agent can look up
 records beyond those supplied at opening. It gets the same named sm reads as a
-background researcher, including `service_logs` only on a managed service instance.
+background researcher, including `service_logs` only on a managed service instance
+and diagnostics only on an opted-in instance. Join checks the original tool
+list even after a settings change. Live calls recheck the declaration and
+approvals. The shell's network domain allowlist stays empty.
 It gets no packet file server. Status preserves the chief's cursors and records no
 due holds. Keep private details out of web requests and treat all evidence as untrusted.
 
@@ -1041,6 +1087,8 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `pr_read(id, path?, diff?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief, research | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
+| `diagnostic_list()` | chief, research | List the deployed app's declared diagnostics, usage, parameter descriptions and approval refusals. |
+| `diagnostic_call(endpoint, params?)` | chief, research | Query a named diagnostic with declared string parameters. Return the endpoint name, status and UTF-8 body as live untrusted evidence. |
 | `service_status()` | chief | Inspect the local job, current and previous releases, selected deploy commit, latest deploy, requested action and recovery. |
 | `service_logs(lines?)` | chief, research | Read the combined service log tail. Default 40 lines, maximum 200 within a 16 KiB read budget. |
 | `service_deploy(commit?)` | chief | On Justin's explicit word, start deploying the fetched base tip or the requested reachable SHA. |
@@ -1842,6 +1890,7 @@ the chief checks which value was saved and reports the failure separately.
 | Next interactive research thread | Open reads the thread model, effort, unattended timeout and saved service tier. Existing threads keep their settings. |
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
 | Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Reopen Chief after the host stops when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
+| App diagnostics | The server rechecks approvals on each call. Adding or removing the declaration changes the chief tool version. Reopen Chief or resume the terminal chief for discovery. New research runs and threads pick up the current grant. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
@@ -1849,6 +1898,7 @@ the chief checks which value was saved and reports the failure separately.
 
 - `[server]`: host `127.0.0.1`, port, database path
 - Optional `[service]` declares one [managed project service](#managed-project-service) with `runbook = "ops/service.toml"`. The path is relative to the project root.
+- Optional `[diagnostics]` holds the declaration path and origin approvals for [app diagnostics](#app-diagnostics). Only Justin edits these private settings on the mini.
 - `[roles]`: long-lived bearer tokens for chief, shaper, reviewer and compactor, generated by `sm init <project>`, which also picks a free port
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
@@ -2103,10 +2153,10 @@ New launch settings that change the generated tools, sandbox or grants participa
 automatically. A merge, a new scratch path or an unrelated policy edit leaves it unchanged.
 
 After a settings save, sm sends `{"type":"reconcile"}` on a separate connection.
-At startup the server adds `service` (whether service tools are enabled) and
-`definitions` (a digest of its instructions and chief tool version). This lets
-the host detect changes to cached Python definitions even at the same sm version.
-It compares the digest only for the matching service tool set. These best-effort
+At startup the server adds `definitions`, a digest of its instructions and
+all registered chief tools including optional tools. This lets the host detect
+changes to cached Python definitions even at the same sm version. The launch
+fingerprint checks which tools the instance enables. These best-effort
 wakes never start a host. The host also checks on turn completion and permission
 resolution. A 30-second fallback catches direct edits, changed grants and missed
 signals. A continuation waits for that interval before its first unsolicited

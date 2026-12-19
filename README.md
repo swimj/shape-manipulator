@@ -103,6 +103,11 @@ The chief tells you if the requested agent is unavailable. `sm status` shows the
 beside each question. Use `sm -i <project> call research_get id=q-37` to read a report.
 `sm runs` shows Claude costs and Codex token counts.
 
+For live app data, ask the chief to file a project packet for
+[read-only diagnostics](docs/diagnostics.md). You approve the origins and
+credential bindings privately on the mini. The chief, investigator and both
+forms of research can then list and query those endpoints through sm.
+
 To drive an investigation in Codex, give the chief your framing or run
 `sm -i <project> research-thread open "Storage options" --framing-file question.md --ref q-37`.
 Use a short title and supply the exact prompt in a UTF-8 file or with
@@ -344,7 +349,7 @@ any automatic recovery, even if you started the action from the command line.
 
 Ask whether the app is running or what failed. The chief can use
 `service_status` and `service_logs` freely. Its investigator and background
-researcher can read the combined log. Releases and app data stay private.
+researcher can read the combined log. The release and app data directories stay private.
 You can also operate the service from the terminal.
 
 ```sh
