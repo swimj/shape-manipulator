@@ -88,16 +88,17 @@ project codebases ("codelines") and manages the work that flows into them:
   or moves it before another approval. The chief reads back the resulting queue.
   On his word it uses `guidance_add` after go for his exact guidance, including changes
   to the approved goal or acceptance. Use `guidance_edit` or `guidance_withdraw` on a
-  waiting entry by its original sequence. For feedback on an open PR,
-  `pr_feedback` resumes the original Codex hand-off with his exact words.
-  It delegates questions about open PRs to its read-only investigator. The investigator
+  waiting entry by its original sequence. For a question, check or change on an open,
+  unjoined Codex hand-off PR, `pr_feedback` resumes the original thread with his exact
+  words. The chief relays every reply from `packet_get.pr_feedback`.
+  It delegates independent inspection to its read-only investigator. The investigator
   uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
   file at the PR head. The chief can also delegate focused code, web or sm questions,
   cite the result and report missing wiki facts itself. The investigator can work in
   the background while Justin and the chief continue their conversation.
   The open chief also receives sm channel notices for new proposals at the end of
   a shaper pass, merges, blocked hand-offs, attached plans ready to join, PR feedback
-  that produces a verified fix or leaves a question, answered research, a due sync
+  answers, verified pushes, decisions and failures, answered research, a due sync
   and managed service outcomes.
   It reads the referenced records and tells Justin in the terminal or through Remote Control.
   For an attached plan the terminal chief gives him `sm -i <project> attach <handle>`.
@@ -184,7 +185,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   for local deploys. The investigator reads a published copy of the fetched base and the
   recorded worktrees of running, blocked, pr_open and merge_blocked packets. Its PR reads
   are scoped to PRs recorded on the instance's packets in the project repository. The chief delegates
-  worktree and open-PR questions. With `project.repo_path` configured, the chief reads the
+  worktree reads and independent PR inspection. With `project.repo_path` configured, the chief reads the
   published base directly and the shaper reads a detached checkout of its commit for the
   duration of a pass. Both have read-only access.
 - **Wiki and code.** Start with the wiki for orientation, the reasons behind decisions and
@@ -275,7 +276,8 @@ src/shape_manipulator/
   harvest.py             # harvester: PR state, merges, follow-ups
   service.py             # local deploys, health checks, rollback and service history
   service_runbook.py     # versioned project commands and LaunchAgent entry point
-  pr_feedback.py         # feedback requests, PR identity and verified revision outcomes
+  pr_feedback.py         # feedback requests, PR identity and worktree verification
+  feedback_reply.py      # structured replies, outcome labels, history and rework queries
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
   chief_copy.py          # publish the fetched base and pin scratch and shaper checkouts
@@ -637,7 +639,8 @@ its turn to open or joins the active turn's queue alongside the shaper's in-brie
 `run_steer`. Recheck each pending entry under the write lock at `run_steer_sending`.
 An unsent steer ends with its run. Check lost acknowledgements against turn
 history without resending. The completion pass reads confirmed kickoff guidance,
-Justin's delivered steers, PR feedback and amendments.
+Justin's delivered steers, PR feedback and amendments. Exclude verified no-change
+answers from completion guidance and the PR feedback count in `sm routes`.
 
 The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
 Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR
@@ -663,12 +666,19 @@ worktree uses a SHA-pinned lease on its recorded branch. A real conflict queues 
 Codex thread for a hand-off lane to resolve it and push with that lease. Harvest verifies
 the head and target and delivers the PR comment. The turn follows the run’s merge policy.
 
-Justin can ask the chief to revise an open Codex hand-off PR or run `sm feedback <handle> "<message>"`.
-One feedback or rebase job can be pending per PR. The dispatcher restores the unjoined
-thread, checks its receipt across restarts and sends Justin’s exact feedback with the run’s
-merge instruction. Work and `sm status` show the revision and its run activity. Harvest
-verifies the pushed head. If the agent leaves the head unchanged, Needs you shows its last
-message. Justin can give further feedback on the open PR.
+Justin can ask about, check or revise an open Codex hand-off PR through the chief or
+`sm feedback <handle> "<message>"`. Allow one feedback or rebase job per PR. Restore
+the unjoined thread and check its receipt before sending. Only feedback turns request
+the structured `outcome` and `reply`. Answer curiosity without edits. Check confirmation
+and quality questions and fix any gaps. Push changes to the same PR with the pinned
+lease for rewrites. Only a push invokes the original merge policy. Ask Justin about
+decisions and work beyond the brief.
+
+Verify `answered` against a clean worktree at the unchanged open PR head and `fixed`
+against the new head. Keep the reply even on failure. Only `needs_decision` and
+delivery or verification failures set `feedback_question`. Work and `sm status` show
+the latest reply. Live and Inbox notices use fixed labels only, including when a fix
+and merge arrive together. The chief catches up with `status.pr_feedback_since_last_look`.
 
 ## Chief and shaper sessions
 
@@ -908,7 +918,7 @@ sm -i <project> config routes.light MODEL --effort high  # use this route at the
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
-sm -i <project> feedback <handle> "<message>"  # revise the open PR in its original thread
+sm -i <project> feedback <handle> "<message>"  # ask about, check or revise the open PR
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
