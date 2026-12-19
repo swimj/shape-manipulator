@@ -121,6 +121,16 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     table = staged.implementer
     settings = config.ImplementerSettings(table)
     codex_roles = {name: s for name in roles if (s := staged.role_settings(name)).agent == "codex"}
+    # Check the role's own catalog and sandbox without starting an implementer
+    # thread in the project. Research probes at question intake.
+    for role in ("compactor", "completion"):
+        if selection := codex_roles.pop(role, None):
+            from . import completion, headless_codex, wiki
+
+            try:
+                headless_codex.probe(wiki.CODEX if role == "compactor" else completion.CODEX, selection)
+            except ValueError as exc:
+                raise ValueError(f"Cannot use Codex for {role}. {exc}") from None
     check_implementer = bool(settings.values or routes or staged.routes) and bool(edits.keys() - config.ROLE_KEYS.keys())
     if not check_implementer and not codex_roles:
         return

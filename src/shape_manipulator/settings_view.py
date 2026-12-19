@@ -192,7 +192,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         ),
         group(
             "Wiki",
-            "The compactor updates the wiki after merges. It reads the rules at each check.",
+            "The compactor updates the wiki after merges. Weekly rebuilds use Claude. "
+            "When Codex handles compaction, rebuilds use the compactor’s default Claude model and effort.",
             *role_rows("compactor", "Compactor"),
             row("policy.compactor_pending_threshold", "Pending changes before compaction", "On the next compactor check."),
             row("policy.compactor_interval_hours", "Compaction interval (hours)", "On the next compactor check."),

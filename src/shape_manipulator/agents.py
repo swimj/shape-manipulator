@@ -1,10 +1,10 @@
-"""Launching headless role runs (`claude -p`) for an instance.
+"""Launching headless role runs for an instance.
 
-A run takes the role's lock, gets a run id, writes a short-lived MCP config
+A Claude run takes the role's lock, gets a run id, writes a short-lived MCP config
 carrying the role token and `X-SM-Run: <run id>` (so its events are attributed
 to `<role>:<run id>`), and logs to `runs/<run id>.log`. Claude runs use
 `--output-format json`, so each run's tokens and cost are recorded as a
-`run_recorded` event.
+`run_recorded` event. Codex workers use the private app-server transport.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from .activity import RunActivity
 from .codex_app import DEFER_ANSWER, ReplyTurn
@@ -33,6 +33,9 @@ from .core import (
 from .ids import new_id
 from .steering import Steering
 from .store import Store, utc_iso
+
+if TYPE_CHECKING:
+    from .headless_codex import Policy
 
 READ_TOOLS = ["Read", "Grep", "Glob"]
 
@@ -74,6 +77,7 @@ class RunPlan:
     base_commit: str | None = None
     context_version: int | None = None
     settings: RoleSettings | None = None
+    codex_policy: Policy | None = None
 
     def __post_init__(self) -> None:
         if self.settings and self.settings.agent == "claude" and self.argv:
@@ -434,11 +438,19 @@ def _log_harness_line(activity: RunActivity, line: str) -> None:
 
 
 def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict[str, str] | None = None,
-            pass_fds: tuple[int, ...] = ()) -> RunResult:
+            pass_fds: tuple[int, ...] = (), call_tool: Callable | None = None) -> RunResult:
     """Run the harness, writing a readable live log as it goes (`tail -f` it)."""
     import threading
 
     from .cli import mcp_client_config
+
+    if timeout is None and plan.role != "implementer":
+        timeout = 1800
+    if plan.settings and plan.settings.agent == "codex":
+        from . import headless_codex
+
+        assert timeout is not None
+        return headless_codex.execute(cfg, plan, timeout=timeout, pass_fds=pass_fds, call_tool=call_tool)
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(plan.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -466,8 +478,6 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
         err_thread = threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True)
         err_thread.start()
         assert proc.stdin and proc.stdout
-        if timeout is None and plan.role != "implementer":
-            timeout = 1800
         timed_out = threading.Event()
 
         def expire() -> None:

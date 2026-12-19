@@ -171,7 +171,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
   always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
-- **Codex is the default implementer.** Claude fills the chief, shaper, lesson reviewer and wiki-compactor roles. Either can research.
+- **Codex is the default implementer.** Claude fills the chief, shaper and lesson
+  reviewer roles. Background research, incremental wiki compaction and completion
+  records each default to Claude and can run on Codex.
 
 ## Principles (from `docs/spec.md`, "Scope and principles")
 
@@ -201,8 +203,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   Keep the history in `packet_links` on item and packet reads and on the shaper's
   `open_items` and `linked_items`. Read `packet_id` as the latest live link or,
   if none is live, the latest link. Check all links for membership and completion.
-- **Handles, not files.** Internal agent roles change control state through typed MCP tools.
-  The server limits the tools each role may call. Outside threads submit briefs through the CLI.
+- **Handles, not files.** Internal agent roles change control state through typed sm tools.
+  MCP and the Codex compactor both use the same role-checked handles. Outside threads
+  submit briefs through the CLI.
 - **Agents are roles, not processes.** The MCP server stays running. The chief host keeps a
   conversation live when the Mac app disconnects. Each headless role rebuilds its context
   from the store, does one job and exits.
@@ -224,8 +227,10 @@ Use `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` with
 `sm config`, Project Settings or the approved chief settings tool. Keep the
 supported agents and defaults together in `config.ROLE_DEFAULTS`. Chief and
 shaper independently default to Claude `opus` at medium. Compactor, completion,
-reviewer and research default to Claude `claude-opus-5-5` at medium. Only research
-also supports Codex (`gpt-6.1-terra` at high). Validate Codex pairs against the
+reviewer and research default to Claude `claude-opus-5-5` at medium. On Codex,
+compactor and completion default to `gpt-6.3-astra` at low and research defaults
+to `gpt-6.1-terra` at high. Wiki rebuilds use Claude with its compactor defaults
+when incremental compaction uses Codex. Validate Codex pairs against the
 catalog. Claude uses model syntax and the CLI’s effort levels. A switch resets
 model and effort before applying explicit edits. A per-question agent override
 uses that agent’s defaults. Keep queued agents fixed. Treat whole commands in
@@ -261,8 +266,8 @@ src/shape_manipulator/
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
   handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
-  research_codex.py      # ephemeral Codex background research, preflight and usage
-  research_permissions.py # shared Codex research settings and effective permission checks
+  headless_codex.py      # isolated Codex role runs, preflight, tool grants, schema and usage
+  codex_permissions.py   # shared settings and checks for workers and interactive research
   lessons.py             # reviewer context, decisions, upstream issues and linked project intake
   spend.py               # recorded Claude costs, shaper input measurements and period-end sizes
   dispatch.py            # dispatcher: worktree, implementer, PRs found by worktree branch
@@ -1024,14 +1029,24 @@ Claude Code `2.1.347` and Python Agent SDK `0.2.194` (chief shell)
 
 Codex app-server (the default implementer):
 
-- **Background research (0.178.0).** Use an ephemeral thread in an empty directory.
-  Check `config/read` and the active read-only profile. Disable the shell, project docs,
-  inherited integrations and MCP servers. Repeat disabled entries in `thread/start`
-  because its MCP table replaces the command-line override. Only this request receives
-  the assignment bearer over stdin. Verify `mcpServerStatus/list` before sending the
-  question. A local model fixture called `research_report` with approval policy
-  `never` and `default_tools_approval_mode="approve"` on the two allowlisted servers.
-  Each model response produced a cumulative `thread/tokenUsage/updated`.
+- **Headless Codex (0.178.0).** Use `headless_codex.Policy` for role-specific tools,
+  web search, response limits and output schema. Verify the account and provider
+  catalog. Start the worker with a private one-model catalog and an empty cwd.
+  Model metadata can enable native tools even when the feature flags are off.
+  Check `config/read`, the ephemeral read-only profile and `mcpServerStatus/list`.
+  Keep the shell, environment access, project instructions, integrations and inherited
+  servers off. Test the provider request's `tools` and any `additional_tools` in
+  `input`. Never log raw protocol errors. Count cumulative token updates once.
+- Research allows live web search and two scoped MCP servers. Repeat disabled
+  entries in `thread/start` because its MCP table replaces the command-line override.
+  Only this request receives the assignment bearer over private stdin.
+- The Codex compactor has 96 responses and an hour by default. Give it just
+  `wiki_pending`, `wiki_read` and `wiki_publish` as dynamic tools from the MCP
+  registry. Use the run's compactor caller locally. Stage the batch in memory
+  until the turn succeeds, then apply the usual atomic publication checks.
+  Completion has no tools. Send the closed JSON schema in [`turn/start`](https://learn.chatgpt.com/docs/app-server#start-a-turn)
+  and validate the final assistant message before cleaning the record.
+  Both roles have web search off. Never retry with the other agent.
 - **Hand-off settings (0.167.2).** The instance's `[implementer]` table holds `model`,
   `reasoning_effort` and `service_tier`. `sm upgrade`, `sm config` or the first app-server
   hand-off pins missing values using an ephemeral `thread/start` in the project, without a

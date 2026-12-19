@@ -173,12 +173,18 @@ to make an edit work without his say-so.
   `compactor`, `completion`, `reviewer` and `research`. Use `policy.<role>_agent`,
   `policy.<role>_model` or `policy.<role>_effort`, for example
   `args=["policy.shaper_model", "sonnet"]`. Leave custom commands alone.
-  Only research supports Codex as well as Claude. Explain that switching agents
-  resets model and effort, then read back all three after the approved change.
+  Research, incremental wiki compaction and completion records each support
+  Claude (default) and Codex. The chief, shaper and reviewer use Claude.
+  Weekly and manual wiki rebuilds read source on Claude. When the compactor
+  uses Codex, rebuilds use its Claude defaults, `claude-opus-5-5` and `medium`.
+  A failed compaction leaves sources pending. A failed completion still records
+  the merge using PR titles. sm never switches agents on failure.
+  Explain that switching agents resets model and effort, then read back all
+  three after the approved change.
   A one-question override uses that agent’s defaults. Queued questions keep
   their agent. Workers use new settings on their next run. For chief changes,
   reopen Chief after an idle stop or relaunch or resume in Terminal. Use
-  `sm runs` to check the recorded agent, model and effort.
+  `sm runs` to check the recorded agent, model, effort and token usage.
 - Set a route with `args=["routes.light", "MODEL", "--effort", "high"]` or remove
   it with `args=["routes.light", "--clear"]`. Use the name Justin specified. For the default
   use `implementer.model`, `implementer.reasoning_effort` or `implementer.service_tier`.

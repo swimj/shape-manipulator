@@ -95,6 +95,8 @@ keys under `policy`. You can also ask the chief to change one and approve the co
 ```sh
 sm -i demo config policy.shaper_model sonnet
 sm -i demo config policy.shaper_effort high
+sm -i demo config policy.compactor_agent codex
+sm -i demo config policy.completion_agent codex
 sm -i demo config policy.research_agent codex
 sm -i demo config policy.research_model
 ```
@@ -103,9 +105,16 @@ sm -i demo config policy.research_model
 | --- | --- | --- | --- |
 | `chief`, `shaper` | Claude | `opus` | medium |
 | `compactor`, `completion`, `reviewer`, `research` | Claude | `claude-opus-5-5` | medium |
+| `compactor`, `completion` when you choose Codex | Codex | `gpt-6.3-astra` | low |
 | `research` when you choose Codex | Codex | `gpt-6.1-terra` | high |
 
-Only background research supports both agents. Switching agents resets model and effort.
+Choose the wiki compactor and completion writer independently. Switching agents resets
+that role’s model and effort. Use `policy.compactor_model` and `policy.compactor_effort`
+for wiki updates, or `policy.completion_model` and `policy.completion_effort` for merge
+records. Set the corresponding agent back to `claude` to restore its Claude defaults.
+sm checks the Codex login, catalog and permissions before saving these choices and
+again before each run. It never switches agents on failure.
+
 A question keeps its agent while queued. Asking for the other agent uses its defaults
 for that question. sm checks Codex choices against the catalog. For Claude, enter a
 model ID or `opus`, `sonnet` or `haiku` and choose `low`, `medium`, `high`, `xhigh` or `max`.
@@ -113,7 +122,13 @@ A whole command in `[agents]` appears as **custom** and controls that role direc
 
 Reopen Chief after the host stops when idle, or launch or resume the terminal chief.
 Other roles pick up settings at their next run. Check `sm -i demo runs` or Recent
-activity for the recorded agent, model and effort.
+activity for the recorded agent, model and effort. `sm runs` also shows token counts.
+
+The Codex completion writer gets the brief, guidance, merged PRs and wiki page names
+in one request with no tools. If it fails or returns an invalid record, harvest records
+the merge with the PR titles. The Codex compactor can only read the wiki and pending
+sources and submit one publication. A failed run leaves the changes pending.
+Neither worker gets shell, file or web access.
 
 ### Project context and shaping
 
@@ -133,7 +148,7 @@ Ask the chief to record your preferences for working with sm and time-boxed expe
 
 `sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. Only the chief can edit `direction.md` on your word.
 
-`sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. The rebuild returns one entry per page, including `index.md`. A page containing an entire JSON page map invalidates the candidate.
+`sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. Rebuilds use Claude for source access. With Codex selected for compaction they use the compactor’s Claude defaults, `claude-opus-5-5` and `medium`. The rebuild returns one entry per page, including `index.md`. A page containing an entire JSON page map invalidates the candidate.
 
 To apply the comparison, run `sm -i <project> wiki-rebuild --apply`. It prints the full diff and asks for confirmation. A yes replaces the compactor-maintained pages and acknowledges the pending sources included in the rebuild. Comparison and application preserve your stored direction page. If more than half of the existing pages would be removed, a warning lists their paths before the prompt. For noninteractive use, pass `--apply --yes` and add `--allow-removals` to authorize a removal of that size.
 
@@ -417,7 +432,7 @@ server restart when applicable and lists the settings it applies to. Confirm wit
 on the mini, discard the stale draft to see the reloaded values.
 
 Project Settings loads the mini’s Codex model catalog separately when it opens.
-Codex research uses its own model and effort menus. Implementers also show service tiers. Routes inherit the
+Each Codex role has its own model and effort menus. Implementers also show service tiers. Routes inherit the
 implementer tier. You can stage a model and its compatible effort and tier together.
 When the catalog is unavailable, use **Retry catalog** or type the values. The mini
 still validates each save. A model without a tier list accepts a typed tier.

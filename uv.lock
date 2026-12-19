@@ -963,6 +963,7 @@ version = "0.57.0"
 source = { editable = "." }
 dependencies = [
     { name = "claude-agent-sdk" },
+    { name = "jsonschema" },
     { name = "mcp", extra = ["cli"] },
     { name = "pillow" },
     { name = "tomlkit" },
@@ -978,6 +979,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "claude-agent-sdk", specifier = ">=0.2.194" },
+    { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mcp", extras = ["cli"], specifier = ">=2.3.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "tomlkit", specifier = ">=0.15.3" },

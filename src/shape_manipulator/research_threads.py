@@ -24,7 +24,7 @@ from .config import Config, ImplementerSettings, LockBusy
 from .core import Caller, Core, HandleError
 from .dispatch import Project, run_cmd
 from .research import token_hash
-from .research_permissions import PROFILE, check_config as _check_config, settings as research_settings
+from .codex_permissions import PROFILE, check_config as _check_config, settings as research_settings
 from .store import Store
 
 OPENED = "research_thread_opened"

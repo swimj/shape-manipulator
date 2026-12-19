@@ -757,16 +757,19 @@ def cmd_tick(args: argparse.Namespace) -> int:
     cfg = config.load()
     instance_dir = config.config_path().parent
     store = _store(cfg)
+    timeout = args.timeout
+    if timeout is None:
+        timeout = 3600 if args.role == "compactor" and cfg.role_settings("compactor").agent == "codex" else 1800
     try:
         with agents.locked(instance_dir, args.role) as lock:
             if args.role == "research":
                 from . import research
 
-                return research.tick(cfg, store, instance_dir, timeout=args.timeout, dry_run=args.dry_run,
+                return research.tick(cfg, store, instance_dir, timeout=timeout, dry_run=args.dry_run,
                                      lock_fd=lock.f.fileno())
             if args.role == "compactor":
                 return wiki.compact(cfg, store, instance_dir, force=args.force, scheduled=args.scheduled,
-                                    dry_run=args.dry_run, timeout=args.timeout)
+                                    dry_run=args.dry_run, timeout=timeout, pass_fds=(lock.f.fileno(),))
             if args.role == "reviewer":
                 if not store.query_one(f"SELECT 1 {lessons.REVIEWABLE} LIMIT 1"):
                     print("reviewer: no lessons awaiting review")
@@ -790,7 +793,7 @@ def cmd_tick(args: argparse.Namespace) -> int:
                 return 0
             attempted_through = store.max_seq()
             print(f"{plan.role} run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
-            result = agents.execute(cfg, plan, timeout=args.timeout)
+            result = agents.execute(cfg, plan, timeout=timeout)
             agents.record(store, plan, result)
             if args.role == "reviewer":
                 return result.exit_code
@@ -1839,7 +1842,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--custodial", action="store_true", help="shape any new external events on the daily pass")
     p.add_argument("--force", action="store_true", help="run the shaper or compactor even with nothing new")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
-    p.add_argument("--timeout", type=int, default=1800, help="seconds before the run is killed")
+    p.add_argument("--timeout", type=int, help="seconds before the run is killed (default 1800, "
+                   "3600 for Codex compaction, research capped at 600)")
     p.set_defaults(func=cmd_tick)
 
     p = command("chief", "one instance", "start an interactive chief Claude session",

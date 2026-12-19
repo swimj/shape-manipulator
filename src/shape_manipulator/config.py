@@ -56,6 +56,8 @@ ROLE_DEFAULTS = {
     for role in ("chief", "shaper", "compactor", "completion", "reviewer", "research")
 }
 ROLE_DEFAULTS["research"]["codex"] = RoleSettings("codex", "gpt-6.1-terra", "high")
+for _role in ("compactor", "completion"):
+    ROLE_DEFAULTS[_role]["codex"] = RoleSettings("codex", "gpt-6.3-astra", "low")
 RESEARCH_AGENTS = tuple(ROLE_DEFAULTS["research"])
 ROLE_KEYS = {f"policy.{role}_{key}": (role, key) for role in ROLE_DEFAULTS for key in ("agent", "model", "effort")}
 

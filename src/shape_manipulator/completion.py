@@ -1,7 +1,7 @@
 """Completion records, written by sm when a packet's PRs merge.
 
 The implementer is never asked for a completion packet. Once a packet's PRs have merged,
-the harvester runs a short headless Claude pass over the brief and the merged PRs (titles,
+the harvester runs a short headless pass over the brief and the merged PRs (titles,
 descriptions, diffs) that returns the summary, changes, decisions, follow-ups and wiki
 delta as structured output. If that pass fails, the merge is still recorded, with the PR
 titles as its summary and no follow-ups or delta.
@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agents
+from . import agents, headless_codex
 from .config import Config
 from .ids import new_id
 from .store import Store
@@ -22,6 +22,7 @@ DIFF_LIMIT = 60_000  # characters of diff per PR in the task
 
 SCHEMA = {
     "type": "object",
+    "additionalProperties": False,
     "properties": {
         "summary": {"type": "string"},
         "changes": {"type": "array", "items": {"type": "string"}},
@@ -31,6 +32,7 @@ SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {"page": {"type": "string"}, "change": {"type": "string"}},
                 "required": ["page", "change"],
             },
@@ -38,6 +40,8 @@ SCHEMA = {
     },
     "required": ["summary", "changes", "decisions", "follow_ups", "wiki_delta"],
 }
+
+CODEX = headless_codex.Policy(output_schema=SCHEMA)
 
 Write = Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any]]
 
@@ -68,11 +72,16 @@ def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> 
     run_id = new_id("run")
     prompt = agents.prompt("completion.md").replace("{project}", cfg.name)
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"  # written empty: no servers
-    argv = agents._fill(cfg, "completion", {"mcp_config": str(mcp_path), "prompt_text": prompt})
+    settings = cfg.role_settings("completion")
+    argv = [] if settings.agent == "codex" else agents._fill(
+        cfg, "completion", {"mcp_config": str(mcp_path), "prompt_text": prompt})
     if argv and Path(argv[0]).name == "claude":
         argv += ["--json-schema", json.dumps(SCHEMA)]
-    return agents.RunPlan("completion", run_id, instance_dir, argv, task, instance_dir / "runs" / f"{run_id}.log",
-                          mcp_path, subject=packet["id"], use_mcp=False, settings=cfg.role_settings("completion"))
+    run = agents.RunPlan("completion", run_id, instance_dir, argv, task, instance_dir / "runs" / f"{run_id}.log",
+                         mcp_path, subject=packet["id"], use_mcp=False, settings=settings)
+    if settings.agent == "codex":
+        headless_codex.configure(run, CODEX, prompt)
+    return run
 
 
 def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str, str], wiki_pages: list[str]) -> str:
@@ -113,12 +122,15 @@ def writer(cfg: Config, store: Store, instance_dir: Path, diff_of: Callable[[dic
         pages = [r[0] for r in store.query("SELECT path FROM wiki_pages ORDER BY path")]
         run = plan(cfg, instance_dir, packet, task_text(packet, prs, diffs, pages))
         result = agents.execute(cfg, run, timeout=timeout)
-        agents.record(store, run, result)
         if result.exit_code:
-            return fallback(prs, f"completion run {run.run_id} failed")
-        try:
-            return clean(json.loads(result.text))
-        except (json.JSONDecodeError, ValueError) as exc:
-            return fallback(prs, f"completion run {run.run_id}: {exc}")
+            record = fallback(prs, f"completion run {run.run_id} failed")
+        else:
+            try:
+                record = clean(json.loads(result.text))
+            except (TypeError, ValueError, RecursionError):
+                result.exit_code = 1
+                record = fallback(prs, f"completion run {run.run_id} returned an invalid record")
+        agents.record(store, run, result)
+        return record
 
     return write
