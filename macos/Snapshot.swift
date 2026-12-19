@@ -35,7 +35,8 @@ struct Packet: Codable, Identifiable {
     let stop_reason, attach_command, restack_note: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let restack_attention, pr_conflicting: Int?
-    let reply_queued: Int?
+    let blocked_seq, reply_queued: Int?
+    let reply_label, reply_issue: String?
     let run_id, run_started_at: String?
     let model, reasoning_effort, service_tier, route: String?
     let activity: [ActivityEntry]?
@@ -56,7 +57,10 @@ struct Packet: Codable, Identifiable {
         }
     }
 
+    var answered: Bool { state == "blocked" && reply_queued == 1 }
+
     var statusLabel: String {
+        if answered { return reply_label ?? "Answered · waiting for lane" }
         let status = state == "pr_open" ? "PR open" : state.replacingOccurrences(of: "_", with: " ")
         return status + " · " + execution
     }
@@ -100,6 +104,7 @@ struct Packet: Codable, Identifiable {
     }
 
     var group: String {
+        if answered { return "Queued" }
         if feedback_stage != nil { return "In progress" }
         if feedback_question != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
         if dependency_issue != nil || (state == "pr_open" && restack_attention == 1) { return "Needs you" }
@@ -107,7 +112,6 @@ struct Packet: Codable, Identifiable {
         case "proposed": return go_on_clear == 0 ? "Needs you" : "Queued"
         case "discuss": return waitingOnShaper ? "Queued" : "Needs you"
         case "deferred": return "Deferred"
-        case "blocked" where reply_queued == 1: return "Queued"
         case "blocked", "merge_blocked", "failed": return "Needs you"
         case "approved", "queued": return "Queued"
         case "running", "pr_open": return "In progress"
@@ -124,6 +128,7 @@ struct Packet: Codable, Identifiable {
     }
 
     var attentionReason: String {
+        if let reply_issue { return reply_issue }
         if feedback_question != nil, ["pr_open", "merge_blocked"].contains(state), let feedbackLabel {
             return feedbackLabel
         }
@@ -134,6 +139,7 @@ struct Packet: Codable, Identifiable {
         case "discuss": return "needs discussion"
         case "merge_blocked": return failure ?? "hand-off PR still open"
         case "blocked" where stop_reason == "plan_ready": return "attached plan ready"
+        case "blocked" where execution == "handoff" && question != nil: return "Hand-off question"
         default: return state
         }
     }
@@ -383,7 +389,12 @@ struct Snapshot: Codable {
 
         var arrivals: [PacketNotice] = []
         if let previous {
-            for packet in packets where packet.group == "Needs you" && prior[packet.id]?.group != "Needs you" {
+            for packet in packets where packet.group == "Needs you" {
+                // A reply and resume can both happen between selected refreshes.
+                let old = prior[packet.id]
+                let newStop = packet.state == "blocked" && (packet.blocked_seq ?? 0) > previous.through_seq
+                let newIssue = packet.reply_issue != nil && old?.reply_issue == nil
+                guard old?.group != "Needs you" || newStop || newIssue else { continue }
                 // A revision can return a proposal for decision or select a stopped parent.
                 // A later stop on the same packet still deserves its own arrival alert.
                 let changedParent = packet.dependency_issue != nil && packet.builds_on != prior[packet.id]?.builds_on

@@ -907,8 +907,28 @@ abandoning. For a clarification that lets the blocked thread continue it calls
 `run_reply`. The server records an amendment containing the exact resolution and the full reply.
 The full reply starts with the resolution unchanged, followed by a blank line and any context.
 
-The packet stays blocked until the dispatcher claims a lane for its reply. The status digest
-lists it under `awaiting_resume`, and the Mac Work view shows it as answered under Queued.
+Resolving the tension for this packet and this exact `blocked_seq` immediately puts the
+hand-off under Queued in Work and `sm status`, and under `awaiting_resume` in chief status.
+The heartbeat and Inbox stop counting it as waiting for Justin. The `reply_label` reads
+“Answered · being passed on” until the shaper acts. This includes a question about a
+closed parent PR, which the shaper handles by restacking or abandoning the child.
+An amendment for this stop takes precedence and changes the label to
+“Answered · waiting for lane”. The stored state stays `blocked` until dispatch claims
+the reply or another action moves the packet.
+
+If the shaper defers a scope change with `run_reply_defer`, show the recorded reason.
+If a shaper pass covering the resolution fails or finishes without acting on it, explain
+which happened. Use the pass's initial `shaper_context` boundary and the completed
+shaper cursor. A later exit alone does not establish coverage. In either case the stop
+returns to Needs you, the heartbeat, Inbox and the chief's `blocked` list. A later
+amendment puts it back under Queued. Each new stop needs its own answer. Attached
+plans stay with Justin in the agent's thread.
+
+Snapshot version 1 sets `reply_queued` for either queued label. The optional
+`blocked_seq`, `reply_label` and `reply_issue` identify the stop, its queued label
+and any reason it needs Justin again. Without a label, a queued reply means it is
+waiting for a lane.
+
 The dispatcher delivers the message in the existing worktree using `thread/resume` and
 `turn/start`. On retry it checks the thread history for the amendment's stable client message
 id before starting a turn. It records the recovered turn's outcome if the reply already arrived.
@@ -1629,7 +1649,8 @@ Each row names its project. Each group sorts newest first by event timestamp.
 - **Needs a reply** shows the latest decision request on each proposal or discussion
   awaiting Justin. This includes fast-lane flags and reproposals that withdrew go.
   A conditional go or discussion awaiting the shaper stays out. A blocked hand-off
-  must still have a question at that exact stop with no reply queued. An attached
+  must still have a question at that exact stop, either unanswered or returned to
+  Justin because the shaper deferred, failed or left the answer unhandled. An attached
   stop must still be a plan ready to join. For an open, unjoined hand-off PR,
   include only the latest outstanding decision or feedback delivery or verification failure.
 - **Updates** includes PR openings, blocked merges, PR answers, reported gaps and verified fixes, answered research,
@@ -1890,7 +1911,7 @@ When Justin sends a packet back with `discuss`, Work shows it under Queued with 
 
 Dismissed packets leave the snapshot’s work list and the “Needs you” group. Recent activity shows the dismissal event.
 
-Displaying a cached snapshot is silent. The first successful selected fetch after launch or a host or project switch sets the baseline for Work's “Needs you” group. Each later refresh compares packet IDs with the previous snapshot. A packet entering that group generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs, blocked runs, attached plans ready to join, PR feedback decisions and failures, open auto PRs needing a merge and children of failed, rejected, abandoned or dismissed packets.
+Displaying a cached snapshot is silent. The first successful selected fetch after launch or a host or project switch sets the baseline for Work's “Needs you” group. Each later refresh compares packet IDs with the previous snapshot. A fresh stop or a new problem passing on an answer counts as an arrival even if both snapshots show the packet in Needs you. Each arrival generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs, blocked runs, attached plans ready to join, PR feedback decisions and failures, open auto PRs needing a merge and children of failed, rejected, abandoned or dismissed packets.
 
 The app also notifies once per brief revision. The alert names the handle and title, distinguishes revisions before and after go, and calls for a fresh decision when the revision withdrew go. A revision that brings the packet into Needs you supplies the arrival alert. Clicking any alert brings the window forward. The app asks for permission on the first alert and continues refreshing if permission is denied.
 

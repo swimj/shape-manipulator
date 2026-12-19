@@ -357,6 +357,7 @@ src/shape_manipulator/
   projector.py           # event -> index updates; full replay; verify
   project_context.py     # context reads, index, atomic publication and clone-local binding
   core.py                # every handle as a plain function, with role checks
+  replies.py             # shared display state for the answer to a hand-off stop
   holds.py               # intake wait graph, release snapshots and one-time review
   config.py              # instance selection, config.toml, role tokens, ports
   chief_pages.py         # chief MCP pages and frozen oversized digests
@@ -427,6 +428,13 @@ in memory per connection. Each compact packet row opens its page. Use
 snapshot on each refresh. Keep Back to Work and Esc available if it disappears. Preferences (⌘,)
 holds the SSH host and auto-refresh interval. Snapshot errors and freshness
 belong to snapshot views. Chief, Inbox and Project Settings can open before any snapshot.
+
+For a blocked hand-off, match the resolved tension by packet and `blocked_seq`.
+Use `replies.py` across status, Work, heartbeat and Inbox. Show Queued from the
+answer through the wait for a lane. Return it to Needs you with a reason if
+the shaper defers or a pass covering the answer ends without acting. Alert on
+a new stop even if a refresh missed the resume. Keep attached plans with Justin.
+Only a recorded amendment queues a reply for dispatch.
 
 `macos/Inbox.swift` catches up on each selected and background refresh via
 `sm -i <project> notices --after SEQ --json`. Add `--waiting` throughout a fresh

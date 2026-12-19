@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import command_log, diagnostics, handin_files, holds, inspection, lessons, project_context
+from . import command_log, diagnostics, handin_files, holds, inspection, lessons, project_context, replies
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
@@ -37,8 +37,6 @@ STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
     (state = 'pr_open' AND (merge_policy = 'auto' OR json_extract(restack_job,'$.stage') = 'agent')))"""
 HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
     (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
-REPLY_QUEUED = """p.state = 'blocked' AND EXISTS (
-    SELECT 1 FROM packet_amendments a WHERE a.blocked_seq = p.blocked_seq AND a.packet_id = p.id)"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed", "dropped")
 HANDIN_BODY_BYTES = 32 * 1024
@@ -1278,8 +1276,17 @@ class Core:
         def count(state: str) -> int:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
 
-        blocked = _rows(self.store.query(f"SELECT p.*, ({REPLY_QUEUED}) AS reply_queued FROM packets p"
+        blocked = _rows(self.store.query(f"SELECT p.*, {replies.stage_sql()} AS reply_stage FROM packets p"
                                          " WHERE p.state = 'blocked' ORDER BY p.created_seq"))
+
+        def stopped_summary(p: dict) -> dict:
+            entry = summary(p)
+            if not compact:
+                entry.update(question=p["question"], reply_deferred=p["reply_deferred"])
+            if issue := replies.ISSUES.get(p["reply_stage"]):
+                entry["reply_issue"] = issue
+            return entry
+
         discussions = self._packets(("discuss",))
         dependencies = _rows(self.store.query(
             f"SELECT id, handle, title, state, builds_on, waiting_on, dependency_issue FROM {PACKETS_WITH_PARENT}"
@@ -1308,10 +1315,13 @@ class Core:
             "merge_blocked": [summary(p) for p in self._packets(("merge_blocked",))],
             "failed": [summary(p) for p in self._packets(("failed",))],
             "blocked": [
-                summary(p) if compact else {**summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
-                for p in blocked if p["stop_reason"] != "plan_ready" and not p["reply_queued"]
+                stopped_summary(p) for p in blocked
+                if p["stop_reason"] != "plan_ready" and p["reply_stage"] not in replies.LABELS
             ],
-            "awaiting_resume": [summary(p) for p in blocked if p["reply_queued"]],
+            "awaiting_resume": [
+                {**summary(p), "reply_label": replies.LABELS[p["reply_stage"]]}
+                for p in blocked if p["reply_stage"] in replies.LABELS
+            ],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
             "lesson_proposals": lessons.proposals(self.store, settings.policy["lesson_issue_repo"], self.project),

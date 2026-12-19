@@ -395,7 +395,10 @@ The count defaults to 1 and must be a positive integer. Set it to 1 before switc
 Under either policy, a hand-off that stops for a question frees its lane. When the shaper
 queues Justin’s reply, the dispatcher resumes the existing thread as soon as a lane is free.
 Replies run in the order they were queued, ahead of fresh hand-offs including urgent ones.
-`sm status` and the Mac Work view show when an answered packet is waiting for a lane.
+As soon as Justin answers, `sm status` and the Mac Work view show the hand-off under
+**Queued** as “Answered · being passed on”. Once the shaper queues the reply, it reads
+“Answered · waiting for lane”. If the shaper defers the reply or a pass that saw the
+answer fails or leaves it unhandled, **Needs you** shows the reason.
 
 If an auto hand-off ends with its PR open, **Needs you** shows the PR and the reason. The
 configured notification command receives both. Justin can fix the PR or join the thread

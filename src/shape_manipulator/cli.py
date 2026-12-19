@@ -154,7 +154,8 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
-    from .core import LESSONS_BY_STATE, REPLY_QUEUED, _rows, feedback_stage
+    from . import replies
+    from .core import LESSONS_BY_STATE, _rows, feedback_stage
     from .dependencies import ordered_packets, pr_stacks
     from .projector import OPEN_PACKET
     from .research_threads import list_threads
@@ -163,7 +164,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     name = cfg.name
     route_settings = cfg.route_settings
     paused = upgrade_pending.is_pending(instance_dir)
-    packets = _rows(ordered_packets(store.query, f"p.*, ({REPLY_QUEUED}) AS reply_queued", OPEN_PACKET))
+    packets = _rows(ordered_packets(store.query, f"p.*, {replies.stage_sql()} AS reply_stage", OPEN_PACKET))
     tensions = _rows(store.query("SELECT * FROM tensions WHERE state = 'open' ORDER BY created_seq"))
     merged = _rows(store.query("SELECT * FROM packets WHERE state = 'merged' ORDER BY updated_seq DESC LIMIT 5"))
     gaps = store.query_one("SELECT COUNT(*) FROM wiki_gaps")[0]
@@ -201,9 +202,11 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         ("discuss", lambda p: p["discussion_owner"] == "human", "Flagged by the shaper for your input", None),
         ("discuss", lambda p: p["discussion_owner"] == "shaper", "Waiting on shaper", None),
         ("blocked", lambda p: p["stop_reason"] == "plan_ready", "Needs you · attached plan ready to join", None),
-        ("blocked", lambda p: p["reply_queued"], "Answered · waiting for a hand-off lane", None),
-        ("blocked", lambda p: p["stop_reason"] == "parent_closed", "Needs you · parent PR closed", None),
-        ("blocked", lambda p: p["stop_reason"] not in ("plan_ready", "parent_closed") and not p["reply_queued"],
+        ("blocked", lambda p: p["reply_stage"] in replies.LABELS, "Queued", None),
+        ("blocked", lambda p: replies.issue(p), "Needs you · answered hand-off", None),
+        ("blocked", lambda p: p["stop_reason"] == "parent_closed" and not p["reply_stage"],
+         "Needs you · parent PR closed", None),
+        ("blocked", lambda p: p["stop_reason"] not in ("plan_ready", "parent_closed") and not p["reply_stage"],
          "Needs you: the agent stopped without a PR", None),
         ("running", None, "Being worked on", None),
         ("merge_blocked", None, "Needs you · hand-off PR still open", None),
@@ -330,14 +333,15 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 elif p["run_id"]:
                     log = instance_dir / "runs" / f"{p['run_id']}.log"
                     out.append(f"      watch: tail -f {log}")
-            if state == "blocked" and not p["reply_queued"]:
+            if label := replies.LABELS.get(p["reply_stage"]):
+                out.append(f"      {label}")
+            elif issue := replies.issue(p):
+                out.append(f"      {issue}")
+            elif state == "blocked":
                 q = " ".join((p.get("question") or "").split())
                 out.append(f"      said: {q[:200] + ('…' if len(q) > 200 else '') if q else '(see the thread)'}")
                 if p.get("thread_id") and p["execution"] == "handoff":
-                    if p.get("reply_deferred"):
-                        out.append(f"      scope change: {p['reply_deferred']}")
-                    else:
-                        out.append(f"      answer the shaper's question in `sm -i {name} chief`")
+                    out.append(f"      answer the shaper's question in `sm -i {name} chief`")
                 elif not p.get("thread_id") and p.get("worktree"):
                     out.append(f"      worktree: {p['worktree']}")
             if p.get("thread_id") and p.get("worktree") and state in ("running", "blocked", "merge_blocked", "failed"):

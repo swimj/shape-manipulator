@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import feedback_reply
+from . import feedback_reply, replies
 from .ids import is_handle
 
 if TYPE_CHECKING:
@@ -188,7 +188,6 @@ def _label(row: sqlite3.Row) -> str | None:
 
 def _waiting_seqs(db: sqlite3.Connection) -> list[int]:
     """Identify the exact requests still with Justin, even outside the page."""
-    from .core import REPLY_QUEUED
 
     # A revision can retain a decision, and a PR can have several feedback
     # turns. Neither the packet's creation nor its last update identifies both.
@@ -198,7 +197,7 @@ def _waiting_seqs(db: sqlite3.Connection) -> list[int]:
                           OR (state='discuss' AND discussion_owner='human')
         UNION ALL
         SELECT blocked_seq FROM packets p
-        WHERE state='blocked' AND joined=0 AND NOT ({REPLY_QUEUED})
+        WHERE state='blocked' AND joined=0 AND NOT ({replies.queued_sql(db)})
           AND ((execution='handoff' AND trim(question)<>'')
             OR (execution='attached' AND stop_reason='plan_ready'))
         UNION ALL

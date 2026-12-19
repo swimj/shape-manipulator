@@ -889,9 +889,6 @@ private struct PacketTitle: View {
             if packet.state == "blocked", packet.stop_reason == "plan_ready" {
                 Text("Plan ready to join").font(.caption).foregroundStyle(.secondary)
             }
-            if packet.reply_queued == 1 {
-                Text("Answered · waiting for lane").font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 }
@@ -1053,7 +1050,7 @@ private struct PacketDetail: View {
         }
         if let stage = packet.feedback_stage {
             Text(verbatim: packet.restack_note ?? "PR feedback · " + stage)
-        } else if let restack = packet.restack_note {
+        } else if let restack = packet.restack_note, restack != packet.question {
             note("Restack", restack)
         }
         if let label = packet.feedbackLabel {
@@ -1103,7 +1100,10 @@ private struct PacketDetail: View {
                 status
                 if let decision = packet.decision_note { note("Decision note", decision) }
                 guidance
-                if let question = packet.question { note("Question", question) }
+                if let issue = packet.reply_issue { note("Needs you", issue) }
+                if let question = packet.question {
+                    note(packet.answered || packet.reply_issue != nil ? "Answered question" : "Question", question)
+                }
                 if let failure = packet.failure { note("Failure", failure) }
                 pullRequest
                 if !packet.actions.isEmpty {
@@ -1232,7 +1232,7 @@ struct WorkView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     PacketTitle(packet: packet).lineLimit(1)
                     let feedback = packet.feedback_stage == nil ? packet.feedbackLabel : "PR feedback in progress"
-                    let summary = [packet.statusLabel, feedback, packet.routeSummary, packet.dependencyNote]
+                    let summary = [packet.reply_issue, packet.statusLabel, feedback, packet.routeSummary, packet.dependencyNote]
                         .compactMap { $0 }.joined(separator: " · ")
                     Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
