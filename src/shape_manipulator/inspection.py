@@ -40,6 +40,18 @@ def public_identifier(cfg: config.Config, value: Any, pattern: str = r"[\w./+~-]
     return value
 
 
+def public_routes(cfg: config.Config, settings: config.ImplementerSettings, routes: dict) -> dict:
+    """Keep the effective pair and both fallbacks at the same point in time."""
+    public = partial(public_identifier, cfg)
+    default = {k: public(settings.values[k]) for k in config.PACKET_IMPLEMENTER_KEYS if k in settings.values}
+    overrides = {k: {"until": settings.expiries[k].isoformat(), "pinned": public(settings.pins.get(k))}
+                 for k in config.PACKET_IMPLEMENTER_KEYS if k in settings.expiries}
+    if overrides:
+        default["overrides"] = overrides
+    return {"default": default, **{public(name): {k: public(v) for k, v in pair.items()}
+                                  for name, pair in routes.items() if name != "default"}}
+
+
 def public_settings(cfg: config.Config, home: Path) -> dict:
     from .launchd import job_templates
 
@@ -89,14 +101,13 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
                     "worktree_root": public_text(cfg.project.get("worktree_root") or str(home / "worktrees"), LOCAL_PATH)},
         "service": {"runbook": public_text(cfg.service_runbook, LOCAL_PATH)},
         "agents": agents,
-        "implementer": {key: public_text(settings.values.get(key)) for key in config.IMPLEMENTER_KEYS},
+        "implementer": {"service_tier": public_text(settings.values.get("service_tier"))},
         "implementer_overrides": {
             key: {"until": until.isoformat(), "pinned": public_text(settings.pins.get(key))}
-            for key, until in settings.expiries.items()
+            for key, until in settings.expiries.items() if key == "service_tier"
         },
         "policy": policy,
-        "routes": {public_text(name): {k: public_text(v) for k, v in pair.items()}
-                   for name, pair in cfg.route_settings.items()},
+        "routes": public_routes(cfg, settings, cfg.routes),
         "timer_seconds": {role: job["StartInterval"] for role, job in job_templates(cfg).items()
                           if "StartInterval" in job},
     }

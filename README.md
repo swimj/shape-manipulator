@@ -43,7 +43,7 @@ for one session or `sm -i <project> config policy.chief_shell false` for the
 next terminal launch and the next time you reopen Chief after an idle stop.
 Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
 
-You can ask the chief to change this instance's routes, default implementer,
+You can ask the chief to change this instance's hand-off routes, service tier,
 merge policy or hand-off lane count. The shell can inspect state with `sm status`
 and read settings with `sm config KEY`. On your explicit word the chief requests
 approval for a separate settings tool that runs `sm config`. It reads the setting
@@ -160,10 +160,21 @@ merge. Use `sm -i <project> spend --days 90 --by week` for weekly totals. The re
 compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L, and shows
 how much context each measured shaper run received.
 
-Use `sm -i <project> config routes` to see how each hand-off route resolves.
-Set or replace one with `sm -i <project> config routes.light MODEL --effort high`.
-Omit `--effort` to use the model’s catalog default, or use `sm -i <project> config routes.light --clear`
-to remove that route. The next shaping context, proposal check and hand-off kickoff
+Use `sm -i <project> config routes` to list hand-off models and efforts, with `default` first.
+Set any route with `sm -i <project> config routes.default MODEL --effort high`, replacing
+`default` with a name such as `light` or `complex` as needed. Omit `--effort` to use the
+model’s catalog default. Use `sm -i <project> config routes.light --clear` to remove
+a route. The default route cannot be removed. Service tier (`implementer.service_tier`)
+applies to all routes.
+
+Editing the default route preserves temporary overrides. Read `sm config routes.default`
+to see the effective pair, each override’s expiry and the saved value it returns to.
+The aliases `implementer.model` and `implementer.reasoning_effort` read or set one field.
+Use `sm config implementer.reasoning_effort high --until 23:59` for a temporary effort
+and `sm config implementer.reasoning_effort --clear-override` to restore the saved effort
+early. A plain alias edit clears that field’s override. Service tier accepts the same options.
+
+The next shaping context, proposal check and hand-off kickoff
 use the saved routes without a restart. Any `sm config` key accepts `--restart` if you
 want to restart the managed server after active work finishes.
 Use `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
@@ -452,8 +463,9 @@ Refresh and ⌘R start a fresh read for the selected project, including during a
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes, role agents, models and efforts,
-chief shell access or idle timeout, the project context folder, the runbook path, implementer defaults or a named route. You can also
-add or remove routes and set or clear temporary overrides. Choose **Update draft**
+chief shell access or idle timeout, the project context folder, the runbook path, a route or the service tier.
+Each route has one row with a model and effort. Use **Overrides** on the default route
+to set or clear a temporary model or effort. **Edit…** starts from the saved pair. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
 for one change or **Discard** for the whole draft. Switching projects and reloading
 keep the draft for that host and project while the window is open. The project
@@ -465,8 +477,8 @@ server restart when applicable and lists the settings it applies to. Confirm wit
 on the mini, discard the stale draft to see the reloaded values.
 
 Project Settings loads the mini’s Codex model catalog separately when it opens.
-Each Codex role has its own model and effort menus. Implementers also show service tiers. Routes inherit the
-implementer tier. You can stage a model and its compatible effort and tier together.
+Each Codex role and each route has its own model and effort menus.
+**Service tier (all routes)** applies to every hand-off. You can stage a model and its compatible effort and tier together.
 When the catalog is unavailable, use **Retry catalog** or type the values. The mini
 still validates each save. A model without a tier list accepts a typed tier.
 

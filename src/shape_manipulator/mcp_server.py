@@ -199,7 +199,8 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def config_view(ctx: Context) -> dict[str, Any]:
-        """Read effective instance settings, agent models, policy and configured timer intervals. [chief, research]"""
+        """Read effective settings, agent models, policy and timer intervals. Hand-off models and efforts
+        are in routes, with active overrides under routes.default. Service tier applies to all routes. [chief, research]"""
         return await call(ctx, "config_view")
 
     @registry.add_tool

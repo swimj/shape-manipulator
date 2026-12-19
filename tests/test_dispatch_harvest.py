@@ -767,6 +767,8 @@ def test_attached_dispatch_plans_and_harvests_after_join(world, monkeypatch, leg
     from shape_manipulator.overview import snapshot
 
     cfg, core, instance, repo = app_world(world)
+    monkeypatch.setenv("SM_HOME", str(instance))
+    assert cli.main(["config", "routes.default", "handoff-model", "--effort", "high", "--offline"]) == 0
     pid = approve(core, execution="attached")
     handle = core._packet(pid)["handle"]
     if legacy_queue:

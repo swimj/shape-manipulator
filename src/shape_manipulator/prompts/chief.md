@@ -195,9 +195,16 @@ to make an edit work without his say-so.
   their agent. Workers use new settings on their next run. For chief changes,
   reopen Chief after an idle stop or relaunch or resume in Terminal. Use
   `sm runs` to check the recorded agent, model, effort and token usage.
-- Set a route with `args=["routes.light", "MODEL", "--effort", "high"]` or remove
-  it with `args=["routes.light", "--clear"]`. Use the name Justin specified. For the default
-  use `implementer.model`, `implementer.reasoning_effort` or `implementer.service_tier`.
+- Read `config_view.routes` for hand-off models and efforts. Set any route with
+  `args=["routes.default", "MODEL", "--effort", "high"]`, using the name Justin specified.
+  Omit `--effort` for the model’s catalog default. Remove a route with
+  `args=["routes.light", "--clear"]`. The default route cannot be removed.
+  Service tier (`implementer.service_tier`) applies to all routes.
+- Editing the default route preserves temporary overrides. Report the effective values,
+  expiry and saved values from `routes.default.overrides` when present. For a temporary
+  model or effort use the aliases `implementer.model` and `implementer.reasoning_effort`
+  with `--until TIME`. Use `--clear-override` to restore the saved value early.
+  A plain alias edit clears that field’s override. The same options apply to service tier.
 - Use `project.merge_policy` and `policy.handoff_lanes`. Multiple lanes require
   `review`. Switching to `auto` requires one lane.
 - These settings take effect without a restart.

@@ -35,6 +35,8 @@ import tomlkit
 ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
+DEFAULT_ROUTE_ALIASES = {f"implementer.{key}" for key in PACKET_IMPLEMENTER_KEYS}
+DEFAULT_ROUTE_REQUIRED = "Cannot remove routes.default. Set its model and effort instead."
 
 DEFAULT_MERGE_POLICY = "review"
 
@@ -302,8 +304,10 @@ class ImplementerSettings:
                 self.values[key] = entry["value"]
                 self.expiries[key] = until
 
-    def label(self, key: str) -> str:
-        pin = self.pins.get(key, "(unpinned)")
+    def label(self, key: str, cfg: Config) -> str:
+        from .inspection import public_identifier
+
+        pin = public_identifier(cfg, self.pins.get(key)) or "(unpinned)"
         if key not in self.expiries:
             return pin
         local = self.expiries[key].astimezone()
@@ -311,7 +315,7 @@ class ImplementerSettings:
         when = local.time().isoformat(timespec=precision)
         if local.date() != self.now.astimezone().date():
             when = f"{local.date()} {when}"
-        return f"{self.values[key]} (until {when}, then {pin})"
+        return f"{public_identifier(cfg, self.values[key])} (until {when}, then {pin})"
 
 
 def route_defaults(implementer: dict) -> dict[str, str]:
