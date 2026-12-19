@@ -454,16 +454,20 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def status(ctx: Context, guidance_version: str = "", tools_version: str = "",
-                     peek: bool = False, full: bool = False, notice_seq: int | None = None) -> dict[str, Any]:
+                     peek: bool = False, full: bool = False, notice_seq: int | None = None,
+                     since_seq: int | None = None) -> dict[str, Any]:
         """Compact digest of decisions, discussions, tensions, blocked questions, ready plans, failures,
         deferred and in-flight packets, lessons, hand-ins, held count and due holds. Chiefs also see sync,
         candidates, project context, research and notices since last look. Read truncated fields by record ID
         or handle. Pass a returned notice_seq alone for original notice text without moving cursors.
-        Set peek=true to include older research answers and preserve cursors. full=true includes all holds
+        Chiefs start without since_seq, then pass this conversation's last through_seq as since_seq
+        for later notices and all current requests without moving shared cursors. peek=true skips
+        recording due holds and preserves cursors. Omit since_seq on a peek to see older answers.
+        full=true includes all holds
         and detailed summaries (default for shaper). Chiefs pass their current guidance_version and
         tools_version={tools_version}. [chief, shaper, research]"""
         return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version,
-                          peek=peek, full=full, notice_seq=notice_seq)
+                          peek=peek, full=full, notice_seq=notice_seq, since_seq=since_seq)
 
     @registry.add_tool
     async def packet_get(ctx: Context, id: str, full: bool = False) -> dict[str, Any]:

@@ -183,3 +183,71 @@ def test_shortened_notices_are_recoverable_after_another_decision():
                 with pytest.raises(HandleError):
                     core.status(RESEARCH, notice_seq=entry["notice_seq"])
     assert len(core.status(CHIEF)["app_actions_since_last_look"]) == 1
+
+
+def test_conversation_checkpoints_are_independent_of_role_cursors():
+    now = datetime(2026, 12, 19, tzinfo=UTC)
+    store = Store(":memory:")
+    core = Core(store, clock=lambda: now)
+    hosted = Caller("chief", CHIEF.actor, hosted=True)
+    pid = packet(core, "Export")
+    waiting = packet(core, "Import")
+    item = core.intake_add(CHIEF, "Later")["id"]
+    core.item_hold(CHIEF, item, "Wait", 1)
+    start = core.status(CHIEF)["through_seq"]
+    other = core.status(hosted)["through_seq"]
+    cursors = dict(store.query("SELECT * FROM cursors"))
+
+    core.packet_decide(Caller("chief", "human:app"), pid, "go")
+    store.append("pr_feedback_finished", actor="dispatcher", subject=pid,
+                 payload={"outcome": "answered", "reply": "Ready"})
+    store.append("packet_merged", actor="harvester", subject=pid, payload={"pr_url": "url"})
+    store.append("research_asked", actor=CHIEF.actor, subject="q-1", payload={"question": "Why?"})
+    store.append("research_started", actor="sm:research", subject="q-1", payload={"run_id": "run-1"})
+    store.append("research_finished", actor="sm:research", subject="q-1", payload={"state": "answered"})
+    handin = receive_handin(store, "Findings", "local", b"Outside", [], [])
+    now += timedelta(days=1)
+
+    with pytest.raises(HandleError, match="past the newest"):
+        core.status(CHIEF, since_seq=store.max_seq() + 1)
+    for invalid in (-1, True, "1"):
+        with pytest.raises(HandleError):
+            core.status(CHIEF, since_seq=invalid)
+    with pytest.raises(HandleError, match="notice_seq"):
+        core.status(CHIEF, since_seq=0, notice_seq=1)
+    core.status(CHIEF, since_seq=start, peek=True)
+    assert not store.events(kinds=["item_revisit_due"])
+    first = core.status(CHIEF, since_seq=start)
+    assert dict(store.query("SELECT * FROM cursors")) == cursors
+    plain = core.status(CHIEF)
+    second = core.status(hosted, since_seq=other)
+    assert len(store.events(kinds=["item_revisit_due"])) == 1
+    for caller, digest in [(CHIEF, first), (hosted, second)]:
+        again = core.status(caller, since_seq=digest["through_seq"])
+        assert again["through_seq"] == digest["through_seq"]
+        for key in ("holds_due_since_last_look", "app_actions_since_last_look",
+                    "completions_since_last_look", "pr_feedback_since_last_look"):
+            assert len(digest[key]) == 1 and digest[key] == plain[key] and not again[key]
+        assert digest["research"]["answered"] == plain["research"]["answered"]
+        assert digest["research"]["answered"][0]["id"] == "q-1" and not again["research"]["answered"]
+        assert digest["handin_inbox"][0]["new_since_last_look"]
+        assert again["handin_inbox"][0]["id"] == handin and not again["handin_inbox"][0]["new_since_last_look"]
+        assert again["awaiting_decision"][0]["id"] == waiting and again["held_items"][0]["id"] == item
+
+
+def test_merge_during_digest_is_covered_by_next_check(monkeypatch):
+    core = Core(Store(":memory:"))
+    pid = packet(core, "Export")
+    start = core.status(CHIEF)["through_seq"]
+    stats = core._run_stats
+
+    def merge_while_reading():
+        core.store.append("packet_merged", actor="harvester", subject=pid, payload={"pr_url": "url"})
+        return stats()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "_run_stats", merge_while_reading)
+        first = core.status(CHIEF, since_seq=start)
+    second = core.status(CHIEF, since_seq=first["through_seq"])
+    entry, = first["completions_since_last_look"] + second["completions_since_last_look"]
+    assert entry["packet_id"] == pid

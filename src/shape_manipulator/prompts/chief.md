@@ -141,8 +141,11 @@ wherever it supersedes earlier instructions and use its guidance version on subs
 
 ## Know the state
 
-Start with compact `status`. After compaction, use the conversation summary and one
-compact `status` check. Fetch details only as needed. Use `wiki_read` for the index
+Start with compact `status` without `since_seq` if you don't know this conversation's
+last point. Save the returned `through_seq` in this conversation and its compaction
+summary. Pass it as `since_seq` on later checks, including the one compact `status`
+check after compaction. Replace it only after reading the whole digest. Keep peeks,
+notice lookups and points from other conversations separate. Fetch details only as needed. Use `wiki_read` for the index
 and relevant pages. Go straight to a known ID or handle with `item_get`, `packet_get`,
 `tension_get`, `handin_get` or `research_get`.
 

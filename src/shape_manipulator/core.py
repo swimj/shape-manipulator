@@ -351,14 +351,16 @@ def reference_sources(store: Store) -> list[dict[str, Any]]:
     return [{**dict(row), "pinned": bool(row["pinned"])} for row in rows]
 
 
-def unseen_app_actions(store: Store, *, compact: bool = False) -> list[dict[str, Any]]:
+def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None = None) -> list[dict[str, Any]]:
+    if since is None:
+        since = store.get_cursor("chief:app_actions")
     kinds = (*APP_ACTION_BY_EVENT, "packet_reprioritized")
     rows = store.query(f"""SELECT e.seq, p.handle, p.title, e.kind, e.ts, json_extract(e.payload, '$.note') AS note,
                                   json_extract(e.payload, '$.urgent') AS urgent, target.handle AS before_handle
                            FROM events e JOIN packets p ON p.id = e.subject
                            LEFT JOIN packets target ON target.id = json_extract(e.payload, '$.before')
                            WHERE e.seq > ? AND e.actor = 'human:app' AND e.kind IN ({_placeholders(kinds)})
-                           ORDER BY e.seq""", (store.get_cursor("chief:app_actions"), *kinds))
+                           ORDER BY e.seq""", (since, *kinds))
     actions = []
     for row in rows:
         if row["kind"] == "packet_reprioritized":
@@ -1113,7 +1115,8 @@ class Core:
                               payload={"next_at": next_at})
             return sync_status(self.store, now)
 
-    def _status_holds(self, caller: Caller, now: str, peek: bool, compact: bool) -> tuple[list, list | None]:
+    def _status_holds(self, caller: Caller, now: str, peek: bool, compact: bool,
+                      since: int) -> tuple[list, list | None]:
         """Current holds and unacknowledged releases share the status transaction."""
         due_holds = None
         pending = []
@@ -1124,7 +1127,7 @@ class Core:
                 SELECT i.id, i.text, e.seq, e.payload
                 FROM events e JOIN items i ON i.id = e.subject
                 WHERE e.kind = 'item_revisit_due' AND e.seq > ? ORDER BY e.seq
-            """, (self.store.get_cursor("chief:revisits"),))]
+            """, (since,))]
             if peek:
                 due_holds.extend(pending)
             for notice in due_holds:
@@ -1181,12 +1184,13 @@ class Core:
     @handle("chief", "shaper", "research")
     def status(self, caller: Caller, guidance_version: str | None = None,
                tools_version: str | None = None, peek: bool = False, full: bool = False,
-               notice_seq: int | None = None) -> dict[str, Any]:
+               notice_seq: int | None = None, since_seq: int | None = None) -> dict[str, Any]:
         settings = self._settings()
         if notice_seq is not None:
+            _require(since_seq is None, "use notice_seq alone, without since_seq")
             result = self._notice(caller, notice_seq)
         else:
-            result = self._digest(caller, settings, peek, full)
+            result = self._digest(caller, settings, peek, full, since_seq)
         if caller.role == "chief" and guidance_version is not None:
             from . import chief_guidance
 
@@ -1197,21 +1201,33 @@ class Core:
                 result["chief_guidance_stale"] = "Call chief_reload now and use the returned guidance version."
         return result
 
-    def _digest(self, caller: Caller, settings: Config, peek: bool, full: bool) -> dict[str, Any]:
+    def _digest(self, caller: Caller, settings: Config, peek: bool, full: bool,
+                since_seq: int | None) -> dict[str, Any]:
         compact = not full and caller.role != "shaper"
         summary = self._compact_packet if compact else self._summary
         cursor_role = "shaper:status" if caller.role == "shaper" else "chief:status"
         service_status = None
+
+        def start(marker: str) -> int:
+            return since_seq if since_seq is not None else self.store.get_cursor(marker)
+
+        acknowledge = since_seq is None and not peek and caller.role != "research"
         with self.store.transaction():
-            last_look = self.store.get_cursor(cursor_role)
+            if since_seq is not None:
+                _require(caller.role == "chief", "since_seq is only available to the chief")
+                _require(type(since_seq) is int and since_seq >= 0, "since_seq must be a nonnegative integer")
+                newest = self.store.max_seq()
+                _require(since_seq <= newest, f"since_seq {since_seq} is past the newest event ({newest})")
+            last_look = start(cursor_role)
             now = self.clock()
             sync = sync_status(self.store, now) if caller.role == "chief" else None
             candidates = candidate_status(self.store) if caller.role == "chief" else None
-            held_items, due_holds = self._status_holds(caller, utc_iso(now), peek, compact)
+            held_items, due_holds = self._status_holds(caller, utc_iso(now), peek, compact,
+                                                        start("chief:revisits"))
             if caller.role == "chief":
                 from .research_threads import list_threads
 
-                threads = list_threads(self.store, settings.name, since=self.store.get_cursor("chief:research"), peek=peek)
+                threads = list_threads(self.store, settings.name, since=start("chief:research"), peek=peek)
             through = self.store.max_seq()
             merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
             inbox = pending_handins(self.store, last_look, now) if caller.role != "shaper" else None
@@ -1224,17 +1240,18 @@ class Core:
                     from .service import history
 
                     service_status = history(self.store)
-                app_actions = unseen_app_actions(self.store, compact=compact)
+                app_actions = unseen_app_actions(self.store, compact=compact, since=start("chief:app_actions"))
                 feedback = _rows(self.store.query(
                     FEEDBACK_HISTORY + " AND f.seq>? AND json_type(f.payload,'$.outcome') IS NOT NULL ORDER BY f.seq",
-                    (self.store.get_cursor("chief:pr_feedback"),)))
-                questions = research_status(self.store, self.store.get_cursor("chief:research"), all_answers=peek)
-                if not peek:
+                    (start("chief:pr_feedback"),)))
+                questions = research_status(self.store, start("chief:research"),
+                                            all_answers=peek and since_seq is None)
+                if acknowledge:
                     self.store.set_cursor("chief:app_actions", through)
                     self.store.set_cursor("chief:pr_feedback", through)
                     self.store.set_cursor("chief:research", through)
                     self.store.set_cursor("chief:revisits", through)
-            if not peek and caller.role != "research":
+            if acknowledge:
                 self.store.set_cursor(cursor_role, through)
         completions = [
             {
