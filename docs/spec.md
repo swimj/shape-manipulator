@@ -76,13 +76,13 @@ Every state change is one row. Rows are never updated or deleted.
 | --- | --- | --- |
 | seq | integer, autoincrement | global order; cursors point at it |
 | ts | text (ISO 8601 UTC) | when it was written |
-| ledger | text | sync, inbox, research, intake, shaping, decision, dispatch, completion, service, context, wiki, intervention, request, run |
+| ledger | text | sync, candidate, inbox, research, intake, shaping, decision, dispatch, completion, service, context, wiki, intervention, request, run |
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
-| subject | text | id of the research question, hand-in, item, packet, tension, context document or page it's about |
+| subject | text | id of the context candidate, research question, hand-in, item, packet, tension, context document or page it's about |
 | payload | text (JSON) | event-specific fields |
 
-Hand-ins use `hin_` ULIDs. Items, packets, tensions and runs use `itm_`, `pkt_`, `ten_` and `run_` respectively.
+Context candidates use `cand_` ULIDs and hand-ins use `hin_` ULIDs. Items, packets, tensions and runs use `itm_`, `pkt_`, `ten_` and `run_` respectively.
 
 Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools, `sm attach` and `sm link` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
 
@@ -91,6 +91,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
+| candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges |
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | outside:handoff on submission, chief on Justin's word for review and pin changes |
 | research | research_thread_opened, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
@@ -109,6 +110,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 The projector applies each event to the index tables in the same transaction as the insert. `sm rebuild-index` drops the index and replays the whole log; the result must be identical.
 
+- **context_candidates** stores the target, proposed change, evidence, state, latest review time and note, merge destination and creation and update sequences. Each piece of evidence pairs the reason with what prompted it and its source references.
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
 - **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, revisit_at, revisit_kind, revisit_due_seq, created_seq, updated_seq.
 - **hold_prerequisites** stores the current hold's links in order, each with a target kind (item or packet) and canonical ID. A new disposition replaces the links.
@@ -1064,7 +1066,9 @@ still due and briefly asks Justin whether he wants to sync. It stays due until h
 skips or moves it.
 Chief status and both CLI status formats show the next time and whether it is due.
 
-During a sync, the chief batches all currently due holds for Justin to keep, drop or turn into
+Every sync begins with the full open context candidate list, including candidates Justin
+kept at earlier syncs. He can adopt, reword, keep for later or drop each one.
+Then the chief batches all currently due holds for Justin to keep, drop or turn into
 work and brings up anything else waiting on him. It reviews his chosen period, the time since
 the last known sync or the past seven days. It uses dated events independently of the status
 cursor to connect decisions with completions, banked follow-ups, interventions and lessons,
@@ -1078,11 +1082,16 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `chief_reload(tools_version?)` | chief | Return the current prompt for this surface, MCP instructions and guidance version with a supersession notice. Missing or stale tool stamps get the surface's restart advice. |
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
 | `chief_launch(launch_id?)` | chief | Read the boot identified by SessionStart. Omit the ID for the instance's latest attempt. The result links to the previous boot of the same Claude conversation. |
+| `candidate_list(include_closed?, id?)` | chief | Full open candidates in creation order. Include closed records with `include_closed=true`. A single ID returns that candidate in any state with its event history. |
+| `candidate_add(target, change, reason, prompted_by, refs?)` | chief | Note a possible change to `project` or `direction` without approval. |
+| `candidate_edit(id, change?, target?, reason?, prompted_by?, refs?)` | chief | Reword or retarget an open candidate. Supply reason and prompted_by together with optional refs to append evidence. |
+| `candidate_review(id, outcome, note?)` | chief | Record Justin's choice of `kept`, `adopted` or `dropped`. Closing requires a short note. |
+| `candidate_merge(id, duplicate_id)` | chief | On Justin's word, combine two open candidates with the same target. Keep the first ID open. |
 | `sync_schedule(at?, outcome?)` | chief | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"`. Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. |
 | `sync_set_interval(days)` | chief | Set Justin's chosen recurrence in the instance config. The next held or skipped sync uses it. |
 | `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. Missing route fields are omitted. An unset service tier is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
-| `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
+| `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Research skips the candidate ledger. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
 | `pr_feedback(id, message)` | chief | Send Justin’s exact words to an unjoined Codex hand-off by handle or full id. Ask for an answer or check on an open or merged PR. Changes require an open PR. |
 | `pr_read(id, path?, diff?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
@@ -1107,7 +1116,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
@@ -1163,7 +1172,7 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions on open and merged PRs and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state, context candidates | context candidates, intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions on open and merged PRs and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, hold coming due by work or date, pending hold review, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body, Justin's decision note and kickoff guidance; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -1209,7 +1218,7 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 | New `packet_discuss`, `tension_resolved` or `run_blocked` after the cursor, or a blocked hand-off still awaiting its first tension | Once `shaper_min_spacing_minutes` have elapsed since the last recorded shaper run finished (default 15) |
 | An ordinary open item reaches its shaping age | At `shaper_quiet_minutes` after its creation (default 60), subject to the same run spacing, until a completed pass has seen it as eligible |
 | A hold comes due by date or resolved prerequisites, or an upgrade requests hold review | Subject to the same run spacing until a completed pass covers it |
-| Daily custodial pass | A new external event outside the inbox, research, sync and service ledgers since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on future holds and dropped items are excluded |
+| Daily custodial pass | A new external event outside the candidate, inbox, research, sync and service ledgers since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on future holds and dropped items are excluded |
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
 
@@ -1316,6 +1325,35 @@ sm keeps three kinds of material separate.
 - **Sources** include conversations, outside hand-ins and research reports. They may contain private details and stay inside sm.
 - **Project context** is Justin's authored intent for every agent working on the project. It covers the product and audience, product principles and attitudes, release vision, architecture direction and feel. Only the chief writes it on Justin's explicit word. Check privacy before publishing. Documents stand on their own even if every source disappears. Agents can propose edits through hand-ins.
 - **Wiki** is sm's internal picture of how the code works today. The compactor maintains it and never authors context. The chief maintains the internal `direction.md` page for working preferences and experiments. sm never migrates that page automatically.
+
+#### Context candidates
+
+Terminal and hosted chief conversations share one private backlog per instance.
+When a conversation suggests a lasting principle, product decision or change of
+direction, check the open list. Add evidence to a matching candidate or note a new
+one without waiting for approval. Skip one-off preferences and ordinary tasks.
+Use `project` for product context and `direction` for how Justin works with sm in
+`direction.md`. A hand-in ID can go in `refs` without changing its review or
+attachment retention. With Justin's agreement, transfer held intake labelled
+`context-candidate` one item at a time. Preserve the original ID, reason and refs,
+verify the candidate, then drop the old item with a reason.
+
+Chief `status.context_candidates` contains the count and an open list with only
+IDs, targets and one line of up to 100 characters each. Reading status never
+acknowledges a candidate. A rewording leaves it open. A `kept` review records
+the time and optional note and leaves it open for the next sync. A merge keeps
+the first candidate's wording and appends all the duplicate's evidence in one
+transaction. The duplicate becomes `merged` and points to the survivor.
+Adopted, dropped and merged candidates retain their histories and accept no edits.
+
+Only Justin decides dispositions. For adoption the chief first reads the current
+destination and writes approved, standalone text with `context_write` or
+`direction_write` on his explicit word. Only after success does the chief record
+`adopted` with a short note. A failed write or publication error leaves the
+candidate open. Candidate operations never write either destination or change
+the context version. Private drafts and sources stay out of published files.
+The candidate ledger supplies no intake, shaper input, wake, proposal count or
+sync notice. Opening an existing store rebuilds the index automatically.
 
 #### Documents and history
 

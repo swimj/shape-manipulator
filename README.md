@@ -67,8 +67,10 @@ run `sm -i <project> call chief_launch`. Use `chief_refresh` for the current bas
 Ask the chief for a sync whenever you want one, or agree on a first time and how often
 to meet. The default interval is seven days. The open chief nudges you once when a sync
 comes due. You can sync then, skip it, or pick another time. `sm status` shows the next
-appointment. During a sync the chief brings you the due holds together with the decisions
-waiting on you.
+appointment. Each sync starts with possible changes to project context and
+`direction.md` gathered across your terminal and Mac app conversations.
+You can adopt, reword, keep for next time or drop each one. The chief only writes
+the approved text on your word. Then you review due holds and pending decisions.
 
 When an idea needs other work first, tell the chief which packets or intake items
 to wait for. A packet tracks one attempt. An item follows its deliveries, retries
