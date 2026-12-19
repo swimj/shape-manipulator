@@ -136,8 +136,21 @@ sm checks the Codex login, catalog and permissions before saving these choices a
 again before each run. It never switches agents on failure.
 
 A question keeps its agent while queued. Asking for the other agent uses its defaults
-for that question. sm checks Codex choices against the catalog. For Claude, enter a
-model ID or `opus`, `sonnet` or `haiku` and choose `low`, `medium`, `high`, `xhigh` or `max`.
+for that question. In Project Settings, choose a research model to see the efforts
+it supports. A model change uses the model’s default effort. To choose another
+level, edit effort in the same draft or use `--effort` with the model.
+
+```sh
+sm -i demo config --json --catalog policy.research_model
+sm -i demo config policy.research_agent claude
+sm -i demo config policy.research_model claude-opus-4-7
+sm -i demo config policy.research_model claude-opus-4-6 --effort high
+```
+
+For a model with no effort setting, leave effort out. When a model supports
+effort but has no default, supply a level. sm lists valid alternatives when a
+choice is unavailable. Other Claude roles accept a model ID or `opus`, `sonnet`
+or `haiku` and the levels `low`, `medium`, `high`, `xhigh` or `max`.
 A whole command in `[agents]` appears as **custom** and controls that role directly.
 
 Reopen Chief after the host stops when idle, or launch or resume the terminal chief.
@@ -495,10 +508,10 @@ server restart when applicable and lists the settings it applies to. Confirm wit
 **Save**. If validation fails, correct the draft and save again. If settings changed
 on the mini, discard the stale draft to see the reloaded values.
 
-Project Settings loads the mini’s Codex model catalog separately when it opens.
-Each Codex role and each route has its own model and effort menus.
+Project Settings loads the mini’s model catalogs separately when it opens.
+Research, other Codex roles and each route have their own model and effort menus.
 **Service tier (all routes)** applies to every hand-off. You can stage a model and its compatible effort and tier together.
-When the catalog is unavailable, use **Retry catalog** or type the values. The mini
+When a catalog is unavailable, use **Retry catalogs** or type the values. The mini
 still validates each save. A model without a tier list accepts a typed tier.
 
 Each row says when the change takes effect. A requested restart waits for active work
