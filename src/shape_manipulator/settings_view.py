@@ -171,6 +171,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             row("policy.chief_idle_seconds", "Idle timeout (seconds)"),
             row("policy.sync_interval_days", "Time between syncs (days)", "When a sync is next held or skipped."),
             row("policy.hold_revisit_days", "Time until hold review (days)", "On the next hold or re-hold."),
+            row("policy.hold_safety_net_days", "Safety net for holds waiting on work (days)",
+                "On the next hold or re-hold with prerequisites."),
             row("timer_seconds.chief-usage", "Usage recording interval (seconds)", LAUNCHD),
         ),
         group(
