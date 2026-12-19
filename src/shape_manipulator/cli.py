@@ -24,7 +24,7 @@ from uuid import UUID
 
 import tomlkit
 
-from . import chief_config, command_log, config, handin_files, lessons, project_context, upgrade_pending
+from . import chief_config, command_log, config, feedback_reply, handin_files, lessons, project_context, upgrade_pending
 from .core import (
     APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, available_handles,
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
@@ -180,6 +180,17 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             title += " (urgent)"
         return title
 
+    def show_feedback(p: dict, *, in_stack: bool = False) -> None:
+        if question := p["feedback_question"]:
+            label = "PR feedback question" if p["feedback_outcome"] == "needs_decision" else "PR feedback problem"
+            if in_stack:
+                label = "Needs you · " + label
+            out.append(f"      {label} · {question}")
+            if p["feedback_reply"] and p["feedback_reply"] != question:
+                out.append(f"      Agent reply · {p['feedback_reply']}")
+        elif outcome := p["feedback_outcome"]:
+            out.append(f"      {feedback_reply.LABELS[outcome]} · {p['feedback_reply']}")
+
     groups = [
         ("proposed", lambda p: not p["go_on_clear"], "Waiting for your decision",
          f"decide in `sm -i {name} chief`: go (optionally attached), no-go, discuss, or defer"),
@@ -258,12 +269,12 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     stacked = {pid for stack in stacks for pid in stack["packet_ids"]}
     restack_attention = [p for p in packets if p["state"] in ("pr_open", "merge_blocked") and p["restack_attention"]]
     stopped = [p for p in packets if p["dependency_issue"]]
-    revising = [p for p in packets if feedback_stage(p)]
+    responding = [p for p in packets if feedback_stage(p)]
     feedback_stopped = [p for p in packets if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
-    grouped = stacked.union(p["id"] for p in stopped + restack_attention + revising + feedback_stopped)
+    grouped = stacked.union(p["id"] for p in stopped + restack_attention + responding + feedback_stopped)
     single = [p for p in packets if p["id"] not in grouped]
     sections = [("Needs you · PR feedback", None, [p for p in feedback_stopped if p["id"] not in stacked]),
-                ("Revising PR", None, [p for p in revising if p["id"] not in stacked]),
+                ("PR feedback in progress", None, [p for p in responding if p["id"] not in stacked]),
                 ("Needs you · restack pending", None, [p for p in restack_attention if p["id"] not in stacked]),
                 ("Needs you · dependency stopped", None, stopped)]
     for state, pred, heading, hint in groups:
@@ -290,12 +301,11 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if p["waiting_on"]:
                 reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
-            if p in feedback_stopped:
-                out.append(f"      Needs you · {p['feedback_question']}")
+            show_feedback(p, in_stack=p["id"] in stacked)
             if feedback_stage(p) == "agent":
                 log = instance_dir / "runs" / f"{p['restack_job']['run_id']}.log"
                 out.append(f"      watch: tail -f {log}")
-            if state == "merge_blocked" and p["id"] in stacked and p not in revising:
+            if state == "merge_blocked" and p["id"] in stacked and p not in responding:
                 out.append("      Needs you · hand-off PR still open")
             if p["restack_attention"] and p["id"] in stacked:
                 out.append("      Needs you · restack pending")
@@ -326,7 +336,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 out.append(f"      {p['pr_url']}")
             if p.get("worktree") and state in ("pr_open", "merge_blocked", "failed"):
                 out.append(f"      worktree: {p['worktree']}")
-            if state in ("merge_blocked", "failed") and p.get("failure") and p not in revising:
+            if state in ("merge_blocked", "failed") and p.get("failure") and p not in responding:
                 out.append(f"      {p['failure'][:200]}")
         out.append("")
     if not packets:
@@ -367,7 +377,9 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     if merged:
         out.append("Recently merged")
-        out += [f"  {p['handle']:<4}  {packet_title(p)}  {p['pr_url'] or ''}" for p in merged]
+        for p in merged:
+            out.append(f"  {p['handle']:<4}  {packet_title(p)}  {p['pr_url'] or ''}")
+            show_feedback(p)
         out.append("")
     if cost and cost[0]:
         reads = f", {cost[2]} chief code reads" if cost[2] is not None else ""
@@ -382,7 +394,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         core = _core(cfg)
         with core.store.transaction():
             status = core.status(Caller.for_role("chief", "cli"), peek=True)
-            # Keep app actions, research answers and due holds pending for the chief.
+            # Keep app actions, PR replies, research answers and due holds pending for the chief.
             if not command_log.from_chief():
                 core.store.set_cursor("chief:status", status["through_seq"])
         if upgrade_pending.is_pending(home):
@@ -1778,9 +1790,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
 
-    p = command("feedback", "one instance", "resume an unjoined Codex hand-off to revise its open PR")
+    p = command("feedback", "one instance", "ask about, check or revise an unjoined Codex hand-off's open PR")
     p.add_argument("packet", help="packet handle or full id")
-    p.add_argument("message", help="Justin's exact feedback, quoted as one argument")
+    p.add_argument("message", help="Justin's exact question or feedback, quoted as one argument")
     p.set_defaults(func=cmd_feedback)
 
     p = command("decide", "one instance", "Record a confirmed Mac app packet action as human:app.")

@@ -1052,10 +1052,18 @@ private struct PacketDetail: View {
             }
         }
         if let stage = packet.feedback_stage {
-            Text(verbatim: "PR feedback · " + stage.replacingOccurrences(of: "_", with: " "))
+            Text(verbatim: packet.restack_note ?? "PR feedback · " + stage)
+        } else if let restack = packet.restack_note {
+            note("Restack", restack)
         }
-        if let question = packet.feedback_question { note("PR feedback question", question) }
-        if let restack = packet.restack_note { note("Restack", restack) }
+        if let label = packet.feedbackLabel {
+            if let question = packet.feedback_question, question != packet.feedback_reply {
+                note(label, question)
+                if let reply = packet.feedback_reply { note("Agent reply", reply) }
+            } else if let reply = packet.feedback_reply {
+                note(label, reply)
+            }
+        }
     }
 
     private func note(_ title: String, _ message: String) -> some View {
@@ -1223,7 +1231,8 @@ struct WorkView: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     PacketTitle(packet: packet).lineLimit(1)
-                    let summary = [packet.statusLabel, packet.routeSummary, packet.dependencyNote]
+                    let feedback = packet.feedback_stage == nil ? packet.feedbackLabel : "PR feedback in progress"
+                    let summary = [packet.statusLabel, feedback, packet.routeSummary, packet.dependencyNote]
                         .compactMap { $0 }.joined(separator: " · ")
                     Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }

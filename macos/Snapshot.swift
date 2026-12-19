@@ -33,7 +33,7 @@ struct Packet: Codable, Identifiable {
     let question, pr_url, pr_state, failure: String?
     let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
     let stop_reason, attach_command, restack_note: String?
-    let feedback_stage, feedback_question: String?
+    let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
     let restack_attention, pr_conflicting: Int?
     let reply_queued: Int?
     let run_id, run_started_at: String?
@@ -43,6 +43,17 @@ struct Packet: Codable, Identifiable {
     let app_actions: [String]?
     var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
+
+    var feedbackLabel: String? {
+        switch feedback_outcome {
+        case "answered": return "PR feedback answered"
+        case "fixed": return "PR feedback fixed and pushed"
+        case "needs_decision": return state == "merged" ? "PR feedback question" : "PR feedback needs your decision"
+        default:
+            guard feedback_question != nil else { return nil }
+            return state == "merged" ? "PR feedback" : "PR feedback needs you"
+        }
+    }
 
     var statusLabel: String {
         let status = state == "pr_open" ? "PR open" : state.replacingOccurrences(of: "_", with: " ")
@@ -112,7 +123,9 @@ struct Packet: Codable, Identifiable {
     }
 
     var attentionReason: String {
-        if let feedback_question, ["pr_open", "merge_blocked"].contains(state) { return feedback_question }
+        if feedback_question != nil, ["pr_open", "merge_blocked"].contains(state), let feedbackLabel {
+            return feedbackLabel
+        }
         if restack_attention == 1, let restack_note { return restack_note }
         if let dependencyNote { return dependencyNote }
         switch state {
