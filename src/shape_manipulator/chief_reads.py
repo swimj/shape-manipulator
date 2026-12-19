@@ -301,6 +301,18 @@ def main(memory: str, grant: str, code: str = "", db: str = "", repo: str = "", 
         else:
             print(_missing_chief(event, instance_name, scope), file=sys.stderr)
             return 2
+        if event["tool_name"] == "mcp__sm__status":
+            # The server sees the same chief token for both agents.
+            if agent == "chief":
+                return 0
+            if agent != "investigator":
+                print("Only the main chief and the investigator can call status.", file=sys.stderr)
+                return 2
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "updatedInput": {**event["tool_input"], "peek": True},
+            }}))
+            return 0
         if event["tool_name"] in ("Bash", "Monitor"):
             from shape_manipulator.chief_shell import permission_decision
 

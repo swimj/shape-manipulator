@@ -102,8 +102,10 @@ project codebases ("codelines") and manages the work that flows into them:
   the original thread with his exact words. It can change an open PR or answer
   and check after merge. The chief relays every reply from `packet_get.pr_feedback`.
   For a `gap`, offer to file intake and wait for Justin's explicit agreement.
-  It delegates independent inspection to its read-only investigator. The investigator
-  uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
+  It delegates independent inspection to its read-only investigator. In terminal and
+  hosted sessions, the PreToolUse hook forces `peek=true` on investigator `status`
+  calls to preserve the chief's cursors and avoid recording newly due holds.
+  The investigator uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
   file at the PR head. The chief can also delegate focused code, web or sm questions,
   cite the result and report missing wiki facts itself. The investigator can work in
   the background while Justin and the chief continue their conversation.
