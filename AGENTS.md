@@ -19,15 +19,25 @@ project codebases ("codelines") and manages the work that flows into them:
   “File this as attached” means include the reserved label `attached`. The chief can
   remove it before shaping to restore the shaper's choice. All other labels such as
   `long-term` are free-form metadata. `item_list` can filter by label. The chief on Justin's word
-  or the shaper can hold an item with a reason. Omit `revisit_after_days` to use
-  `policy.hold_revisit_days` (default 10). The shaper dates parked brainstorms and
-  records. It sees open items and due holds with labels and a count of future
-  holds. A deadline wakes it once run spacing permits. Chief status lists holds that came
+  or the shaper can hold an item with a reason. Time alone uses `policy.hold_revisit_days`
+  (default 10). For other work, give `item_hold` a list of packet handles or IDs
+  and item IDs as `prerequisites`. The item returns when every wait ends or after
+  `policy.hold_safety_net_days` (default 30). A chief-supplied `revisit_at` or
+  `revisit_after_days` fixes Justin's date even if work ends sooner. A re-hold
+  replaces the date and links. Keep failed packets and reopened intake waiting.
+  Follow subsumptions and all current deliveries. Reject circular waits with the path.
+  The shaper sees open items and due holds with labels and a count of future
+  holds. Each `item_revisit_due` freezes the release trigger and outcomes and wakes
+  the shaper once run spacing permits. Chief status lists holds that came
   due since its last look for Justin to review together. He can keep an idea by re-holding
   it, drop it, or move it into shaping. Only the chief on his word can call `item_drop`
   on open or held intake. Its reason stays on the terminal `dropped` item. `sm upgrade`
   records an `item_held` event with the existing reason and a default deadline from
-  upgrade time for each undated hold on each configured instance.
+  upgrade time for each undated hold on each configured instance. One
+  `hold_review_requested` per instance gives the shaper a single review of existing
+  holds. Use `review_hold_seq` only for clear waits, preserving the reason and date.
+  Leave experiment reminders and Justin's dates alone, including smart release
+  proposals and chief-as-entity.
 - **Outside hand-ins**: `sm -i <project> handoff --summary TEXT --body-file PATH --source TEXT`
   submits a brief as `outside:handoff`. Repeat `--ref`, `--label` and `--attach FILE` as needed.
   Local and research-thread submissions can attach up to 10 regular files, 10 MiB
@@ -258,6 +268,7 @@ src/shape_manipulator/
   projector.py           # event -> index updates; full replay; verify
   project_context.py     # context reads, index, atomic publication and clone-local binding
   core.py                # every handle as a plain function, with role checks
+  holds.py               # intake wait graph, release snapshots and one-time review
   config.py              # instance selection, config.toml, role tokens, ports
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   cli.py                 # the `sm` command

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -10,14 +11,14 @@ import subprocess
 import sys
 import time
 from contextlib import closing, nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 
 from . import agents, chief_copy, command_log, config, implementer, launchd, server_restart
 from .core import record_hold
-from .store import Store
+from .store import Store, utc_iso
 
 REPO = "https://github.com/swimj/shape-manipulator"
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -62,7 +63,33 @@ def configured_homes() -> list[Path]:
     return [config.home()] if os.environ.get("SM_HOME") else [config.root() / name for name in config.instances()]
 
 
-def _date_undated_holds(cfg: config.Config) -> int:
+def _request_hold_review(store: Store, days: int, now: datetime) -> None:
+    if store.query_one("SELECT 1 FROM events WHERE kind = 'hold_review_requested'"):
+        return
+    review, explicit = [], []
+    for row in store.query("""
+        SELECT i.*, e.actor, e.ts, json_extract(e.payload, '$.revisit_kind') AS recorded_kind
+        FROM items i JOIN events e ON e.seq = i.updated_seq
+        WHERE i.state = 'held' AND i.revisit_kind = 'interval' AND i.revisit_due_seq IS NULL
+        ORDER BY i.created_seq
+    """):
+        # Justin identified these two waits as time to develop his own judgment.
+        words = re.sub(r"[^a-z]+", " ", f"{row['text']} {row['note']}".lower())
+        named = re.search(r"\b(smart release proposals?|chief as (?:an )?entity)\b", words)
+        # Old chief events did not say whether the interval was supplied. Protect
+        # custom dates and let the shaper check the wording on default intervals.
+        custom = (row["actor"] == "human:chief" and row["recorded_kind"] is None
+                  and datetime.fromisoformat(row["revisit_at"]) - datetime.fromisoformat(row["ts"])
+                  != timedelta(days=days))
+        if named or custom or "experiment" in json.loads(row["labels"]):
+            explicit.append(row["updated_seq"])
+        elif row["revisit_at"] > utc_iso(now):
+            review.append(row["updated_seq"])
+    store.append("hold_review_requested", actor="system:upgrade", subject="intake",
+                 payload={"hold_seqs": review, "explicit_seqs": explicit})
+
+
+def _prepare_holds(cfg: config.Config) -> int:
     if not cfg.db_path.exists():
         return 0
     with closing(Store(cfg.db_path)) as store, store.transaction():
@@ -70,6 +97,7 @@ def _date_undated_holds(cfg: config.Config) -> int:
         now = datetime.now(UTC)
         for item in items:
             record_hold(store, "system:upgrade", item["id"], item["note"], now, cfg.policy["hold_revisit_days"])
+        _request_hold_review(store, cfg.policy["hold_revisit_days"], now)
         return len(items)
 
 
@@ -86,10 +114,10 @@ def _prepare(home: Path, *, wait: bool, shaper_locked: bool = False) -> int:
         return 1
     failed = False
     try:
-        if count := _date_undated_holds(cfg):
+        if count := _prepare_holds(cfg):
             print(f"{home.name}: scheduled revisits for {count} undated intake holds")
     except (OSError, ValueError, sqlite3.Error) as exc:
-        print(f"{home.name}: could not schedule undated holds: {exc}", file=sys.stderr)
+        print(f"{home.name}: could not prepare intake holds: {exc}", file=sys.stderr)
         failed = True
     if cfg.project.get("repo_path"):
         try:
