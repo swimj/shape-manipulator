@@ -61,8 +61,9 @@ class StackGitHub(FakeGh):
             self.squash(pr)
         return ""
 
-    def squash(self, pr):
-        assert pr["baseRefName"] == "main"
+    def squash(self, pr, *, stack=False):
+        # A GitHub stack squash lands each layer on main, retaining its PR base name.
+        assert stack or pr["baseRefName"] == "main"
         sha = self.head(pr["headRefName"])
         git("merge", "--squash", sha, cwd=self.repo)
         git("commit", "-qm", f"PR {pr['number']}", cwd=self.repo)
@@ -81,25 +82,30 @@ class StackGitHub(FakeGh):
 def stack(world):
     cfg, core, home, repo = app_world(world)
     gh = StackGitHub(repo)
-    root = approve(core)
-    child = propose(core, builds_on=root)
-    core.packet_decide(CHIEF, child, "go")
-    for pid in (root, child):
-        def work(_, plan):
-            p = core._packet(pid)
-            branch = p["owned_branch"] or "feature/root"
-            if p["owned_branch"]:
-                assert branch in plan.task
-                git("switch", "-c", branch, "--track", f"origin/{branch}", cwd=plan.cwd)
-            else:
-                git("switch", "-c", branch, cwd=plan.cwd)
-            commit_file(plan.cwd, "root" if pid == root else "child", "initial")
-            git("push", "origin", branch, cwd=plan.cwd)
-            gh.open_on(branch, p["base_branch"])
-            return RunResult(plan.run_id, 0, "PR ready.", 1, thread_id=f"thread-{pid}")
-
-        dispatch_once(cfg, core.store, home, cmd=gh, run_agent=work)
+    root = open_layer(cfg, core, home, gh, "root")
+    child = open_layer(cfg, core, home, gh, "child", root)
     return cfg, core, home, gh, root, child
+
+
+def open_layer(cfg, core, home, gh, name, parent=None):
+    pid = propose(core, builds_on=parent)
+    core.packet_decide(CHIEF, pid, "go")
+
+    def work(_, plan):
+        p = core._packet(pid)
+        branch = p["owned_branch"] or f"feature/{name}"
+        if p["owned_branch"]:
+            assert branch in plan.task
+            git("switch", "-c", branch, "--track", f"origin/{branch}", cwd=plan.cwd)
+        else:
+            git("switch", "-c", branch, cwd=plan.cwd)
+        commit_file(plan.cwd, name, "initial")
+        git("push", "origin", branch, cwd=plan.cwd)
+        gh.open_on(branch, p["base_branch"])
+        return RunResult(plan.run_id, 0, "PR ready.", 1, thread_id=f"thread-{pid}")
+
+    dispatch_once(cfg, core.store, home, cmd=gh, run_agent=work)
+    return pid
 
 
 def commit_file(wt, name, text):
@@ -118,6 +124,101 @@ def advance(core, root, *, conflict=False):
 def tick(stack):
     cfg, core, home, gh, _, _ = stack
     return harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
+
+
+@pytest.mark.parametrize("recovery", ["fresh", "harvest", "rebase"])
+@pytest.mark.parametrize("retargeted", [False, True])
+def test_github_stack_merge_leaves_one_sibling_open(stack, recovery, retargeted):
+    cfg, core, home, gh, root, parent = stack
+    merged = open_layer(cfg, core, home, gh, "merged", parent)
+    sibling = open_layer(cfg, core, home, gh, "sibling", parent)
+    bottom, middle, top, remaining = gh.prs
+    before = core._packet(sibling)
+    for pr in (bottom, middle, top):
+        gh.squash(pr, stack=True)
+        git("push", "origin", "--delete", pr["headRefName"], cwd=gh.repo)
+    if retargeted:
+        remaining["baseRefName"] = "main"
+    if recovery != "fresh":
+        # Consume the merge batch before retrying a child left with only a note.
+        merge = middle.pop("mergeCommit")
+        tick(stack)
+        middle["mergeCommit"] = merge
+        assert all(core._packet(pid)["state"] == "merged" for pid in (root, parent, merged))
+        core.store.append("pr_restack_pending", actor="harvester", subject=sibling, payload={
+            "job": None, "attention": True, "note": f"Restack pending · Parent merged into {middle['baseRefName']}"})
+    if recovery == "rebase":
+        assert "Rebased onto main" in restack.request_rebase(cfg, core.store, home, sibling, CHIEF.actor, cmd=gh)
+    tick(stack)
+    assert all(core._packet(pid)["state"] == "merged" for pid in (root, parent, merged))
+    p = core._packet(sibling)
+    assert p["state"] == "pr_open" and not p["restack_job"] and not p["restack_attention"]
+    assert "Rebased onto main" in p["restack_note"]
+    assert p["base_branch"] == remaining["baseRefName"] == "main"
+    assert p["base_commit"] == gh.head("main") == git("rev-parse", "HEAD^", cwd=p["worktree"]).strip()
+    assert p["pr_head"] == gh.head(p["branch"]) != before["pr_head"]
+    assert git("diff", "--name-only", "origin/main..HEAD", cwd=p["worktree"]).splitlines() == ["sibling"]
+    assert before["base_commit"] not in git("rev-list", "HEAD", cwd=p["worktree"]).splitlines()
+    assert any(f"--force-with-lease=refs/heads/{p['branch']}:{before['pr_head']}" in call for call in gh.calls)
+    assert sum(call[:3] == ["gh", "pr", "edit"] for call in gh.calls) == int(not retargeted)
+    tick(stack)
+    assert len(core.store.events(kinds=["pr_restacked"])) == len(remaining["comments"]) == 1
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("case", ["off base", "unreported", "unavailable"])
+def test_parent_merge_requires_proof_on_fetched_base(stack, case):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    original = core._packet(child)
+    gh.squash(parent)
+    landed = parent["mergeCommit"]
+    parent.update(baseRefName="grandparent", mergeCommit={
+        "off base": {"oid": parent["headRefOid"]}, "unreported": None, "unavailable": {"oid": "f" * 40},
+    }[case])
+    tick(stack)
+    p = core._packet(child)
+    assert p["base_commit"] == original["base_commit"] and gh.head(p["branch"]) == original["pr_head"]
+    assert pr["baseRefName"] == parent["headRefName"] and not pr["comments"]
+    if case == "off base":
+        assert p["restack_attention"] and "not on" in p["restack_note"] and "main" in p["restack_note"]
+        with pytest.raises(CommandError, match="not on .*main"):
+            restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
+    else:
+        assert not p["restack_attention"] and "retry" in p["restack_note"].lower()
+        parent["mergeCommit"] = landed
+        tick(stack)
+        assert core._packet(child)["base_commit"] == landed["oid"] and pr["baseRefName"] == "main"
+
+
+def test_github_retarget_does_not_authorize_a_moved_child_head(stack):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    gh.squash(parent)
+    pr["baseRefName"] = "main"
+    advance(core, child)
+    moved = gh.head(pr["headRefName"])
+    tick(stack)
+    p = core._packet(child)
+    assert p["restack_attention"] and "head moved" in p["restack_note"]
+    with pytest.raises(CommandError, match="head moved"):
+        restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
+    assert gh.head(p["branch"]) == moved != p["pr_head"]
+    assert not core.store.events(kinds=["pr_restacked"])
+
+
+def test_retarget_records_the_new_branch_even_when_the_boundary_is_unchanged(stack):
+    _, core, _, gh, _, child = stack
+    parent, pr = gh.prs
+    git("merge", "--ff-only", parent["headRefOid"], cwd=gh.repo)
+    git("push", "origin", "main", cwd=gh.repo)
+    parent.update(state="MERGED", mergeCommit={"oid": gh.head("main")})
+    pr["baseRefName"] = "main"
+    assert core._packet(child)["base_commit"] == gh.head("main")
+    tick(stack)
+    tick(stack)
+    assert core._packet(child)["base_branch"] == "main"
+    assert len(core.store.events(kinds=["pr_restacked"])) == 1
 
 
 def test_parent_moves_and_squashes_with_leased_push_and_comment_recovery(stack):
@@ -333,7 +434,7 @@ def test_merge_stack_orders_real_squashes_and_stops(stack, stop, monkeypatch, ca
         if argv[:3] == ["gh", "pr", "merge"]:
             handle = parent_handle if argv[3] == "1" else child_handle
             assert lines[-1] == f"{handle}: merging…"
-        if argv[:2] == ["git", "fetch"]:
+        if argv[:2] == ["git", "fetch"] and "confirming merge" not in lines[-1]:
             assert lines[-1] == f"{child_handle}: rebasing onto main…"
             assert f"{parent_handle}: merged · {gh.prs[0]['url']}" in lines
         return gh(argv, **kwargs)
@@ -396,9 +497,13 @@ def test_merge_stack_times_out_on_harvest_lock(stack, monkeypatch, capsys):
 def test_merge_stack_names_stalled_child_rebase_after_parent_merge(stack, capsys):
     cfg, core, home, gh, root, child = stack
     parent_handle, child_handle = (core._packet(pid)["handle"] for pid in (root, child))
+    checking_child = False
 
     def run(argv, **kwargs):
-        if argv[:2] == ["git", "fetch"]:
+        nonlocal checking_child
+        if argv[:4] == ["gh", "pr", "view", "2"] and gh.prs[0]["state"] == "MERGED":
+            checking_child = True
+        if checking_child and argv[:2] == ["git", "fetch"]:
             raise subprocess.TimeoutExpired(argv, 180)
         return gh(argv, **kwargs)
 
@@ -444,6 +549,55 @@ def test_merge_stack_explains_collapsed_stack_and_already_merged(stack, monkeypa
         assert cli.main(["merge-stack", child_handle]) == 0
         assert f"{child_handle}: already merged · {child_pr['url']}" in capsys.readouterr().out
     assert not any(call[:3] == ["gh", "pr", "merge"] for call in gh.calls)
+
+
+@pytest.mark.parametrize("case", ["partial", "complete", "off base"])
+def test_merge_stack_after_github_squashes(stack, case, capsys):
+    cfg, core, home, gh, root, parent = stack
+    child = open_layer(cfg, core, home, gh, "top", parent)
+    bottom, middle, top = gh.prs
+    gh.squash(bottom)
+    gh.squash(middle, stack=True)
+    assert middle["baseRefName"] == bottom["headRefName"]
+    if case == "complete":
+        gh.squash(top, stack=True)
+        for harvested in (False, True):
+            if harvested:
+                tick(stack)
+            result = merge_stack(cfg, core.store, home, child, cmd=gh)
+            assert "already merged" in result and top["url"] in result
+    elif case == "off base":
+        middle["mergeCommit"] = {"oid": middle["headRefOid"]}
+        for selected in (parent, child):
+            with pytest.raises(CommandError, match="not on .*main"):
+                merge_stack(cfg, core.store, home, selected, cmd=gh)
+        assert not core.store.events(kinds=["pr_restacked"])
+    else:
+        top["baseRefName"] = "main"
+        result = merge_stack(cfg, core.store, home, child, cmd=gh)
+        assert "Stack complete" in result and top["state"] == "MERGED"
+        output = capsys.readouterr().out
+        for pr in (bottom, middle):
+            assert f"already merged · {pr['url']}" in output
+        assert git("rev-parse", "HEAD^", cwd=core._packet(child)["worktree"]).strip() == middle["mergeCommit"]["oid"]
+    merges = [call[3] for call in gh.calls if call[:3] == ["gh", "pr", "merge"]]
+    assert merges == (["3"] if case == "partial" else [])
+
+
+def test_merge_stack_confirms_landing_during_poll(stack):
+    cfg, core, home, gh, root, child = stack
+    bottom, top = gh.prs
+
+    def run(argv, **kwargs):
+        if argv[:4] == ["gh", "pr", "view", "2"] and "statusCheckRollup" in argv[-1]:
+            if top["state"] == "OPEN":
+                gh.squash(top)
+                top["baseRefName"] = bottom["headRefName"]
+                return json.dumps({**top, "mergeCommit": None})
+        return gh(argv, **kwargs)
+
+    assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=run, interval=0, timeout=3)
+    assert [call[3] for call in gh.calls if call[:3] == ["gh", "pr", "merge"]] == ["1"]
 
 
 def test_lease_rejects_racing_push_without_replacing_it(stack):

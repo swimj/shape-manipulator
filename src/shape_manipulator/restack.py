@@ -25,6 +25,14 @@ class PRIdentityChanged(CommandError):
     """GitHub resolved a different PR or head branch than the recorded run."""
 
 
+class MergePending(CommandError):
+    """GitHub or the local repository cannot yet confirm a merge."""
+
+
+class InvalidTarget(CommandError):
+    """A PR cannot be treated as targeting the project base."""
+
+
 def pending(store: Store, p: dict, actor: str, job: dict | None, note: str, *, attention: bool = False) -> str:
     if (job, note, attention) != (p["restack_job"], p["restack_note"], p["restack_attention"]):
         kind = "pr_feedback_progress" if job and job.get("kind") == "feedback" else "pr_restack_pending"
@@ -119,10 +127,11 @@ class Restack:
                     job = p["restack_job"]
                     if job and job.get("kind") == "feedback":
                         return f"Waiting to verify PR feedback · {exc}"
-                    if job and job["stage"] == "requested":
+                    retry = isinstance(exc, MergePending)
+                    if not retry and job and job["stage"] == "requested":
                         job = None
                     return pending(self.store, p, self.actor, job,
-                                   f"Restack pending · {exc}", attention=True)
+                                   f"Restack pending · {exc}", attention=not retry)
         except agents.LockBusy:
             return "Restack waiting for the packet worktree"
 
@@ -141,16 +150,50 @@ class Restack:
     def stacked(self, p: dict) -> bool:
         return bool(p["builds_on"] and p["base_commit"] and p["base_branch"] != self.project.base)
 
+    def is_ancestor(self, commit: str, tip: str) -> bool:
+        try:
+            self.git(self.project.repo, "merge-base", "--is-ancestor", commit, tip)
+        except CommandError as exc:
+            if exc.returncode == 1:
+                return False
+            raise  # An unknown object or failed lookup says nothing about ancestry.
+        return True
+
+    def landing(self, pr: dict) -> tuple[str, str]:
+        """Return the PR merge commit and the fetched project tip containing it.
+
+        GitHub keeps the original baseRefName on upper PRs in a merged stack.
+        """
+        if pr["state"] != "MERGED":
+            raise InvalidTarget(f"PR #{pr['number']} has not merged")
+        merge = (pr.get("mergeCommit") or {}).get("oid")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", merge or ""):
+            raise MergePending(f"Waiting for GitHub to report the merge commit for PR #{pr['number']} · retry later")
+        label = f"PR #{pr['number']} merge commit {merge[:12]}"
+        try:
+            tip = self.project.fetch_base(self.cmd)
+            landed = self.is_ancestor(merge, tip)
+        except CommandError as exc:
+            raise MergePending(f"Could not verify {label} on origin/{self.project.base} · retry later") from exc
+        if not landed:
+            raise InvalidTarget(f"{label} is not on the fetched project base origin/{self.project.base}")
+        return merge, tip
+
     def target(self, p: dict, pr: dict) -> tuple[str, str] | None:
         if not self.stacked(p):
             branch = pr["baseRefName"]
             return branch, replace(self.project, base=branch).fetch_base(self.cmd)
         parent = Core(self.store)._packet(p["builds_on"])
         parent_pr = self.view(parent)
-        if parent_pr["state"] == "CLOSED" and p["stop_reason"] != "restack_onto_base":
+        if parent_pr["state"] == "MERGED":
+            _, revision = self.landing(parent_pr)
+            return self.project.base, revision
+        if p["stop_reason"] == "restack_onto_base":
+            return self.project.base, self.project.fetch_base(self.cmd)
+        if parent_pr["state"] == "CLOSED":
             self.parent_closed(p, parent)
             return None
-        if parent_pr["state"] == "OPEN" and p["stop_reason"] != "restack_onto_base":
+        if parent_pr["state"] == "OPEN":
             if parent_pr.get("isCrossRepository"):
                 raise CommandError("Parent PR is in a fork")
             if p["base_branch"] != parent["branch"]:
@@ -162,23 +205,15 @@ class Restack:
             if parent_pr.get("headRefOid") and revision != parent_pr["headRefOid"]:
                 raise CommandError("Parent head changed during fetch")
             return parent["branch"], revision
-        if parent_pr["state"] == "MERGED" and parent_pr["baseRefName"] != self.project.base:
-            raise CommandError(f"Parent merged into {parent_pr['baseRefName']}")
-        revision = self.project.fetch_base(self.cmd)
-        if parent_pr["state"] == "MERGED":
-            merge = (parent_pr.get("mergeCommit") or {}).get("oid")
-            if not merge:
-                raise CommandError("Waiting for the parent's merge commit")
-            self.cmd(["git", "merge-base", "--is-ancestor", merge, revision], cwd=self.project.repo)
-        return self.project.base, revision
+        raise CommandError("Unexpected parent PR state")
 
     def _sync(self, p: dict, expected_head: str | None) -> str | None:
         job = p["restack_job"]
         if job and job.get("kind") == "feedback":
-            if job["stage"] == "verify":
-                return pr_feedback.verify(self, p, job)
             if p["joined"]:
                 return pr_feedback.finish(self, p, job, reason="Justin joined the thread during PR feedback")
+            if job["stage"] == "verify":
+                return pr_feedback.verify(self, p, job)
             return p["restack_note"]
         if p["execution"] != "handoff" or (not job and not self.stacked(p)):
             return None
@@ -252,7 +287,8 @@ class Restack:
         if not target:
             return None
         branch, revision = target
-        if not request and target == (p["base_branch"], p["base_commit"]):
+        recorded = target == (p["base_branch"], p["base_commit"])
+        if not request and recorded:
             if p["restack_attention"]:
                 pending(self.store, p, self.actor, None, "")
             return None
@@ -269,7 +305,7 @@ class Restack:
             raise CommandError("Missing packet worktree")
         destination = p["owned_remote"] if p["owned_branch"] else self.project_origin(p)
         common = self.git(self.project.repo, "merge-base", revision, head)
-        current = common == revision and pr["baseRefName"] == branch and (not stacked or p["base_commit"] == revision)
+        current = common == revision and pr["baseRefName"] == branch and (not stacked or recorded)
         if (not observed or not current) and self.worktree_head(p) != head:
             raise CommandError("Worktree HEAD differs from the observed PR head")
         if current:
@@ -509,6 +545,9 @@ class Restack:
             except codex_app.AppServerDisconnected as exc:
                 # Retry this receipt, never send a second resolution turn.
                 return f"PR turn will reconnect to the agent: {exc}"
+            except MergePending as exc:
+                # No turn was sent. Keep the lease and client message ID for the next dispatch.
+                return pending(self.store, p, self.actor, p["restack_job"], str(exc))
             except (CommandError, OSError, ValueError, codex_app.AppServerError) as exc:
                 if feedback:
                     return pr_feedback.finish(self, p, job, reason=str(exc))

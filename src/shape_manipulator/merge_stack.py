@@ -14,7 +14,7 @@ from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, find_prs, run_cmd
 from .projector import OPEN_PACKET
-from .restack import Restack
+from .restack import MergePending, Restack
 from .store import Store
 
 
@@ -90,7 +90,8 @@ def _single_status(stack: Restack, p: dict, pr: dict) -> str | None:
     if (p["builds_on"] and (not p["base_commit"] or p["base_branch"] == base)
             and pr["state"] == "OPEN" and pr["baseRefName"] == base):
         parent = Core(stack.store)._packet(p["builds_on"])
-        if parent["state"] == "merged" or (parent["pr_url"] and stack.view(parent)["state"] == "MERGED"):
+        if parent["pr_url"] and (parent_pr := stack.view(parent))["state"] == "MERGED":
+            stack.landing(parent_pr)
             return f"{parent['handle']} is merged and {p['handle']} now targets {base}. Merge it normally · {pr['url']}"
     if not p["base_commit"]:
         raise CommandError("No open PR stack")
@@ -120,7 +121,8 @@ def _ready(pr: dict) -> bool:
 
 def _preflight(stack: Restack, p: dict, pr: dict) -> str:
     """Identify the PR and pin the head Justin is asking to merge."""
-    if pr["state"] == "MERGED" and pr["baseRefName"] == stack.project.base:
+    if pr["state"] == "MERGED":
+        stack.landing(pr)
         return pr["headRefOid"]
     if pr["state"] != "OPEN" or pr["baseRefName"] not in (p["base_branch"], stack.project.base):
         raise CommandError(f"{p['handle']} has an unexpected PR state or target")
@@ -150,11 +152,14 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
         pr = stack.view(p)
         if pr["headRefOid"] != expected:
             raise CommandError("PR head changed since the stack merge started")
-        if pr["state"] == "MERGED" and pr["baseRefName"] == base:
+        if pr["state"] == "MERGED":
+            stack.landing(pr)
             return _already_merged(p)
 
         old_head, old_target = expected, pr["baseRefName"]
         if p["base_branch"] != base:
+            if (p["restack_job"] or {}).get("kind") == "feedback":
+                raise CommandError("PR feedback is pending on this PR")
             report(f"rebasing onto {base}")
             message = stack.sync(p["id"], expected_head=expected)
             p = Core(stack.store)._packet(p["id"])
@@ -174,9 +179,15 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
         step = "confirming merge" if submitted else "waiting on checks and mergeability"
         report(step)
         pr = stack.view(p, ",mergeable,mergeStateStatus,statusCheckRollup,isDraft,reviewDecision")
-        if (pr["baseRefName"], pr["headRefOid"]) == (base, expected):
-            if pr["state"] == "MERGED":
+        if pr["state"] == "MERGED" and pr["headRefOid"] == expected:
+            try:
+                stack.landing(pr)
+            except MergePending as exc:
+                submitted = True  # Keep polling even if a stale read shows the PR open again.
+                step = f"confirming merge ({exc})"
+            else:
                 return f"{p['handle']}: merged · {pr['url']}"
+        elif (pr["baseRefName"], pr["headRefOid"]) == (base, expected):
             if pr["state"] != "OPEN":
                 raise CommandError(f"PR is {pr['state']}")
             if _ready(pr) and not submitted:
@@ -206,16 +217,15 @@ def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | N
     stack = Restack(Project.from_config(cfg, home), store, home, cmd, "human:merge-stack")
     with agents.locked(home, "merge-stack"):
         selected = Core(store)._packet(ref)
-        if selected["state"] == "merged":
-            return _already_merged(selected)
-        path = _path(store, selected, stack.project.base)
+        path = [selected] if selected["state"] == "merged" else _path(store, selected, stack.project.base)
         since = store.query_one("SELECT coalesce(max(seq),0) FROM events")[0]
         heads = []
         for p in path:
             with _progress(p["handle"]) as report:
                 report("checking PR")
                 pr = stack.view(p)
-                if p["id"] == selected["id"] and pr["state"] == "MERGED" and pr["baseRefName"] == stack.project.base:
+                if p["id"] == selected["id"] and (p["state"] == "merged" or pr["state"] == "MERGED"):
+                    stack.landing(pr)
                     return _already_merged(p)
                 if len(path) == 1 and (status := _single_status(stack, p, pr)):
                     return status
