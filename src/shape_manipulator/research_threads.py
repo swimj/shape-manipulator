@@ -58,7 +58,7 @@ def references(core: Core, caller: Caller, refs: list[str]) -> list[dict]:
             if view["state"] not in ("accepted", "reference"):
                 raise HandleError(f"hand-in {ref} is {view['state']}. Use an accepted hand-in or a filed reference.")
         else:
-            view = core.packet_get(caller, ref)
+            view = core.packet_get(caller, ref, full=True)
         result.append({"ref": ref, "record": view})
     return result
 
@@ -79,6 +79,9 @@ def seed(project: str, thread_id: str, title: str, context: list[dict], commit: 
         "The supplied sm records below are snapshots from opening. Use live web search for public facts.\n"
         f"Use {READ_SERVER} for current sm state, including records outside those snapshots. "
         f"Your read-only tools are {', '.join(tools)}. Use status(peek=true) for the digest. "
+        "Live item_list and packet_list are paged. Keep filters and pass next_after as after until null. "
+        "Filter by state for finished packets. Check previews with item_get, tension_get or packet_get "
+        "(full=true for all source items). "
         "Cite the PR and head SHA for pr_read. When it matters, say which findings rely on the pinned "
         "checkout, opening snapshots or live lookups. If a lookup fails, disclose the limit.\n"
         "Hand-ins provide text and attachment metadata only. Say when an unopened attachment limits the answer. "

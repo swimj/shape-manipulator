@@ -172,7 +172,7 @@ item. Retired links remain readable and no longer count toward completion.
 If a failed attempt becomes live again, it keeps the item out of open intake
 for as long as that packet is live.
 
-`item_get`, `item_list`, the items in `packet_get` and the shaper's `open_items` and
+`item_get`, `item_list(full=true)`, the items in `packet_get(full=true)` and the shaper's `open_items` and
 `linked_items` expose `packet_links` in creation order. Each entry names the packet
 by ID, handle and title, with its state, partial flag and creation and retirement
 sequences. The item’s `packet_id` names its newest live link, falling back to its
@@ -1020,7 +1020,9 @@ A due hold stays `held` and appears in `shaper_context.open_items` with `due: tr
 and its release. Returning makes it eligible for reconsideration. The shaper can
 choose another hold with a new reason. A completed pass acknowledges the release
 through its starting sequence. Future holds normally contribute only to
-`held_not_due`. The chief's `held_items` includes current states and releases.
+`held_not_due`. Compact chief status counts all holds in `items.held` and lists
+only currently due IDs and labels under `held_items`. This includes holds seen at
+earlier checks. Read `item_get` for the current reason, prerequisites and release.
 `holds_due_since_last_look` preserves each release even after someone acts on the
 hold. A peek or CLI status read leaves this notice for the chief.
 
@@ -1077,6 +1079,39 @@ captures what he wants to keep. After the review, the chief records `sync_held`.
 chooses to skip, it records `sync_skipped`. Each schedules the next appointment one configured
 interval from the time of the action. Moving the appointment stores the agreed time directly.
 
+### Compact reads
+
+The chief starts with compact `status`. After compaction it uses the conversation
+summary and one compact status check, then requests specific records as needed.
+The investigator shares the chief's defaults and always peeks. Research reads
+use compact defaults and preserve the chief's cursors. The shaper receives full
+intake in its context, item pages and packet reads. The CLI uses a full peek
+for JSON status. The Mac snapshot and research thread opening records retain
+full detail. Opening a thread requests `packet_get(full=true)` for packet refs.
+
+Status never pages or drops requests to meet a character target. It keeps every
+decision, discussion, stopped run, ready plan, tension, due hold, pending hand-in,
+lesson proposal and due sync visible. Compact entries keep identifiers and mark
+shortened prose with an ellipsis and a `truncated` list of field names. Each
+intake preview takes up to 120 characters from the stored text including the
+ellipsis. Before judging overlap, the chief reads the full item by ID.
+
+A regular status check acknowledges each unseen notice once, even when shortened.
+Read PR feedback by packet handle and `finished_seq`, research by question ID and
+hand-ins by ID. A clipped app note, completion summary or hold notice carries
+`notice_seq`. Pass it to `status` for the original text alone, even after another
+decision or re-hold. This lookup skips observation and cursor updates. Only the
+chief can retrieve app and hold notices. A peek at an unrecorded release uses the
+original hold sequence. A full digest has the same cursor rules as a compact one.
+
+`item_list` and `packet_list` return `items` or `packets` in ascending creation
+sequence, `total` across all matching pages and `next_after`. Keep the filters and
+pass `next_after` as `after` until null. The default limit is 20 and the maximum
+is 50. Each page reads current membership. With no state filter, packet totals
+include all unfinished states, including failed. `finished_counts` gives separate
+counts for merged, rejected, abandoned and dismissed. Request each state by name
+to page through it. `full=true` expands a page without changing membership.
+
 | Tool | Roles | Effect |
 | --- | --- | --- |
 | `chief_reload(tools_version?)` | chief | Return the current prompt for this surface, MCP instructions and guidance version with a supersession notice. Missing or stale tool stamps get the surface's restart advice. |
@@ -1116,11 +1151,11 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
-| `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
+| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `item_list(state?, label?, after?, limit?, full?)` / `item_get(id)` | chief, shaper, research | List intake previews with state, labels and hold dates. Full reads include text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
-| `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
-| `packet_list(state?)` | chief, shaper, compactor, research | list packet summaries in any state, including dismissed packets and their decision notes |
+| `packet_get(id, full?)` | all MCP roles | Read a packet by full id or handle, including its full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
+| `packet_list(state?, after?, limit?, full?)` | chief, shaper, compactor, research | Page through unfinished packets or a single state. Use `full=true` for detailed summaries including decision notes |
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred hand-off before go. |
 | `packet_prioritize(id, urgent?, before?)` | chief | On Justin’s word, set or clear urgency or move the packet immediately before another. Both packets must be approved and unstarted. A move adopts the target’s urgency. Returns the ordered queue with handles, titles, urgency and any waiting parent. |

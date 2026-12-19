@@ -121,7 +121,7 @@ def test_split_and_reopened_intake_follow_only_current_attempts(core):
     work, = core.item_get(CHIEF, idea)["prerequisites"]
     assert work["open"] and [p["state"] for p in work["packets"]] == ["proposed", "merged"]
     core.packet_decide(CHIEF, first["id"], "no-go")
-    work, = core.item_list(CHIEF, "held")[0]["prerequisites"]
+    work, = core.item_list(CHIEF, "held", full=True)["items"][0]["prerequisites"]
     assert work["open"] and work["state"] == "open"
     assert work["packets"][0]["outcome"] == "no-go without merge"
     assert not core.status(CHIEF)["holds_due_since_last_look"]

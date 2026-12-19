@@ -858,7 +858,7 @@ def test_chief_sets_timed_hold_over_mcp(tmp_path):
         args = {"id": item, "reason": "Export retired"}
         assert call(cfg, "shaper", "item_drop", args).is_error
         assert payload(call(cfg, "chief", "item_drop", args))["state"] == "dropped"
-        dropped, = payload(call(cfg, "chief", "item_list", {"state": "dropped"}))
+        dropped, = payload(call(cfg, "chief", "item_list", {"state": "dropped", "full": True}))["items"]
         assert (dropped["id"], dropped["note"]) == (item, "Export retired")
 
 
@@ -877,7 +877,7 @@ def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
         idea = captured["id"]
         held = core.intake_add(chief, "Offline maps", labels=["long-term planning"])["id"]
         hold = core.item_hold(shaper, held, "Wait for tiles")
-        listed = payload(call(cfg, "chief", "item_list", {"label": " LONG-TERM "}))
+        listed = payload(call(cfg, "chief", "item_list", {"label": " LONG-TERM "}))["items"]
         assert [(i["id"], i["labels"]) for i in listed] == [(idea, ["long-term", "research"])]
         assert core.item_get(chief, idea)["labels"] == ["long-term", "research"]
 
@@ -892,7 +892,7 @@ def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
             (idea, ["long-term", "research"], captured["seq"]),
             (held, ["long-term", "long-term planning"], hold["seq"]),
         ]
-        assert [i["id"] for i in core.item_list(chief, state="held", label="long-term")] == [held]
+        assert [i["id"] for i in core.item_list(chief, state="held", label="long-term")["items"]] == [held]
         removed = payload(call(cfg, "chief", "item_label", {
             "id": held, "remove": [" LONG-term", "unused"], "add": ["MAPS"],
         }))
@@ -907,7 +907,7 @@ def test_intake_labels_over_mcp_and_index_rebuild(tmp_path, monkeypatch):
     assert cli.main(["verify"]) == 0
     item = core.item_get(chief, held)
     assert (item["labels"], item["note"], item["state"]) == (removed["labels"], "Wait for tiles", "held")
-    assert [i["id"] for i in core.item_list(chief, label="long-term")] == [idea]
+    assert [i["id"] for i in core.item_list(chief, label="long-term")["items"]] == [idea]
 
 
 def test_chief_reviews_outside_briefs_before_shaping(tmp_path, capsys):
@@ -1323,8 +1323,8 @@ def test_chief_dismissal_keeps_failed_packet_items_closed_after_replay(server):
     for item_id in items:
         item = core.item_get(chief, item_id)
         assert (item["state"], item["packet_id"]) == ("in_packet", pid)
-    assert pid in [p["id"] for p in core.packet_list(chief, state="dismissed")]
-    assert pid not in [p["id"] for p in core.packet_list(chief, state="failed")]
+    assert pid in [p["id"] for p in core.packet_list(chief, state="dismissed")["packets"]]
+    assert pid not in [p["id"] for p in core.packet_list(chief, state="failed")["packets"]]
     assert pid not in [p["id"] for p in core.status(chief)["failed"]]
 
 
@@ -1548,3 +1548,28 @@ def test_candidate_backlog_across_chief_clients(tmp_path, monkeypatch):
         entry, = payload(call(cfg, "chief", "candidate_list"))
         assert entry["id"] == cid and entry["change"] == "New wording" and entry["reviewed_at"]
     core.store.close()
+
+
+def test_compact_reads_over_mcp(tmp_path):
+    cfg = Config(port=free_port(), tokens=dict(TOKENS), instance_dir=tmp_path)
+    core = Core(Store(":memory:"))
+    chief = Caller.for_role("chief")
+    text = "A long source item. " * 40
+    items = [core.intake_add(chief, text)["id"] for _ in range(3)]
+    packet = core.packet_propose(Caller.for_role("shaper"), "Export", "S", "Brief", items[:1], "why")
+    with serving(cfg, core):
+        def read(name, **args):
+            return payload(call(cfg, "chief", name, args))
+
+        first = read("item_list", limit=1)
+        assert first["total"] == 2 and first["items"][0]["truncated"] == ["text"]
+        second = read("item_list", after=first["next_after"], full=True)
+        assert second["items"][0]["text"] == text and second["next_after"] is None
+        row, = read("packet_list")["packets"]
+        assert row["handle"] == packet["handle"]
+        assert read("packet_get", id=row["handle"])["items"][0]["truncated"] == ["text"]
+        assert read("packet_get", id=row["id"], full=True)["items"][0]["text"] == text
+        core.packet_decide(Caller("chief", "human:app"), row["id"], "go", text)
+        notice, = read("status")["app_actions_since_last_look"]
+        assert read("status", notice_seq=notice["notice_seq"])["note"] == text
+        assert read("status")["app_actions_since_last_look"] == []

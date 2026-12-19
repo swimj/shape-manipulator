@@ -110,7 +110,7 @@ def test_slow_deploy_allows_mcp_reads_and_refuses_other_changes(app, core, monke
             assert status["last_deploy"]["seq"] == receipt["seq"]
             assert status["deploy_target"]["commit"] == app.first
             assert status["last_action"]["kind"] == "service_deploy_target"
-            assert payload(call(cfg, "chief", "item_list")) == []
+            assert payload(call(cfg, "chief", "item_list"))["items"] == []
             before = app.store.max_seq()
             for action in ("deploy", "restart", "rollback"):
                 result = call(cfg, "chief", "service_" + action)

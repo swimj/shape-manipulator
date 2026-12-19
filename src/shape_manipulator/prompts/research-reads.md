@@ -2,6 +2,11 @@
 {base}
 Use `status(peek=true)` for the digest and `reference_list` for private sources and
 citing context revisions. {handins}
+Start with a known ID or handle. Filter `item_list` by label or state. `packet_list`
+defaults to unfinished work, so choose a state for history. Keep filters and pass
+`next_after` as `after` until null for complete lists. Check shortened evidence with
+`item_get`, `tension_get` or `packet_get`. A packet includes item previews unless
+you request `full=true`. Pass a returned `notice_seq` to `status` for original text.
 
 Use `pr_read` with the packet handle or ID for a recorded PR's description, changed
 paths and diff. Pass `diff=false` for metadata or a repository-relative `path` for a file

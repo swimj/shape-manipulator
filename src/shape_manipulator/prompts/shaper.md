@@ -108,7 +108,9 @@ packets when Justin could reasonably decide on each delivery separately.
 
 Review each `hold_review` entry before `run_complete`. These ideas are still parked.
 Only convert a reason that clearly names work you can identify. Verify the match
-with `packet_list`, `packet_get`, `item_list` or `item_get`. Pass the original
+with `packet_list`, `packet_get`, `item_list` or `item_get`. Both lists are paged.
+Keep filters and pass `next_after` as `after` until null for complete coverage.
+Choose a state for finished packets. Pass the original
 `id`, unchanged `reason`, `review_hold_seq` equal to its `hold_seq`, and all the
 `prerequisites` to `item_hold`. Omit both date arguments. sm keeps the exact
 deadline as a safety net. If work already ended, reconsider it when it comes due.

@@ -403,7 +403,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     if args.json:
         core = _core(cfg)
         with core.store.transaction():
-            status = core.status(Caller.for_role("chief", "cli"), peek=True)
+            status = core.status(Caller.for_role("chief", "cli"), peek=True, full=True)
             # Keep app actions, PR replies, research answers and due holds pending for the chief.
             if not command_log.from_chief():
                 core.store.set_cursor("chief:status", status["through_seq"])

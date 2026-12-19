@@ -77,7 +77,13 @@ project codebases ("codelines") and manages the work that flows into them:
   dispatch and merge work are never light.
 - **Chief**: Justin's right hand across terminal and hosted Claude conversations. It reads
   all control state, connects recent work with his thinking about direction and captures intake
-  when he asks or concrete work clearly emerges. Justin can ask for a sync anytime. He and
+  when he asks or concrete work clearly emerges. After compaction use the summary
+  and one compact `status`. Keep every pending decision and current due hold visible.
+  Use `status(notice_seq=...)` for shortened historical text when supplied. This lookup
+  leaves cursors alone. Keep `sm status --json` on a full peek. Use `item_get` before
+  judging an overlap. Page `item_list` and `packet_list` in creation order with
+  `next_after`. Filter by state for finished packets. Use `packet_get(full=true)` for
+  all source items, including in research opening snapshots. Justin can ask for a sync anytime. He and
   the chief agree on the first time. When it comes due the chief nudges him once. Each sync
   starts with all open context candidates. Then they review due holds together,
   outstanding decisions, merges, follow-ups, interventions and lessons. The chief
@@ -282,7 +288,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   all parts merged. With no live part, rejection, abandonment, failure or dismissal
   leaves outstanding work open. Reusing open or held intake retires the prior attempt.
   With live siblings, `supersedes` retires only the replaced link for a shared item.
-  Keep the history in `packet_links` on item and packet reads and on the shaper's
+  Keep the history in `packet_links` on full item and packet reads and on the shaper's
   `open_items` and `linked_items`. Read `packet_id` as the latest live link or,
   if none is live, the latest link. Check all links for membership and completion.
 - **Handles, not files.** Internal agent roles change control state through typed sm tools.
