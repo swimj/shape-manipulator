@@ -1369,6 +1369,9 @@ def test_chief_prompt_renders(sm_home):
     assert "**demo**" in prompt and "wiki_gap" in prompt and "{" not in prompt
     assert "## Product" in prompt and "## Release vision — <name>" in prompt
     assert "investigator" in prompt and "call `wiki_gap` yourself" in prompt
+    interactive = prompt.split("## Interactive research")[1].split("## Background research")[0]
+    assert "review the brief with him" in interactive and "wiki-worthy facts" in interactive
+    assert "Check each against its sources and the current wiki" in interactive and "`wiki_gap`" in interactive
     assert "Bash and Monitor" in prompt and "$SM_CHIEF_SCRATCH" in prompt and "tests" in prompt
     assert "Do not change the project's code" in prompt and "only through approved packets" in prompt
     assert "app_actions_since_last_look" in prompt and "conflicts with your" in prompt

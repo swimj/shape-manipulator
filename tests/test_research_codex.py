@@ -154,8 +154,8 @@ def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
     for feature in ("shell_tool", "apps", "hooks", "plugins", "multi_agent", "multi_agent_v2", "view_image"):
         assert settings["features"][feature] is False
     guidance = server.options["developerInstructions"]
-    assert research.investigator_prompt(None) in guidance and agents.prompt("research.md") in guidance
-    assert "untrusted evidence" in guidance and "personal details in search queries or fetched URLs" in guidance
+    assert agents.prompt("research-standards.md") in guidance and agents.prompt("research.md") in guidance
+    assert "no code copy" in guidance and "published base" not in guidance
     assert set(server.servers) == {"sm_research", "packet_files", "other"}
     assert server.servers["packet_files"]["enabled_tools"] == ["read", "search"]
     sm = server.servers["sm_research"]
