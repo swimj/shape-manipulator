@@ -27,9 +27,15 @@ def codex_config(tmp_path, monkeypatch):
 @pytest.fixture
 def research_binaries(monkeypatch):
     """Research tests supply their own harnesses and need no installed agent CLIs."""
-    from shape_manipulator import research
+    from shape_manipulator import adapters
 
-    monkeypatch.setattr(research, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(adapters, "which", lambda name: f"/bin/{name}")
+    options = adapters.Model(("low", "medium", "high", "xhigh", "max"), "medium")
+    monkeypatch.setattr(adapters.claude, "_models", lambda *a, **kw: {
+        "claude-opus-5-5": options, "sonnet": options,
+        "claude-opus-4-6": adapters.Model(("low", "medium", "high", "max"), "high"),
+        "claude-haiku-4-5-20251001": adapters.Model((), None),
+    })
 
 
 @pytest.fixture

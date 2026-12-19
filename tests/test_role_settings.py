@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 from shape_manipulator import (
-    agents, chief_host, chief_launch, cli, completion, config, implementer, inspection, overview, research, wiki,
+    agents, chief_host, chief_launch, cli, completion, config, headless_codex, inspection, overview, research, wiki,
 )
 from shape_manipulator.settings_view import settings_view
 from shape_manipulator.store import Store
@@ -60,12 +60,12 @@ def test_all_launches_and_chief_fingerprint(instance, monkeypatch):
     assert flags(agents.plan_shaper(config.load(), home).argv) == ("sonnet", "medium")
 
 
-def test_research_switches_and_catalog_validation(instance, monkeypatch, capsys):
+def test_research_switches_and_catalog_validation(instance, monkeypatch, capsys, research_binaries):
     def catalog(*args, **kwargs):
         return [{"model": name, "supportedReasoningEfforts": [{"reasoningEffort": effort}]}
-                for name, effort in [("gpt-6.1-terra", "high"), ("other", "low")]], {}
+                for name, effort in [("gpt-6.1-terra", "high"), ("other", "low")]]
 
-    monkeypatch.setattr(implementer, "read_catalog", catalog)
+    monkeypatch.setattr(headless_codex, "read_catalog", catalog)
     home = instance.parent
 
     def batch(**values):

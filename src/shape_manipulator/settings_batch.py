@@ -5,7 +5,7 @@ from pathlib import Path
 
 import tomlkit
 
-from . import agents, codex_app, config, implementer, inspection
+from . import adapters, agents, codex_app, config, implementer, inspection, research
 
 
 def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
@@ -63,7 +63,7 @@ def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
     return edits
 
 
-def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str, dict]) -> list[str]:
+def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str, dict]) -> dict[str, dict[str, str]]:
     """Resolve switches before applying explicit values, regardless of JSON key order."""
     changes = {}
     for key, edit in edits.items():
@@ -74,12 +74,17 @@ def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str,
             changes.setdefault(role, {})[field] = edit["value"]
     for role, fields in changes.items():
         policy = doc.setdefault("policy", {})
-        if "agent" in fields and fields["agent"] != cfg.role_settings(role).agent:
+        previous = cfg.role_settings(role)
+        if role == research.FLOW.role:
+            research.FLOW.adapter(fields.get("agent", previous.agent))
+            if fields.get("effort") == "":
+                raise ValueError("Supply a research effort or omit it to use the model default.")
+        if "agent" in fields and fields["agent"] != previous.agent:
             for field in ("model", "effort"):
                 policy.pop(f"{role}_{field}", None)
         for field, value in fields.items():
             policy[f"{role}_{field}"] = value
-    return list(changes)
+    return changes
 
 
 def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict[str, dict],
@@ -132,11 +137,19 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     staged = config.from_document(home / "config.toml", doc.unwrap())
     table = staged.implementer
     settings = config.ImplementerSettings(table)
-    codex_roles = {name: s for name in roles if (s := staged.role_settings(name)).agent == "codex"}
-    # Check the role's own catalog and sandbox without starting an implementer
-    # thread in the project. Research probes at question intake.
+    flow = research.FLOW
+    if fields := roles.get(flow.role):
+        selection = staged.role_settings(flow.role)
+        previous = cfg.role_settings(flow.role)
+        changed = "model" in fields and (selection.agent, selection.model) != (previous.agent, previous.model)
+        selected = adapters.resolve(flow.models(staged, selection.agent), selection,
+                                    use_default=changed and "effort" not in fields)
+        if changed:
+            # Persist the resolved value so offline reads and queued runs agree.
+            doc["policy"]["research_effort"] = selected.effort or ""
+
     for role in ("compactor", "completion"):
-        if selection := codex_roles.pop(role, None):
+        if role in roles and (selection := staged.role_settings(role)).agent == "codex":
             from . import completion, headless_codex, wiki
 
             try:
@@ -144,7 +157,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
             except ValueError as exc:
                 raise ValueError(f"Cannot use Codex for {role}. {exc}") from None
     check_implementer = bool(settings.values or routes or staged.routes) and bool(edits.keys() - config.ROLE_KEYS.keys())
-    if not check_implementer and not codex_roles:
+    if not check_implementer:
         return
     if routes and not agents.is_app_server(cfg):
         raise ValueError("packet implementer settings require a Codex app-server hand-off")
@@ -156,14 +169,6 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     except (OSError, codex_app.AppServerError, ValueError):
         # Provider diagnostics may include private command lines.
         raise ValueError("Could not validate settings against the Codex catalog on the mini.") from None
-    for role, selection in codex_roles.items():
-        entry = next((m for m in catalog if m["model"] == selection.model), None)
-        if not entry:
-            raise ValueError(f"Unsupported policy.{role}_model. Choose a model from the Codex catalog.")
-        if selection.effort not in implementer.model_choices(entry)["reasoning_effort"]:
-            raise ValueError(f"Unsupported policy.{role}_effort for the selected Codex model.")
-    if not check_implementer:
-        return
     if any(inspection.public_identifier(cfg, v) == "[redacted]" for v in defaults.values()):
         raise ValueError("Codex returned a private default. Set public implementer pins before saving.")
     if pin_defaults and defaults:

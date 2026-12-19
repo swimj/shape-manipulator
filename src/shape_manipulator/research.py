@@ -10,10 +10,10 @@ import shlex
 import sys
 import time
 from pathlib import Path
-from shutil import which
 
-from . import agents, chief_copy, chief_reads, headless_codex
-from .config import ROLE_DEFAULTS, Config
+from . import adapters, agents, chief_copy
+from .adapters.claude import FILE_TOOLS, WEB_TOOLS
+from .config import DEFAULT_POLICY, Config
 from .core import HandleError, available_handles
 from .ids import new_id
 from .store import Store
@@ -22,8 +22,8 @@ MAX_TURNS = 20
 MAX_SECONDS = 600
 TOKEN_PREFIX = "sm-research."
 THREAD_TOKEN_PREFIX = "sm-thread."
-WEB_TOOLS = ["WebSearch", "WebFetch"]
-FILE_TOOLS = ["mcp__packet_files__read", "mcp__packet_files__search"]
+FLOW = adapters.Flow("research", "headless",
+                     frozenset({"web search", "published code", "packet files", "named sm tools"}), MAX_TURNS)
 
 
 def token_hash(token: str) -> str:
@@ -47,120 +47,43 @@ def investigator_tools(cfg: Config) -> list[str]:
     return [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *reads]
 
 
-def _read_guidance(code: Path | None, *, codex: bool, service: bool, attachments: bool = False) -> str:
-    base = "This instance has no code copy."
-    if codex:
-        web = "Use live web search for public facts and sm_research for sm tools. No shell or direct file access."
-        read, search = "`packet_files` read", "`packet_files` search"
-        if code:
-            base = f"For the published base use `packet_files` read and search under the absolute path {code}."
-    else:
-        web = "Use WebSearch and WebFetch for public facts."
-        read, search = (f"`{tool}`" for tool in FILE_TOOLS)
-        if code:
-            base = f"Use Read on the published base at {code}."
-        if code or attachments:
-            base += " Give Grep and Glob an explicit directory and a relative glob."
-
+def _read_guidance(names: adapters.ToolNames, *, service: bool, attachments: bool = False) -> str:
     if attachments:
         handins = "Use `handin_get` and Read relevant attachments at the paths it returns."
     else:
         handins = ("Use `handin_get` for text and attachment metadata only. You cannot open attachments. "
                    "Say when an unopened attachment limits the answer.")
-    reads = agents.prompt("research-reads.md").format(web=web, base=base, handins=handins, read=read, search=search)
+    reads = agents.prompt("research-reads.md").format(handins=handins, **vars(names))
     if service:
         reads += (f"\nUse `service_logs` for recent lines. For older output, pass `service/logs/service.log` "
-                  f"to {read} and page with `next_offset`. Only the combined log is readable. "
+                  f"to {names.read} and page with `next_offset`. Only the combined log is readable. "
                   "Stay out of releases and app data.\n")
     return reads
 
 
 def investigator_prompt(code: Path | None, *, service: bool, attachments: bool) -> str:
-    reads = _read_guidance(code, codex=False, service=service, attachments=attachments)
+    names = adapters.claude.tool_names(code, attachments=attachments)
+    reads = _read_guidance(names, service=service, attachments=attachments)
     return "\n".join((agents.prompt("investigator.md"), agents.prompt("research-standards.md"), reads))
-
-
-def _plan_claude(plan: agents.RunPlan, code: Path | None, guidance: str, tools: list[str]) -> None:
-    home = plan.cwd.parent
-    read_guard = shlex.join([sys.executable, "-I", chief_reads.__file__, str(chief_copy.memory_dir(home)),
-                             "memory", str(code) if code else ""])
-    settings = {
-        "autoMemoryEnabled": False,
-        "permissions": {"blockReadsOutsideWorkingDirectories": True,
-                        "additionalDirectories": [str(code.parent)] if code and code.parent.is_dir() else []},
-        "hooks": {"PreToolUse": [{"matcher": "^(Read|Grep|Glob)$",
-                                 "hooks": [{"type": "command", "command": read_guard}]}]},
-    }
-    allowed = [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *(f"mcp__sm__{name}" for name in tools)]
-    definition = {"description": "Submit the assigned background report.", "omitClaudeMd": True, "tools": allowed,
-                  "prompt": guidance}
-    assert plan.settings
-    plan.argv = [
-        "claude", "-p", *plan.settings.flags(), "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(plan.mcp_path),
-        "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk",
-        "--settings", json.dumps(settings), "--agents", json.dumps({"investigator": definition}),
-        "--agent", "investigator", "--tools", ",".join([*agents.READ_TOOLS, *WEB_TOOLS]),
-        "--allowedTools", *allowed, "--max-turns", str(MAX_TURNS), "--output-format", "json",
-    ]
-
-
-CODEX = headless_codex.Policy(web_search=True, max_responses=MAX_TURNS, servers=("sm_research", "packet_files"))
-
-
-def _plan_codex(plan: agents.RunPlan, code: Path | None, guidance: str, tools: list[str]) -> None:
-    assert plan.mcp_servers
-    sm, files = plan.mcp_servers["sm"], plan.mcp_servers["packet_files"]
-    if code:
-        files["args"].extend(["--published", str(code)])
-    common = {"required": True, "default_tools_approval_mode": "approve"}
-    plan.mcp_servers = {
-        "sm_research": {**common, "url": sm["url"], "http_headers": sm["headers"], "enabled_tools": tools},
-        "packet_files": {**common, "command": files["command"], "args": files["args"], "enabled_tools": ["read", "search"]},
-    }
-    headless_codex.configure(plan, CODEX, guidance)
-
-
-ADAPTERS = {"claude": _plan_claude, "codex": _plan_codex}
-
-
-def require_available(agent: str, cfg: Config | None) -> None:
-    """Check the requested harness before appending a question. Probe alternatives only on refusal."""
-    def unavailable(name: str) -> str | None:
-        if not which(name):
-            return f"{name} is missing from PATH"
-        if name == "codex":
-            try:
-                selection = cfg.role_settings("research", name) if cfg else ROLE_DEFAULTS["research"][name]
-                headless_codex.probe(CODEX, selection)
-            except HandleError as exc:
-                return str(exc)
-        return None
-
-    reason = unavailable(agent) if isinstance(agent, str) and agent in ADAPTERS else "unknown agent"
-    if reason:
-        choices = [name for name in ADAPTERS if name != agent and not unavailable(name)]
-        raise HandleError(f"Research agent {agent!r} unavailable ({reason}). Available agents: {', '.join(choices) or 'none'}.")
 
 
 def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -> agents.RunPlan:
     runs = home.resolve() / "runs"
     code = chief_copy.current(home) if cfg.project.get("repo_path") else None
     assignment = dict(question)
-    agent = assignment.pop("agent", "claude")
-    if agent not in ADAPTERS:
-        raise HandleError("Unknown research agent")
+    agent = assignment.pop("agent", DEFAULT_POLICY["research_agent"])
+    adapter = FLOW.adapter(agent)
     # An explicit override keeps its provider defaults even if the instance
     # switches to that provider while the question waits.
-    settings = (ROLE_DEFAULTS["research"][agent] if assignment.pop("agent_override", False)
+    settings = (FLOW.defaults[agent] if assignment.pop("agent_override", False)
                 else cfg.role_settings("research", agent))
-    servers = {"sm": {"type": "http", "url": cfg.mcp_url, "headers": {"Authorization": f"Bearer {token}"}},
-               "packet_files": packet_file_server(cfg)}
+    grant = adapters.Grant((*read_handles(cfg), "research_report"), token, packet_file_server(cfg), code)
     plan = agents.RunPlan("research", run_id, runs, [], json.dumps(assignment, ensure_ascii=False),
                           runs / f"{run_id}.log", runs / f"{run_id}.mcp.json", subject=question["id"],
-                          mcp_servers=servers, settings=settings)
-    reads = _read_guidance(code, codex=agent == "codex", service=bool(cfg.service_runbook))
+                          settings=settings)
+    reads = _read_guidance(adapter.tool_names(code), service=bool(cfg.service_runbook))
     guidance = "\n".join((agents.prompt("research.md"), agents.prompt("research-standards.md"), reads))
-    ADAPTERS[agent](plan, code, guidance, [*read_handles(cfg), "research_report"])
+    adapter.configure(cfg, plan, FLOW, grant, guidance)
     return plan
 
 
@@ -194,12 +117,15 @@ def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, 
     try:
         plan = plan_run(cfg, home, question, token, run_id)
         print(f"Research {plan.subject} started on {plan.settings.agent}. Log: {plan.log_path}", flush=True)
-        result = agents.execute(cfg, plan, timeout=limit, pass_fds=(lock_fd,))
+        result = FLOW.execute(cfg, plan, timeout=limit, pass_fds=(lock_fd,))
+    except HandleError as exc:
+        result = agents.RunResult(run_id, 1, "", 0)
+        reason = str(exc)
     except (OSError, ValueError) as exc:
         result = agents.RunResult(run_id, 1, "", 0)
         reason = f"Could not run the researcher ({type(exc).__name__})"
     else:
-        reason = ""
+        reason = str(result.launch_error or "")
     with store.transaction():
         reported = store.query_one("SELECT report IS NOT NULL FROM research_questions WHERE id=?", (queued["id"],))[0]
         if result.exit_code == 124:
