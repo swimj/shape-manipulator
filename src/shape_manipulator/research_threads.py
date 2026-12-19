@@ -574,6 +574,10 @@ def verify_resume(cfg: Config, opened: dict, thread_id: str, cwd: Path,
             resume = {"threadId": thread_id, "cwd": str(cwd)}
             if policy == MCP_ONLY:
                 resume.update(approvalPolicy=policy, approvalsReviewer="user")
+            elif policy == "never" and local:
+                # Codex remembers the last turn's granular policy. Restore
+                # the saved legacy boundary after removing the last grant.
+                resume["approvalPolicy"] = "never"
             response = server.request("thread/resume", resume)
             if response["thread"]["id"] != thread_id:
                 raise HandleError("Codex resumed a different research thread")

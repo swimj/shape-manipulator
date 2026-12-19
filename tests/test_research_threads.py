@@ -565,7 +565,9 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
                                   "approvalsReviewer": "user"}) in codex
     core.research_thread_remove(Caller.for_role("chief"), "legacy", "outside")
     inherited.clear()
+    codex.clear()
     with rt.join(cfg, core.store, "legacy"):
+        assert ("thread/resume", {"threadId": "legacy", "cwd": str(code), "approvalPolicy": "never"}) in codex
         saved = tomllib.loads((root / ".codex/config.toml").read_text())
         assert saved["mcp_servers"] == {}
         assert "TMPPREFIX" not in saved["shell_environment_policy"]["set"]
