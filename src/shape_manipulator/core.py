@@ -597,7 +597,7 @@ class Core:
             agent = default
         elif agent != default:
             payload["agent_override"] = True
-        research.require_available(agent)
+        research.require_available(agent, cfg)
         payload["agent"] = agent
         with self.store.transaction():
             id = f"q-{self.store.max_seq() + 1}"

@@ -55,19 +55,23 @@ def codex(instance, monkeypatch, research_binaries):
                 if self.mode == "unsafe":
                     self.settings["features"]["shell_tool"] = True
                 return {"config": self.settings}
+            if method == "model/list":
+                if "model_catalog_json" in self.settings:
+                    return {"data": [{"model": "gpt-6.1-terra", "displayName": "sm headless"}]}
+                return {"data": [{"model": "gpt-6.1-terra", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]}
             if method == "account/read":
                 return {"requiresOpenaiAuth": True, "account": None if self.mode == "logged-out" else {"type": "chatgpt"}}
             if method == "thread/start":
                 assert self.settings["mcp_servers"]["other"] == {"enabled": False}
                 assert params["cwd"] == str(self.cwd) and params["ephemeral"] and not params["useSearchMcp"]
-                assert params["approvalPolicy"] == "never" and params["permissions"] == "sm-research"
+                assert params["approvalPolicy"] == "never" and params["permissions"] == "sm-headless"
                 self.options = params
                 self.servers = params["config"]["mcp_servers"]
                 assert self.servers["other"] == {"enabled": False}
                 if not self.pass_fds:
                     assert set(self.servers) == {"other"}  # Preflight gets no tools or assignment.
-                return {"thread": {"id": "thread"}, "model": "resolved-model", "reasoningEffort": "high",
-                        "activePermissionProfile": {"id": "sm-research"},
+                return {"thread": {"id": "thread", "ephemeral": True}, "model": "resolved-model", "reasoningEffort": "high",
+                        "activePermissionProfile": {"id": "sm-headless"},
                         "approvalPolicy": "never", "instructionSources": [],
                         "sandbox": {"type": "readOnly", "networkAccess": self.mode == "network"}}
             if method == "mcpServerStatus/list":
@@ -85,6 +89,8 @@ def codex(instance, monkeypatch, research_binaries):
             self.turns.append(self)
             self.task = json.loads(params["input"][0]["text"])
             self.token = self.servers["sm_research"]["http_headers"]["Authorization"].removeprefix("Bearer ")
+            if self.mode == "echo-error":
+                raise codex_app.AppServerError(str(self.servers))
             if self.mode == "success":
                 assert call(cfg, self.token, "intake_add", {"text": "x"}).is_error
                 receipt = payload(call(cfg, self.token, "research_report", {"id": self.task["id"], **REPORT}))
@@ -142,7 +148,7 @@ def test_codex_ask_launch_report_and_usage(instance, codex, capsys):
     assert server.options["model"] == "gpt-6.1-terra"
     assert server.options["config"]["model_reasoning_effort"] == "high"
     settings = server.settings
-    assert settings["permissions"]["sm-research"] == {"filesystem": {":minimal": "read"}}
+    assert settings["permissions"]["sm-headless"] == {"filesystem": {":minimal": "read"}}
     assert settings["web_search"] == "live" and settings["project_doc_max_bytes"] == 0
     assert not settings["allow_login_shell"] and settings["shell_environment_policy"] == {"inherit": "none"}
     for feature in ("shell_tool", "apps", "hooks", "plugins", "multi_agent", "multi_agent_v2", "view_image"):
@@ -215,10 +221,10 @@ def test_unavailable_refused_before_append(instance, codex, mode, monkeypatch):
     assert not core.store.events() and not codex.turns
 
 
-@pytest.mark.parametrize(("mode", "state"), [("limit", "capped"), ("timeout", "capped"),
+@pytest.mark.parametrize(("mode", "state"), [("limit", "capped"), ("timeout", "capped"), ("echo-error", "failed"),
                                             ("unmetered", "failed"), ("extra", "failed"), ("network", "failed")])
-def test_codex_run_stops_once(instance, codex, mode, state):
-    _, core, _ = instance
+def test_codex_run_stops_once(instance, codex, mode, state, capsys):
+    _, core, home = instance
     question = core.research_ask(CHIEF, "What?", agent="codex")
     codex.mode = mode
     assert cli.main(["tick", "research"]) != 0
@@ -226,6 +232,11 @@ def test_codex_run_stops_once(instance, codex, mode, state):
     run, = core.status(CHIEF)["runs"]["recent"]
     if mode in ("extra", "network"):
         assert not codex.turns  # Never send the question to a misconfigured thread.
+    elif mode == "echo-error":
+        log = (home / "runs" / (run["run_id"] + ".log")).read_text()
+        output = capsys.readouterr()
+        assert "AppServerError" in log
+        assert codex.turns[0].token not in log + output.out + output.err + str(core.store.events())
     elif state == "capped":
         assert run["num_turns"] == (research.MAX_TURNS if mode == "limit" else 2)
         codex.turns[0].proc.kill.assert_called_once()
