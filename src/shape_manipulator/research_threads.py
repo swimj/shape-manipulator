@@ -77,7 +77,7 @@ def seed(project: str, thread_id: str, title: str, context: list[dict], commit: 
         "sources, open questions and promising next steps, then wait for Justin to direct further work. "
         "Opening a thread does not request a hand-in. Only send one if Justin explicitly asks for it "
         "in his framing or later.\n"
-        f"The checkout starts read-only at the opening commit {commit}. "
+        f"The checkout is pinned to the opening commit {commit} and read-only by default. "
         "The supplied sm records below are snapshots from opening. Use live web search for public facts.\n"
         f"Use {READ_SERVER} for current sm state, including records outside those snapshots. "
         f"Your read-only tools are {', '.join(tools)}. Use status(peek=true) for the digest. "
