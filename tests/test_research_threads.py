@@ -7,8 +7,10 @@ import subprocess
 import sys
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from threading import Barrier
 from uuid import uuid4
 
 import httpx
@@ -47,7 +49,12 @@ def instance(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def codex(monkeypatch):
+def inherited():
+    return {"outside": {"enabled": True}}
+
+
+@pytest.fixture
+def codex(monkeypatch, inherited):
     requests = []
 
     class Server:
@@ -61,8 +68,11 @@ def codex(monkeypatch):
         def request(self, method, params, **kwargs):
             requests.append((method, params))
             if method == "config/read":
-                inherited = {"mcp_servers": {"outside": {"enabled": True}}}
-                return {"config": tomllib.loads(self.config.read_text()) if self.config.exists() else inherited}
+                if Path(params["cwd"]).parent / ".codex/config.toml" != self.config or not self.config.exists():
+                    return {"config": {"mcp_servers": inherited}}
+                settings = tomllib.loads(self.config.read_text())
+                settings["mcp_servers"] = {**inherited, **settings.get("mcp_servers", {})}
+                return {"config": settings}
             if method in ("thread/start", "thread/resume"):
                 return {"thread": {"id": params.get("threadId", str(uuid4()))},
                         "activePermissionProfile": {"id": rt.PROFILE}, "approvalPolicy": "never"}
@@ -361,11 +371,14 @@ def test_conflicting_project_config_fails_closed(instance, codex, monkeypatch):
     assert "thread/start" not in [method for method, _ in codex]
 
 
-@pytest.mark.parametrize("problem", ["inherited", "command", "grant", "connected", "extra", "missing", "incomplete"])
-def test_open_and_join_reject_unexpected_mcp(instance, codex, monkeypatch, problem):
+@pytest.mark.parametrize("problem", [
+    "inherited", "command", "grant", "permissions", "profile", "connected", "still_connected", "extra", "missing", "incomplete",
+])
+def test_open_and_join_reject_unexpected_mcp(instance, codex, inherited, monkeypatch, problem):
     cfg, core = instance
     chief = Caller.for_role("chief")
     existing = core.open_research_thread(chief, "before conflict")["thread_id"]
+    inherited["later"] = {"command": "secret"}
     request = rt.codex_app.AppServer.request
 
     def conflicting(self, method, params, **kwargs):
@@ -374,15 +387,21 @@ def test_open_and_join_reject_unexpected_mcp(instance, codex, monkeypatch, probl
             servers = result["config"]["mcp_servers"]
             if rt.READ_SERVER in servers:
                 if problem == "inherited":
-                    servers["outside"]["enabled"] = True
+                    servers["later"] = {"command": "secret", "args": ["secret"], "env": {"KEY": "secret"}, "enabled": True}
+                elif problem == "permissions":
+                    result["config"]["permissions"][rt.PROFILE]["filesystem"][":root"] = "write"
                 elif problem == "command":
                     servers[rt.READ_SERVER]["command"] = "/other"
                 elif problem == "grant":
                     servers[rt.READ_SERVER]["enabled_tools"].append("research_report")
+        if problem == "profile" and method in ("thread/start", "thread/resume"):
+            result["activePermissionProfile"]["id"] = "other"
         if method == "mcpServerStatus/list":
             connected = next(s for s in result["data"] if s["name"] == rt.READ_SERVER)
             if problem == "connected":
                 result["data"].append({"name": "packet_files", "runtimeStatus": "connected", "tools": {}})
+            elif problem == "still_connected":
+                next(s for s in result["data"] if s["name"] == "later")["runtimeStatus"] = "connected"
             elif problem == "extra":
                 connected["tools"]["research_report"] = {}
             elif problem == "missing":
@@ -393,17 +412,116 @@ def test_open_and_join_reject_unexpected_mcp(instance, codex, monkeypatch, probl
 
     monkeypatch.setattr(rt.codex_app.AppServer, "request", conflicting)
     codex.clear()
-    with pytest.raises(HandleError, match="MCP|tool"):
+    with pytest.raises(HandleError, match="MCP|tool|profile|permissions"):
         core.open_research_thread(chief, "conflict")
-    with pytest.raises(HandleError, match="MCP|tool"):
+    with pytest.raises(HandleError, match="MCP|tool|profile|permissions") as error:
         with rt.join(cfg, core.store, existing):
             pytest.fail("launched the client")
+    if problem in ("inherited", "still_connected"):
+        assert "later" in str(error.value) and "retry" in str(error.value) and "secret" not in str(error.value)
+    if problem == "inherited":
+        assert all(m != "thread/resume" for m, _ in codex)
     assert len(core.store.events(kinds=[rt.OPENED])) == 1
     assert len(list((cfg.instance_dir / "research-threads").iterdir())) == 1
     assert all(m != "thread/inject_items" for m, _ in codex)
 
 
-def test_legacy_thread_joins_without_mcp_and_closes(instance, codex):
+def test_join_refreshes_only_inherited_servers(instance, codex, inherited):
+    cfg, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
+    opened, = core.store.events(kinds=[rt.OPENED])
+    path = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
+    original = tomllib.loads(path.read_text())
+    read_server = original.pop("mcp_servers")[rt.READ_SERVER]
+
+    def check():
+        with rt.join(cfg, core.store, thread):
+            settings = tomllib.loads(path.read_text())
+            servers = settings.pop("mcp_servers")
+            assert servers.pop(rt.READ_SERVER) == read_server
+            assert servers == {name: {"enabled": False} for name in inherited}
+            assert settings == original
+            assert "secret" not in path.read_text()
+
+    inherited["later"] = {"command": "secret", "args": ["secret"]}
+    check()
+    check()
+    inherited["another"] = {"url": "https://secret"}
+    check()
+    del inherited["outside"]
+    check()
+    path.write_bytes(path.read_bytes() + b"# edited\n")
+    inherited.clear()
+    codex.clear()
+    with pytest.raises(HandleError, match="configuration changed"):
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("accepted an edited layer")
+    assert not codex
+
+
+def test_join_rejects_shadowed_reserved_name(instance, codex, inherited):
+    cfg, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
+    inherited[rt.READ_SERVER] = {"command": "secret", "enabled": False}
+    with pytest.raises(HandleError, match=rt.READ_SERVER) as error:
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("accepted a collision with the private server")
+    assert "secret" not in str(error.value)
+    assert all(m != "thread/resume" for m, _ in codex)
+
+
+@pytest.mark.parametrize("after_rename", [False, True])
+def test_join_recovers_interrupted_refresh(instance, codex, inherited, monkeypatch, after_rename):
+    cfg, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
+    opened, = core.store.events(kinds=[rt.OPENED])
+    path = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
+    inherited["later"] = {"url": "https://secret"}
+    replace = os.replace
+
+    def interrupt(src, dst):
+        if dst != path:
+            return replace(src, dst)
+        if after_rename:
+            replace(src, dst)
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            with rt.join(cfg, core.store, thread):
+                pytest.fail("launched after a failed update")
+    with rt.join(cfg, core.store, thread):
+        assert tomllib.loads(path.read_text())["mcp_servers"]["later"] == {"enabled": False}
+    path.write_text(path.read_text().replace("enabled = false", "enabled = true"))
+    with pytest.raises(HandleError, match="configuration changed"):
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("accepted a modified disable entry")
+
+
+def test_concurrent_joins_share_refreshed_layer(instance, codex, inherited):
+    cfg, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "topic")["thread_id"]
+    opened, = core.store.events(kinds=[rt.OPENED])
+    path = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
+    inherited["later"] = {"command": "secret"}
+    barrier = Barrier(2, timeout=10)
+
+    def join():
+        barrier.wait()
+        with rt.join(cfg, core.store, thread):
+            barrier.wait()  # The exclusive lock must end before terminal handover.
+            assert tomllib.loads(path.read_text())["mcp_servers"]["later"] == {"enabled": False}
+
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(join) for _ in range(2)]
+        for future in futures:
+            future.result()
+    with rt.join(cfg, core.store, thread) as (argv, _):
+        assert argv[-1] == thread
+
+
+def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
     cfg, core = instance
     root = cfg.instance_dir / "research-threads/session-legacy"
     code = root / "code"
@@ -418,6 +536,10 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex):
         assert argv[-1] == "legacy"
         assert ("mcpServerStatus/list", {"threadId": "legacy"}) in codex
         assert not (root / rt.CONNECTION).exists()
+        assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {"outside": {"enabled": False}}
+    inherited.clear()
+    with rt.join(cfg, core.store, "legacy"):
+        assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {}
     core.close_research_thread(Caller.for_role("chief"), "legacy")
     assert not root.exists()
 
@@ -763,8 +885,25 @@ command = "/usr/bin/false"
     opened, = core.store.events(kinds=[rt.OPENED])
     code = Path(opened.payload["checkout"])
     token = rt.read_connection(code.parent / rt.CONNECTION)["token"]
-    with rt.join(cfg, core.store, thread) as (argv, _):
-        assert argv[-1] == thread and token not in str(argv)
+    original = codex_config.read_text()
+    marker = codex_config.parent / "server-ran"
+    added = f'\n[mcp_servers.later]\ncommand = "/usr/bin/touch"\nargs = ["{marker}"]\n'
+    for extra in (added, added, added.replace("later", "another"), ""):
+        personal = original + extra
+        codex_config.write_text(personal)
+        with rt.join(cfg, core.store, thread) as (argv, _):
+            assert argv[-1] == thread and token not in str(argv)
+            assert not marker.exists()
+            assert codex_config.read_text() == personal
+            servers = tomllib.loads((code.parent / ".codex/config.toml").read_text())["mcp_servers"]
+            servers.pop(rt.READ_SERVER)
+            assert servers == {name: {"enabled": False} for name in tomllib.loads(personal)["mcp_servers"]}
+    codex_config.write_text(original + added.replace("later", rt.READ_SERVER))
+    with pytest.raises(HandleError, match=rt.READ_SERVER):
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("accepted an inherited sm_research")
+    assert not marker.exists()
+    codex_config.write_text(original)
     item = core.intake_add(chief, "Created after opening")["id"]
 
     def lookup(server):

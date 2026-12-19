@@ -368,7 +368,7 @@ an empty effort and omit the Codex option.
 sm fetches the configured base and prepares a private detached checkout at that commit.
 A project-scoped Codex configuration alongside it supplies live web search, the
 resolved settings and a named sandbox profile for terminal and app resumes.
-Join checks the stored layer and keeps its original settings regardless of
+Join keeps the opening model, effort, service tier and sandbox regardless of
 later instance edits or catalog changes.
 The profile allows reads of the checkout, its Git data and the CLI runtime. The only
 writable directory is thread-local scratch space. The shell can connect to the instance’s
@@ -402,6 +402,24 @@ inherited MCP servers and connection sharing. A conflicting server definition, e
 or missing tool, failed connection to the adapter or incomplete inventory stops
 the operation. Threads without a recorded read key join with all MCP servers disabled
 and keep their hand-in and close commands.
+
+Each join verifies the saved project layer against its latest digest and checks
+the read credential before starting Codex. Ask Codex for inherited server names
+outside the checkout so the project layer cannot hide a collision with the
+reserved name `sm_research`. Refuse that collision even for a disabled server.
+In the private layer only, add `enabled = false` for new names and remove stale
+disable entries when their inherited transport disappears. Leave personal settings
+alone. Run all configuration, permission and inventory checks before handing over
+the terminal. If a server stays enabled, name it and suggest disabling or removing
+it in Codex. Keep commands, arguments, environment values and URLs out of errors.
+
+Serialize join checks per session, releasing the exclusive lock before terminal
+handover. Start with the digest in the opening event when present. During an
+update, save the verified and proposed digests in `config.sha256` beside the
+checkout, outside the shell's grants. Atomically replace the layer, then retain
+only the new digest. After an interruption accept only the matching side of the
+replacement and finish the checks on retry. Threads without an opening digest
+also use this record on their first update.
 
 Join resumes terminal Codex with `--no-daemon -C <checkout> -a never --search`.
 The checkout’s project layer both defines and selects the `sm-research` permission profile.

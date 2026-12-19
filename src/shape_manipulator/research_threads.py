@@ -22,7 +22,7 @@ from .adapters import codex
 from .agents import locked, prompt
 from .codex_permissions import PROFILE
 from .codex_trust import trust_worktree
-from .config import Config, LockBusy
+from .config import Config, LockBusy, lock_config_directory
 from .core import Caller, Core, HandleError
 from .dispatch import Project, run_cmd
 from .store import Store
@@ -186,6 +186,13 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
             **settings}
 
 
+def _disabled_servers(server: codex_app.AppServer, cwd: Path) -> dict:
+    inherited = server.request("config/read", {"cwd": str(cwd)})["config"].get("mcp_servers") or {}
+    if READ_SERVER in inherited:
+        raise HandleError(f"Rename the inherited MCP server {READ_SERVER!r} in Codex. That name is reserved by sm.")
+    return {key: {"enabled": False} for key in inherited}
+
+
 def _check_thread(server: codex_app.AppServer, response: dict, allowed: dict, disabled: dict) -> None:
     if ((response.get("activePermissionProfile") or {}).get("id") != PROFILE
             or response.get("approvalPolicy") != "never"):
@@ -215,17 +222,13 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
         trust_worktree(root)
         with closing(codex_app.AppServer(APP_SERVER, cwd=code, env={})) as server:
             server.initialize(experimental=True)
-            config_read = {"cwd": str(code)}
-            inherited = server.request("config/read", config_read)["config"].get("mcp_servers") or {}
-            if READ_SERVER in inherited:
-                raise HandleError("Codex already defines the reserved sm research MCP server")
-            disabled = {key: {"enabled": False} for key in inherited}
+            disabled = _disabled_servers(server, code)
             allowed = _read_server(root, tools)
             settings = _settings(cfg, root, handoff_socket.path(home), {**disabled, **allowed}, handoff_key)
             _write_connection(cfg, root, tools, read_key)
             layer_text = tomlkit.dumps(settings)
             (layer / "config.toml").write_text(layer_text)
-            effective = server.request("config/read", config_read)["config"]
+            effective = server.request("config/read", {"cwd": str(code)})["config"]
             codex_permissions.check_config(effective, settings, allowed=allowed)
             response = server.request("thread/start", {"cwd": str(code), "permissions": PROFILE, "approvalPolicy": "never"})
             thread_id = response["thread"]["id"]
@@ -295,27 +298,102 @@ def close(cfg: Config, store: Store, caller: Caller, thread_id: str) -> dict:
 def join(cfg: Config, store: Store, thread_id: str) -> Iterator[tuple[list[str], int]]:
     with _session_lock(cfg, store, thread_id, joining=True) as (opened, lock):
         require_open(store, thread_id)
-        yield _resume(cfg, opened, thread_id), lock.f.fileno()
+        # Serialize preflight only. Terminal sessions can still overlap.
+        cwd = Path(opened["checkout"])
+        if not cwd.is_dir():
+            raise HandleError(f"research checkout is missing: {cwd}")
+        with lock_config_directory(cwd.parent):
+            try:
+                command = _resume(cfg, opened, thread_id, cwd)
+            except codex_app.AppServerError:
+                # Protocol errors may include the contents of inherited settings.
+                raise HandleError("Codex could not verify the research thread. "
+                                  "Check the MCP configuration and retry.") from None
+        yield command, lock.f.fileno()
 
 
-def _resume(cfg: Config, opened: dict, thread_id: str) -> list[str]:
-    cwd = Path(opened["checkout"])
-    if not cwd.is_dir():
-        raise HandleError(f"research checkout is missing: {cwd}")
-    layer_text = (cwd.parent / ".codex/config.toml").read_text()
+def _replace(path: Path, text: str) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.write(text.encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def _verified_layer(path: Path, journal: Path, opening_hash: str | None) -> str:
+    with inspection.open_readonly(path) as fd, open(fd, "rb", closefd=False) as stream:
+        text = stream.read().decode()
+    digest = research.token_hash(text)
+    try:
+        with inspection.open_readonly(journal) as fd, open(fd, closefd=False) as stream:
+            expected = stream.read().splitlines()
+    except FileNotFoundError:
+        if opening_hash is None:  # Legacy thread without a digest.
+            return text
+        expected = [opening_hash]
+    if len(expected) not in (1, 2) or digest not in expected:
+        raise HandleError("Research thread configuration changed outside sm")
+    if len(expected) == 2:
+        # An interrupted replacement left either the original or the new file.
+        _replace(journal, digest)
+    return text
+
+
+def _refresh_layer(path: Path, journal: Path, text: str, disabled: dict) -> dict:
+    settings = tomllib.loads(text)
+    servers = settings.get("mcp_servers", {})
+    current = {key: spec for key, spec in servers.items() if key != READ_SERVER}
+    if any(spec != {"enabled": False} for spec in current.values()):
+        raise HandleError("Unexpected MCP definition in the research thread configuration")
+    if current == disabled:
+        return settings
+
+    # Preserve the saved sm server verbatim, including its tool grant.
+    doc = tomlkit.loads(text)
+    table = doc.setdefault("mcp_servers", tomlkit.table())
+    for name in current.keys() - disabled.keys():
+        del table[name]
+    for name in sorted(disabled.keys() - current.keys()):
+        table[name] = disabled[name]
+    if not table:  # Keep an empty table when a legacy thread loses its last server.
+        doc["mcp_servers"] = tomlkit.table()
+    updated = doc.as_string()
+    settings["mcp_servers"] = disabled.copy()
+    if READ_SERVER in servers:
+        settings["mcp_servers"][READ_SERVER] = servers[READ_SERVER]
+    if tomllib.loads(updated) != settings:
+        raise HandleError("Could not safely update the research thread configuration")
+    digest = research.token_hash(updated)
+    # Keep both possible digests beside the checkout, outside the shell's grants,
+    # until the atomic rename commits. Never bless a reread of the replaced file.
+    _replace(journal, f"{research.token_hash(text)}\n{digest}")
+    if path.read_bytes() != text.encode():
+        raise HandleError("Research thread configuration changed outside sm")
+    _replace(path, updated)
+    _replace(journal, digest)
+    return settings
+
+
+def _resume(cfg: Config, opened: dict, thread_id: str, cwd: Path) -> list[str]:
+    layer = cwd.parent / ".codex/config.toml"
+    journal = cwd.parent / "config.sha256"
+    layer_text = _verified_layer(layer, journal, opened.get("config_hash"))
     allowed = {}
     if "read_key_hash" in opened:
-        if research.token_hash(layer_text) != opened["config_hash"]:
-            raise HandleError("Research thread configuration changed since opening")
         connection = read_connection(cwd.parent / CONNECTION)
         if (research.token_hash(connection["token"]) != opened["read_key_hash"]
                 or connection["tools"] != opened["read_tools"] or connection["url"] != cfg.mcp_url):
             raise HandleError("Research thread read connection changed since opening")
         allowed = _read_server(cwd.parent, opened["read_tools"])
-    settings = tomllib.loads(layer_text)
-    disabled = {k: v for k, v in settings.get("mcp_servers", {}).items() if v.get("enabled") is False}
     with closing(codex_app.AppServer(APP_SERVER, env={}, cwd=cwd)) as server:
         server.initialize(experimental=True)
+        # Read outside the project. Its layer can mask a reserved name, or fail
+        # to load if a removed server's disable entry now lacks a transport.
+        disabled = _disabled_servers(server, cwd.parent.parent)
+        settings = _refresh_layer(layer, journal, layer_text, disabled)
         effective = server.request("config/read", {"cwd": str(cwd)})["config"]
         codex_permissions.check_config(effective, settings, allowed=allowed)
         codex_app.restore_thread(server.request, cwd, thread_id)
