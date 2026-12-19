@@ -147,6 +147,18 @@ sm -i demo config policy.research_model claude-opus-4-7
 sm -i demo config policy.research_model claude-opus-4-6 --effort high
 ```
 
+Interactive research threads always use Codex. They start with the saved
+default hand-off model and effort, using Codex catalog defaults for missing
+values. The two settings then stay independent of hand-offs and background
+research. New threads use the saved service tier and ignore temporary overrides.
+Open threads keep the settings they started with.
+
+```sh
+sm -i demo config --json --catalog policy.research_thread_model
+sm -i demo config policy.research_thread_model gpt-6.1-terra --effort high
+sm -i demo config policy.research_thread_effort medium
+```
+
 For a model with no effort setting, leave effort out. When a model supports
 effort but has no default, supply a level. sm lists valid alternatives when a
 choice is unavailable. Other Claude roles accept a model ID or `opus`, `sonnet`

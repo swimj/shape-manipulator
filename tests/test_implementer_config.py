@@ -841,6 +841,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
          "timer_seconds.compactor", "timer_seconds.wiki-rebuild"],
         ["policy.reviewer_agent", "policy.reviewer_model", "policy.reviewer_effort",
          "policy.research_agent", "policy.research_model", "policy.research_effort",
+         "policy.research_thread_model", "policy.research_thread_effort",
          "policy.lesson_issue_repo", "timer_seconds.reviewer", "timer_seconds.research"],
         ["policy.completion_agent", "policy.completion_model", "policy.completion_effort", "policy.harvest_interval_seconds"],
         ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
@@ -859,7 +860,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
-                *config.ROLE_KEYS, "service.runbook", "project.context_path", "routes.NAME",
+                *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.NAME",
                 "implementer.service_tier"}
     assert set(EDITABLE) == expected
     assert expected | {"routes.default"} == {key for key, row in rows.items() if row.get("editable")}
@@ -1022,6 +1023,21 @@ def test_batch_atomic_policy_restart_and_stale_revision(catalog, launchctl, monk
     assert config.load(path).merge_policy == "auto" and config.load(path).handoff_lanes == 1
     factory.assert_not_called()
     assert "implementer" not in tomllib.loads(path.read_text())
+
+
+def test_batch_thread_effort_uses_original_route_model(catalog, capsys, monkeypatch):
+    from shape_manipulator import adapters
+
+    path, _, _ = catalog
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "first", "reasoning_effort": "low", "service_tier": "default"}
+    monkeypatch.setattr(adapters.codex, "models", lambda cfg: {"first": adapters.Model(("low", "high"), "low")})
+    revision, _ = public_rows(capsys)
+    assert batch(revision, {"routes.default": {"value": "second"},
+                            "policy.research_thread_effort": {"value": "high"}}) == 0
+    cfg = config.load(path)
+    assert cfg.research_thread_pins() == {"model": "first", "effort": "high"}
+    assert cfg.route_settings["default"] == {"model": "second", "reasoning_effort": "low"}
 
 
 def test_batch_model_and_effort_only_valid_together(catalog, capsys):

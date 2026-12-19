@@ -88,6 +88,9 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
     policy["notify_command_configured"] = bool(cfg.policy.get("notify_command"))
     policy["lesson_issue_repo"] = public_text(cfg.policy["lesson_issue_repo"], repo_slug)
     policy["research_agent"] = public_text(cfg.policy["research_agent"])
+    pins = cfg.research_thread_pins()
+    for field in config.THREAD_KEYS.values():
+        policy[f"research_thread_{field}"] = public_text(pins.get(field) or None)
     settings = config.ImplementerSettings(cfg.implementer)
     context_folder = config.context_folder(cfg.project)
     return {

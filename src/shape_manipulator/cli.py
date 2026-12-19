@@ -1098,7 +1098,7 @@ def _route_config(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
         from .settings_batch import stage_batch
 
         if args.offline:
-            doc.setdefault("implementer", {}).update(choice)
+            config.set_implementer_pins(doc, choice)
         else:
             edit = {"value": args.value}
             if args.effort is not None:
@@ -1117,6 +1117,16 @@ def _route_config(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     if doc.get("routes", {}).get(name) != choice:
         doc.setdefault("routes", {})[name] = choice
     return old, json.dumps({k: public_identifier(cfg, v) for k, v in choice.items()})
+
+
+RESEARCH_MODELS = ("policy.research_model", "policy.research_thread_model")
+
+
+def _thread_labels(cfg: config.Config) -> dict[str, str]:
+    pins = cfg.research_thread_pins()
+    return {"model": public_identifier(cfg, pins.get("model") or None) or "(catalog default)",
+            "effort": (public_identifier(cfg, pins["effort"] or None) or "(no effort)")
+            if "effort" in pins else "(catalog default)"}
 
 
 def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None,
@@ -1144,23 +1154,28 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
         if warning := runbook_warning(cfg, value):
             print(f"{home.name}: {warning}", file=sys.stderr)
         return old, value or "(unset)"
-    if key in config.ROLE_KEYS:
+    if key in config.ROLE_KEYS or key in config.THREAD_KEYS:
         from .settings_batch import stage_batch
 
         cfg = config.load(path)
-        role, field = config.ROLE_KEYS[key]
-        old = getattr(cfg.role_settings(role), field) or "(no effort)"
+        if key in config.THREAD_KEYS:
+            role, field = "research_thread", config.THREAD_KEYS[key]
+            before = _thread_labels(cfg)
+        else:
+            role, field = config.ROLE_KEYS[key]
+            before = vars(cfg.role_settings(role))
+        old = before[field] or "(no effort)"
         if doc is None:
             return old, old
         edits = {key: {"value": value}}
         if args.effort is not None:
-            edits["policy.research_effort"] = {"value": args.effort}
+            edits[f"policy.{role}_effort"] = {"value": args.effort}
         stage_batch(doc, cfg, home, edits)
-        if key == "policy.research_model":
-            before = cfg.role_settings(role)
-            after = config.from_document(path, doc.unwrap()).role_settings(role)
-            return (f"{before.model} (effort: {before.effort or 'not available'})",
-                    f"{after.model} (effort: {after.effort or 'not available'})")
+        if key in RESEARCH_MODELS:
+            staged = config.from_document(path, doc.unwrap())
+            after = _thread_labels(staged) if key in config.THREAD_KEYS else vars(staged.role_settings(role))
+            return (f"{before['model']} (effort: {before['effort'] or 'not available'})",
+                    f"{after['model']} (effort: {after['effort'] or 'not available'})")
         return old, value
     if key == "policy.chief_idle_seconds":
         old = str(config.load(path).policy["chief_idle_seconds"])
@@ -1307,12 +1322,12 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     if os.environ.get(command_log.CALLER_ENV) == "app" and args.instance != home.name:
         return _failure(args, 2, "The selected instance does not match the project. Check SM_HOME on the mini.")
     if args.json:
-        research_models = args.catalog and args.key == "policy.research_model" and args.value is None
+        research_models = args.catalog and args.key in RESEARCH_MODELS and args.value is None
         if (args.key and not research_models) or args.if_current is not None:
             return _failure(args, 2, "--json reads all public settings without a key", "error: ")
         try:
             if research_models:
-                _print(research_catalog(config.load(home / "config.toml")))
+                _print(research_catalog(config.load(home / "config.toml"), interactive=args.key in config.THREAD_KEYS))
                 return 0
             view = catalog_view if args.catalog else settings_view
             _print(view(config.load(home / "config.toml"), home))
@@ -1380,8 +1395,8 @@ def cmd_config(args: argparse.Namespace) -> int:
         return _failure(args, 2, config.DEFAULT_ROUTE_REQUIRED, "error: ")
     if args.key == "routes" and (args.value is not None or args.clear):
         return _failure(args, 2, "set or clear routes.NAME", "error: ")
-    if args.effort is not None and not ((route_key or args.key == "policy.research_model") and args.value is not None):
-        return _failure(args, 2, "--effort requires routes.NAME MODEL or policy.research_model MODEL", "error: ")
+    if args.effort is not None and not ((route_key or args.key in RESEARCH_MODELS) and args.value is not None):
+        return _failure(args, 2, "--effort requires a route, background research or interactive research model", "error: ")
     if args.until is not None and (not implementer_key or args.value is None):
         return _failure(args, 2, "--until requires an implementer key and value", "error: ")
     if args.clear_override and (not implementer_key or args.value is not None):
@@ -1429,6 +1444,8 @@ def cmd_config(args: argparse.Namespace) -> int:
                         print(f"policy.{role}_{field} = {value or '(no effort)'}")
                     if role == "research" and not chief:
                         print(f"  {research_choices(cfg)}")
+            for field, value in _thread_labels(cfg).items():
+                print(f"policy.research_thread_{field} = {value}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             print(f"routes = {json.dumps(public_routes(cfg, settings, routes))}")
             for field in config.PACKET_IMPLEMENTER_KEYS:
@@ -1744,7 +1761,8 @@ def build_parser() -> argparse.ArgumentParser:
                             "The default route cannot be removed. Editing it preserves temporary overrides. "
                             "implementer.model and implementer.reasoning_effort are aliases for its saved values. "
                             "Use policy.research_model MODEL [--effort LEVEL] for background research. "
-                            "Read its model choices with --json --catalog policy.research_model. "
+                            "Use policy.research_thread_model MODEL [--effort LEVEL] for interactive Codex research. "
+                            "Read their choices with --json --catalog policy.research_model. "
                             "Service tier applies to all routes. A hand-off model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
@@ -1772,7 +1790,8 @@ def build_parser() -> argparse.ArgumentParser:
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
     override.add_argument("--clear", action="store_true", help="remove a named route, service declaration or context path setting")
-    p.add_argument("--effort", metavar="EFFORT", help="effort for routes.NAME MODEL or policy.research_model MODEL (required for offline routes)")
+    p.add_argument("--effort", metavar="EFFORT",
+                   help="effort for a route or research model (required for offline routes)")
     p.add_argument("--restart", action="store_true",
                    help="with any key, restart managed servers after active work finishes")
     p.set_defaults(func=cmd_config)

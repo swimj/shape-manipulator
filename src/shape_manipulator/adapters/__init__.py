@@ -32,6 +32,7 @@ class Unavailable(HandleError):
 class Model:
     efforts: tuple[str, ...]
     default: str | None
+    is_default: bool = False
 
     def resolve(self, model: str, effort: str | None, *, use_default: bool = False) -> str | None:
         if use_default:
@@ -45,6 +46,10 @@ class Model:
                       else f"{model} requires an explicit effort")
             raise ModelError(f"{reason}. Valid efforts: {', '.join(self.efforts)}.")
         return effort
+
+
+def default_model(models: dict[str, Model]) -> str | None:
+    return next((name for name, choice in models.items() if choice.is_default), None)
 
 
 def resolve(models: dict[str, Model], selection: RoleSettings, *, use_default: bool = False) -> RoleSettings:

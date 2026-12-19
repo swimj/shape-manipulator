@@ -52,6 +52,7 @@ def codex(monkeypatch):
 
     class Server:
         def __init__(self, argv, *, cwd, env):
+            assert argv == ["codex", "app-server", "--listen", "stdio://"]
             self.config = cwd.parent / ".codex/config.toml"
 
         def initialize(self, *, experimental=False, timeout=None):
@@ -80,6 +81,124 @@ def codex(monkeypatch):
 
     monkeypatch.setattr(rt.codex_app, "AppServer", Server)
     return requests
+
+
+@pytest.fixture
+def thread_catalog(monkeypatch):
+    from shape_manipulator import headless_codex
+
+    def entry(model, efforts, default=None):
+        return {"model": model, "isDefault": model == "alternate", "defaultReasoningEffort": default,
+                "supportedReasoningEfforts": [{"reasoningEffort": e} for e in efforts]}
+
+    entries = [entry("scratch-model", ["high", "medium"], "medium"),
+               entry("alternate", ["low", "medium"], "low"), entry("fixed", []), entry("explicit", ["high"])]
+    monkeypatch.setattr(headless_codex, "read_catalog", lambda policy: entries)
+
+
+def test_thread_ignores_overrides_and_custom_implementer(instance, codex, thread_catalog, capsys):
+    cfg, core = instance
+    path = cfg.instance_dir / "config.toml"
+    chief = Caller.for_role("chief")
+    with config.edit_config(path) as doc:
+        doc["agents"] = {"implementer": ["/custom/codex", "app-server", "--profile", "private"]}
+    for name, value in (("model", "override"), ("reasoning_effort", "low"), ("service_tier", "priority")):
+        assert cli.main(["config", "--offline", "implementer." + name, value, "--until", "2099-01-01T00:00Z"]) == 0
+    before = path.read_bytes()
+    capsys.readouterr()
+    assert cli.main(["config", "policy.research_thread_model"]) == 0
+    assert capsys.readouterr().out.strip() == "policy.research_thread_model = scratch-model"
+    view = core.config_view(chief)
+    assert view["policy"]["research_thread_effort"] == "high"
+    assert view["routes"]["default"]["model"] == "override"
+    assert path.read_bytes() == before
+    assert cli.main(["config", "--offline", "routes.default", "new-route", "--effort", "medium"]) == 0
+    assert core.config_view(chief)["policy"] == view["policy"]
+
+    def open_thread():
+        thread = core.open_research_thread(chief, "test")["thread_id"]
+        layer = Path(core.store.events(kinds=[rt.OPENED])[-1].payload["checkout"]).parent / ".codex/config.toml"
+        return thread, layer
+
+    thread, layer = open_thread()
+    saved = layer.read_text()
+    policy = tomllib.loads(saved)
+    assert (policy["model"], policy["model_reasoning_effort"], policy["service_tier"]) == ("scratch-model", "high", "fast")
+    previous = config.load()
+    assert cli.main(["config", "policy.research_thread_model", "alternate"]) == 0
+    current = config.load()
+    assert current.implementer == previous.implementer and current.routes == previous.routes
+    assert current.role_settings("research") == previous.role_settings("research")
+    _, new_layer = open_thread()
+    new = tomllib.loads(new_layer.read_text())
+    assert (new["model"], new["model_reasoning_effort"], new["service_tier"]) == ("alternate", "low", "fast")
+    with rt.join(current, core.store, thread) as (argv, _):
+        assert argv[0] == "codex" and layer.read_text() == saved
+    layer.write_text(saved.replace("scratch-model", "alternate"))
+    with pytest.raises(HandleError, match="configuration changed"):
+        with rt.join(current, core.store, thread):
+            pytest.fail("launched with modified settings")
+    core.close_research_thread(chief, thread)
+    assert ("thread/archive", {"threadId": thread}) in codex
+
+
+@pytest.mark.parametrize(("pins", "expected"), [
+    ({}, ("alternate", "low")),
+    ({"model": "scratch-model"}, ("scratch-model", "medium")),
+    ({"reasoning_effort": "medium"}, ("alternate", "medium")),
+])
+def test_unpinned_thread_uses_adapter_defaults_after_route_edit(instance, codex, thread_catalog, pins, expected):
+    cfg, core = instance
+    path = cfg.instance_dir / "config.toml"
+    with config.edit_config(path) as doc:
+        doc["implementer"] = pins
+    assert cli.main(["config", "--offline", "implementer.model", "other"]) == 0
+    assert cli.main(["research-thread", "open", "test"]) == 0
+    opened, = core.store.events(kinds=[rt.OPENED])
+    layer = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
+    policy = tomllib.loads(layer.read_text())
+    assert (policy["model"], policy["model_reasoning_effort"]) == expected
+
+
+def test_interactive_settings_batch_and_validation(instance, thread_catalog, capsys):
+    cfg, core = instance
+    path = cfg.instance_dir / "config.toml"
+    model, effort = "policy.research_thread_model", "policy.research_thread_effort"
+    original = path.read_bytes()
+    assert cli.main(["config", "--json", "--catalog", model]) == 0
+    catalogs = json.loads(capsys.readouterr().out)
+    assert list(catalogs) == ["codex"]
+    choices = catalogs["codex"]
+    assert choices["defaults"]["model"] == "alternate"
+    assert choices["models"]["alternate"]["reasoning_effort"] == ["low", "medium"]
+    assert cli.main(["config", "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    rows = {row["key"]: row for group in view["groups"] for row in group["rows"]}
+    for key in (model, effort):
+        assert rows[key]["role"] == "research_thread" and rows[key]["modelEfforts"] and not rows[key]["restart"]
+    assert cli.main(["config", model, "explicit"]) == 1
+    assert "requires an explicit effort. Valid efforts: high" in capsys.readouterr().err
+    assert cli.main(["config", model, "missing"]) == 1
+    assert "Valid models: scratch-model, alternate" in capsys.readouterr().err
+
+    def batch(level):
+        edits = {effort: {"value": level}, model: {"value": "alternate"}}
+        return cli.main(["config", "--if-current", view["revision"], "--batch", json.dumps(edits)])
+
+    assert batch("high") == 1
+    assert "Valid efforts: low, medium" in capsys.readouterr().err
+    assert path.read_bytes() == original
+    assert batch("medium") == 0
+    assert config.load().research_thread_pins() == {"model": "alternate", "effort": "medium"}
+    assert cli.main(["config", effort, "low"]) == 0
+    assert config.load().research_thread_pins()["effort"] == "low"
+    assert cli.main(["config", model, "scratch-model", "--effort", "high"]) == 0
+    assert config.load().research_thread_pins()["effort"] == "high"
+    assert cli.main(["config", model, "fixed"]) == 0
+    assert core.config_view(Caller.for_role("chief"))["policy"]["research_thread_effort"] is None
+    assert cli.main(["config", effort, "high"]) == 1
+    assert "has no effort setting" in capsys.readouterr().err
+    assert config.load().implementer == cfg.implementer
 
 
 def test_open_reference_seed_and_cli_list(instance, codex, capsys):
@@ -653,7 +772,7 @@ command = "/usr/bin/false"
             "threadId": thread, "server": rt.READ_SERVER, "tool": "item_get", "arguments": {"id": item}})
 
     # A fresh app-server can resume using just the thread ID.
-    with closing(rt.codex_app.AppServer(rt.implementer.app_server_argv(cfg), cwd=codex_config.parent, env={})) as server:
+    with closing(rt.codex_app.AppServer(rt.APP_SERVER, cwd=codex_config.parent, env={})) as server:
         server.initialize(experimental=True)
         resumed = server.request("thread/resume", {"threadId": thread})
         assert resumed["activePermissionProfile"]["id"] == rt.PROFILE

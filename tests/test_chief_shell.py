@@ -353,6 +353,10 @@ for line in sys.stdin:
     if "id" in msg:
         result = {"data": [{"model": "demo", "defaultReasoningEffort": "high",
                             "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]}
+        if msg["method"] == "config/read":
+            result = {"config": {arg.split("=", 1)[0]: json.loads(arg.split("=", 1)[1])
+                                 for arg in sys.argv if arg.startswith(("notify=", "developer_instructions=",
+                                     "instructions=", "model_instructions_file=", "experimental_compact_prompt_file="))}}
         print(json.dumps({"id": msg["id"], "result": result}), flush=True)
 """)
     codex.chmod(0o755)
@@ -389,6 +393,10 @@ for line in sys.stdin:
             assert "Cannot remove routes.default" in await run("routes.default", "--clear", code=2)
             await run("routes.default", "demo", "--effort", "high")
             assert "implementer.model = demo" in await run("implementer.model")
+            assert "first" in await run("policy.research_thread_model")
+            assert "Valid efforts: high" in await run("policy.research_thread_model", "demo", "--effort", "low", code=1)
+            assert "demo (effort: high)" in await run("policy.research_thread_model", "demo")
+            assert "high" in await run("policy.research_thread_effort")
             await run("routes.light", "demo")
             assert '"reasoning_effort": "high"' in await run("routes.light")
             assert config.load(path).implementer["model"] == "demo"

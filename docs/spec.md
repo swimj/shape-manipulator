@@ -348,9 +348,28 @@ the question and its report, or the brief's text and attachment metadata. Stop b
 if a ref is unknown, the question lacks a final answer or the hand-in is pending or
 dismissed. Name the ref and reason.
 
+New threads use `policy.research_thread_model` and `policy.research_thread_effort`.
+They start with the saved default hand-off route’s model and effort. If either pin
+is missing, use the Codex catalog’s default for that field at open. Select the
+model before resolving its default effort. Ignore all temporary overrides and use
+the instance’s saved service tier. Open, join and archive use the standard Codex
+app-server command even with a custom implementer.
+
+Read the starting pair without writing. Before sm changes either saved route pin,
+including during bootstrap or offline edits, preserve the starting pair under
+the same config lock. An empty thread model requests the catalog default and
+an absent effort requests the selected model’s default. A thread settings edit
+stores both resolved values and leaves all routes, pins and overrides alone.
+Use the Codex adapter’s public model choices and effort validation. Changing
+the model without specifying effort selects its default. If effort is supported
+without a default, require an explicit choice. For a model without effort, store
+an empty effort and omit the Codex option.
+
 sm fetches the configured base and prepares a private detached checkout at that commit.
-A project-scoped Codex configuration alongside it supplies live web search, the instance’s
-effective implementer settings and a named sandbox profile for terminal and app resumes.
+A project-scoped Codex configuration alongside it supplies live web search, the
+resolved settings and a named sandbox profile for terminal and app resumes.
+Join checks the stored layer and keeps its original settings regardless of
+later instance edits or catalog changes.
 The profile allows reads of the checkout, its Git data and the CLI runtime. The only
 writable directory is thread-local scratch space. The shell can connect to the instance’s
 hand-in Unix socket. It cannot read the instance database, other worktrees, hand-in
@@ -1449,6 +1468,9 @@ agent’s models and the draft model’s efforts. Show the default change on the
 draft and confirmation sheet. Send only explicit edits, including an effort
 chosen to match the old value. An empty list means the model has no effort
 setting. Disable that editor and allow undo of a conflicting explicit choice.
+Interactive research uses the Codex entries in that same research catalog,
+including the default model when unpinned. Show model and effort without an
+agent picker. Use the same draft preview and explicit edit rules.
 Other Claude roles use text entry for the model and a list of efforts. Other
 Codex roles use the project catalog and each role’s own draft model.
 List each route once, with `default` first. Each has model and effort menus.
@@ -1738,6 +1760,7 @@ the chief checks which value was saved and reports the failure separately.
 | --- | --- |
 | Reopen Chief after an idle stop, or relaunch the terminal chief | Chief model and effort apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
+| Next interactive research thread | Open reads the thread model, effort and saved service tier. Existing threads keep their settings. |
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
 | Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Reopen Chief after the host stops when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
@@ -1752,6 +1775,7 @@ the chief checks which value was saved and reports the failure separately.
 - Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
 - `[policy]`: `hold_revisit_days`, `hold_safety_net_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - `sm -i <project> config policy.research_agent codex` sets the background research default. Set it to `claude` to restore the default. Use `sm config policy.research_model MODEL [--effort LEVEL]` to set the pair or `sm config policy.research_effort LEVEL` to edit effort alone. Read both agents’ model choices with `sm config --json --catalog policy.research_model`.
+- Use `sm config policy.research_thread_model MODEL [--effort LEVEL]` for interactive Codex research or `sm config policy.research_thread_effort LEVEL` to change effort alone. Read the choices with `sm config --json --catalog policy.research_thread_model`. Offline settings reads identify unpinned fields as catalog defaults.
 - Each top-level `[routes.NAME]` table contains exactly one `model` and one `reasoning_effort`. Route names start with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens. The built-in `default` comes from the effective instance implementer settings. The name `pinned` identifies a packet-specific choice. The shaper reads the current route map in `shaper_context.routes`. Choosing a named route or pinning settings checks the combination against the Codex catalog.
 - `sm config routes` lists hand-off models and efforts with `default` first. Read one with `sm config routes.default`. Set any route with `sm config routes.default MODEL --effort high`, substituting its name. The default route cannot be removed. Editing it replaces the saved pair together and preserves active overrides. Omitting the effort selects and stores the model's catalog default. The catalog check includes the inherited service tier. With `--offline`, provide both model and effort. `sm config routes.light --clear` removes just that name. Waiting packets retain their route name and use the dispatch fallback if it is missing at kickoff.
 - Any `sm config` key accepts an optional `--restart` on a read or edit. With `--all-instances`, each instance whose configuration changed gets a restart, including servers that share a config file. If nothing changed, sm requests a restart for every selected instance.
@@ -1797,6 +1821,8 @@ batches are refused. The single-key forms remain available.
 
 Under one config lock, sm checks the revision, stages the edits and validates
 the resulting settings. It checks the final merge policy and lane count together.
+Resolve interactive research edits against the original pair even in a batch that
+changes the default route. Editing only research settings skips hand-off discovery.
 For configured implementer values or named routes, one Codex catalog supplies the
 model, effort and tier checks for the defaults and every route, including each
 combination that will take effect as overrides expire. Failed validation or a
