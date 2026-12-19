@@ -33,13 +33,20 @@ def test_upgrade_and_cli_pin_settings_once(tmp_path, monkeypatch, capsys, codex_
     monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
     assert cli.main(["upgrade", "--finish"]) == 0
     assert "pinned implementer model=scratch-model, reasoning_effort=medium, service_tier=priority" in capsys.readouterr().out
-    assert config.load(path).implementer == codex_defaults
-    assert original in path.read_bytes() and path.stat().st_mode & 0o777 == 0o600
+    saved = config.load(path)
+    assert saved.implementer == codex_defaults
+    # Neither route field was pinned before bootstrap. Keep both catalog defaults
+    # for interactive research and preserve every existing line, including comments.
+    assert saved.research_thread_pins() == {"model": ""}
+    upgraded = path.read_bytes()
+    assert original in upgraded.replace(b'research_thread_model = ""\n', b"", 1)
+    assert path.stat().st_mode & 0o777 == 0o600
     monkeypatch.setattr(codex_app, "discover_settings", lambda *a, **kw: pytest.fail("already pinned"))
     assert cli.main(["upgrade", "--finish"]) == 0
     capsys.readouterr()
     assert cli.main(["config", "implementer.model"]) == 0
     assert capsys.readouterr().out.strip() == "implementer.model = scratch-model"
+    assert path.read_bytes() == upgraded
     assert config.load(path).tokens == cfg.tokens
 
 
