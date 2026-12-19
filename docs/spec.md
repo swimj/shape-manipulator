@@ -207,6 +207,17 @@ Repeat the checks at launch before sending any work. Never switch agents on erro
 
 Check the account and the provider's model and effort catalog in an empty directory.
 Start the worker with a temporary single-model catalog outside that directory.
+During both preflight and execution, override personal settings on both app-server
+command lines. Set `notify` to an empty list and `developer_instructions` and
+`instructions` to empty strings. Codex 0.178.0 requires nonempty regular files
+for `model_instructions_file` and `experimental_compact_prompt_file`. Write the
+catalog's base instructions and an sm prompt for summarizing the model's context
+to separate private files beside the catalog. Use those paths for the two
+overrides and remove the files with the catalog. Verify all five effective
+values with `config/read` on each start. Refuse any mismatch before starting a
+thread and name only the setting. Send the role's own guidance through
+`thread/start` for the run. Leave the Codex home, personal config and login intact.
+
 Disable model-supplied tools including code mode, patching and delegation.
 Disable the shell, project instructions, skills, environment access, hooks, apps,
 plugins and inherited MCP servers. Check the effective configuration and the
