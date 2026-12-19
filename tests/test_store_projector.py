@@ -55,7 +55,14 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
              "packet_id": st.sampled_from(PACKETS), "blocked_seq": st.integers(1, 60), "suggested_reply": text}
         ),
         "tension_resolved": st.fixed_dictionaries({"resolution": text}),
-        "item_held": st.fixed_dictionaries({"reason": text}, optional={"revisit_at": st.just("2026-12-10T00:00:00.000000Z")}),
+        "item_held": st.fixed_dictionaries({"reason": text}, optional={
+            "revisit_at": st.just("2026-12-10T00:00:00.000000Z"),
+            "revisit_kind": st.sampled_from(["interval", "explicit", "safety_net"]),
+            "prerequisites": st.lists(st.one_of(
+                st.fixed_dictionaries({"kind": st.just("packet"), "id": st.sampled_from(PACKETS)}),
+                st.fixed_dictionaries({"kind": st.just("item"), "id": st.sampled_from(ITEMS)})), max_size=3),
+        }),
+        "hold_review_requested": st.fixed_dictionaries({"hold_seqs": seqs, "explicit_seqs": seqs}),
         "item_revisit_due": st.fixed_dictionaries({"hold_seq": st.integers(1, 60)}),
         "item_subsumed": st.fixed_dictionaries({"by": st.sampled_from(ITEMS), "rationale": text}),
         "item_dropped": st.fixed_dictionaries({"reason": text}),
@@ -131,21 +138,29 @@ event_strategy = st.sampled_from(sorted(KIND_TO_LEDGER)).flatmap(
 )
 
 
-def fill(store: Store, events: list[tuple]) -> None:
+def fill(store: Store, events: list[tuple]) -> set[int]:
+    supplied = set()
     for kind, subject, payload in events:
         # The two stores in the replay tests receive the same events, including their timestamps.
-        store.append(kind, actor="test", subject=subject, payload=payload, ts="2026-11-27T00:00:00.000000Z")
+        event = store.append(kind, actor="test", subject=subject, payload=payload, ts="2026-11-27T00:00:00.000000Z")
+        supplied.add(event.seq)
+    return supplied
 
 
 @settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(st.lists(event_strategy, max_size=60))
 def test_incremental_projection_equals_full_replay(events):
     store = Store(":memory:")
-    fill(store, events)
+    supplied = fill(store, events)
     assert store.verify() == []
 
+    # A work outcome can record a revisit in the same transaction. Replay
+    # must apply that exact log once, without generating another release.
+    logged = store.events()
+    assert all(e.kind == "item_revisit_due" for e in logged if e.seq not in supplied)
     before = projector.snapshot(store.conn)
-    assert store.rebuild_index() == len(events)
+    assert store.rebuild_index() == len(logged)
+    assert store.events() == logged
     assert projector.snapshot(store.conn) == before
 
 

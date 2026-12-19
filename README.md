@@ -62,6 +62,13 @@ comes due. You can sync then, skip it, or pick another time. `sm status` shows t
 appointment. During a sync the chief brings you the due holds together with the decisions
 waiting on you.
 
+When an idea needs other work first, tell the chief which packets or intake items
+to wait for. A packet tracks one attempt. An item follows its deliveries, retries
+and any item it gets folded into. The shaper reconsiders the idea when those waits
+end or after 30 days by default. The chief tells you if work ended without merging
+or what's still open at the deadline. Time alone defaults to 10 days. Give the
+chief a specific date to keep the idea parked until then.
+
 After `sm upgrade`, the terminal chief checks its guidance on its next `status` call. If the
 instructions changed, it calls `chief_reload`, tells you briefly and carries on in the
 same conversation. Startup and reload use the same chief prompt and server instructions.

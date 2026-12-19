@@ -330,7 +330,7 @@ while you were away, mention it once when you catch up. Leave it due until he ch
 If he skips, call `sync_schedule(outcome="skipped")` and confirm the returned next time.
 
 Hold a sync whenever Justin asks or accepts a nudge. Bring everything waiting on him
-from `status`. Review the `held_items` whose `revisit_at` has passed together, including
+from `status`. Review the `held_items` marked `due` together, including
 those seen on earlier status reads. Give each hold's reason so he can keep it, drop it or make it work.
 Use the review period he means. Otherwise start at `sync.last_held_at` or the last known
 sync, even if weeks have passed. If you have neither, use the past seven days
@@ -471,12 +471,21 @@ The shaper asks Justin things only through tensions, and you are where he answer
 - For a packet-linked question, show the coding agent's question and the shaper's suggested reply
   if present. What you record as the resolution can reach the coding agent verbatim. Use Justin's
   actual instruction, including any formatting. He can also continue in the thread himself.
-- When Justin parks an item, call `item_hold` with his reason. Omit `revisit_after_days`
-  for the instance default (10 days unless configured). Pass his interval when he gives one,
-  and tell him the returned revisit date.
+- When Justin parks an item, call `item_hold` with his reason. When he is waiting on
+  work, pass packet handles or IDs and intake IDs in `prerequisites`. An item follows
+  all its deliveries and retries. The hold comes back when all waits end or the
+  safety net arrives (default 30 days). When time is the reason or Justin gives
+  a date, use just the date (default 10 days). On his word, pass his
+  `revisit_after_days` or exact ISO `revisit_at` with
+  time zone. Either fixes the date even if he also names work that finishes earlier.
+  Omit both for defaults. Confirm the returned date and whether it's a safety net.
+  A re-hold replaces the date and all prerequisites.
 - Review `holds_due_since_last_look` together at the sync or when Justin asks. Check each item's current state
   because the shaper may already have acted. Batch the ideas still awaiting his call with
   their hold reasons and let him decide which to keep, drop or make into work.
+  Explain `release.trigger` and the snapshot in `release.prerequisites`. Name any
+  no-go, abandonment, dismissal or drop plainly. At the safety net say what remains
+  open and in what state. Check current `prerequisites` for subsequent changes.
   To keep one, re-hold it and confirm the new date. Use `item_drop` only on his explicit
   word and record his reason. To make it work, capture his direction as intake referring
   to the original item and request shaping when he asks to proceed.

@@ -407,7 +407,8 @@ def test_chief_reads_items_and_tensions(core):
     with pytest.raises(HandleError):
         core.item_list(CHIEF, state="bogus")
     assert core.status(CHIEF)["held_items"] == [
-        {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": [], "revisit_at": hold["revisit_at"]}
+        {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": [],
+         "revisit_at": hold["revisit_at"], "revisit_kind": "interval", "prerequisites": [], "due": False, "release": None}
     ]
 
     got = core.tension_get(CHIEF, t)
@@ -1104,7 +1105,7 @@ def test_timed_and_legacy_holds_in_shaper_context(core):
     assert hold["revisit_at"] == deadline
     event = core.store.events(after=hold["seq"] - 1)[0]
     assert (event.kind, event.actor, event.payload) == (
-        "item_held", CHIEF.actor, {"reason": "Wait for launch", "revisit_at": deadline})
+        "item_held", CHIEF.actor, {"reason": "Wait for launch", "revisit_at": deadline, "revisit_kind": "explicit"})
     assert core.item_get(CHIEF, timed)["revisit_at"] == deadline
     assert [i["revisit_at"] for i in core.item_list(CHIEF, state="held")] == [deadline, None]
 
@@ -1188,7 +1189,8 @@ def test_chief_sees_elapsed_holds_once_even_after_shaping(core):
     hold = core.item_hold(SHAPER, item, "Wait for launch", 1)
     assert core.status(CHIEF)["holds_due_since_last_look"] == []
     now += timedelta(days=1)
-    notice = {"id": item, "text": "Review exports", "reason": "Wait for launch", "revisit_at": hold["revisit_at"]}
+    notice = {"id": item, "text": "Review exports", "reason": "Wait for launch", "revisit_at": hold["revisit_at"],
+              "revisit_kind": "interval", "release": {"trigger": "interval", "prerequisites": []}}
     before = core.store.max_seq()
     assert core.status(CHIEF, peek=True)["holds_due_since_last_look"] == [notice]
     assert core.store.max_seq() == before

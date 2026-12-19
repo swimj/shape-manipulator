@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS items (
     subsumed_by TEXT,
     note        TEXT,                    -- hold or drop reason, or subsume rationale
     revisit_at  TEXT,                    -- UTC deadline of the current hold
+    revisit_kind TEXT,                   -- interval | safety_net | explicit
     revisit_due_seq INTEGER,             -- item_revisit_due for this hold
     created_seq INTEGER NOT NULL,
     updated_seq INTEGER NOT NULL
@@ -93,6 +94,13 @@ CREATE INDEX IF NOT EXISTS items_pending_revisit ON items(revisit_at)
     WHERE revisit_at IS NOT NULL AND revisit_due_seq IS NULL;
 CREATE INDEX IF NOT EXISTS items_due_seq ON items(revisit_due_seq) WHERE revisit_due_seq IS NOT NULL;
 CREATE INDEX IF NOT EXISTS items_open_created ON items(created_seq) WHERE state = 'open';
+CREATE TABLE IF NOT EXISTS hold_prerequisites (
+    item_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    PRIMARY KEY (item_id, position)
+);
 CREATE TABLE IF NOT EXISTS packets (
     id            TEXT PRIMARY KEY,
     handle        TEXT NOT NULL UNIQUE,  -- short name for people, never reused (ids.short_handle)
@@ -305,13 +313,14 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 42
+INDEX_VERSION = 43
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
     "research_questions": "id",
     "handins": "id",
     "items": "id",
+    "hold_prerequisites": "item_id, position",
     "packets": "id",
     "item_packets": "item_id, packet_id",
     "restack_comments": "seq",
@@ -393,12 +402,14 @@ def _end_pending_steers(conn: sqlite3.Connection, e: Event, reason: str) -> None
                  " WHERE packet_id=? AND status='pending'", (reason, e.seq, e.subject))
 
 
-def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, *, revisit_at: str | None = None, **cols: Any) -> None:
+def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, *, revisit_at: str | None = None,
+              revisit_kind: str | None = None, **cols: Any) -> None:
     # Every disposition replaces the previous hold, including a re-hold.
+    conn.execute("DELETE FROM hold_prerequisites WHERE item_id = ?", (item_id,))
     sets = ", ".join(f"{c} = ?" for c in cols)
     conn.execute(
-        f"UPDATE items SET {sets}, revisit_at = ?, revisit_due_seq = NULL, updated_seq = ? WHERE id = ?",
-        (*cols.values(), revisit_at, e.seq, item_id),
+        f"UPDATE items SET {sets}, revisit_at = ?, revisit_kind = ?, revisit_due_seq = NULL, updated_seq = ? WHERE id = ?",
+        (*cols.values(), revisit_at, revisit_kind, e.seq, item_id),
     )
 
 
@@ -744,8 +755,14 @@ def _run_reply_deferred(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("item_held")
 def _item_held(conn: sqlite3.Connection, e: Event) -> None:
+    deadline = _str(e.payload.get("revisit_at")) or None
     _set_item(conn, e, e.subject, state="held", note=_str(e.payload.get("reason")),
-              revisit_at=_str(e.payload.get("revisit_at")) or None)
+              revisit_at=deadline, revisit_kind=_str(e.payload.get("revisit_kind"), "interval") if deadline else None)
+    for position, link in enumerate(_list(e.payload.get("prerequisites"))):
+        if isinstance(link, dict) and link.get("kind") in ("item", "packet") and _str(link.get("id")):
+            conn.execute("INSERT INTO hold_prerequisites (item_id, position, kind, target_id)"
+                         " SELECT id, ?, ?, ? FROM items WHERE id = ?",
+                         (position, link["kind"], link["id"], e.subject))
 
 
 @_on("item_revisit_due")
@@ -756,6 +773,14 @@ def _item_revisit_due(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE items SET revisit_due_seq = ? WHERE id = ? AND updated_seq = ?"
                  " AND state = 'held' AND revisit_at IS NOT NULL AND revisit_due_seq IS NULL",
                  (e.seq, e.subject, hold_seq))
+
+
+@_on("hold_review_requested")
+def _hold_review_requested(conn: sqlite3.Connection, e: Event) -> None:
+    # Classifying an existing deadline must not restart its clock or clear a due notice.
+    for seq in _list(e.payload.get("explicit_seqs")):
+        conn.execute("UPDATE items SET revisit_kind = 'explicit' WHERE state = 'held' AND updated_seq = ?",
+                     (_seq(seq),))
 
 
 @_on("item_dropped")

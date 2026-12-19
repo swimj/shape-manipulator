@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import command_log, handin_files, inspection, lessons, project_context
+from . import command_log, handin_files, holds, inspection, lessons, project_context
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
@@ -44,10 +44,9 @@ HANDIN_BODY_BYTES = 32 * 1024
 RESEARCH_REPORT_BYTES = 16 * 1024
 ITEMS_WITH_BRIEFS = """(SELECT i.*, h.id AS handin_id, h.body FROM items i
                        LEFT JOIN handins h ON h.item_id = i.id)"""
-PENDING_REVISITS = "FROM items WHERE revisit_due_seq IS NULL AND revisit_at <= ?"
 EXPLICIT_SHAPE_REQUEST = "kind = 'shape_requested' AND subject NOT GLOB 'ten_*'"
 VISIBLE_TO_SHAPER = """NOT EXISTS (SELECT 1 FROM items i WHERE i.id = e.subject
-                                    AND (i.state = 'dropped' OR i.revisit_at > ?))"""
+                                    AND (i.state = 'dropped' OR (i.revisit_due_seq IS NULL AND i.revisit_at > ?)))"""
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {
     "go": ("packet_go", ("proposed", "discuss", "deferred")),
@@ -233,14 +232,22 @@ def observe_due_sync(store: Store, now: datetime) -> None:
                          payload={"next_at": row["next_at"]})
 
 
-def record_hold(store: Store, actor: str, item_id: str, reason: str, now: datetime, days: int) -> Event:
+def _hold_deadline(now: datetime, days: int) -> str:
     _require(type(days) is int and days > 0, "revisit_after_days must be a positive whole number")
     try:
-        revisit_at = utc_iso(now.astimezone(UTC) + timedelta(days=days))
+        return utc_iso(now.astimezone(UTC) + timedelta(days=days))
     except OverflowError as exc:
         raise HandleError("revisit_after_days is too large") from exc
-    return store.append("item_held", actor=actor, subject=item_id, ts=utc_iso(now),
-                        payload={"reason": reason, "revisit_at": revisit_at})
+
+
+def record_hold(store: Store, actor: str, item_id: str, reason: str, now: datetime, days: int,
+                *, prerequisites: list[dict] | None = None, revisit_kind: str = "interval",
+                revisit_at: str | None = None) -> Event:
+    payload = {"reason": reason, "revisit_at": revisit_at or _hold_deadline(now, days),
+               "revisit_kind": revisit_kind}
+    if prerequisites:
+        payload["prerequisites"] = prerequisites
+    return store.append("item_held", actor=actor, subject=item_id, ts=utc_iso(now), payload=payload)
 
 
 def _label(value: str) -> str:
@@ -467,19 +474,6 @@ class Core:
         i = _row(self.store.query_one(f"SELECT * FROM {ITEMS_WITH_BRIEFS} WHERE id = ?", (item_id,)))
         _require(i is not None, f"no item {item_id!r}")
         return i  # type: ignore[return-value]
-
-    def _observe_due_holds(self, now: str, *, peek: bool = False) -> list[sqlite3.Row]:
-        """Give newly elapsed deadlines a sequence both the chief and the shaper can acknowledge.
-
-        Run inside the transaction that reads or replaces a hold. Peeks preview the same notices.
-        """
-        due = self.store.query(f"SELECT id, text, note AS reason, revisit_at, updated_seq AS hold_seq"
-                               f" {PENDING_REVISITS} ORDER BY revisit_at, updated_seq", (now,))
-        if not peek:
-            for item in due:
-                self.store.append("item_revisit_due", actor="system:clock", subject=item["id"], ts=now,
-                                  payload={k: item[k] for k in ("hold_seq", "reason", "revisit_at")})
-        return due
 
     def _tension(self, tension_id: str) -> dict[str, Any]:
         t = _row(self.store.query_one("SELECT * FROM tensions WHERE id = ?", (tension_id,)))
@@ -970,14 +964,20 @@ class Core:
             sync = sync_status(self.store, now) if caller.role == "chief" else None
             due_holds = None
             if caller.role == "chief":
-                due_holds = [dict(row) for row in self.store.query("""
-                    SELECT i.id, i.text, json_extract(e.payload, '$.reason') AS reason,
-                           json_extract(e.payload, '$.revisit_at') AS revisit_at
+                due_holds = [{"id": row["id"], "text": row["text"], **json.loads(row["payload"])}
+                             for row in self.store.query("""
+                    SELECT i.id, i.text, e.payload
                     FROM events e JOIN items i ON i.id = e.subject
                     WHERE e.kind = 'item_revisit_due' AND e.seq > ? ORDER BY e.seq
                 """, (self.store.get_cursor("chief:revisits"),))]
-                pending = self._observe_due_holds(utc_iso(now), peek=peek)
-                due_holds.extend({k: r[k] for k in ("id", "text", "reason", "revisit_at")} for r in pending)
+                due_holds.extend(holds.observe(self.store, utc_iso(now), peek=peek))
+                for notice in due_holds:
+                    notice.pop("hold_seq", None)
+            held_items = [
+                {"id": i["id"], "text": i["text"], "reason": i["note"], "labels": i["labels"],
+                 "revisit_at": i["revisit_at"], **holds.details(self.store, i, utc_iso(now))}
+                for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
+            ]
             through = self.store.max_seq()
             merges = self.store.events(after=last_look, through=through, kinds=["packet_merged"])
             inbox = pending_handins(self.store, last_look, now) if caller.role != "shaper" else None
@@ -1042,11 +1042,7 @@ class Core:
             "with_shaper": [self._summary(p) for p in discussions if p["discussion_owner"] == "shaper"],
             "in_discussion": [self._summary(p) for p in discussions if p["discussion_owner"] == "human"],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids", "packet_id")} for t in self._open_tensions()],
-            "held_items": [
-                {"id": i["id"], "text": i["text"], "reason": i["note"], "labels": i["labels"],
-                 "revisit_at": i["revisit_at"]}
-                for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
-            ],
+            "held_items": held_items,
             "in_flight": [self._summary(p) for p in in_flight],
             "merge_blocked": [self._summary(p) for p in self._packets(("merge_blocked",))],
             "failed": [self._summary(p) for p in self._packets(("failed",))],
@@ -1141,7 +1137,7 @@ class Core:
                     payload["route"] = "default"
             elif decision == "go" and route is None and implementer is None and p["route"] is None and self._route(p) == "light":
                 payload["route"] = "light"
-            ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload)
+            ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload, ts=utc_iso(self.clock()))
             state = self._packet(p["id"])["state"]
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": state, "seq": ev.seq}
 
@@ -1193,7 +1189,8 @@ class Core:
             p = self._packet(id, seen_through=seen_through)
             _require(p["state"] == "failed",
                      f"packet {p['handle']} is {p['state']}; only failed packets can be dismissed")
-            ev = self.store.append("packet_dismissed", actor=caller.actor, subject=p["id"], payload={"note": note})
+            ev = self.store.append("packet_dismissed", actor=caller.actor, subject=p["id"], ts=utc_iso(self.clock()),
+                                   payload={"note": note})
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "state": "dismissed", "seq": ev.seq}
 
     # -- reading intake and tensions ---------------------------------------------
@@ -1228,6 +1225,8 @@ class Core:
 
     def _item_view(self, item: dict[str, Any]) -> dict[str, Any]:
         out = {k: item[k] for k in ("id", "text", "refs", "labels", "state", "packet_id", "subsumed_by", "note", "revisit_at")}
+        if item["state"] == "held":
+            out.update(holds.details(self.store, item, utc_iso(self.clock())))
         out["age_hours"] = self._age_hours(item["created_seq"])
         return out
 
@@ -1481,14 +1480,20 @@ class Core:
         with self.store.transaction() as conn:
             as_of = self.clock()
             now = utc_iso(as_of)
-            self._observe_due_holds(now)
+            holds.observe(self.store, now)
             cursor = self.store.get_cursor("shaper")
             through = self.store.max_seq()
+            hold_review = holds.review_candidates(self.store, cursor, now)
             explicit = self.store.query_one(f"SELECT 1 FROM events WHERE {EXPLICIT_SHAPE_REQUEST} AND seq > ? LIMIT 1",
                                             (cursor,))
             items = _rows(self.store.query(f"SELECT i.*, e.ts AS created_at FROM {ITEMS_WITH_BRIEFS} i"
                                            " JOIN events e ON e.seq = i.created_seq WHERE state IN ('open', 'held')"
-                                           " AND (revisit_at IS NULL OR revisit_at <= ?) ORDER BY created_seq", (now,)))
+                                           " AND (revisit_at IS NULL OR revisit_due_seq IS NOT NULL) ORDER BY created_seq"))
+            for item in items:
+                if item["state"] == "held":
+                    item.update(holds.details(self.store, item, now))
+                else:
+                    item.pop("revisit_kind")
             packets = self._packets(LIVE_PACKET_STATES)
             # Include blocked hand-offs even when their bodies stay out of the pass.
             linked_ids = {i for p in packets for i in p["item_ids"]}
@@ -1503,17 +1508,17 @@ class Core:
                 cutoff = intake_created_cutoff(as_of, policy)
             conn.execute("INSERT OR IGNORE INTO shaper_intake_reads (actor, through_seq, created_cutoff)"
                          " VALUES (?, ?, ?)", (caller.actor, through, cutoff))
-            held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at > ?", (now,))[0]
+            held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at IS NOT NULL"
+                                                " AND revisit_due_seq IS NULL")[0]
             background = project_context.overview(self.store)
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
                 AND e.ledger NOT IN ('inbox', 'research', 'sync', 'service') AND e.actor NOT GLOB 'research:*'
-                AND e.kind != 'shaper_input_measured' AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
+                AND e.kind NOT IN ('shaper_input_measured', 'hold_review_requested')
+                AND {VISIBLE_TO_SHAPER} ORDER BY e.seq""", (cursor, through, now))
         for item in items:
             item.pop("revisit_due_seq")
             created_at = item.pop("created_at")
-            if item["state"] == "held":
-                item["due"] = True
-            else:
+            if item["state"] == "open":
                 item["eligible"] = created_at <= cutoff
             item["age_hours"] = round((as_of - datetime.fromisoformat(created_at)).total_seconds() / 3600, 2)
             item["idle_hours"] = self._age_hours(item["updated_seq"])
@@ -1570,11 +1575,14 @@ class Core:
             "policy": {
                 "build_bias_hours": policy["build_bias_hours"],
                 "hold_revisit_days": policy["hold_revisit_days"],
+                "hold_safety_net_days": policy["hold_safety_net_days"],
                 "max_pending_proposals": policy["max_pending_proposals"],
                 "pending_proposals": awaiting,
                 "may_propose": awaiting < policy["max_pending_proposals"],
             },
         }
+        if hold_review:
+            context["hold_review"] = hold_review
         if background is not None:
             context["project_context"] = background
         self._measure_shaper_input(caller, context["wiki_index"], items=len(items), events=len(events),
@@ -1636,7 +1644,7 @@ class Core:
         packet_id = new_id("pkt")
         with self.store.transaction():
             self._check_packet_items(item_ids, execution, partial_item_ids)
-            self._observe_due_holds(utc_iso(self.clock()))
+            holds.observe(self.store, utc_iso(self.clock()))
             awaiting = self._awaiting_count()
             limit = cfg.policy["max_pending_proposals"]
             _require(
@@ -1677,7 +1685,8 @@ class Core:
             p = self._packet(id)
             _require(p["state"] in ("blocked", "failed"),
                      f"packet {p['handle']} is {p['state']}; only blocked or failed packets can be abandoned")
-            ev = self.store.append("packet_abandoned", actor=caller.actor, subject=p["id"], payload={"reason": reason})
+            ev = self.store.append("packet_abandoned", actor=caller.actor, subject=p["id"], ts=utc_iso(self.clock()),
+                                   payload={"reason": reason})
         return {"id": p["id"], "handle": p["handle"], "state": "abandoned", "seq": ev.seq}
 
     @handle("shaper", writes=True)
@@ -1710,7 +1719,7 @@ class Core:
             held_lane = holds_handoff_lane(self.store, p["id"])
             added = self._check_packet_items(item_ids or [], p["execution"], partial_item_ids, existing=p["item_ids"])
             if added:
-                self._observe_due_holds(utc_iso(self.clock()))
+                holds.observe(self.store, utc_iso(self.clock()))
             payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
             if partial_item_ids:
                 payload["partial_item_ids"] = partial_item_ids
@@ -1882,17 +1891,63 @@ class Core:
                                   payload={"tension_id": t["id"], "reason": reason})
             return {"id": p["id"], "state": "blocked", "reason": p["reply_deferred"] or reason}
 
+    def _hold_links(self, item_id: str, refs: list[str] | None) -> list[dict]:
+        _require(refs is None or isinstance(refs, list), "prerequisites must be a list of packet handles or IDs")
+        links = []
+        for ref in refs or []:
+            _nonempty(ref, "prerequisite")
+            if self.store.query_one("SELECT 1 FROM items WHERE id = ?", (ref,)):
+                links.append({"kind": "item", "id": ref})
+            else:
+                packet = self.store.query_one("SELECT id FROM packets WHERE id = ? OR handle = ?", (ref, ref.lower()))
+                _require(packet is not None, f"unknown prerequisite {ref!r}")
+                links.append({"kind": "packet", "id": packet["id"]})
+        targets = [link["id"] for link in links]
+        _require(len(set(targets)) == len(targets), "prerequisites has duplicates")
+        if loop := holds.wait_loop(self.store, item_id, targets):
+            raise HandleError(f"circular wait: {loop}")
+        return links
+
     @handle("chief", "shaper", writes=True)
-    def item_hold(self, caller: Caller, id: str, reason: str, revisit_after_days: int | None = None) -> dict[str, Any]:
+    def item_hold(self, caller: Caller, id: str, reason: str, revisit_after_days: int | None = None,
+                  prerequisites: list[str] | None = None, revisit_at: str | None = None,
+                  review_hold_seq: int | None = None) -> dict[str, Any]:
         _nonempty(reason, "reason")
-        days = self._settings().policy["hold_revisit_days"] if revisit_after_days is None else revisit_after_days
+        policy = self._settings().policy
+        kind = "safety_net" if prerequisites else "interval"
+        days = policy["hold_safety_net_days" if prerequisites else "hold_revisit_days"]
+        if revisit_at is not None:
+            _require(caller.role == "chief", "only the chief can set Justin's explicit revisit_at")
+            _require(revisit_after_days is None, "supply either revisit_at or revisit_after_days")
+            revisit_at = _utc_timestamp(revisit_at, "revisit_at")
+            kind = "explicit"
+        elif revisit_after_days is not None:
+            days = revisit_after_days
+            if caller.role == "chief":
+                kind = "explicit"
         with self.store.transaction():
             item = self._item(id)
             _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be held")
             now = self.clock()
-            self._observe_due_holds(utc_iso(now))
-            ev = record_hold(self.store, caller.actor, id, reason, now, days)
-        return {"id": id, "state": "held", "revisit_at": ev.payload["revisit_at"], "seq": ev.seq}
+            _require(revisit_at is None or revisit_at > utc_iso(now), "revisit_at must be in the future")
+            holds.observe(self.store, utc_iso(now))
+            links = self._hold_links(id, prerequisites)
+            if review_hold_seq is not None:
+                _require(caller.role == "shaper" and type(review_hold_seq) is int,
+                         "only the shaper can convert holds during the upgrade review")
+                _require(links and revisit_after_days is None and reason == item["note"],
+                         "supply prerequisites and the unchanged reason, with no new date")
+                review = holds.review_candidates(self.store, self.store.get_cursor("shaper"), utc_iso(now))
+                _require(any(r["id"] == id and r["hold_seq"] == review_hold_seq for r in review),
+                         "hold is no longer pending upgrade review")
+                revisit_at = item["revisit_at"]
+            ev = record_hold(self.store, caller.actor, id, reason, now, days, prerequisites=links,
+                             revisit_kind=kind, revisit_at=revisit_at)
+            if links:
+                holds.observe(self.store, utc_iso(now))
+            current = self._item(id)
+            return {"id": id, "state": "held", "revisit_at": ev.payload["revisit_at"], "seq": ev.seq,
+                    **holds.details(self.store, current, utc_iso(now))}
 
     @handle("chief", writes=True)
     def item_drop(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
@@ -1900,8 +1955,9 @@ class Core:
         with self.store.transaction():
             item = self._item(id)
             _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be dropped")
-            self._observe_due_holds(utc_iso(self.clock()))
-            ev = self.store.append("item_dropped", actor=caller.actor, subject=id, payload={"reason": reason})
+            now = utc_iso(self.clock())
+            holds.observe(self.store, now)
+            ev = self.store.append("item_dropped", actor=caller.actor, subject=id, ts=now, payload={"reason": reason})
         return {"id": id, "state": "dropped", "seq": ev.seq}
 
     @handle("shaper", writes=True)
@@ -1912,8 +1968,9 @@ class Core:
             item, newer = self._item(id), self._item(by)
             _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be subsumed")
             _require(newer["state"] not in ("subsumed", "dropped"), f"item {by} is itself {newer['state']}")
-            self._observe_due_holds(utc_iso(self.clock()))
-            ev = self.store.append("item_subsumed", actor=caller.actor, subject=id, payload={"by": by, "rationale": rationale})
+            now = utc_iso(self.clock())
+            holds.observe(self.store, now)
+            ev = self.store.append("item_subsumed", actor=caller.actor, subject=id, ts=now, payload={"by": by, "rationale": rationale})
         return {"id": id, "state": "subsumed", "seq": ev.seq}
 
     @handle("shaper", "compactor", writes=True)

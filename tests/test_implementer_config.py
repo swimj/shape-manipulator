@@ -832,7 +832,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
         ["routes.default", "routes.small", "routes.NAME", "implementer.service_tier",
          "agents.implementer", "project.merge_policy", "policy.handoff_lanes", "timer_seconds.dispatcher"],
         ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_shell", "policy.chief_idle_seconds", "policy.sync_interval_days",
-         "policy.hold_revisit_days", "timer_seconds.chief-usage"],
+         "policy.hold_revisit_days", "policy.hold_safety_net_days", "timer_seconds.chief-usage"],
         ["policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "policy.max_pending_proposals", "policy.build_bias_hours", "policy.shape_on_request",
          "policy.shaper_quiet_minutes", "policy.shaper_min_spacing_minutes", "policy.shaper_custodial_interval_hours",
          "timer_seconds.shaper-check"],
@@ -876,6 +876,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     assert rows["policy.research_agent"]["choices"] == ["claude", "codex"]
     assert rows["policy.sync_interval_days"]["value"] == "7"
     assert rows["policy.hold_revisit_days"]["value"] == "10"
+    assert rows["policy.hold_safety_net_days"]["value"] == "30"
     assert rows["policy.harvest_interval_seconds"]["value"] == "60"
     assert "LaunchAgents" in rows["policy.shaper_custodial_interval_hours"]["note"]
 

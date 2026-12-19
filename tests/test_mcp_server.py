@@ -1070,12 +1070,12 @@ def test_running_server_reads_policy_on_each_use(tmp_path, monkeypatch):
         payload(propose(first))
         assert context()["policy"]["may_propose"]
         with config.edit_config(path) as doc:
-            doc["policy"].update(max_pending_proposals=1, hold_revisit_days=3, build_bias_hours=8,
+            doc["policy"].update(max_pending_proposals=1, hold_revisit_days=3, hold_safety_net_days=24, build_bias_hours=8,
                                  shape_on_request=False, shaper_quiet_minutes=0)
         second = payload(call(cfg, "chief", "intake_add", {"text": "Second"}))["id"]
         ctx = context()
         assert ctx["policy"] == {"max_pending_proposals": 1, "pending_proposals": 1, "may_propose": False,
-                                 "hold_revisit_days": 3, "build_bias_hours": 8}
+                                 "hold_revisit_days": 3, "hold_safety_net_days": 24, "build_bias_hours": 8}
         assert ctx["open_items"][0]["eligible"]
         assert propose(second).is_error
         assert wakes == []
@@ -1088,6 +1088,13 @@ def test_running_server_reads_policy_on_each_use(tmp_path, monkeypatch):
         third = payload(call(cfg, "chief", "intake_add", {"text": "Third"}))["id"]
         assert wakes == ["shaper"]
         payload(propose(third))
+        waiting = payload(call(cfg, "shaper", "item_hold", {"id": second, "reason": "Wait for first", "prerequisites": [first]}))
+        event = core.store.events(kinds=["item_held"])[-1]
+        assert waiting["revisit_at"] == utc_iso(datetime.fromisoformat(event.ts) + timedelta(days=24))
+        assert payload(call(cfg, "chief", "item_get", {"id": second}))["prerequisites"][0]["id"] == first
+        hard = {"id": second, "reason": "Justin's date", "prerequisites": [first], "revisit_at": "2090-12-01T00:00:00Z"}
+        assert call(cfg, "shaper", "item_hold", hard).is_error
+        assert payload(call(cfg, "chief", "item_hold", hard))["revisit_kind"] == "explicit"
     core.store.close()
 
 

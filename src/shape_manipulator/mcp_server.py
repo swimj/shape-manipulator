@@ -452,6 +452,7 @@ def registered_tools() -> list[Tool]:
     async def item_list(ctx: Context, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
         """List intake with its state, text, refs, labels, disposition note, revisit time and open tensions.
         Each item's packet_links give all packets, their states and partial coverage.
+        Holds include revisit_kind, current prerequisites and the release that made them due.
         Omit state for open and held items, or choose open, held, in_packet, subsumed or dropped.
         A dropped item's note gives Justin's reason. Supply a label for an exact match. [chief, shaper, research]"""
         return await call(ctx, "item_list", state=state, label=label)
@@ -460,7 +461,8 @@ def registered_tools() -> list[Tool]:
     async def item_get(ctx: Context, id: str) -> dict[str, Any]:
         """Read an intake item's current state, disposition note, packet_links (all packets,
         states and partial coverage), most recent live or last packet, subsuming item, tensions
-        and later references. Accepted outside briefs include the original body, handin_id
+        and later references. Holds show the date type, live prerequisites and release reason.
+        Accepted outside briefs include the original body, handin_id
         and attachment paths. [chief, shaper, research]"""
         return await call(ctx, "item_get", id=id)
 
@@ -558,7 +560,7 @@ def registered_tools() -> list[Tool]:
         """Everything a shaper run needs: new events since its cursor, open items and due holds with ages,
         a count of future holds, active and deferred packets, open tensions, the wiki index, shared context digest and index,
         every active lesson, policy. Check packet_links on open_items and linked_items for each
-        delivery's state and partial coverage. [shaper]"""
+        delivery's state and partial coverage. Review any hold_review entries once before run_complete. [shaper]"""
         return await call(ctx, "shaper_context")
 
     @registry.add_tool
@@ -658,10 +660,17 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "run_reply_defer", tension_id=tension_id, reason=reason)
 
     @registry.add_tool
-    async def item_hold(ctx: Context, id: str, reason: str, revisit_after_days: int | None = None) -> dict[str, Any]:
-        """Hold or re-hold intake with a reason. Omit revisit_after_days to use policy.hold_revisit_days
-        (default 10), or supply a positive whole number of days. The chief holds on Justin's word. [chief, shaper]"""
-        return await call(ctx, "item_hold", id=id, reason=reason, revisit_after_days=revisit_after_days)
+    async def item_hold(ctx: Context, id: str, reason: str, revisit_after_days: int | None = None,
+                        prerequisites: list[str] | None = None, revisit_at: str | None = None,
+                        review_hold_seq: int | None = None) -> dict[str, Any]:
+        """Replace the hold. Pass packet handles or IDs and item IDs in prerequisites to wait for all
+        of them, with policy.hold_safety_net_days (default 30). Time alone uses policy.hold_revisit_days
+        (default 10). The shaper can adjust the interval in whole days. The chief holds on Justin's word.
+        A chief-supplied revisit_after_days or ISO revisit_at with offset fixes Justin's date even if
+        prerequisites resolve earlier. For upgrade review only, pass review_hold_seq from hold_review,
+        the original reason and prerequisites to keep the existing date as the safety net. [chief, shaper]"""
+        return await call(ctx, "item_hold", id=id, reason=reason, revisit_after_days=revisit_after_days,
+                          prerequisites=prerequisites, revisit_at=revisit_at, review_hold_seq=review_hold_seq)
 
     @registry.add_tool
     async def item_drop(ctx: Context, id: str, reason: str) -> dict[str, Any]:

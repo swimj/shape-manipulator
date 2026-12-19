@@ -76,6 +76,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "shaper_quiet_minutes": 60,  # Minimum age of each ordinary intake item for automatic shaping.
     "shaper_min_spacing_minutes": 15,
     "hold_revisit_days": 10,
+    "hold_safety_net_days": 30,
     "sync_interval_days": 7,
     "harvest_interval_seconds": 60,
     "handoff_lanes": 1,
@@ -585,9 +586,10 @@ def from_document(path: Path, data: dict) -> Config:
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
         raise ValueError("policy.chief_shell must be true or false")
     validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))
-    hold_days = policy.get("hold_revisit_days", DEFAULT_POLICY["hold_revisit_days"])
-    if type(hold_days) is not int or hold_days <= 0:
-        raise ValueError("policy.hold_revisit_days must be a positive whole number")
+    for key in ("hold_revisit_days", "hold_safety_net_days"):
+        days = policy.get(key, DEFAULT_POLICY[key])
+        if type(days) is not int or days <= 0:
+            raise ValueError(f"policy.{key} must be a positive whole number")
     validate_sync_interval(policy.get("sync_interval_days", DEFAULT_POLICY["sync_interval_days"]))
     validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
     routes = configured_routes(data)
