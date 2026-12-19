@@ -482,6 +482,17 @@ def test_tab_cannot_resume_conversation_locked_by_terminal(detached, instance):
         assert host.wait(timeout=10) == 1
 
 
+def test_only_chief_role_edits_stop_the_idle_host(detached, instance):
+    start, _ = detached
+    host, client = start()
+    sid = client.read("ready")["session"]
+    assert cli.main(["config", "policy.shaper_model", "sonnet"]) == 0
+    assert not select.select([client.proc.stdout], [], [], .25)[0]
+    assert cli.main(["config", "policy.chief_effort", "high"]) == 0
+    assert host.wait(timeout=10) == 0
+    assert chief_attach.handover(client.read("ended"), client.stream, sid)
+
+
 @pytest.mark.parametrize("attached", [True, False])
 def test_idle_settings_change_resumes_with_new_grants_and_history(detached, instance, binary, monkeypatch, attached):
     cfg, home = instance

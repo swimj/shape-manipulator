@@ -455,6 +455,7 @@ class ChiefLaunch:
     prompt: str
     flags: dict[str, str]
     fingerprint: str
+    role: config.RoleSettings
 
     def argv(self) -> list[str]:
         selector = (["--session-id", self.session.id] if self.session.resume_arg is None else [])
@@ -462,7 +463,7 @@ class ChiefLaunch:
             "claude", *selector, "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(self.mcp_path),
             "--settings", json.dumps(self.settings),
             *(word for name, value in self.flags.items() for word in ("--" + name, value)),
-            "--tools", ",".join(self.tools), "--allowedTools", *self.allowed, *config.JUDGMENT_MODEL,
+            "--tools", ",".join(self.tools), "--allowedTools", *self.allowed, *self.role.flags(),
             "--append-system-prompt", self.prompt,
         ]
         if self.session.resume_arg is not None:
@@ -583,9 +584,10 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     # Hash the actual grants, hooks, sandbox and agent definitions before binding
     # the boot ID, published revision, scratch directory and private read socket.
     # Tokens affect MCP authentication and redaction. Keep this digest in memory.
+    role = cfg.role_settings("chief")
     fingerprint = hashlib.sha256(dumps([
         version("shape-manipulator"), guidance.version, guidance.tools_version,
-        settings, flags, tools, allowed, config.JUDGMENT,
+        settings, flags, tools, allowed, vars(role),
         cfg.mcp_url, cfg.tokens, cfg.base_branch if repo else None, cfg.policy["chief_idle_seconds"],
     ]).encode()).hexdigest()
     if facts:
@@ -593,7 +595,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if allow_bash:
         chief_shell.bind_resources(settings, read_socket, scratch)
     return ChiefLaunch(chief_copy.launch_dir(instance_dir, allow_bash), session, mcp_path, settings, ["Agent", *tools],
-                       allowed, guidance.prompt, flags, fingerprint)
+                       allowed, guidance.prompt, flags, fingerprint, role)
 
 
 def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
@@ -781,7 +783,10 @@ def cmd_tick(args: argparse.Namespace) -> int:
                     return _failure(args, 1, exc, "Could not prepare shaper checkout: ", "Could not prepare shaper checkout")
             if args.dry_run:
                 print(f"cd {plan.cwd}")
-                print(" ".join(json.dumps(a) if (" " in a or not a) else a for a in plan.argv[:-1]) + " <prompt>")
+                if cfg.custom(plan.role):
+                    print(f"{plan.role}: custom command")
+                else:
+                    print(shlex.join([*plan.argv[:-1], "<prompt>"]))
                 return 0
             attempted_through = store.max_seq()
             print(f"{plan.role} run {plan.run_id} started; watch: tail -f {plan.log_path}", flush=True)
@@ -927,7 +932,8 @@ def cmd_runs(args: argparse.Namespace) -> int:
             context = f"{base}  context {r['context_version']}"
         exit_code = r["exit_code"] if r["exit_code"] is not None else "-"
         turns = r["num_turns"] if r["num_turns"] is not None else "-"
-        role = f"research/{r['agent']}" if r["role"] == "research" else r["role"]
+        role = "/".join(r[key] for key in ("role", "agent", "model", "effort")
+                        if r[key] and (key == "agent" or r[key] != "custom"))
         print(f"{r['run_id']}  {role:<12} {r['subject'] or '-':<32} exit {exit_code}  "
               f"{r['duration_s'] or 0:>6.0f}s  {cost:>9}  in {tokens:>8}  out {r['output_tokens'] or 0:>6}  "
               f"turns {turns}{reads}{context}")
@@ -1100,11 +1106,15 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
         if warning := runbook_warning(cfg, value):
             print(f"{home.name}: {warning}", file=sys.stderr)
         return old, value or "(unset)"
-    if key == "policy.research_agent":
-        old = config.load(path).policy["research_agent"]
+    if key in config.ROLE_KEYS:
+        from .settings_batch import stage_batch
+
+        cfg = config.load(path)
+        role, field = config.ROLE_KEYS[key]
+        old = getattr(cfg.role_settings(role), field)
         if doc is None:
             return old, old
-        doc.setdefault("policy", {})["research_agent"] = config.validate_research_agent(value)
+        stage_batch(doc, cfg, home, {key: {"value": value}})
         return old, value
     if key == "policy.chief_idle_seconds":
         old = str(config.load(path).policy["chief_idle_seconds"])
@@ -1356,7 +1366,12 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(f"project.merge_policy = {cfg.merge_policy}")
             print(f"policy.chief_shell = {str(cfg.policy['chief_shell']).lower()}")
             print(f"policy.chief_idle_seconds = {cfg.policy['chief_idle_seconds']}")
-            print(f"policy.research_agent = {cfg.policy['research_agent']}")
+            for role in config.ROLE_DEFAULTS:
+                if cfg.custom(role):
+                    print(f"agents.{role} = custom")
+                else:
+                    for field, value in vars(cfg.role_settings(role)).items():
+                        print(f"policy.{role}_{field} = {value}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             print(f"routes = {json.dumps(routes)}")
     except (ValueError, OSError, RuntimeError) as exc:
@@ -1662,7 +1677,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_shell (true or false), "
-                        "policy.chief_idle_seconds, policy.research_agent (claude or codex), project.context_path, "
+                        "policy.chief_idle_seconds, policy.ROLE_agent/model/effort, project.context_path, "
                         "service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()

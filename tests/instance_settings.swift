@@ -133,3 +133,33 @@ do {
 } catch {
     precondition(error.localizedDescription == "instance settings: example error")
 }
+
+let rolesJSON = #"""
+{"revision":"roles","groups":[{"title":"Research","rows":[
+  {"key":"policy.research_agent","title":"Agent","value":"claude","note":"Next question.","role":"research",
+   "editable":true,"choices":["claude","codex"],"defaults":{"codex":{"model":"first","effort":"high"}}},
+  {"key":"policy.research_model","title":"Model","value":"sonnet","note":"Next run.","role":"research","editable":true},
+  {"key":"policy.research_effort","title":"Effort","value":"medium","note":"Next run.","role":"research",
+   "editable":true,"claudeEfforts":["low","medium","high"]},
+  {"key":"policy.shaper_model","title":"Shaper model","value":"opus","note":"Next run.","role":"shaper","editable":true}
+]}]}
+"""#
+let roleView = try JSONDecoder().decode(InstanceSettings.self, from: Data(rolesJSON.utf8))
+let roles = roleView.groups[0].rows
+var roleDraft = SettingsDraft(roleView)
+var agent = SettingEdit(roles[0]), model = SettingEdit(roles[1])
+precondition(!roleDraft.usesCodex(roles[1]) && roles[2].claudeEfforts?.contains("medium") == true)
+model.value = "haiku"
+roleDraft.stage(model, replacing: model.key)
+agent.value = "codex"
+roleDraft.stage(agent, replacing: agent.key)
+precondition(roleDraft.usesCodex(roles[1]) && !roleDraft.usesCodex(roles[3]))
+let switched = try changes(roleDraft.arguments(restart: false))
+precondition(switched[model.key]?["value"] == "first" && switched[roles[2].key]?["value"] == "high")
+model.value = "second"
+roleDraft.stage(model, replacing: model.key)
+precondition(ModelSelection(edit: SettingEdit(roles[2]), draft: roleDraft, catalog: catalog).values == ["low"])
+roleDraft.remove(model.key)
+precondition(roleDraft.value(model.key) == "first")
+roleDraft.remove(agent.key)
+precondition(roleDraft.edits.isEmpty && roleDraft.value(model.key) == "sonnet")

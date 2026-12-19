@@ -404,6 +404,9 @@ struct Setting: Codable, Identifiable {
     let key, title, note: String
     let value, effort, pinned, until: String?
     let choices: [String]?
+    let defaults: [String: [String: String]]?
+    let claudeEfforts: [String]?
+    let role: String?
     let editable, restart: Bool?
 
     var id: String { key }
@@ -470,15 +473,54 @@ struct SettingsDraft {
 
     func edit(for key: String) -> SettingEdit? { edits.first { $0.key == key } }
 
+    func value(_ key: String) -> String? {
+        edit(for: key)?.value ?? base.groups.lazy.flatMap(\.rows).first { $0.key == key }?.value
+    }
+
+    func usesCodex(_ row: Setting) -> Bool {
+        guard let role = row.role else { return row.implementer || row.isRoute }
+        return !row.key.hasSuffix("_agent") && value("policy.\(role)_agent") == "codex"
+    }
+
+    func switchedDefault(_ row: Setting) -> String? {
+        guard let role = row.role, let agent = edit(for: "policy.\(role)_agent"),
+              let field = row.key.split(separator: "_").last else { return nil }
+        return agent.setting.defaults?[agent.value]?[String(field)]
+    }
+
     mutating func remove(_ key: String) {
         failure = nil
+        guard let row = edit(for: key)?.setting else { return }
         edits.removeAll { $0.key == key }
+        if row.defaults != nil {
+            edits.removeAll { $0.setting.role == row.role }
+        } else {
+            restoreDefault(row)
+        }
+    }
+
+    private mutating func restoreDefault(_ row: Setting) {
+        guard let value = switchedDefault(row), value != row.value else { return }
+        var edit = SettingEdit(row)
+        edit.value = value
+        edits.append(edit)
     }
 
     mutating func stage(_ edit: SettingEdit, replacing key: String) {
         guard edit.setting.editable == true, key == edit.key || !contains(edit.key) else { return }
-        remove(key)
-        if edit.proposed != edit.setting.displayed { edits.append(edit) }
+        failure = nil
+        edits.removeAll { $0.key == key }
+        if edit.setting.defaults != nil {
+            edits.removeAll { $0.setting.role == edit.setting.role }
+        }
+        if edit.proposed != edit.setting.displayed || switchedDefault(edit.setting) != nil {
+            edits.append(edit)
+            if edit.setting.defaults != nil {
+                for row in base.groups.flatMap(\.rows) where row.role == edit.setting.role {
+                    restoreDefault(row)
+                }
+            }
+        }
     }
 
     func contains(_ key: String) -> Bool {
@@ -507,6 +549,21 @@ struct ModelSelection {
     let conflict: String?
 
     init(edit: SettingEdit, draft: SettingsDraft, catalog: ModelCatalog) {
+        if let role = edit.setting.role {
+            let choosingModel = edit.key.hasSuffix("_model")
+            model = choosingModel ? edit.value : draft.value("policy.\(role)_model") ?? ""
+            options = catalog.models?[model]
+            values = choosingModel ? catalog.names : options?.reasoning_effort
+            let effort = choosingModel ? draft.value("policy.\(role)_effort") : edit.value
+            if options == nil {
+                conflict = "Choose an available model."
+            } else if let effort, options?.reasoning_effort?.contains(effort) == false {
+                conflict = "Update the effort for \(model)."
+            } else {
+                conflict = nil
+            }
+            return
+        }
         func current(_ key: String) -> String? {
             let value = draft.implementerValue(key) ?? catalog.defaults?[key]
             return value == "[redacted]" ? nil : value

@@ -218,6 +218,25 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
 
+## Role settings
+
+Use `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` with
+`sm config`, Project Settings or the approved chief settings tool. Keep the
+supported agents and defaults together in `config.ROLE_DEFAULTS`. Chief and
+shaper independently default to Claude `opus` at medium. Compactor, completion,
+reviewer and research default to Claude `claude-opus-5-5` at medium. Only research
+also supports Codex (`gpt-6.1-terra` at high). Validate Codex pairs against the
+catalog. Claude uses model syntax and the CLI’s effort levels. A switch resets
+model and effort before applying explicit edits. A per-question agent override
+uses that agent’s defaults. Keep queued agents fixed. Treat whole commands in
+`[agents]` as custom and refuse ineffective edits. Never expose their arguments.
+
+Both chief launch paths use the same settings. Include only the chief’s own
+selection in its launch fingerprint. Workers read settings at launch. Record
+reported models when available and requested values otherwise. Match chief
+transcript usage to the launch for that session and time. Keep replay compatible
+with records without settings. Implementer pins and named routes are separate.
+
 ## Repo layout
 
 ```text
@@ -339,7 +358,7 @@ and timers last with the part they serve. Check coverage against `inspection.pub
 Opening Project Settings also reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Implementer and route menus narrow by model and flag conflicting
 efforts or tiers before confirmation. Missing catalog choices leave text entry available.
-Merge policy, lanes, the default research agent, chief shell and idle settings, the runbook path, project context folder, implementer defaults and overrides,
+Merge policy, lanes, role agents, models and efforts, chief shell and idle settings, the runbook path, project context folder, implementer defaults and overrides,
 and named routes share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits
@@ -418,7 +437,7 @@ The Work view places Open questions immediately after Needs you, ahead of In pro
 Deferred packets appear in their own section after Queued, collapsed by default.
 Clicking an attach command on the packet page copies it and briefly shows “Copied” beside it.
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
-Run records show the role, research agent when recorded and any duration in Recent activity.
+Run records show the role, agent, model, effort and duration when available in Recent activity.
 The Hand-off steers group and `sm status` show the 20 most recently updated steers on open packets, including failed packets.
 The app posts local notifications for arrivals in Needs you and for each brief revision.
 It keeps a revision cursor per SSH host and instance so it can catch up after a relaunch.
@@ -473,7 +492,7 @@ sync or Justin's decision to skip schedules the next one that many days from now
 `sm check-shaper` job records each due sync once. Both forms of `sm status` show the schedule.
 
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the chief shell and idle settings, default research agent, merge policy, hand-off lane count,
+It accepts the chief shell and idle settings, role settings, merge policy, hand-off lane count,
 the service runbook, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
@@ -640,7 +659,7 @@ message. Justin can give further feedback on the open PR.
 
 ## Chief and shaper sessions
 
-- **`sm -i <project> chief`** launches the terminal chief on Opus at medium effort with
+- **`sm -i <project> chief`** launches the terminal chief with its configured model and effort and
   `prompts/chief.md` and the instance's chief MCP token. With a repo, the chief reads
   `<instance>/chief-code/current/`. Startup, upgrade, the first harvest and each harvested merge
   refresh it from `origin/<base_branch>`. Upgrade also prepares the shaper checkout at that commit.

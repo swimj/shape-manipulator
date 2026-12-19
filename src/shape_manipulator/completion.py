@@ -72,7 +72,7 @@ def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> 
     if argv and Path(argv[0]).name == "claude":
         argv += ["--json-schema", json.dumps(SCHEMA)]
     return agents.RunPlan("completion", run_id, instance_dir, argv, task, instance_dir / "runs" / f"{run_id}.log",
-                          mcp_path, subject=packet["id"], use_mcp=False)
+                          mcp_path, subject=packet["id"], use_mcp=False, settings=cfg.role_settings("completion"))
 
 
 def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str, str], wiki_pages: list[str]) -> str:

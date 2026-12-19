@@ -269,3 +269,28 @@ def test_long_project_directory(instance):
         append(transcript(projects, cwd, mode), response(mode, 1, cwd, tool(mode, "Grep")))
     assert chief_usage.record(store, home) == 2
     assert sorted(e.payload["code_reads"] for e in store.events()) == [0, 1]
+
+
+def test_launch_settings_follow_resume_and_transcript_model(instance, monkeypatch):
+    from shape_manipulator import chief_launch
+
+    store, home, projects = instance
+    cfg = config.load()
+    session = chief_launch.Session.select(home)
+    cwd = home / "chief-code"
+    path = transcript(projects, cwd, session.id)
+    timestamps = iter(["2026-11-27T12:00:00Z", "2026-11-27T12:00:05Z"])
+    monkeypatch.setattr(chief_launch, "now_iso", lambda: next(timestamps))
+    for effort in ("medium", "high"):
+        cfg.policy["chief_effort"] = effort
+        chief_launch.record(cfg, home, session, True, None, None, chief_launch.SessionCheck("not_checked"))
+        session = chief_launch.Session.select(home, resume=session.id)
+    first = response("one", 2, cwd)
+    append(path, first, response("two", 6, cwd, model="claude-sonnet-5-5"), first)
+    with config.edit_config(home / "config.toml") as doc:
+        doc["policy"]["chief_effort"] = "max"
+    assert chief_usage.record(store, home) == 2
+    assert [(e.payload["agent"], e.payload["model"], e.payload["effort"]) for e in store.events()] == [
+        ("claude", "claude-opus-5-5", "medium"), ("claude", "claude-sonnet-5-5", "high")]
+    store.rebuild_index()
+    assert chief_usage.record(store, home) == 0 and store.verify() == []

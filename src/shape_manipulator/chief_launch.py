@@ -235,6 +235,7 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
         session_id = None  # Claude accepts free-form resume input. Never persist it verbatim.
     return {
         "launched_at": launched_at, "session_id": session_id, "launch_kind": session.kind,
+        "role_settings": vars(cfg.role_settings("chief")),
         "resume_selected": session.resume_arg is not None,
         "running_session_check": {"status": check.status, "source": check.source},
         "sm": {"version": public(sm_version), "executable": public(os.path.abspath(sys.argv[0])),

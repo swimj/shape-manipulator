@@ -15,7 +15,7 @@ from shutil import which
 from typing import Callable
 
 from . import agents, chief_copy, chief_reads, research_codex
-from .config import Config
+from .config import ROLE_DEFAULTS, Config
 from .core import HandleError, available_handles
 from .ids import new_id
 from .store import Store
@@ -67,8 +67,9 @@ def _plan_claude(plan: agents.RunPlan, code: Path | None, guidance: str, tools: 
     allowed = [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *(f"mcp__sm__{name}" for name in tools)]
     definition = {"description": "Answer the chief's queued question.", "omitClaudeMd": True, "tools": allowed,
                   "prompt": guidance}
+    assert plan.settings
     plan.argv = [
-        "claude", "-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(plan.mcp_path),
+        "claude", "-p", *plan.settings.flags(), "--setting-sources", "", "--strict-mcp-config", "--mcp-config", str(plan.mcp_path),
         "--no-session-persistence", "--disable-slash-commands", "--permission-mode", "dontAsk",
         "--settings", json.dumps(settings), "--agents", json.dumps({"investigator": definition}),
         "--agent", "investigator", "--tools", ",".join([*agents.READ_TOOLS, *WEB_TOOLS]),
@@ -118,11 +119,15 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
     agent = assignment.pop("agent", "claude")
     if agent not in ADAPTERS:
         raise HandleError("Unknown research agent")
+    # An explicit override keeps its provider defaults even if the instance
+    # switches to that provider while the question waits.
+    settings = (ROLE_DEFAULTS["research"][agent] if assignment.pop("agent_override", False)
+                else cfg.role_settings("research", agent))
     servers = {"sm": {"type": "http", "url": cfg.mcp_url, "headers": {"Authorization": f"Bearer {token}"}},
                "packet_files": packet_file_server(cfg)}
     plan = agents.RunPlan("research", run_id, runs, [], json.dumps(assignment, ensure_ascii=False),
                           runs / f"{run_id}.log", runs / f"{run_id}.mcp.json", subject=question["id"],
-                          mcp_servers=servers, agent=agent)
+                          mcp_servers=servers, settings=settings)
     guidance = investigator_prompt(code) + "\n" + agents.prompt("research.md")
     ADAPTERS[agent].configure(plan, code, guidance, [*_read_handles(cfg), "research_report"])
     return plan
@@ -130,8 +135,11 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
 
 def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, lock_fd: int) -> int:
     """The caller holds the research lock through selection, execution and finalization."""
-    queued = store.query_one("SELECT id, question, refs, agent FROM research_questions WHERE state='queued'"
-                             " ORDER BY created_seq LIMIT 1")
+    queued = store.query_one("""
+        SELECT q.id, q.question, q.refs, q.agent, json_extract(e.payload, '$.agent_override') AS agent_override
+        FROM research_questions q JOIN events e ON e.seq=q.created_seq
+        WHERE q.state='queued' ORDER BY q.created_seq LIMIT 1
+    """)
     if not dry_run:
         for row in store.query("SELECT id, run_id FROM research_questions WHERE state='running'"):
             # The prior worker exited without recording its outcome. Never replay its question.
@@ -154,7 +162,7 @@ def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, 
     plan = None
     try:
         plan = plan_run(cfg, home, question, token, run_id)
-        print(f"Research {plan.subject} started on {plan.agent}. Log: {plan.log_path}", flush=True)
+        print(f"Research {plan.subject} started on {plan.settings.agent}. Log: {plan.log_path}", flush=True)
         result = ADAPTERS[queued["agent"]].execute(cfg, plan, timeout=limit, pass_fds=(lock_fd,))
     except (OSError, ValueError) as exc:
         result = agents.RunResult(run_id, 1, "", 0)

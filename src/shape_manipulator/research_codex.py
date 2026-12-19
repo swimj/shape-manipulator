@@ -99,11 +99,15 @@ def _server(argv: list[str], deadline: float, pass_fds: tuple[int, ...]):
 
 
 def _start(server: codex_app.AppServer, cwd: Path, disabled: dict, deadline: float,
-           plan: agents.RunPlan | None = None) -> str:
+           plan: agents.RunPlan | None = None) -> tuple[str, dict]:
     # thread/start replaces the entire CLI override for mcp_servers.
     allowed = plan.mcp_servers if plan else {}
     options = plan.app_server_config if plan else THREAD_OPTIONS
     params = {"cwd": str(cwd), **options, "config": {"mcp_servers": {**disabled, **allowed}}}
+    if plan:
+        assert plan.settings
+        params["model"] = plan.settings.model
+        params["config"]["model_reasoning_effort"] = plan.settings.effort
     response = server.request("thread/start", params, timeout=_remaining(deadline))
     if ((response.get("activePermissionProfile") or {}).get("id") != research_permissions.PROFILE
             or response.get("approvalPolicy") != "never"
@@ -121,7 +125,7 @@ def _start(server: codex_app.AppServer, cwd: Path, disabled: dict, deadline: flo
             raise HandleError("Codex exposed unexpected or unavailable research tools")
     if status.get("nextCursor") or expected:
         raise HandleError("Codex did not confirm the complete research tool list")
-    return thread
+    return thread, response
 
 
 def probe() -> None:
@@ -166,16 +170,16 @@ def _turn(server: codex_app.AppServer, thread: str, plan: agents.RunPlan, deadli
                 raise HandleError("Codex did not supply valid token counts")
             if all(result.usage.get(key) == value for key, value in usage.items()):
                 continue
-            result.usage = {**usage, "num_turns": result.usage.get("num_turns", 0) + 1}
+            result.usage.update(usage, num_turns=result.usage.get("num_turns", 0) + 1)
             if result.usage["num_turns"] >= MAX_TURNS:
                 # Graceful app-server shutdown can allow another model request.
                 server.proc.kill()
                 result.usage["turn_limit_reached"] = True
                 return
         elif method == "turn/completed" and params["turn"]["id"] == turn:
-            if params["turn"]["status"] == "completed" and result.usage:
+            if params["turn"]["status"] == "completed" and result.usage.get("num_turns"):
                 result.exit_code = 0
-            elif not result.usage:
+            elif not result.usage.get("num_turns"):
                 result.text = "Codex did not report token usage"
             return
 
@@ -189,7 +193,13 @@ def execute(cfg: Config, plan: agents.RunPlan, *, timeout: int, pass_fds: tuple[
         log.write(f"# research run {plan.run_id} on Codex for {plan.subject}\n")
         try:
             with _server(plan.argv, deadline, pass_fds) as (server, cwd, disabled):
-                thread = _start(server, cwd, disabled, deadline, plan)
+                from .inspection import public_identifier
+
+                thread, response = _start(server, cwd, disabled, deadline, plan)
+                for field, key in (("model", "model"), ("effort", "reasoningEffort")):
+                    value = public_identifier(cfg, response.get(key))
+                    if value and value != "[redacted]":
+                        result.usage[field] = value
                 # The timer also cuts off a blocked pipe write during the turn.
                 timer = threading.Timer(_remaining(deadline), server.proc.kill)
                 timer.start()

@@ -743,7 +743,7 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
         for secret in [*cfg.tokens.values(), "private-"]:
             assert secret not in json.dumps(view)
         assert view["project"]["merge_policy"] == "review" and view["project"]["base_branch"] == "main"
-        assert view["agents"]["shaper"] == {"harness": "claude", "model": "sonnet", "reasoning_effort": "low"}
+        assert view["agents"]["shaper"] == {"harness": "custom"}
         assert view["agents"]["implementer"]["harness"] == "codex app-server"
         assert view["implementer"] == {k: cfg.implementer[k] for k in config.IMPLEMENTER_KEYS}
         assert view["timer_seconds"]["shaper"] == 12 * 3600 and view["policy"]["notify_command_configured"]

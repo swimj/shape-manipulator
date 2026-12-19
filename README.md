@@ -87,6 +87,36 @@ The chief tells you if the requested agent is unavailable. `sm status` shows the
 beside each question. Use `sm -i <project> call research_get id=q-37` to read a report.
 `sm runs` shows Claude costs and Codex token counts.
 
+### Choosing an agent, model and effort
+
+Run `sm -i demo config` or open **Project Settings**. Each role has three independent
+keys under `policy`. You can also ask the chief to change one and approve the command.
+
+```sh
+sm -i demo config policy.shaper_model sonnet
+sm -i demo config policy.shaper_effort high
+sm -i demo config policy.research_agent codex
+sm -i demo config policy.research_model
+```
+
+| Role key | Default agent | Model | Effort |
+| --- | --- | --- | --- |
+| `chief`, `shaper` | Claude | `opus` | medium |
+| `compactor`, `completion`, `reviewer`, `research` | Claude | `claude-opus-5-5` | medium |
+| `research` when you choose Codex | Codex | `gpt-6.1-terra` | high |
+
+Only background research supports both agents. Switching agents resets model and effort.
+A question keeps its agent while queued. Asking for the other agent uses its defaults
+for that question. sm checks Codex choices against the catalog. For Claude, enter a
+model ID or `opus`, `sonnet` or `haiku` and choose `low`, `medium`, `high`, `xhigh` or `max`.
+A whole command in `[agents]` appears as **custom** and controls that role directly.
+
+Reopen Chief after the host stops when idle, or launch or resume the terminal chief.
+Other roles pick up settings at their next run. Check `sm -i demo runs` or Recent
+activity for the recorded agent, model and effort.
+
+### Project context and shaping
+
 Give every agent the same product background by approving a short `DIGEST.md` with the chief.
 Keep release vision, architecture direction and feel in separate documents as needed.
 sm publishes these and an index to a read-only folder beside the checkout.
@@ -373,7 +403,7 @@ While the window is open, the app discovers projects and refreshes every project
 Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
-reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes, the default research agent,
+reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes, role agents, models and efforts,
 chief shell access or idle timeout, the project context folder, the runbook path, implementer defaults or a named route. You can also
 add or remove routes and set or clear temporary overrides. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
@@ -387,13 +417,13 @@ server restart when applicable and lists the settings it applies to. Confirm wit
 on the mini, discard the stale draft to see the reloaded values.
 
 Project Settings loads the mini’s Codex model catalog separately when it opens.
-Choose a model to see its supported efforts and service tiers. Routes inherit the
+Codex research uses its own model and effort menus. Implementers also show service tiers. Routes inherit the
 implementer tier. You can stage a model and its compatible effort and tier together.
 When the catalog is unavailable, use **Retry catalog** or type the values. The mini
 still validates each save. A model without a tier list accepts a typed tier.
 
 Each row says when the change takes effect. A requested restart waits for active work
-to finish. To apply shell and idle timeout changes, reopen Chief after
+to finish. To apply chief model, effort, shell or idle timeout changes, reopen Chief after
 the host stops when idle. Timers,
 sync frequency, hold defaults and other settings outside the `sm config` edit list
 are read-only. Run `sm -i <project> config --json` on the mini for the same public view.

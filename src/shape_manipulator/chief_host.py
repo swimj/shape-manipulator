@@ -98,7 +98,8 @@ def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
         session_id=None if launch.session.resume_arg else launch.session.id, resume=launch.session.resume_arg,
         setting_sources=[], strict_mcp_config=True, mcp_servers=launch.mcp_path,
         settings=json.dumps(launch.settings), tools=launch.tools, allowed_tools=launch.allowed,
-        extra_args=launch.flags, **config.JUDGMENT, include_partial_messages=True, can_use_tool=permission,
+        extra_args=launch.flags, model=launch.role.model, effort=launch.role.effort,
+        include_partial_messages=True, can_use_tool=permission,
         # Claude may return image content, e.g. in Read results. The public socket stays at 1 MiB.
         max_buffer_size=chief_uploads.SDK_MESSAGE_BYTES, stderr=lambda line: None,
     )

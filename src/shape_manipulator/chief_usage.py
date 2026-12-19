@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
-from . import agents, chief_copy, chief_uploads
+from . import agents, chief_copy, chief_uploads, config, inspection
 from .ids import new_id
 from .store import Store
 
@@ -78,7 +78,8 @@ def _code_read(block: dict, cwd: Path, code: Path) -> bool:
 
 
 class UsageDelta:
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, pending: dict[str, dict]):
+        self.pending = pending
         self.store = store
         self.receipts: dict[str, dict] = {}
         self.tokens = _usage({})
@@ -88,6 +89,8 @@ class UsageDelta:
     def previous(self, key: str) -> dict | None:
         if key in self.receipts:
             return self.receipts[key]
+        if key in self.pending:
+            return self.pending[key]
         row = self.store.query_one("SELECT counts FROM chief_usage_receipts WHERE id = ?", (key,))
         return json.loads(row[0]) if row else None
 
@@ -139,16 +142,27 @@ def _timestamp(row: dict) -> datetime | None:
         return None
 
 
-def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, code: Path, subject: str) -> int:
+def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, code: Path, subject: str,
+                 cfg: config.Config) -> int:
     cursor = store.query_one("SELECT * FROM chief_transcript_cursors WHERE path = ?", (str(path),))
     owner = cursor["launch_cwd"] if cursor else None
     if owner and owner != str(launch_cwd):
         return 0
     start = cursor["byte_offset"] if cursor else 0
     previous = datetime.fromisoformat(cursor["last_ts"]) if cursor and cursor["last_ts"] else None
+    # A resume can change the requested effort before the next usage poll.
+    session = path.parent.parent.name if subject else path.stem
+    launches = []
+    for entry in store.query("SELECT record FROM chief_launches WHERE session_id=? ORDER BY id DESC", (session,)):
+        boot = json.loads(entry[0])
+        if boot.get("role_settings") and boot["running_session_check"]["status"] != "running":
+            launches.append((datetime.fromisoformat(boot["launched_at"]), boot["role_settings"]))
     stream.seek(start)
     offset = start
-    delta = UsageDelta(store)
+    pending = {}
+    delta = UsageDelta(store, pending)
+    batches = []
+    settings = None
     first = last = None
     for raw in stream:
         if not raw.endswith(b"\n"):
@@ -172,6 +186,21 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
             owner = str(launch_cwd)
         stamp = _timestamp(row)
         if row["type"] == "assistant":
+            requested = next((s for at, s in launches if not stamp or stamp >= at),
+                             vars(config.ROLE_DEFAULTS["chief"]["claude"]))
+            current = dict(requested)
+            message = row.get("message")
+            if isinstance(message, dict):
+                model = inspection.public_identifier(cfg, message.get("model"), r"[\w./+~\[\]-]+")
+                if model and model != "[redacted]":
+                    current["model"] = model
+            if settings != current and delta.receipts:
+                batches.append((settings, delta, start, line_offset, first, last))
+                pending.update(delta.receipts)
+                delta = UsageDelta(store, pending)
+                start = line_offset
+                first = last = None
+            settings = current
             if not delta.assistant(row, cwd, code, f"{path}:{line_offset}"):
                 # Copied history in a resumed transcript must not start a new interval.
                 previous = None
@@ -185,10 +214,12 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
         return 0
     with store.transaction() as conn:
         if delta.receipts:
+            batches.append((settings, delta, start, offset, first, last))
+        for settings, delta, start, end, first, last in batches:
             run_id = new_id("run")
             store.append("run_recorded", actor=f"chief:{run_id}", subject=subject, payload={
                 "run_id": run_id, "role": "chief", "transcript": path.name,
-                "from_offset": start, "through_offset": offset, "receipts": delta.receipts,
+                **settings, "from_offset": start, "through_offset": end, "receipts": delta.receipts,
                 "period_start": first.isoformat() if first else None, "period_end": last.isoformat() if last else None,
                 "duration_s": (last - first).total_seconds() if first and last else None,
                 "num_turns": delta.turns, "code_reads": delta.reads, "cost_usd": delta.cost,
@@ -197,7 +228,7 @@ def _record_file(store: Store, stream: BinaryIO, path: Path, launch_cwd: Path, c
             })
         conn.execute("INSERT OR REPLACE INTO chief_transcript_cursors (path, launch_cwd, byte_offset, last_ts)"
                      " VALUES (?, ?, ?, ?)", (str(path), owner, offset, previous.isoformat() if previous else None))
-    return int(bool(delta.receipts))
+    return len(batches)
 
 
 def transcript_paths(cwd: Path, pattern: str) -> Iterator[Path]:
@@ -244,6 +275,7 @@ def latest_conversation(home: Path) -> Path | None:
 
 def record(store: Store, home: Path) -> int:
     """Include sessions launched from the legacy chief-memory directory."""
+    cfg = config.load_for_server(home) or config.Config()
     code = chief_copy.current(home)
     runs = 0
     with agents.locked(home, "chief-usage"):
@@ -263,5 +295,5 @@ def record(store: Store, home: Path) -> int:
                 except FileNotFoundError:
                     continue  # Claude pruned the session after discovery.
                 with stream:
-                    runs += _record_file(store, stream, path, cwd, code, subject)
+                    runs += _record_file(store, stream, path, cwd, code, subject, cfg)
     return runs

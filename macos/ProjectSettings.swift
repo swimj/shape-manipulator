@@ -118,7 +118,7 @@ struct ProjectSettings: View {
                                 var updated = current
                                 updated.remove(edit.key)
                                 update(updated)
-                            }
+                            }.disabled(current.switchedDefault(edit.setting) == edit.value)
                             Button("Edit…") { selected = edit }
                         }.buttonStyle(.borderless).padding(.vertical, 4)
                     }
@@ -144,7 +144,7 @@ struct ProjectSettings: View {
                             Spacer()
                             if row.editable == true {
                                 Button(row.adding ? "Add…" : "Edit…") { selected = change ?? SettingEdit(row) }
-                                    .disabled(loadingCatalog && (row.implementer || row.isRoute))
+                                    .disabled(loadingCatalog && current.usesCodex(row))
                                     .accessibilityLabel("Edit \(row.title)")
                             }
                         }.padding(.vertical, 4)
@@ -264,7 +264,7 @@ private struct EditSetting: View {
 
     private var row: Setting { edit.setting }
     private var selection: ModelSelection? {
-        guard row.isRoute || row.implementer, let catalog else { return nil }
+        guard draft.usesCodex(row), let catalog else { return nil }
         return ModelSelection(edit: edit, draft: draft, catalog: catalog)
     }
     private var duplicate: Bool {
@@ -290,13 +290,13 @@ private struct EditSetting: View {
                         menu(row.isRoute ? "Model" : row.title, value: $edit.value, choices: values)
                     } else if row.isRunbook {
                         TextField("Runbook path", text: $edit.value, prompt: Text("ops/service.toml"))
-                    } else if let choices = row.choices {
+                    } else if let choices = row.choices ?? (draft.usesCodex(row) ? nil : row.claudeEfforts) {
                         Picker("New value", selection: $edit.value) {
                             ForEach(choices, id: \.self) { Text(verbatim: $0).tag($0) }
                         }.pickerStyle(.segmented)
                     } else {
                         TextField(row.isRoute ? "Model" : "New value", text: $edit.value)
-                        if row.implementer || row.isRoute {
+                        if draft.usesCodex(row) {
                             Text("Codex choices unavailable for this setting. Enter a value manually.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }

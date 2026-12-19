@@ -820,6 +820,10 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     expected = {f"{section}.{key}" for section, values in public.items()
                 if section != "implementer_overrides" for key in values}
     expected -= {"timer_seconds.shaper", "timer_seconds.harvester"}
+    for role in config.ROLE_DEFAULTS:
+        assert set(public["agents"][role]) == {"agent", "model", "effort"}
+        expected.remove(f"agents.{role}")
+        expected.update(f"policy.{role}_{key}" for key in public["agents"][role])
     expected.add("routes.NAME")
     keys = [[row["key"] for row in group["rows"]] for group in groups]
     assert sorted(key for group in keys for key in group) == sorted(expected)
@@ -827,16 +831,18 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
         ["implementer.model", "implementer.reasoning_effort", "implementer.service_tier",
          "agents.implementer", "project.merge_policy", "policy.handoff_lanes",
          "routes.default", "routes.small", "routes.NAME", "timer_seconds.dispatcher"],
-        ["agents.chief", "policy.chief_shell", "policy.chief_idle_seconds", "policy.sync_interval_days",
+        ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_shell", "policy.chief_idle_seconds", "policy.sync_interval_days",
          "policy.hold_revisit_days", "timer_seconds.chief-usage"],
-        ["agents.shaper", "policy.max_pending_proposals", "policy.build_bias_hours", "policy.shape_on_request",
+        ["policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "policy.max_pending_proposals", "policy.build_bias_hours", "policy.shape_on_request",
          "policy.shaper_quiet_minutes", "policy.shaper_min_spacing_minutes", "policy.shaper_custodial_interval_hours",
          "timer_seconds.shaper-check"],
         ["service.runbook"],
-        ["agents.compactor", "policy.compactor_pending_threshold", "policy.compactor_interval_hours",
+        ["policy.compactor_agent", "policy.compactor_model", "policy.compactor_effort", "policy.compactor_pending_threshold", "policy.compactor_interval_hours",
          "timer_seconds.compactor", "timer_seconds.wiki-rebuild"],
-        ["agents.reviewer", "policy.research_agent", "policy.lesson_issue_repo", "timer_seconds.reviewer", "timer_seconds.research"],
-        ["agents.completion", "policy.harvest_interval_seconds"],
+        ["policy.reviewer_agent", "policy.reviewer_model", "policy.reviewer_effort",
+         "policy.research_agent", "policy.research_model", "policy.research_effort",
+         "policy.lesson_issue_repo", "timer_seconds.reviewer", "timer_seconds.research"],
+        ["policy.completion_agent", "policy.completion_model", "policy.completion_effort", "policy.harvest_interval_seconds"],
         ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
          "project.context_path"],
         ["server.host", "server.port", "server.db_path", "policy.notify_command_configured"],
@@ -853,7 +859,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
-                "policy.research_agent", "service.runbook", "project.context_path", "routes.NAME",
+                *config.ROLE_KEYS, "service.runbook", "project.context_path", "routes.NAME",
                 *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)}
     assert set(EDITABLE) == expected == {key for key, row in rows.items() if row.get("editable")}
     for key, note in EDITABLE.items():

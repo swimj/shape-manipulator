@@ -54,11 +54,33 @@ def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
     return edits
 
 
+def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str, dict]) -> list[str]:
+    """Resolve switches before applying explicit values, regardless of JSON key order."""
+    changes = {}
+    for key, edit in edits.items():
+        if key in config.ROLE_KEYS:
+            role, field = config.ROLE_KEYS[key]
+            if cfg.custom(role):
+                raise ValueError(f"{role} uses a custom command. Its role settings cannot be edited.")
+            changes.setdefault(role, {})[field] = edit["value"]
+    for role, fields in changes.items():
+        policy = doc.setdefault("policy", {})
+        if "agent" in fields and fields["agent"] != cfg.role_settings(role).agent:
+            for field in ("model", "effort"):
+                policy.pop(f"{role}_{field}", None)
+        for field, value in fields.items():
+            policy[f"{role}_{field}"] = value
+    return list(changes)
+
+
 def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict[str, dict]) -> None:
+    roles = _stage_roles(doc, cfg, edits)
     deadlines = []
     routes = {}
     pin_defaults = False
     for key, edit in edits.items():
+        if key in config.ROLE_KEYS:
+            continue
         section, name = key.split(".", 1)
         value = edit.get("value")
         if key in ("service.runbook", "project.context_path"):
@@ -98,16 +120,27 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     staged = config.from_document(home / "config.toml", doc.unwrap())
     table = staged.implementer
     settings = config.ImplementerSettings(table)
-    if not (settings.values or routes or staged.routes):
+    codex_roles = {name: s for name in roles if (s := staged.role_settings(name)).agent == "codex"}
+    check_implementer = bool(settings.values or routes or staged.routes) and bool(edits.keys() - config.ROLE_KEYS.keys())
+    if not check_implementer and not codex_roles:
         return
     if routes and not agents.is_app_server(cfg):
         raise ValueError("packet implementer settings require a Codex app-server hand-off")
-    config.validate_identifiers(settings.pins)
+    if check_implementer:
+        config.validate_identifiers(settings.pins)
     try:
-        catalog, defaults = implementer.read_catalog(staged, home, require_pins=True)
+        catalog, defaults = implementer.read_catalog(staged, home, require_pins=check_implementer)
     except (OSError, codex_app.AppServerError, ValueError):
         # Provider diagnostics may include private command lines.
         raise ValueError("Could not validate settings against the Codex catalog on the mini.") from None
+    for role, selection in codex_roles.items():
+        entry = next((m for m in catalog if m["model"] == selection.model), None)
+        if not entry:
+            raise ValueError(f"Unsupported policy.{role}_model. Choose a model from the Codex catalog.")
+        if selection.effort not in implementer.model_choices(entry)["reasoning_effort"]:
+            raise ValueError(f"Unsupported policy.{role}_effort for the selected Codex model.")
+    if not check_implementer:
+        return
     if any(inspection.public_identifier(cfg, v) == "[redacted]" for v in defaults.values()):
         raise ValueError("Codex returned a private default. Set public implementer pins before saving.")
     if pin_defaults and defaults:
