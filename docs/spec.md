@@ -1481,7 +1481,8 @@ from the saved pair. When an older mini sends separate editable aliases, show th
 and hide the duplicate read-only route. The editor flags conflicts and lets Justin
 stage a model before choosing its compatible effort and tier.
 
-Justin can edit merge policy, hand-off lanes, each role’s agent, model and effort, chief shell access and idle timeout,
+Justin can edit merge policy, hand-off lanes, each role’s agent, model and effort,
+the chief’s starting permission mode, shell access and idle timeout,
 the project context folder, the runbook path under **Managed service**, routes, service tier
 and temporary overrides. Other settings, including
 launchd timers, sync interval and both hold intervals, are read-only. Show the safety net beside the ordinary hold interval.
@@ -1758,7 +1759,7 @@ the chief checks which value was saved and reports the failure separately.
 
 | When edits take effect | Settings |
 | --- | --- |
-| Reopen Chief after an idle stop, or relaunch the terminal chief | Chief model and effort apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
+| Reopen Chief after an idle stop, or relaunch the terminal chief | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
 | Next interactive research thread | Open reads the thread model, effort and saved service tier. Existing threads keep their settings. |
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
@@ -1783,6 +1784,7 @@ the chief checks which value was saved and reports the failure separately.
 - For a requested restart, sm releases the config locks, marks each targeted managed instance pending and polls its server role locks, reporting the busy role while active work finishes. The dispatcher leaves new work queued. As each instance becomes idle, sm holds all six locks through `launchctl kickstart -k` on its serve job, clears its mark and kicks its dispatcher. If the serve LaunchAgent is missing, sm asks Justin to restart `sm serve` himself. A requested restart that cannot run gives the command a nonzero exit status. An error or interrupt cleans up the command's pending marks.
 - `[policy].lesson_issue_repo` selects the upstream GitHub repository for approved sm lessons. It defaults to `swimj/shape-manipulator`.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
+- `[policy].chief_permission_mode` accepts `auto` (the default even when the key is absent) or `manual`. Choose **Starting permission mode** under **Chief** in Project Settings or use `sm -i <project> config policy.chief_permission_mode manual`. Omit the value to read it. Changing modes within Claude Code affects only that session.
 - `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
 - `[policy].chief_idle_seconds` is a positive whole number of seconds, default 43200 (12 hours). Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>`.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, set the count to 1 beforehand or in the same batch. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
@@ -1794,7 +1796,7 @@ the chief checks which value was saved and reports the failure separately.
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` and `sm config routes` show the effective pair under `default`, with `until` and saved `pinned` values per active field under `overrides`. The shared service tier and its override appear in `config_view.implementer` and `config_view.implementer_overrides`.
 - A plain set through an implementer key replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief shell and idle settings, role settings, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief permission mode, shell and idle settings, role settings, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Saving a settings batch
@@ -2013,7 +2015,7 @@ job removes sm's upload copies after 30 days, including for stopped conversation
 recorded by this instance. It leaves terminal uploads and Claude transcripts alone.
 
 The host fingerprints the launch it gives the SDK. The fingerprint includes the sm,
-rendered guidance and chief tool versions, model and effort, agent definitions,
+rendered guidance and chief tool versions, model, effort, starting permission mode, agent definitions,
 allowed tools, hooks, permissions, attachment grants, shell sandbox, MCP endpoint,
 role credentials used for authentication and redaction, configured base branch and
 detached idle timeout. The digest stays in memory. The shared launch builder takes
@@ -2146,6 +2148,12 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   appends the chief guidance to the `claude_code` preset. The terminal chief remains the
   primary interface. The chief host requests the development channel. A connected MCP
   server alone does not establish that idle notices work.
+- On every fresh, `--continue` and `--resume` launch, with or without shell access,
+  sm passes the starting mode explicitly through `--permission-mode` in Terminal and
+  `permission_mode` in the Agent SDK. Use `auto` for auto and `default` for manual.
+  This overrides the [mode saved in the conversation](https://code.claude.com/docs/en/sessions#permission-mode-on-resume).
+  [Claude Code starts in manual if auto is unavailable](https://code.claude.com/docs/en/permission-modes#which-mode-a-session-starts-in).
+  The saved setting stays in effect for future launches.
 - The host strips `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`
   and `CLAUDE_CODE_OAUTH_TOKEN` before launching any Claude process. It logs only
   the names of removed variables. It requires a
@@ -2161,12 +2169,14 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   The input reader remains active while the
   SDK waits for permission. Interrupt cancels outstanding approvals. Detach preserves them.
 - For a settings approval the host displays the proposed `sm config` command
-  with each argument shell-quoted. Other approval requests show the command
-  or tool and the SDK's decision reason or description.
+  with each argument shell-quoted. For Bash and Monitor it shows the command
+  and names any extra hosts requested, even when the SDK's reason omits them.
+  Other approval requests show the command or tool and the SDK's decision reason or description.
 - Each interactive launch attempt records its UTC time, sm version, executable and package
   path, Claude executable resolved on PATH and version, instance and working directories,
-  session UUID, launch kind, resume selection, channel flag and effective `allow_bash`
-  value after any launch override.
+  session UUID, launch kind, resume selection, channel flag, `requested_permission_mode`
+  in sm's vocabulary and effective `allow_bash` value after any launch override.
+  Claude Code can fall back to manual after sm records the request.
   `running_session_check` records `running`, `not_running`, `unknown` or `not_checked`
   and the source of a conclusive result. A version probe
   has a one-second timeout and reports `unknown` on failure. The code-copy fields describe
@@ -2247,9 +2257,9 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   the memory directory.
 - With the shell enabled, only the main chief has Bash and Monitor. The terminal chief
   and the chief host use the same required Claude Code sandbox. `failIfUnavailable`
-  is on. There are no excluded commands or unsandboxed retries. The launch
-  sets `permissions.defaultMode` to `default` and `autoAllowBashIfSandboxed` to
-  true. The PreToolUse hook grants contained commands for both tools, including
+  is on. There are no excluded commands or unsandboxed retries. The launch sets
+  `autoAllowBashIfSandboxed` to true. The chief's PreToolUse hooks block their
+  tool calls on failure or timeout. The shell hook grants contained commands, including
   arbitrary programs, pipelines, redirects, subshells and command chains.
   It refuses unsandboxed requests, recognizable Git writes, CLI mutations and
   attempts to read credentials. A symlink or extra hard link on the instance's
@@ -2274,8 +2284,15 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   MCP configuration or the live database and gets no private configuration in
   its environment. The sandbox strips credential environment variables and
   blocks GitHub. To populate empty Python caches, it pre-allows only
-  `pypi.org` and `files.pythonhosted.org`. Other hosts remain subject to the
-  ordinary sandbox network prompt. No production access is configured.
+  `pypi.org` and `files.pythonhosted.org`. Other hosts need Justin's approval.
+  Manual mode uses the sandbox network prompt. In auto, Claude Code
+  [refuses unlisted hosts](https://code.claude.com/docs/en/sandbox-reference#new-hosts-and-unsandboxed-commands-by-permission-mode)
+  unless the command requests them through `allowed_domains`. After checking
+  refusals, the hook returns [`ask`](https://code.claude.com/docs/en/hooks#pretooluse)
+  for any extra hosts on Bash or Monitor, including indirect destinations.
+  The classifier can deny the command. Its approval still leaves the decision
+  to Justin in Terminal or the Mac app. The grant lasts for that command only.
+  No production access is configured.
 - A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
   `routes`, `spend`, `snapshot`, `heartbeat`, `config` and `config KEY`.
   The launcher validates every request, including those sent directly by
@@ -2287,8 +2304,10 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   commands. The chief records decisions with its authenticated MCP handles
   only on Justin's word.
 - Only the main shell-enabled chief gets the local stdio settings tool. It
-  takes the arguments following `sm config` and requests approval before
-  execution. It fixes the instance and subcommand, uses the CLI's public keys,
+  takes the arguments following `sm config`. Both modes require Justin's
+  approval on every call through `permissions.ask` and the tool's
+  [`anthropic/requiresUserInteraction` metadata](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool).
+  It fixes the instance and subcommand, uses the CLI's public keys,
   validation, locks, atomic replacement and optional restart, rejects
   `--all-instances` and redacts role tokens. Neither this tool nor the read
   socket needs a running `sm serve`. Bash and Monitor cannot use the stdio
