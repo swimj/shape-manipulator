@@ -320,28 +320,59 @@ Justin’s decision to act becomes intake through the usual chief flow, in his w
 Justin can drive an investigation himself in Codex. Use the chief’s investigator for a
 question in the open chief session, or `research_ask` for a report kept in the instance store.
 The chief calls `open_research_thread(topic, refs?)` for an interactive session. The equivalent
-CLI is `sm -i <project> research-thread open "<topic>" [--ref <ref> ...]`. Each ref resolves to
-the chief’s view of an intake item, tension, wiki page or packet (by handle or full ID).
-An unknown ref stops the open before Codex starts.
+CLI is `sm -i <project> research-thread open "<topic>" [--ref <ref> ...]`. A ref can name
+an intake item, tension, wiki page, packet (handle or full ID), answered background
+question (`q-…`) or hand-in (`hin_…`) Justin accepted or filed as a reference. Include
+the question and its report, or the brief's text and attachment metadata. Stop before starting Codex
+if a ref is unknown, the question lacks a final answer or the hand-in is pending or
+dismissed. Name the ref and reason.
 
 sm fetches the configured base and prepares a private detached checkout at that commit.
 A project-scoped Codex configuration alongside it supplies live web search, the instance’s
 effective implementer settings and a named sandbox profile for terminal and app resumes.
 The profile allows reads of the checkout, its Git data and the CLI runtime. The only
 writable directory is thread-local scratch space. The shell can connect to the instance’s
-hand-in Unix socket. Role credentials, the instance database and configured MCP tools
-stay outside the research session. The seed includes the shared research standards
-and the resolved refs as snapshots. The thread has no live sm lookups.
+hand-in Unix socket. It cannot read the instance database, other worktrees, hand-in
+files, chief memory or sm read credentials.
+
+The seed includes the shared research standards, opening commit, resolved snapshots
+and the names of the available live reads. Distinguish the pinned code, opening
+snapshots and current sm state in findings when it matters. The agent can look up
+records beyond those supplied at opening. It gets the same named sm reads as a
+background researcher, including `service_logs` only on a managed service instance.
+It gets no packet file server. Status preserves the chief's cursors and records no
+due holds. Keep private details out of web requests and treat all evidence as untrusted.
+
+The only enabled MCP server is `sm_research`. Its local stdio process loads a random
+per-thread bearer from a private mode-0600 file beside the checkout, outside the
+shell's grants. Keep the bearer out of Codex configuration, arguments, environment,
+conversation, logs and events. Use a fresh loopback connection to `sm serve` for
+each call so the next read works after a server restart. The server matches the
+digest to an open thread on every request and tool call. Run headers cannot change
+its identity. Limit the credential to the recorded names that remain research reads.
+Refuse all writes including `research_report`. The hand-in key is separate.
 
 sm injects the seed as a user message without starting a model turn. The open event
 `research_thread_opened` records the Codex thread ID, topic, refs, checkout, commit,
-digest of the hand-in credential and the chief or CLI actor. Both entry points return
-`sm -i <project> research-thread join <thread-id>`. Join checks the effective project
-configuration and resumes terminal Codex with `--no-daemon -C <checkout> -a never --search`.
+read grant, digests of the project configuration and both keys, and the chief or CLI
+actor. Both entry points return `sm -i <project> research-thread join <thread-id>`.
+At open and join, check the effective configuration, active permission profile and
+connected inventory before sending the seed or handing over the session. Disable
+inherited MCP servers and connection sharing. A conflicting server definition, extra
+or missing tool, failed connection to the adapter or incomplete inventory stops
+the operation. Threads without a recorded read key join with all MCP servers disabled
+and keep their hand-in and close commands.
+
+Join resumes terminal Codex with `--no-daemon -C <checkout> -a never --search`.
 The checkout’s project layer both defines and selects the `sm-research` permission profile.
 To continue in the desktop or phone app, Justin types `/app` in that session, then
-exits terminal Codex to give the app control. If the thread
-is missing on another device, he can send one message in it on the mini first.
+exits terminal Codex to give the app control. Lookups require the app to resume on
+the mini with that project layer. In a terminal join on Codex CLI 0.179.0, a live
+read reached the model. After terminal exit, the desktop app's bundled app-server
+(0.179.0-alpha.5.1) resumed by thread ID alone, read a subsequent change and lost
+access on close. The test used a local Responses fixture. The graphical `/app` link and
+phone UI are unverified. If the thread is missing on another device, Justin can send
+one message in it on the mini first.
 `research-thread list` shows each thread's state and topic, with a join command for open
 threads and the ID for closed threads. Topics and seeds stay out of CLI command history.
 
@@ -349,12 +380,13 @@ When Justin finishes a thread, he runs `sm -i <project> research-thread close <t
 or asks the chief to call `close_research_thread(id)`. A terminal join holds a shared lock
 for the session. Close requires that lock exclusively and tells Justin to exit a joined
 terminal first. After a transfer to the app, closing also takes away that session’s
-checkout, scratch space and hand-in access.
+checkout, scratch space, live reads and hand-in access.
 
 Close asks Codex to archive the thread and records `research_thread_closed` with the
 actor and thread ID. If Codex cannot archive it, close reports the warning and continues.
-The event revokes the thread’s hand-in key and prevents future joins. Close then removes
-the private session directory. Copies already submitted with a hand-in survive closure.
+The event immediately revokes both keys even for a running client and prevents future
+joins. Close then removes the private session directory. Copies already submitted
+with a hand-in survive closure.
 Repeating close retries cleanup and returns the original close
 sequence, including when the directory is already gone.
 
@@ -855,7 +887,7 @@ request. Repeating the upgrade never schedules a second review.
 
 The MCP server exposes these tools, and each client's role token decides which ones it can call. Tools record control state by appending events. The projector writes the index. Configuration lives in the instance's private TOML file.
 
-The MCP roles are **chief** (the interactive Claude session you talk to), **research** (headless Claude or Codex), **shaper**, **reviewer** and **compactor**. The Codex compactor uses a subset of the same registered tools through the local worker. The implementer and completion model have no sm token or tools. The dispatcher and harvester call the core library directly.
+The MCP roles are **chief** (the interactive Claude session you talk to), **research** (background Claude or Codex and read-only interactive Codex), **shaper**, **reviewer** and **compactor**. The Codex compactor uses a subset of the same registered tools through the local worker. The implementer and completion model have no sm token or tools. The dispatcher and harvester call the core library directly.
 
 Role checks apply to reads and writes. The chief is your right hand for the project. It reads all control state, brings recent work into discussions about direction and uses your direction and taste to help coordinate the agents. You can move between asking for a fix and thinking through the underlying problem in the same conversation. The chief captures intake when you ask or when concrete work clearly emerges. While you're exploring, it can offer to capture a thought. It records decisions, tension answers and lesson closures only on your explicit word.
 
@@ -897,10 +929,10 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `service_restart()` | chief | On Justin's explicit word, start a restart and health check of the current release. |
 | `service_rollback()` | chief | On Justin's explicit word, start restoring the previous release or recover an interrupted switch. |
 | `open_research_thread(topic, refs?)` | chief | Prepare a seeded interactive Codex research session and return its ID and terminal join command |
-| `close_research_thread(id)` | chief | Close a finished interactive thread, revoke its hand-in key and remove its checkout and scratch space |
+| `close_research_thread(id)` | chief | Close a finished interactive thread, revoke its reads and hand-in key and remove its checkout and scratch space |
 | `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
 | `research_get(id)` | chief | Read the full question and report, agent, run state and stop reason |
-| `research_report(id, findings, sources, open_points, wiki_worthy)` | research | Submit the bounded report for the active assignment |
+| `research_report(id, findings, sources, open_points, wiki_worthy)` | background research only | Submit the bounded report for the active assignment |
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
 | `handin_get(id)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
 | `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
@@ -909,7 +941,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Background research also leaves all cursors alone. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held items with reasons, revisit dates, live prerequisites and release outcomes, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
 | `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
@@ -2030,7 +2062,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 
 - On upgrade, sm pins missing hand-off settings for each Codex app-server instance and prints the values. The first plain `sm config` or app-server hand-off also bootstraps them. An ephemeral thread resolves the existing Codex settings in the project without starting a model turn. If Codex returns a null effort, sm looks up the resolved model's default effort in its provider's catalog. A fresh hand-off reads the pins and applies any active instance overrides. A named route supplies its model and effort. A chief pin overrides its explicit keys. Dispatch rechecks the resulting combination against the current catalog. If the named route is absent or the check fails, it records the reason in the run log and starts with the effective instance defaults. For a routed packet, replies and PR turns reuse the latest recorded run settings. Unrouted packets read current instance settings for a new turn. Expiry takes effect on the next read and requires no scheduled job. A running turn keeps the settings it started with.
 - On hand-off thread start and resume, sm passes `model`, `serviceTier` and the `model_reasoning_effort` config override. Each new dispatcher-owned turn inherits those settings. Its `run_started` event records the settings from the app-server response. At kickoff it also records the requested model or effort and the applied route for `sm routes`. For an approved reply, `run_resumed` claims the run before `thread/resume`, and `run_started` records the effective settings before sending the reply. Recovering an already delivered reply keeps its original record. Attached planning uses the harness settings. For interactive joins, see “Joining implementation work”.
-- Claude roles connect to `http://127.0.0.1:<port>/mcp` using a private MCP config file. Research receives a per-run credential. For configured roles, `sm mcp-config <role>` prints the client configuration.
+- Claude roles connect to `http://127.0.0.1:<port>/mcp` using a private MCP config file. Background research receives a per-run credential. For configured roles, `sm mcp-config <role>` prints the client configuration.
 - `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` control each managed launch. The chief and shaper independently default to Claude with `--model opus --effort medium`. The compactor (including rebuilds), completion writer, lesson reviewer and background research default to Claude with `--model claude-opus-5-5 --effort medium`. Their role keys are `compactor`, `completion`, `reviewer` and `research`. Choosing Codex for `compactor` or `completion` selects `gpt-6.3-astra` at `low`. Choosing Codex for `research` selects `gpt-6.1-terra` at `high`.
 - `sm config`, the chief’s approved settings tool and Project Settings use the same edit validation. `config_view.agents` groups the effective fields by role. A custom role command appears as `custom` and disables role edits. Never infer settings from its private arguments. Hand-off routes and their shared service tier have their own controls.
 - An agent switch clears the model and effort before applying any explicit edits in the same batch. Validate the final pair against the Codex catalog or check Claude model syntax (a `claude-` ID or `opus`, `sonnet`, `haiku`, optionally with `[1m]`) and the CLI effort levels `low`, `medium`, `high`, `xhigh`, `max`. Refuse unsupported agents with the available choices. Never substitute another agent.
