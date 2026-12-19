@@ -95,6 +95,18 @@ The chief tells you if the requested agent is unavailable. `sm status` shows the
 beside each question. Use `sm -i <project> call research_get id=q-37` to read a report.
 `sm runs` shows Claude costs and Codex token counts.
 
+To drive an investigation in Codex, ask the chief for a research thread or run
+`sm -i <project> research-thread open "Compare the options" --ref q-37`.
+Repeat `--ref` for answered questions, accepted hand-ins, filed references,
+items, tensions, packets or wiki pages. Run the returned join command on the mini.
+The checkout stays at its opening commit. Codex can look up current sm records,
+including ones you didn't name, while `sm serve` is running. It can read hand-in
+text and attachment metadata. To send a brief to the chief's inbox, ask for a hand-in.
+Exit terminal Codex before closing the thread with
+`sm -i <project> research-thread close <thread-id>`. Closing revokes both reads and
+hand-ins. See [interactive research](docs/spec.md#interactive-research-threads)
+for app handoff and verification limits.
+
 ### Choosing an agent, model and effort
 
 Run `sm -i demo config` or open **Project Settings**. Each role has three independent

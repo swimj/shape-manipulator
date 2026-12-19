@@ -27,7 +27,7 @@ from .projector import EXECUTIONS, LIVE_PACKET_STATES
 from .steering import GUIDANCE, PACKET_GUIDANCE, RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
-ALL_ROLES = (*ROLES, "research")  # Research credentials exist only for the assigned run.
+ALL_ROLES = (*ROLES, "research")  # Research credentials belong to one run or open thread.
 DIRECTION_PAGE = "direction.md"
 DIRECTION_INDEX_LINE = f"- [Direction]({DIRECTION_PAGE})\n"
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
@@ -87,6 +87,7 @@ class Caller:
     role: str
     actor: str
     hosted: bool = False  # Chief presentation only. Never changes authority or attribution.
+    read_grant: frozenset[str] | None = None
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
@@ -128,6 +129,8 @@ def handle(*roles: str, writes: bool = False) -> Callable:
                 raise RoleError(
                     f"role {caller.role!r} may not call {spec.name}; allowed: {', '.join(spec.roles)}"
                 )
+            if caller.read_grant is not None and (spec.writes or spec.name not in caller.read_grant):
+                raise RoleError(f"{spec.name} is outside the research thread's read grant")
             return fn(self, caller, *args, **kwargs)
 
         wrapper.spec = spec  # type: ignore[attr-defined]

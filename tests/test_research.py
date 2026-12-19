@@ -48,7 +48,7 @@ def test_research_instructions_match_grants(instance, configured):
     claude = json.loads(worker.argv[worker.argv.index("--agents") + 1])["investigator"]
     plan = research.plan_run(cfg, home, {"id": "q-2", "agent": "codex"}, "dummy", "run_test")
     codex = plan.app_server_config["developerInstructions"]
-    thread = research_threads.seed(cfg.name, "thread", "topic", [])
+    thread = research_threads.seed(cfg.name, "thread", "topic", [], "base-sha", research.read_handles(cfg))
 
     standards = agents.prompt("research-standards.md").strip()
     for fragment in ("each material claim", "missing or truncated", "snapshots", "live lookups",
@@ -60,8 +60,9 @@ def test_research_instructions_match_grants(instance, configured):
         assert guidance.count(standards) == 1
         return HANDLES.keys() & set(re.findall(r"\w+", guidance))
 
-    assert not mentioned_handles(thread)
-    assert all(name not in thread for name in ("packet_files", "sm_research", "chief-code", "service/logs"))
+    assert mentioned_handles(thread) == set(plan.mcp_servers["sm_research"]["enabled_tools"]) - {"research_report"}
+    assert all(name not in thread for name in ("packet_files", "chief-code", "service/logs"))
+    assert "pinned to the opening commit base-sha" in thread and "attachment metadata only" in thread
     for guidance, tools in (
         (investigator["prompt"], investigator["tools"]),
         (claude["prompt"], claude["tools"]),

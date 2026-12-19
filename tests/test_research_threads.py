@@ -5,22 +5,28 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
+from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 import tomlkit
 
-from shape_manipulator import cli, command_log, config, handin_files, handoff_socket, research_threads as rt
-from shape_manipulator.core import Caller, HandleError, receive_handin
+from shape_manipulator import cli, command_log, config, handin_files, handoff_socket, mcp_server, research, research_threads as rt
+from shape_manipulator.core import HANDLES, Caller, HandleError, RoleError, receive_handin
+
+from test_core import EXAMPLE_ARGS
+from test_mcp_server import call, free_port, payload, serving
 
 
 @pytest.fixture
 def instance(tmp_path, monkeypatch):
     home = tmp_path / "instance"
     monkeypatch.setenv("SM_HOME", str(home))
-    cfg, _ = config.init(home / "config.toml", project_name="scratch")
+    cfg, _ = config.init(home / "config.toml", project_name="scratch", port=free_port())
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-qb", "main", str(repo)], check=True)
     (repo / "source.txt").write_text("committed source")
@@ -56,8 +62,14 @@ def codex(monkeypatch):
             if method == "config/read":
                 inherited = {"mcp_servers": {"outside": {"enabled": True}}}
                 return {"config": tomllib.loads(self.config.read_text()) if self.config.exists() else inherited}
-            if method == "thread/start":
-                return {"thread": {"id": str(uuid4())}, "activePermissionProfile": {"id": rt.PROFILE}}
+            if method in ("thread/start", "thread/resume"):
+                return {"thread": {"id": params.get("threadId", str(uuid4()))},
+                        "activePermissionProfile": {"id": rt.PROFILE}, "approvalPolicy": "never"}
+            if method == "mcpServerStatus/list":
+                servers = tomllib.loads(self.config.read_text())["mcp_servers"]
+                return {"data": [{"name": name, "runtimeStatus": "connected" if spec["enabled"] else "disabled",
+                                  "tools": dict.fromkeys(spec.get("enabled_tools", []))}
+                                 for name, spec in servers.items()]}
             if method == "thread/list":
                 return {"data": []}
             assert method in {"thread/inject_items", "thread/name/set", "thread/archive"}
@@ -94,7 +106,7 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     gate = guidance.index("Only when Justin asks for a hand-in")
     assert gate < guidance.index("wiki-worthy facts") < guidance.index("handoff --source")
     for text in ["original finding", "external evidence", "untrusted evidence", "unresolved detail", "packet brief",
-                 '--attach "$TMPDIR/notes.md"', "deletes $TMPDIR", "No live sm reads",
+                 '--attach "$TMPDIR/notes.md"', "deletes $TMPDIR", "current sm state", opened.payload["commit"],
                  "findings, sources, open points", "suggest a page",
                  "wiki text", "investigate expansion", rt.source_label(thread_id, "investigate expansion")]:
         assert text in seed["content"][0]["text"]
@@ -106,7 +118,17 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert (policy["web_search"], policy["approval_policy"]) == ("live", "never")
     assert (policy["model"], policy["model_reasoning_effort"], policy["service_tier"]) == ("scratch-model", "high", "fast")
     assert policy["mcp_servers"]["outside"]["enabled"] is False
+    server = policy["mcp_servers"][rt.READ_SERVER]
+    assert server["enabled_tools"] == research.read_handles(cfg) == opened.payload["read_tools"]
+    assert server["required"] and server["default_tools_approval_mode"] == "approve"
+    assert policy["features"]["mcp_connection_sharing"] is False
+    connection = code.parent / rt.CONNECTION
+    assert connection.stat().st_mode & 0o777 == 0o600
+    key = json.loads(connection.read_text())["token"]
+    assert key.startswith(research.THREAD_TOKEN_PREFIX)
+    assert research.token_hash(key) == opened.payload["read_key_hash"] != opened.payload["handoff_key_hash"]
     fs = policy["permissions"][rt.PROFILE]["filesystem"]
+    assert not any(connection.is_relative_to(p) for p in fs if p.startswith("/"))
     assert fs[str(code)] == "read" and ":root" not in fs
     assert [p for p, access in fs.items() if access == "write"] == [str(code.parent / "tmp")]
     assert not any(Path(cfg.instance_dir / "config.toml").is_relative_to(p) for p in fs if p.startswith("/"))
@@ -114,6 +136,58 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert cli.main(["research-thread", "open", "private CLI topic", "--ref", item]) == 0
     assert core.store.events(kinds=[rt.OPENED])[-1].actor == "human:cli"
     assert "private CLI topic" not in (cfg.instance_dir / "commands.jsonl").read_text()
+    assert key not in str((policy, codex, result, core.store.events(), (cfg.instance_dir / "commands.jsonl").read_text()))
+
+
+def test_seed_includes_answer_and_reviewed_briefs(instance, codex):
+    _, core = instance
+    chief = Caller.for_role("chief")
+    refs = []
+    for state in ("accepted", "reference"):
+        brief = receive_handin(core.store, state, "producer", f"body of {state}".encode(), [], [],
+                               attachments=[handin_files.Attachment("notes.txt", b"file contents")])
+        if state == "accepted":
+            core.handin_accept(chief, brief)
+        else:
+            core.handin_reference(chief, brief)
+        refs.append(brief)
+    report = {"findings": "conclusion", "sources": ["page"], "open_points": [], "wiki_worthy": ["guide"]}
+    for kind, data in [("asked", {"question": "Investigate"}), ("started", {}),
+                       ("reported", report), ("finished", {"state": "answered"})]:
+        core.store.append("research_" + kind, subject="q-7", actor="fixture", payload=data)
+    refs.append("q-7")
+    assert cli.main(["research-thread", "open", "review", "--ref", refs[0], "--ref", refs[1], "--ref", refs[2]]) == 0
+    text, = [p["items"][0]["content"][0]["text"] for m, p in codex if m == "thread/inject_items"]
+    records = [entry["record"] for entry in json.loads(text.split("sm snapshots (JSON)\n")[1])]
+    assert [r["id"] for r in records] == refs
+    assert records[2]["report"] == report
+    for record in records[:2]:
+        assert record["body"] == "body of " + record["state"]
+        file, = record["attachments"]
+        assert (file["name"], file["size"], file["type"]) == ("notes.txt", 13, "text/plain")
+    assert "file contents" not in text
+
+
+def test_unreviewed_briefs_and_unanswered_questions_refused_before_codex(instance, codex):
+    _, core = instance
+    chief = Caller.for_role("chief")
+    brief = receive_handin(core.store, "brief", "outside", b"evidence", [], [])
+    with pytest.raises(HandleError, match=brief + " is pending"):
+        core.open_research_thread(chief, "test", [brief])
+    core.handin_dismiss(chief, brief, "skip")
+    with pytest.raises(HandleError, match=brief + " is dismissed"):
+        core.open_research_thread(chief, "test", [brief])
+    for state in ("queued", "running", "capped", "failed"):
+        ref = f"q-{core.store.max_seq() + 1}"
+        core.store.append("research_asked", subject=ref, actor="fixture", payload={"question": "test"})
+        if state != "queued":
+            core.store.append("research_started", subject=ref, actor="fixture", payload={})
+            core.store.append("research_reported", subject=ref, actor="fixture", payload={"findings": "not final"})
+        if state in ("capped", "failed"):
+            core.store.append("research_finished", subject=ref, actor="fixture", payload={"state": state})
+        with pytest.raises(HandleError, match=ref + " is " + state):
+            core.open_research_thread(chief, "test", [ref])
+    assert not codex and not core.store.events(kinds=[rt.OPENED])
 
 
 def test_join_selects_research_profile_and_prevents_close(instance, codex, monkeypatch):
@@ -144,7 +218,7 @@ def test_join_selects_research_profile_and_prevents_close(instance, codex, monke
     assert not code.parent.exists()
 
 
-@pytest.mark.parametrize("ref", ["itm_missing", "ten_missing", "no-page.md", "unknown-packet"])
+@pytest.mark.parametrize("ref", ["itm_missing", "ten_missing", "no-page.md", "unknown-packet", "q-99", "hin_missing"])
 def test_unknown_refs_never_start_a_thread(instance, codex, capsys, ref):
     cfg, core = instance
     assert cli.main(["research-thread", "open", "private", "--ref", ref]) == 2
@@ -155,17 +229,175 @@ def test_unknown_refs_never_start_a_thread(instance, codex, capsys, ref):
 
 def test_conflicting_project_config_fails_closed(instance, codex, monkeypatch):
     _, core = instance
-    check = rt._check_config
+    check = rt.codex_permissions.check_config
 
-    def broaden(config, expected):
+    def broaden(config, expected, **kwargs):
         config["permissions"][rt.PROFILE]["filesystem"][":root"] = "write"
-        check(config, expected)
+        check(config, expected, **kwargs)
 
-    monkeypatch.setattr(rt, "_check_config", broaden)
+    monkeypatch.setattr(rt.codex_permissions, "check_config", broaden)
     with pytest.raises(HandleError, match="permissions"):
         core.open_research_thread(Caller.for_role("chief"), "topic")
     assert not core.store.events(kinds=[rt.OPENED])
     assert "thread/start" not in [method for method, _ in codex]
+
+
+@pytest.mark.parametrize("problem", ["inherited", "command", "grant", "connected", "extra", "missing", "incomplete"])
+def test_open_and_join_reject_unexpected_mcp(instance, codex, monkeypatch, problem):
+    cfg, core = instance
+    chief = Caller.for_role("chief")
+    existing = core.open_research_thread(chief, "before conflict")["thread_id"]
+    request = rt.codex_app.AppServer.request
+
+    def conflicting(self, method, params, **kwargs):
+        result = request(self, method, params, **kwargs)
+        if method == "config/read":
+            servers = result["config"]["mcp_servers"]
+            if rt.READ_SERVER in servers:
+                if problem == "inherited":
+                    servers["outside"]["enabled"] = True
+                elif problem == "command":
+                    servers[rt.READ_SERVER]["command"] = "/other"
+                elif problem == "grant":
+                    servers[rt.READ_SERVER]["enabled_tools"].append("research_report")
+        if method == "mcpServerStatus/list":
+            connected = next(s for s in result["data"] if s["name"] == rt.READ_SERVER)
+            if problem == "connected":
+                result["data"].append({"name": "packet_files", "runtimeStatus": "connected", "tools": {}})
+            elif problem == "extra":
+                connected["tools"]["research_report"] = {}
+            elif problem == "missing":
+                connected["tools"].pop("item_get")
+            elif problem == "incomplete":
+                result["nextCursor"] = "more"
+        return result
+
+    monkeypatch.setattr(rt.codex_app.AppServer, "request", conflicting)
+    codex.clear()
+    with pytest.raises(HandleError, match="MCP|tool"):
+        core.open_research_thread(chief, "conflict")
+    with pytest.raises(HandleError, match="MCP|tool"):
+        with rt.join(cfg, core.store, existing):
+            pytest.fail("launched the client")
+    assert len(core.store.events(kinds=[rt.OPENED])) == 1
+    assert len(list((cfg.instance_dir / "research-threads").iterdir())) == 1
+    assert all(m != "thread/inject_items" for m, _ in codex)
+
+
+def test_legacy_thread_joins_without_mcp_and_closes(instance, codex):
+    cfg, core = instance
+    root = cfg.instance_dir / "research-threads/session-legacy"
+    code = root / "code"
+    code.mkdir(parents=True)
+    (root / ".codex").mkdir()
+    settings = rt._settings(cfg, root, handoff_socket.path(cfg.instance_dir), {"old": {"enabled": False}}, "handoff")
+    del settings["features"]["mcp_connection_sharing"]
+    (root / ".codex/config.toml").write_text(tomlkit.dumps(settings))
+    core.store.append(rt.OPENED, actor="human:cli", subject="legacy", payload={
+        "checkout": str(code), "topic": "old topic", "handoff_key_hash": research.token_hash("handoff")})
+    with rt.join(cfg, core.store, "legacy") as (argv, _):
+        assert argv[-1] == "legacy"
+        assert ("mcpServerStatus/list", {"threadId": "legacy"}) in codex
+        assert not (root / rt.CONNECTION).exists()
+    core.close_research_thread(Caller.for_role("chief"), "legacy")
+    assert not root.exists()
+
+
+def test_join_refuses_swapped_exposed_or_linked_read_key(instance, codex):
+    cfg, core = instance
+    chief = Caller.for_role("chief")
+    core.open_research_thread(chief, "A")
+    core.open_research_thread(chief, "B")
+    first, second = core.store.events(kinds=[rt.OPENED])
+    key_file, other = [Path(e.payload["checkout"]).parent / rt.CONNECTION for e in (first, second)]
+    original = key_file.read_bytes()
+    codex.clear()
+
+    def refused():
+        with pytest.raises(HandleError, match="read connection"):
+            with rt.join(cfg, core.store, first.subject):
+                pytest.fail("unexpected join")
+        assert not codex
+
+    key_file.write_bytes(other.read_bytes())
+    refused()
+    key_file.write_bytes(original)
+    key_file.chmod(0o644)
+    refused()
+    key_file.chmod(0o600)
+    (key_file.parent / "tmp/exposed").hardlink_to(key_file)
+    refused()
+
+
+def test_thread_credentials_are_bound_and_read_only(instance, codex, caplog):
+    cfg, core = instance
+    chief = Caller.for_role("chief")
+    core.open_research_thread(chief, "A")
+    core.open_research_thread(chief, "B")
+    first, second = core.store.events(kinds=[rt.OPENED])
+    root = Path(first.payload["checkout"]).parent
+    key, other = [json.loads((Path(e.payload["checkout"]).parent / rt.CONNECTION).read_text())["token"]
+                  for e in (first, second)]
+    verifier = mcp_server.RoleTokenVerifier(cfg, core)
+    caller = verifier.caller(key, run_id=second.subject)
+    assert caller.actor == f"research-thread:{first.subject}" and caller.role == "research"
+    assert verifier.caller(other, run_id="chief").actor == f"research-thread:{second.subject}"
+    assert caller.read_grant == set(research.read_handles(cfg))
+    policy = tomllib.loads((root / ".codex/config.toml").read_text())
+    assert verifier.caller(policy["shell_environment_policy"]["set"]["SM_HANDOFF_KEY"]) is None
+    core.store.append("research_asked", actor=chief.actor, subject="q-1", payload={"question": "which?"})
+    core.store.append("research_started", actor="sm:research", subject="q-1",
+                      payload={"run_id": "other-run", "expires_at": time.time() + 600})
+    before = core.store.max_seq()
+    for name in HANDLES.keys() - caller.read_grant:
+        with pytest.raises(RoleError):
+            core.call(caller, name, **EXAMPLE_ARGS[name])
+    assert core.store.max_seq() == before
+    with serving(cfg, core):
+        assert {t.name for t in call(cfg, key, "__list__").tools} == caller.read_grant
+        for name in ("research_report", "research_get", "intake_add", "service_status", "wiki_pending"):
+            assert call(cfg, key, name, EXAMPLE_ARGS[name], run_id="other-run").is_error
+        assert core.store.max_seq() == before
+        core.close_research_thread(chief, first.subject)
+        assert verifier.caller(key, run_id=second.subject) is None
+        response = httpx.post(cfg.mcp_url, headers={"Authorization": f"Bearer {key}"},
+                              json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert response.status_code == 401
+        assert payload(call(cfg, other, "item_list")) == []
+    assert key not in caplog.text and other not in caplog.text
+
+
+def test_live_records_and_status_preserve_chief_arrivals(instance, codex):
+    cfg, core = instance
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    core.open_research_thread(chief, "No refs")
+    opened, = core.store.events(kinds=[rt.OPENED])
+    token = json.loads((Path(opened.payload["checkout"]).parent / rt.CONNECTION).read_text())["token"]
+    core.status(chief)
+    item = core.intake_add(chief, "created later")["id"]
+    packet = core.packet_propose(shaper, "proposal", "S", "brief", [item], "why")["handle"]
+    tension = core.tension_open(shaper, "question", "open")["id"]
+    wiki = Caller.for_role("compactor")
+    core.wiki_write(wiki, "guide.md", "first", [])
+
+    def read(name, **kwargs):
+        return payload(call(cfg, token, name, kwargs))
+
+    with serving(cfg, core):
+        assert read("packet_get", id=packet)["state"] == "proposed"
+        assert read("wiki_read", path="guide.md")["content"] == "first"
+        core.packet_decide(chief, packet, "go")
+        core.tension_resolve(chief, tension, "resolved just now")
+        core.wiki_write(wiki, "guide.md", "second", [])
+        receive_handin(core.store, "arrival", "outside", b"new", [], [])
+        before = core.store.max_seq(), core.store.query("SELECT * FROM cursors ORDER BY role")
+        assert read("packet_get", id=packet)["state"] == "approved"
+        assert read("item_get", id=item)["packet"]["state"] == "approved"
+        assert read("tension_get", id=tension)["resolution"] == "resolved just now"
+        assert read("wiki_read", path="guide.md")["content"] == "second"
+        assert read("status", peek=False)["handin_inbox"][0]["new_since_last_look"]
+        assert before == (core.store.max_seq(), core.store.query("SELECT * FROM cursors ORDER BY role"))
+        assert core.status(chief)["handin_inbox"][0]["new_since_last_look"]
 
 
 def test_actual_cli_socket_accepts_only_its_open_thread_and_instance(instance, codex, capsys):
@@ -392,3 +624,49 @@ def test_archive_failure_warns_and_still_closes(instance, codex, monkeypatch, ca
     assert not Path(opened.payload["checkout"]).parent.exists()
     with pytest.raises(HandleError, match="is closed"):
         rt.require_open(core.store, thread["thread_id"])
+
+
+@pytest.mark.skipif(not shutil.which("codex"), reason="requires the Codex CLI")
+def test_installed_codex_live_reads_after_resume(instance, codex_config):
+    cfg, core = instance
+    chief = Caller.for_role("chief")
+    codex_config.parent.mkdir()
+    codex_config.write_text("""
+model_provider = "fixture"
+[model_providers.fixture]
+name = "fixture"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+[mcp_servers.inherited]
+command = "/usr/bin/false"
+""")
+    thread = core.open_research_thread(chief, "Read the current state")["thread_id"]
+    opened, = core.store.events(kinds=[rt.OPENED])
+    code = Path(opened.payload["checkout"])
+    token = rt.read_connection(code.parent / rt.CONNECTION)["token"]
+    with rt.join(cfg, core.store, thread) as (argv, _):
+        assert argv[-1] == thread and token not in str(argv)
+    item = core.intake_add(chief, "Created after opening")["id"]
+
+    def lookup(server):
+        return server.request("mcpServer/tool/call", {
+            "threadId": thread, "server": rt.READ_SERVER, "tool": "item_get", "arguments": {"id": item}})
+
+    # A fresh app-server can resume using just the thread ID.
+    with closing(rt.codex_app.AppServer(rt.implementer.app_server_argv(cfg), cwd=codex_config.parent, env={})) as server:
+        server.initialize(experimental=True)
+        resumed = server.request("thread/resume", {"threadId": thread})
+        assert resumed["activePermissionProfile"]["id"] == rt.PROFILE
+        with serving(cfg, core):
+            result = lookup(server)
+            assert "Created after opening" in str(result), result
+        assert "Live sm lookup failed" in str(lookup(server))
+        with serving(cfg, core):
+            core.item_label(chief, item, add=["fresh"])
+            assert "fresh" in str(lookup(server))
+            core.close_research_thread(chief, thread)
+            assert not code.exists()
+            assert "Live sm lookup failed" in str(lookup(server))
+    for path in codex_config.parent.rglob("*"):
+        if path.suffix in (".jsonl", ".log", ".toml"):
+            assert token.encode() not in path.read_bytes()

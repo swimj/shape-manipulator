@@ -5,12 +5,14 @@ Authentication: every request must carry `Authorization: Bearer <role token>`
 with 401 before any MCP handling. Each tool call then maps its own request's
 token to a role, and core.py decides whether that role may call the handle.
 
-Configured roles may send `X-SM-Run` for attribution. A research bearer identifies its own active run.
+Configured roles may send `X-SM-Run` for attribution. A research bearer identifies its own active run
+or open interactive thread.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from functools import cache
@@ -52,6 +54,17 @@ class RoleTokenVerifier:
         self.core = core
 
     def caller(self, token: str, run_id: str | None = None) -> Caller | None:
+        if token.startswith(research.THREAD_TOKEN_PREFIX):
+            row = self.core.store.query_one("""
+                SELECT subject, json_extract(payload, '$.read_tools') AS tools FROM events AS opened
+                WHERE kind='research_thread_opened' AND json_extract(payload, '$.read_key_hash')=?
+                  AND NOT EXISTS (SELECT 1 FROM events WHERE kind='research_thread_closed'
+                                  AND subject=opened.subject)
+            """, (research.token_hash(token),))
+            if not row:
+                return None
+            grant = frozenset(json.loads(row["tools"])) & set(research.read_handles(self.cfg))
+            return Caller("research", f"research-thread:{row['subject']}", read_grant=grant)
         if token.startswith(research.TOKEN_PREFIX):
             row = self.core.store.query_one("SELECT run_id FROM research_questions WHERE state='running'"
                                             " AND token_hash=? AND expires_at>?",
@@ -64,7 +77,8 @@ class RoleTokenVerifier:
         caller = self.caller(token)
         if caller is None:
             return None
-        return AccessToken(token=token, client_id=caller.role, scopes=[caller.role])
+        scopes = [caller.role] if caller.read_grant is None else ["research-thread", *caller.read_grant]
+        return AccessToken(token=token, client_id=caller.role, scopes=scopes)
 
 
 def _bearer(headers: Any) -> str | None:
@@ -131,6 +145,8 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
             settings = await asyncio.to_thread(load_for_server, core.instance_dir)
             runbook = settings.service_runbook if settings else None
             handles = available_handles(runbook)
+            if ctx.request and "research-thread" in ctx.request.auth.scopes:
+                handles = {name: spec for name, spec in handles.items() if name in ctx.request.auth.scopes}
             version = chief_guidance.tools_version(runbook)
             result["tools"] = [tool for tool in result["tools"] if tool["name"] in handles]
             for tool in result["tools"]:
@@ -144,7 +160,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         lifespan=lifespan,
         middleware=[_channel_handshake, discovery],
         token_verifier=verifier,
-        # The verifier checks both configured credentials and per-run research credentials.
+        # The verifier checks configured credentials and both kinds of research credentials.
         auth=AuthSettings(issuer_url=base, resource_server_url=f"{base}/mcp", validate_token_resource=False),
     )
 
@@ -170,12 +186,14 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def open_research_thread(ctx: Context, topic: str, refs: list[str] | None = None) -> dict:
-        """Prepare an idle read-only Codex thread for Justin to drive. Return its terminal join command. [chief]"""
+        """Prepare an idle Codex thread with live sm reads and return its terminal join command.
+        Seed with item or tension IDs, wiki paths, packet handles or IDs, answered questions (q-…)
+        and accepted hand-ins or filed references (hin_…). [chief]"""
         return await call(ctx, "open_research_thread", topic=topic, refs=refs)
 
     @registry.add_tool
     async def close_research_thread(ctx: Context, id: str) -> dict:
-        """Close Justin's finished research thread by ID, revoke its hand-in key and remove its checkout and scratch space. [chief]"""
+        """Close Justin's research thread by ID, revoke reads and hand-ins and remove its checkout and scratch space. [chief]"""
         return await call(ctx, "close_research_thread", id=id)
 
     @registry.add_tool

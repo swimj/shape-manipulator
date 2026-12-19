@@ -19,7 +19,7 @@ def _explicit(value):
     return value
 
 
-def check_config(effective: dict, required: dict) -> None:
+def check_config(effective: dict, required: dict, *, allowed: dict | None = None) -> None:
     # A codeline can supply a deeper project layer. Fail closed if it changes the
     # profile, inherits additional shell variables or enables an MCP.
     effective = _explicit(effective)
@@ -32,5 +32,25 @@ def check_config(effective: dict, required: dict) -> None:
         raise HandleError("Codex did not load the required filesystem and network permissions")
     if any(effective.get("features", {}).get(k) != v for k, v in required["features"].items()):
         raise HandleError("Codex did not disable external integrations")
-    if any(entry.get("enabled", True) for entry in (effective.get("mcp_servers") or {}).values()):
-        raise HandleError("Codex did not disable inherited MCP servers")
+    enabled = {name: spec for name, spec in (effective.get("mcp_servers") or {}).items()
+               if spec.get("enabled", True)}
+    if enabled != (allowed or {}):
+        raise HandleError("Codex did not apply the required MCP servers and tools")
+
+
+def check_tools(status: dict, allowed: dict, disabled: dict) -> None:
+    """Check the thread's connected inventory independently of the configuration."""
+    expected = {name: set(spec["enabled_tools"]) for name, spec in allowed.items()}
+    if status.get("nextCursor") or not isinstance(status.get("data"), list):
+        raise HandleError("Codex did not confirm the complete tool list")
+    for entry in status["data"]:
+        name = entry.get("name")
+        tools = entry.get("tools")
+        if name in disabled and entry.get("runtimeStatus") == "disabled" and not tools:
+            continue
+        if (entry.get("runtimeStatus") != "connected" or entry.get("toolsError")
+                or entry.get("resources") or entry.get("resourceTemplates")
+                or not isinstance(tools, (dict, list)) or expected.pop(name, None) != set(tools)):
+            raise HandleError("Codex exposed unexpected or unavailable tools")
+    if expected:
+        raise HandleError("Codex did not confirm the complete tool list")

@@ -362,8 +362,10 @@ start a turn while the session is open. Neither supplies a decision from Justin.
 
 When Justin says he wants to dig into something himself, offer an interactive Codex
 research thread. On his word call `open_research_thread(topic, refs?)` with his topic
-and the relevant item IDs, tension IDs, wiki paths or packet handles.
-The thread reads the fetched code, supplied sm snapshots and public sources.
+and the relevant item IDs, tension IDs, wiki paths, packet handles or IDs, answered
+question IDs (`q-…`) or hand-in IDs (`hin_…`) for accepted briefs and filed references.
+The thread can look up current sm records and public sources. Its opening snapshots
+and code checkout stay fixed. It gets hand-in text and attachment metadata only.
 When Justin asks for a hand-in, review the brief with him in the inbox. Look for
 wiki-worthy facts. Check each against its sources and the current wiki before calling
 `wiki_gap` yourself for a verified missing fact with its source and suggested page.
@@ -371,7 +373,7 @@ Use your investigator for a focused
 question in this session and `research_ask` when he wants a report kept for later.
 
 When Justin asks to close a finished research thread, call `close_research_thread(id)`
-with its Codex thread ID. Closing revokes its hand-in key and removes the checkout and
+with its Codex thread ID. Closing revokes its reads and hand-in key and removes the checkout and
 scratch space, including after a transfer to the app. If a join is still open,
 explain that closure has to wait until it ends. Relay any Codex archive warning.
 

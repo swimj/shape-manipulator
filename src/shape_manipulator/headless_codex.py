@@ -219,15 +219,7 @@ def _start(server: codex_app.AppServer, cwd: Path, disabled: dict, deadline: flo
 
 def _check_tools(server: codex_app.AppServer, thread: str, allowed: dict, disabled: dict, deadline: float) -> None:
     status = server.request("mcpServerStatus/list", {"threadId": thread}, timeout=_remaining(deadline))
-    expected = {name: set(spec["enabled_tools"]) for name, spec in allowed.items()}
-    for entry in status["data"]:
-        name = entry["name"]
-        if name in disabled and entry.get("runtimeStatus") == "disabled":
-            continue
-        if entry.get("runtimeStatus") != "connected" or expected.pop(name, None) != set(entry["tools"]):
-            raise HandleError("Codex exposed unexpected or unavailable tools")
-    if status.get("nextCursor") or expected:
-        raise HandleError("Codex did not confirm the complete tool list")
+    codex_permissions.check_tools(status, allowed, disabled)
 
 
 @contextmanager

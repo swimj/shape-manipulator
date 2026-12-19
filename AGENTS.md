@@ -136,12 +136,21 @@ project codebases ("codelines") and manages the work that flows into them:
   Track Claude spend and Codex tokens. Failed and capped attempts stay visible.
   Only the chief captures resulting work on Justin's word.
 - **Interactive research**: when Justin wants to investigate something himself, the chief
-  calls `open_research_thread` with his topic and optional item IDs, tensions, wiki paths
-  or packet handles. sm seeds an idle Codex thread at the fetched base. Justin runs the
+  calls `open_research_thread` with his topic and optional item IDs, tension IDs, wiki paths,
+  packet handles or IDs, answered question IDs or IDs of hand-ins he accepted or filed
+  as references.
+  Check refs before starting Codex. Include the report or the brief with attachment metadata.
+  sm seeds an idle Codex thread at the fetched base. Justin runs the
   returned `research-thread join` command in a terminal on the mini. To continue in the
   app, he types `/app` in that session and exits terminal Codex to release control. The investigator
   answers in the open chief session and background research records a report in the store.
-  The thread reads the checkout, supplied sm snapshots and public sources.
+  Distinguish the pinned checkout, supplied snapshots and live sm reads in findings.
+  Share the background researcher's named sm reads. Keep other worktrees, chief
+  memory and hand-in files out of reach. Check the effective configuration and
+  connected inventory at open and join. Only `sm_research` connects. Its stdio
+  process keeps the bearer outside Codex and the shell, and calls the instance
+  server afresh for every read. Check the digest, open state and grant on each call.
+  Threads without a read key keep all MCP servers disabled.
   Only on Justin’s word, `sm handoff` submits
   a brief through the instance server’s private Unix socket, using a thread-scoped
   credential. The sandboxed CLI reads documents from `$TMPDIR` with `--attach FILE`
@@ -151,7 +160,7 @@ project codebases ("codelines") and manages the work that flows into them:
   its sources and the wiki before recording a missing fact with `wiki_gap`.
   When Justin is finished, he runs `research-thread close <id>` or asks the chief to call
   `close_research_thread(id)`. Close refuses while a terminal join holds the lock.
-  It requests a Codex archive, records the closure and revokes the hand-in key before
+  It requests a Codex archive, records the closure and revokes both keys before
   removing the private checkout and scratch directory. Closed threads appear in the
   list and cannot be joined again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
@@ -290,6 +299,7 @@ src/shape_manipulator/
   command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
   research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
+  thread_reads.py        # private stdio adapter for a thread's scoped live sm reads
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
   handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
@@ -1109,7 +1119,7 @@ Codex app-server (the default implementer):
   context summary prompt beside the temporary catalog. Check all five values
   with `config/read` on each start. On a mismatch report only the key. Keep
   the normal Codex home and login. Send role guidance in `thread/start`.
-- Research allows live web search and two scoped MCP servers. Repeat disabled
+- Background research allows live web search and two scoped MCP servers. Repeat disabled
   entries in `thread/start` because its MCP table replaces the command-line override.
   Only this request receives the assignment bearer over private stdin.
 - The Codex compactor has 96 responses and an hour by default. Give it just
@@ -1187,10 +1197,13 @@ files listed in the repo's `.worktreeinclude`; it does not report the path in it
 
 ### Finding and reopening a Codex thread
 
-**Research join (Codex CLI 0.175.0).** `sm research-thread join` resumes at the recorded
+**Research join (Codex CLI 0.179.0).** `sm research-thread join` resumes at the recorded
 checkout with `--no-daemon -C <checkout> -a never --search`. Its project layer selects
 `default_permissions = "sm-research"`. Repeating that setting with `-c` on the command
 line causes `account/read` to fail while loading workspace requirements at TUI startup.
+With a local Responses fixture, a terminal join read an item created after open.
+After terminal exit the desktop app's bundled app-server (0.179.0-alpha.5.1) resumed
+by ID, saw a new label and lost access at close. The check covered the runtime only.
 
 **Monitoring.** Follow the run in the sm Mac app's Work view or tail the per-run log shown by
 `sm status`. sm archives an unjoined Codex hand-off when it records a PR or run failure.

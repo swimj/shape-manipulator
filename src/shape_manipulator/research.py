@@ -21,6 +21,7 @@ from .store import Store
 MAX_TURNS = 20
 MAX_SECONDS = 600
 TOKEN_PREFIX = "sm-research."
+THREAD_TOKEN_PREFIX = "sm-thread."
 WEB_TOOLS = ["WebSearch", "WebFetch"]
 FILE_TOOLS = ["mcp__packet_files__read", "mcp__packet_files__search"]
 
@@ -36,13 +37,13 @@ def packet_file_server(cfg: Config) -> dict:
     return {"type": "stdio", "command": sys.executable, "args": args}
 
 
-def _read_handles(cfg: Config) -> list[str]:
+def read_handles(cfg: Config) -> list[str]:
     return [name for name, spec in available_handles(cfg.service_runbook).items()
             if "research" in spec.roles and not spec.writes]
 
 
 def investigator_tools(cfg: Config) -> list[str]:
-    reads = [f"mcp__sm__{name}" for name in _read_handles(cfg)]
+    reads = [f"mcp__sm__{name}" for name in read_handles(cfg)]
     return [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *reads]
 
 
@@ -159,7 +160,7 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
                           mcp_servers=servers, settings=settings)
     reads = _read_guidance(code, codex=agent == "codex", service=bool(cfg.service_runbook))
     guidance = "\n".join((agents.prompt("research.md"), agents.prompt("research-standards.md"), reads))
-    ADAPTERS[agent](plan, code, guidance, [*_read_handles(cfg), "research_report"])
+    ADAPTERS[agent](plan, code, guidance, [*read_handles(cfg), "research_report"])
     return plan
 
 
