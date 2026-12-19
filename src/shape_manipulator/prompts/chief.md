@@ -145,17 +145,25 @@ Start with compact `status` without `since_seq` if you don't know this conversat
 last point. Save the returned `through_seq` in this conversation and its compaction
 summary. Pass it as `since_seq` on later checks, including the one compact `status`
 check after compaction. Replace it only after reading the whole digest. Keep peeks,
-notice lookups and points from other conversations separate. Fetch details only as needed. Use `wiki_read` for the index
+notice lookups and points from other conversations separate. If a status page
+expires, repeat the check from that last point or use `since_seq=0` if unknown.
+
+For any read with `next_after`, keep the arguments and pass that value unchanged as
+`after` until null for complete coverage. Always finish status and the candidate
+review at sync. Join slices of the named `field` in offset order. For `fragment_json`
+join before interpreting the JSON. Read the whole document before editing it.
+For a marked event payload preview, call `event_query(payload_seq=...)` with its seq.
+
+Fetch details only as needed. Use `wiki_read` for the index
 and relevant pages. Go straight to a known ID or handle with `item_get`, `packet_get`,
 `tension_get`, `handin_get` or `research_get`.
 
 Use `item_list` to scan open and held intake. Narrow by label or state when known.
 `packet_list` covers unfinished work and counts finished packets. Choose a state
-such as `merged` for history. For either list, check `total` and keep the same filters
-while passing `next_after` as `after` until null when you need complete coverage.
+such as `merged` for history. Check `total` before drawing conclusions from a list.
 
 Read the original before relying on a field marked `truncated`. Use the record's ID
-or handle. For a shortened notice with `notice_seq`, pass that value to `status` for
+or handle. For `notice_seq`, call `status` without `since_seq` for
 the original text even after the next look. For a PR reply, match `finished_seq`
 in `packet_get.pr_feedback`. The packet includes its whole brief and item previews.
 Use `full=true` on `packet_get` only when you need all its source items together.

@@ -166,3 +166,29 @@ def test_implicit_repo_and_private_cli_history(packet, gh, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["content"] == gh["content"].decode()
     history = (tmp_path / "commands.jsonl").read_text()
     assert gh["path"] not in history and gh["content"].decode().strip() not in history
+
+
+def test_chief_pages_preserve_redaction_and_check_head(packet, gh):
+    from shape_manipulator.chief_pages import ChiefPages
+    from test_chief_pages import collect
+
+    core, p = packet
+    link(core, p)
+    pager = ChiefPages()
+
+    def read(after):
+        return pager.read(core, CHIEF, "pr_read", {"id": p["id"], "after": after})
+
+    gh["meta"].update(files=[{"path": str(i) * 100} for i in range(200)], changedFiles=200, body="ü" * 16000)
+    gh["diff"] = b"+" * 30000 + b"Bearer private-value"
+    result = collect(read)
+    assert result["diff"] == "+" * 30000 + "Bearer [redacted]"
+    assert result["body"] == gh["meta"]["body"] and len(result["files"]) == 200
+    gh["path"] = "blob"
+    gh["content"] = b"\xff" * 30000
+    file = collect(lambda after: pager.read(core, CHIEF, "pr_read", {"id": p["id"], "path": "blob", "after": after}))
+    assert base64.b64decode(file["content"]) == gh["content"]
+    first = read(0)
+    gh["meta"]["headRefOid"] = gh["tips"]["headRefOid"] = "d" * 40
+    with pytest.raises(HandleError, match="changed"):
+        read(first["next_after"])

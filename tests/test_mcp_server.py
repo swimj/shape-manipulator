@@ -148,14 +148,14 @@ def test_reference_review_and_private_citations(tmp_path):
         args = {"path": "DIGEST.md", "content": "For gardeners", "provenance": "Private interview"}
         for bad in ("hin_unknown", pending):
             assert call(cfg, "chief", "context_write", dict(args, source_ids=[source, bad])).is_error
-        assert not folder.exists() and not chief("reference_list")[0]["referenced_by"]
+        assert not folder.exists() and not chief("reference_list")["references"][0]["referenced_by"]
         chief("context_write", **args, source_ids=[source])
         assert call(cfg, "chief", "context_delete", {"path": args["path"], "source_ids": ["unknown"]}).is_error
         for file in folder.iterdir():
             assert source not in file.read_text() and "Private" not in file.read_text()
         assert source not in str(payload(call(cfg, "shaper", "shaper_context")))
         chief("context_delete", path=args["path"], source_ids=[source])
-        assert [r["kind"] for r in chief("reference_list")[0]["referenced_by"]] == [
+        assert [r["kind"] for r in chief("reference_list")["references"][0]["referenced_by"]] == [
             "context_written", "context_deleted"]
     core.store.close()
 
@@ -750,7 +750,7 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
     assert cli.main(["verify"]) == 0
     with serving(cfg, core):
         history = payload(call(cfg, "chief", "command_history", {"command": "verify", "limit": 1}))
-        assert len(history) == 1 and history[0]["exit_code"] == 0
+        assert history["total"] == 1 and history["commands"][0]["exit_code"] == 0
         assert call(cfg, "chief", "command_history", {"limit": 51}).is_error
         view = payload(call(cfg, "chief", "config_view"))
         assert path.read_bytes() == config_bytes
@@ -778,7 +778,8 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
         go, = second["events"]
         assert go["kind"] == "packet_go" and go["actor"] == "human:chief" and go["subject"] == packet["id"]
         assert go["ts"] and go["payload"]["execution"] == "handoff" and second["next_after"] is None
-        assert payload(call(cfg, "chief", "event_query", {"kinds": "packet_go"})) == second
+        assert first["total"] == second["total"] == 2
+        assert payload(call(cfg, "chief", "event_query", {"kinds": "packet_go"})) == {**second, "total": 1}
         assert call(cfg, "chief", "event_query", {"limit": 51}).is_error
 
         empty = payload(call(cfg, "chief", "handoff_run", {"id": packet["id"]}))
@@ -1428,7 +1429,7 @@ def test_reviewer_tick_skips_ineligible_lessons_and_records_drafts_over_mcp(tmp_
         assert call(cfg, "reviewer", "lesson_edit", args).is_error
         assert payload(call(cfg, "chief", "lesson_edit", args))["id"] == lesson
         assert cli.main(tick) == 0
-        proposal, = payload(call(cfg, "chief", "lesson_proposal_list"))
+        proposal, = payload(call(cfg, "chief", "lesson_proposal_list"))["proposals"]
         assert proposal["draft"] == "The release job now owns packaging."
         digest, = payload(call(cfg, "chief", "status"))["lesson_proposals"]
         assert digest["lesson_id"] == lesson and "draft" not in digest
@@ -1534,7 +1535,7 @@ def test_candidate_backlog_across_chief_clients(tmp_path, monkeypatch):
         async with Client(transport) as client:
             digest = payload(await client.call_tool("status", {}))["context_candidates"]
             assert digest == {"count": 1, "open": [{"id": cid, "target": "project", "change": "A " + "x" * 97 + "…"}]}
-            entry, = payload(await client.call_tool("candidate_list", {}))
+            entry, = payload(await client.call_tool("candidate_list", {}))["candidates"]
             assert entry["change"] == change and entry["evidence"][0]["refs"] == ["source"]
             payload(await client.call_tool("candidate_edit", {"id": cid, "change": "New wording"}))
             payload(await client.call_tool("candidate_review", {"id": cid, "outcome": "kept"}))
@@ -1545,7 +1546,7 @@ def test_candidate_backlog_across_chief_clients(tmp_path, monkeypatch):
         cid = payload(call(cfg, "chief", "candidate_add", args))["id"]
         assert call(cfg, "shaper", "candidate_list").is_error
         asyncio.run(hosted_review(cid))
-        entry, = payload(call(cfg, "chief", "candidate_list"))
+        entry, = payload(call(cfg, "chief", "candidate_list"))["candidates"]
         assert entry["id"] == cid and entry["change"] == "New wording" and entry["reviewed_at"]
     core.store.close()
 
@@ -1569,7 +1570,9 @@ def test_compact_reads_over_mcp(tmp_path):
         assert row["handle"] == packet["handle"]
         assert read("packet_get", id=row["handle"])["items"][0]["truncated"] == ["text"]
         assert read("packet_get", id=row["id"], full=True)["items"][0]["text"] == text
+        point = read("status")["through_seq"]
         core.packet_decide(Caller("chief", "human:app"), row["id"], "go", text)
+        assert read("status", since_seq=point)["app_actions_since_last_look"]
         notice, = read("status")["app_actions_since_last_look"]
         assert read("status", notice_seq=notice["notice_seq"])["note"] == text
         assert read("status")["app_actions_since_last_look"] == []

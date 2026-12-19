@@ -107,7 +107,7 @@ def _compact_codex(cfg: Config, store: Store, run: agents.RunPlan, through: int,
                 raise HandleError("Use the starting sequence")
             return core.wiki_pending(caller, through)
         if name == "wiki_read":
-            return core.wiki_read(caller, **args)
+            return core.wiki_read(caller, path=args.get("path"))
         if name != "wiki_publish" or args["through_seq"] != through or (batch and args != batch):
             raise HandleError("Submit one batch for this run")
         batch = args

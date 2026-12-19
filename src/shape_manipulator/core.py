@@ -24,6 +24,7 @@ from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
 from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS, FINISHED_PACKET_STATES, LIVE_PACKET_STATES, OPEN_PACKET
+from .read_limits import DEFAULT_ROWS, MAX_ROWS
 from .steering import GUIDANCE, PACKET_GUIDANCE, RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
@@ -90,6 +91,7 @@ class Caller:
     actor: str
     hosted: bool = False  # Chief presentation only. Never changes authority or attribution.
     tool_grant: frozenset[str] | None = None
+    paged: bool = False  # Chief MCP presentation supplies its own outer page budget.
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
@@ -723,21 +725,29 @@ class Core:
             raise HandleError("Could not read the instance configuration") from exc
 
     @handle("chief", "research")
-    def command_history(self, caller: Caller, command: str | None = None, limit: int = 20) -> list[dict]:
-        _require(type(limit) is int and 1 <= limit <= command_log.MAX_RECORDS,
-                 f"limit must be between 1 and {command_log.MAX_RECORDS}")
+    def command_history(self, caller: Caller, command: str | None = None, limit: int = DEFAULT_ROWS) -> list[dict]:
+        _require(type(limit) is int and 1 <= limit <= MAX_ROWS,
+                 f"limit must be between 1 and {MAX_ROWS}")
         _require(command is None or isinstance(command, str), "command must be a string")
         try:
-            return command_log.recent(self.instance_dir, command, limit)
+            return command_log.recent(self.instance_dir, command, None if caller.paged else limit)
         except OSError as exc:
             raise HandleError("Could not read the instance command history") from exc
 
     @handle("chief", "research")
     def event_query(self, caller: Caller, kinds: str | list[str] | None = None, subject: str | None = None,
-                    after: int = 0, limit: int = 20, since: str | None = None) -> dict[str, Any]:
+                    after: int = 0, limit: int = DEFAULT_ROWS, since: str | None = None,
+                    payload_seq: int | None = None) -> dict[str, Any]:
+        if payload_seq is not None:
+            _require(caller.role == "chief", "payload_seq is only available to the chief")
+            _require(type(payload_seq) is int and 0 < payload_seq < 2**63, "expected an event sequence")
+            _require(not after and kinds is None and subject is None and since is None, "use payload_seq alone")
+            row = self.store.query_one("SELECT payload FROM events WHERE seq=?", (payload_seq,))
+            _require(row is not None, "no such event")
+            return {"seq": payload_seq, "payload_json": row[0]}
         _require(type(after) is int and 0 <= after <= 2**63 - 1, "after must be a nonnegative SQLite sequence")
-        _require(type(limit) is int and 1 <= limit <= inspection.MAX_EVENTS,
-                 f"limit must be between 1 and {inspection.MAX_EVENTS}")
+        _require(type(limit) is int and 1 <= limit <= MAX_ROWS,
+                 f"limit must be between 1 and {MAX_ROWS}")
         filters = [kinds] if isinstance(kinds, str) else kinds
         if filters is not None:
             _require(isinstance(filters, list) and filters and all(isinstance(k, str) and k for k in filters),
@@ -746,7 +756,7 @@ class Core:
         if since is not None:
             since = _utc_timestamp(since, "since")
         return inspection.event_page(self.store, filters or [], subject, after, limit, since,
-                                     include_candidates=caller.role == "chief")
+                                     include_candidates=caller.role == "chief", count=caller.paged)
 
     @handle("chief", "research")
     def handoff_run(self, caller: Caller, id: str, lines: int = 40) -> dict[str, Any]:
@@ -820,7 +830,7 @@ class Core:
         _require(packet["pr_url"], "This packet has no recorded PR")
         _require(type(diff) is bool, "diff must be a boolean")
         try:
-            return inspection.pr_read(self.instance_dir, packet["pr_url"], path, diff)
+            return inspection.pr_read(self.instance_dir, packet["pr_url"], path, diff, paged=caller.paged)
         except inspection.PRReadError as exc:
             raise HandleError(str(exc)) from None
         except (OSError, KeyError, TypeError, ValueError, SystemExit):
@@ -1375,7 +1385,7 @@ class Core:
 
     def _page(self, table: str, where: str, params: list, after: int, limit: int) -> tuple[list[dict], dict]:
         _require(type(after) is int and 0 <= after < 2**63, "after must be a nonnegative sequence")
-        _require(type(limit) is int and 1 <= limit <= 50, "limit must be from 1 to 50")
+        _require(type(limit) is int and 1 <= limit <= MAX_ROWS, f"limit must be from 1 to {MAX_ROWS}")
         # One creation event per record. Count all matches, including earlier pages.
         sql = f"FROM {table} WHERE {where}"
         total = self.store.query_one(f"SELECT count(*) {sql}", params)[0]
@@ -1386,7 +1396,7 @@ class Core:
         return rows, {"total": total, "next_after": rows[-1]["created_seq"] if more else None}
 
     @handle("chief", "shaper", "compactor", "research")
-    def packet_list(self, caller: Caller, state: str | None = None, after: int = 0, limit: int = 20,
+    def packet_list(self, caller: Caller, state: str | None = None, after: int = 0, limit: int = DEFAULT_ROWS,
                     full: bool = False) -> dict[str, Any]:
         where, params = (OPEN_PACKET, []) if state is None else ("state = ?", [state])
         with self.store.transaction():
@@ -1396,6 +1406,8 @@ class Core:
                     f"SELECT state, count(*) FROM packets WHERE NOT ({OPEN_PACKET}) GROUP BY state"
                 ))
                 page["finished_counts"] = {key: counts.get(key, 0) for key in FINISHED_PACKET_STATES}
+        if caller.paged:
+            page["_positions"] = [r["created_seq"] for r in rows]
         summary = self._summary if full else self._compact_packet
         return {**page, "packets": [summary(p) for p in rows]}
 
@@ -1533,7 +1545,7 @@ class Core:
 
     @handle("chief", "shaper", "research")
     def item_list(self, caller: Caller, state: str | None = None, label: str | None = None,
-                  after: int = 0, limit: int = 20, full: bool = False) -> dict[str, Any]:
+                  after: int = 0, limit: int = DEFAULT_ROWS, full: bool = False) -> dict[str, Any]:
         if state is None:
             states: tuple[str, ...] = ("open", "held")
         else:
@@ -1548,6 +1560,8 @@ class Core:
             rows, page = self._page("items", sql, params, after, limit)
         out = []
         detailed = full or caller.role == "shaper"
+        if caller.paged:
+            page["_positions"] = [r["created_seq"] for r in rows]
         for item in rows:
             if detailed:
                 view = self._item_view(item)
@@ -1629,7 +1643,7 @@ class Core:
         return {"id": id, "state": "resolved", "follow_up_ids": item_ids, "seq": ev.seq}
 
     @handle("chief", "research")
-    def followup_list(self, caller: Caller, limit: int = 50) -> list[dict[str, Any]]:
+    def followup_list(self, caller: Caller, limit: int = MAX_ROWS) -> list[dict[str, Any]]:
         """Follow-ups banked from merged work, newest first. They don't go to intake: Justin
         reviews them with the chief, and any worth doing become intake in his words."""
         _require(isinstance(limit, int) and limit > 0, "limit must be a positive integer")
@@ -1643,7 +1657,7 @@ class Core:
             out.append({"packet": e.subject, "handle": p.get("handle"), "title": p.get("title"),
                         "merged_at": e.ts, "prs": completion.get("prs") or [e.payload.get("pr_url")],
                         "follow_ups": follow_ups})
-            if len(out) >= limit:
+            if not caller.paged and len(out) >= limit:
                 break
         return out
 

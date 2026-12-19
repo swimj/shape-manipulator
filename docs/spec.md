@@ -821,7 +821,7 @@ On a delivery error, failed turn, missing or unreadable report or conflicting ev
 record a reason and any reply without claiming a successful outcome. A verified push
 carries its SHA in `result`. Events with only `result` or `reason` replay as recorded.
 `packet_get.pr_feedback` lists all completed exchanges in order, including after merge.
-The chief catches up from `status.pr_feedback_since_last_look`. Only a regular chief
+The chief catches up from `status.pr_feedback_since_last_look`. Only a plain chief
 status read advances `chief:pr_feedback`. Both CLI status formats preserve this cursor.
 
 Snapshot version 1 exposes optional `feedback_stage`, `feedback_outcome`, `feedback_reply`
@@ -1081,22 +1081,33 @@ interval from the time of the action. Moving the appointment stores the agreed t
 
 ### Compact reads
 
-The chief starts with compact `status`. After compaction it uses the conversation
-summary and one compact status check, then requests specific records as needed.
+When a conversation has no checkpoint, the chief starts with a plain compact
+`status`. Save its `through_seq` in the conversation and its compaction summary.
+On later checks pass that value as `since_seq`. The chief receives all current
+requests and notices strictly after that point, including completions, PR replies,
+app actions, research answers and due holds. Hand-in and research arrival flags
+and interactive thread outcomes use the same boundary. Zero starts at the
+beginning. Reject negative or future points and combinations with `notice_seq`.
+
+Only a plain, non-peeking chief check advances shared chief cursors. A checkpoint
+check reads independently of them. Both observe due holds once under the write
+lock. The observation, delta reads and `through_seq` share the transaction, so a
+later commit remains eligible on the next check. A peek leaves observations and
+cursors alone. Omit `since_seq` on a peek to include older research answers.
 The investigator shares the chief's defaults and always peeks. Research reads
 use compact defaults and preserve the chief's cursors. The shaper receives full
 intake in its context, item pages and packet reads. The CLI uses a full peek
 for JSON status. The Mac snapshot and research thread opening records retain
 full detail. Opening a thread requests `packet_get(full=true)` for packet refs.
 
-Status never pages or drops requests to meet a character target. It keeps every
+The digest keeps every
 decision, discussion, stopped run, ready plan, tension, due hold, pending hand-in,
 lesson proposal and due sync visible. Compact entries keep identifiers and mark
 shortened prose with an ellipsis and a `truncated` list of field names. Each
 intake preview takes up to 120 characters from the stored text including the
 ellipsis. Before judging overlap, the chief reads the full item by ID.
 
-A regular status check acknowledges each unseen notice once, even when shortened.
+A plain chief check acknowledges each unseen notice once, even when shortened.
 Read PR feedback by packet handle and `finished_seq`, research by question ID and
 hand-ins by ID. A clipped app note, completion summary or hold notice carries
 `notice_seq`. Pass it to `status` for the original text alone, even after another
@@ -1112,28 +1123,57 @@ include all unfinished states, including failed. `finished_counts` gives separat
 counts for merged, rejected, abandoned and dismissed. Request each state by name
 to page through it. `full=true` expands a page without changing membership.
 
+#### Chief MCP page budgets
+
+Apply `read_limits.py` at the chief MCP boundary, including investigator reads.
+The CLI, Mac snapshots, research, shaper, reviewer and compactor keep their own
+contracts. Each paged read returns up to 24 KiB of JSON, measured with indentation
+and Unicode escaping. Keep filters and pass `next_after` unchanged as `after` until
+null. A row limit is an upper bound. Lists include `total` across the filter.
+Use 20 rows by default (50 for follow-ups) and at most 50.
+
+Events, items and packets advance by sequence. Other lists advance by position
+in the current results. Commands and follow-ups are newest first. Tensions,
+lessons, proposals, candidates and references follow creation order. Diagnostics
+follow declaration order. Recheck a changing list before acting on it. Chief list
+keys are `events`, `items`, `packets`, `commands`, `followups`, `tensions`,
+`lessons`, `proposals`, `candidates`, `references` and `diagnostics`.
+
+A large row or detail returns the named `field` in character slices with
+`offset`, `total_chars` and `truncated`. A list slice names the `collection` and
+`row_after`. Join slices in order, parsing `fragment_json` only after joining
+when several fields or nested data need splitting. A changed record invalidates
+a slice continuation. Check `next_after` even for explicit full reads. Read all
+slices before editing a document or reviewing a brief.
+
+An oversized status travels in pages from one frozen digest. Combine repeated
+lists in order. Each page gives its number and `total_pages`. Finish all pages
+before saving the new `through_seq`. Continuations skip observation and cursor
+writes. The server keeps the latest 16 oversized digests in memory. After eviction
+or restart repeat from the last completed checkpoint or zero if unknown.
+
 | Tool | Roles | Effect |
 | --- | --- | --- |
 | `chief_reload(tools_version?)` | chief | Return the current prompt for this surface, MCP instructions and guidance version with a supersession notice. Missing or stale tool stamps get the surface's restart advice. |
 | `chief_refresh()` | chief | Fetch the configured base for code research and return the published path, ref, commit and UTC check time |
-| `chief_launch(launch_id?)` | chief | Read the boot identified by SessionStart. Omit the ID for the instance's latest attempt. The result links to the previous boot of the same Claude conversation. |
-| `candidate_list(include_closed?, id?)` | chief | Full open candidates in creation order. Include closed records with `include_closed=true`. A single ID returns that candidate in any state with its event history. |
+| `chief_launch(launch_id?, after?)` | chief | Read the boot identified by SessionStart. Omit the ID for the instance's latest attempt. The result links to the previous boot of the same Claude conversation. |
+| `candidate_list(include_closed?, id?, limit?, after?)` | chief | Full open candidates in creation order. Include closed records with `include_closed=true`. A single ID returns that candidate in any state with its event history. |
 | `candidate_add(target, change, reason, prompted_by, refs?)` | chief | Note a possible change to `project` or `direction` without approval. |
 | `candidate_edit(id, change?, target?, reason?, prompted_by?, refs?)` | chief | Reword or retarget an open candidate. Supply reason and prompted_by together with optional refs to append evidence. |
 | `candidate_review(id, outcome, note?)` | chief | Record Justin's choice of `kept`, `adopted` or `dropped`. Closing requires a short note. |
 | `candidate_merge(id, duplicate_id)` | chief | On Justin's word, combine two open candidates with the same target. Keep the first ID open. |
 | `sync_schedule(at?, outcome?)` | chief | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"`. Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. |
 | `sync_set_interval(days)` | chief | Set Justin's chosen recurrence in the instance config. The next held or skipped sync uses it. |
-| `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. Missing route fields are omitted. An unset service tier is null. Notification commands appear only as enabled or disabled. |
-| `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
-| `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Research skips the candidate ledger. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
+| `config_view(after?)` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. Missing route fields are omitted. An unset service tier is null. Notification commands appear only as enabled or disabled. |
+| `command_history(command?, limit?, after?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
+| `event_query(kinds?, subject?, after?, limit?, since?, payload_seq?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Research skips the candidate ledger. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. Chiefs can page the original JSON with `payload_seq` alone. |
 | `pr_feedback(id, message)` | chief | Send Justin’s exact words to an unjoined Codex hand-off by handle or full id. Ask for an answer or check on an open or merged PR. Changes require an open PR. |
-| `pr_read(id, path?, diff?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
+| `pr_read(id, path?, diff?, after?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The investigator can page the redacted result. GitHub omissions still set `files_truncated`. Research and CLI excerpts allow 8 KiB each for body and paths and 16 KiB for a diff or file. Binary files use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
-| `handoff_run(id, lines?)` | chief, research | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
-| `diagnostic_list()` | chief, research | List the deployed app's declared diagnostics, usage, parameter descriptions and approval refusals. |
+| `handoff_run(id, lines?, after?)` | chief, research | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
+| `diagnostic_list(limit?, after?)` | chief, research | List the deployed app's declared diagnostics, usage, parameter descriptions and approval refusals. |
 | `diagnostic_call(endpoint, params?)` | chief, research | Query a named diagnostic with declared string parameters. Return the endpoint name, status and UTF-8 body as live untrusted evidence. |
-| `service_status()` | chief | Inspect the local job, current and previous releases, selected deploy commit, latest deploy, requested action and recovery. |
+| `service_status(after?)` | chief | Inspect the local job, current and previous releases, selected deploy commit, latest deploy, requested action and recovery. |
 | `service_logs(lines?)` | chief, research | Read the combined service log tail. Default 40 lines, maximum 200 within a 16 KiB read budget. |
 | `service_deploy(commit?)` | chief | On Justin's explicit word, start deploying the fetched base tip or the requested reachable SHA. |
 | `service_restart()` | chief | On Justin's explicit word, start a restart and health check of the current release. |
@@ -1141,20 +1181,20 @@ to page through it. `full=true` expands a page without changing membership.
 | `open_research_thread(title, framing, refs?, idle?)` | chief | Investigate Justin's framing in a new interactive Codex thread or seed it idle. Return the state, ID and terminal join command |
 | `close_research_thread(id)` | chief | Stop and close an unjoined interactive thread, revoke its reads and hand-in key and remove its checkout and scratch space |
 | `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
-| `research_get(id)` | chief | Read the full question and report, agent, run state and stop reason |
+| `research_get(id, after?)` | chief | Read the full question and report, agent, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | background research only | Submit the bounded report for the active assignment |
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
-| `handin_get(id)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
+| `handin_get(id, after?)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
 | `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain unpinned files for 30 days |
 | `handin_reference(id, note?)` | chief | On Justin's word, file a pending brief as a private reference source |
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
-| `reference_list()` | chief, research | List reference sources, their files, retention and historical citations |
+| `reference_list(limit?, after?)` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves all cursors. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
-| `item_list(state?, label?, after?, limit?, full?)` / `item_get(id)` | chief, shaper, research | List intake previews with state, labels and hold dates. Full reads include text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
-| `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
-| `packet_get(id, full?)` | all MCP roles | Read a packet by full id or handle, including its full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
+| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when since_seq is absent. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `item_list(state?, label?, after?, limit?, full?)` / `item_get(id, after?)` | chief, shaper, research | List intake previews with state, labels and hold dates. Full reads include text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
+| `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
+| `packet_get(id, full?, after?)` | all MCP roles | Read a packet by full id or handle, including its full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
 | `packet_list(state?, after?, limit?, full?)` | chief, shaper, compactor, research | Page through unfinished packets or a single state. Use `full=true` for detailed summaries including decision notes |
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred hand-off before go. |
@@ -1164,13 +1204,13 @@ to page through it. `full=true` expands a page without changing membership.
 | `intervention_log(packet_id, what_happened, why_premature)` | chief | records premature_delegation and returns the active lesson's ID |
 | `lesson_edit(id, what_happened?, why_premature?)` | chief | revise one or both fields of an active lesson on Justin's explicit word and return the lesson ID |
 | `lesson_close(id, outcome, note)` | chief | records lesson_integrated or lesson_dropped on Justin's decision |
-| `lesson_list(state?)` | chief, shaper, research | lists lessons in the requested state (active by default), with the closure note and actor when closed |
+| `lesson_list(state?, limit?, after?)` | chief, shaper, research | lists lessons in the requested state (active by default), with the closure note and actor when closed |
 | `review_context()` | reviewer | eligible lessons, prior declines and notes, sm guidance filenames and history boundary |
 | `review_history(after, through)` / `review_guidance(filename)` | reviewer | paged intervening events across packets, or one installed sm prompt |
 | `lesson_propose(id, outcome, rationale, draft, issue_title?)` | reviewer | record one pending draft for an eligible lesson |
-| `lesson_proposal_list()` | chief, research | full pending drafts and approved upstream issues awaiting filing |
+| `lesson_proposal_list(limit?, after?)` | chief, research | full pending drafts and approved upstream issues awaiting filing |
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
-| `followup_list(limit?)` | chief, research | follow-ups banked in merged packets' completion records, newest first |
+| `followup_list(limit?, limit?, after?)` | chief, research | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
 | `shaper_context()` | shaper | New shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted outside briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?)` | shaper | packet_proposed moves items to in_packet. Mark shared items partial on every packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
@@ -1188,11 +1228,11 @@ to page through it. `full=true` expands a page without changing membership.
 | `item_drop(id, reason)` | chief | On Justin's explicit word, append item_dropped with his nonblank reason for retiring an open or held item |
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
-| `context_read(path?, history?)` | all MCP roles | Read the generated index or a document and the current context version. Set `history=true` for the index change log or full revisions at that path, including deletions. |
+| `context_read(path?, history?, after?)` | all MCP roles | Read the generated index or a document and the current context version. Set `history=true` for the index change log or full revisions at that path, including deletions. |
 | `context_write(path, content, description?, provenance?, source_ids?)` | chief | On Justin's word, create or replace the complete Markdown. Supply the index description for a new tier-2 document. |
 | `context_delete(path, provenance?, source_ids?)` | chief | On Justin's word, remove the document and its index entry. |
 | `context_bind(enabled?)` | chief | On Justin's word, bind this clone to its context folder. Pass false to unbind. |
-| `wiki_read(path?)` | all MCP roles | the index page with no path, else that page |
+| `wiki_read(path?, after?)` | all MCP roles | the index page with no path, else that page |
 | `direction_write(content)` | chief | page_written for direction.md in Justin's words on his request. Adds its index link in the same transaction if needed. |
 | `wiki_gap(missing, found_at, page?)` | chief, shaper | Record a missing fact, where it was found and the suggested page in `gap_reported`. |
 | `wiki_pending()` | compactor | completion deltas and reported gaps awaiting ingestion |
@@ -1811,7 +1851,7 @@ Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for
 
 Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` on the mini over SSH. App commands include `--seen-through` with the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. The decision runs once in its own SSH process. Rebase PR has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any CLI error.
 
-From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted. The chief’s `status.app_actions_since_last_look` lists decisions, priority changes and rebase requests in event order with handle, title, action, note and UTC time. The chief mentions these to Justin and flags conflicts with their discussion. A regular chief status read advances `chief:app_actions` in the digest transaction. A peek, plain `sm status` and `sm status --json` preserve this cursor.
+From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted. The chief’s `status.app_actions_since_last_look` lists decisions, priority changes and rebase requests in event order with handle, title, action, note and UTC time. The chief mentions these to Justin and flags conflicts with their discussion. A plain chief status read advances `chief:app_actions` in the digest transaction. A peek, plain `sm status` and `sm status --json` preserve this cursor.
 
 When a packet has an attach command, its page displays the command in monospaced text beside a copy icon. Clicking either copies the full command to the Mac clipboard. “Copied” replaces the icon for 1.5 seconds after each click.
 
