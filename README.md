@@ -125,6 +125,20 @@ minutes and ends when you join.
 The checkout stays at its opening commit. Codex can look up current sm records,
 including ones you didn't name, while `sm serve` is running. It can read hand-in
 text and attachment metadata. To send a brief to the chief's inbox, ask for a hand-in.
+
+You can name an ordinary file on the mini in the framing or upload it later.
+Research threads can read most local files. Common credential paths are blocked.
+Codex can write and run scripts in its scratch folder and give you the full path
+to an HTML page or picture. Save anything you need before closing the thread.
+
+An unattended turn reports what needs your approval. After you join, ask Codex
+to request approval for a blocked command, such as a write outside scratch or
+a shell website request. A 403 alone won't prompt. Ask for network access for
+that command. **Yes, proceed** allows it once, with access to any host if you
+grant network. **No** or Escape blocks it and can interrupt the turn.
+Choosing **Don’t ask again** for a command prefix can carry your approval into
+other threads and future sessions.
+
 Exit terminal Codex before closing the thread with
 `sm -i <project> research-thread close <thread-id>`. Closing revokes both reads and
 hand-ins. See [interactive research](docs/spec.md#interactive-research-threads)

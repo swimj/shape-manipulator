@@ -3,7 +3,7 @@
 import fcntl
 import os
 import stat
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -35,6 +35,23 @@ def _with_trust(source: bytes, key: str) -> bytes:
 
 
 def trust_worktree(worktree: Path) -> None:
+    _update_project(worktree, _with_trust)
+
+
+def forget_test_worktree(worktree: Path) -> None:
+    """Remove only a disposable test project's unmodified trust entry."""
+    def remove(source: bytes, key: str) -> bytes:
+        doc = tomlkit.parse(source.decode("utf-8"))
+        projects = doc.get("projects", {})
+        if projects.get(key) != {"trust_level": "trusted"}:
+            return source
+        del projects[key]
+        return doc.as_string().encode()
+
+    _update_project(worktree, remove)
+
+
+def _update_project(worktree: Path, edit: Callable[[bytes, str], bytes]) -> None:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     config = (home / "config.toml").resolve()  # retain a dotfile manager's symlink
     config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -49,7 +66,7 @@ def trust_worktree(worktree: Path) -> None:
         except FileNotFoundError:
             source, mode = b"", 0o600
         try:
-            updated = _with_trust(source, str(worktree))
+            updated = edit(source, str(worktree))
         except (TOMLKitError, ValueError) as exc:
             raise ValueError(f"invalid Codex config at {config}: {exc}") from exc
         if updated == source:

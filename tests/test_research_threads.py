@@ -24,6 +24,7 @@ from test_mcp_server import call, free_port, payload, serving
 
 @pytest.fixture
 def instance(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
     home = tmp_path / "instance"
     monkeypatch.setenv("SM_HOME", str(home))
     cfg, _ = config.init(home / "config.toml", project_name="scratch", port=free_port())
@@ -60,6 +61,7 @@ def codex(monkeypatch, inherited):
             assert argv == ["codex", "app-server", "--listen", "stdio://", "-c", "notify=[]"]
             self.config = cwd.parent / ".codex/config.toml"
 
+
         def initialize(self, *, experimental=False, timeout=None):
             pass
 
@@ -73,7 +75,8 @@ def codex(monkeypatch, inherited):
                 return {"config": settings}
             if method in ("thread/start", "thread/resume"):
                 return {"thread": {"id": params.get("threadId", str(uuid4()))},
-                        "activePermissionProfile": {"id": rt.PROFILE}, "approvalPolicy": "never"}
+                        "activePermissionProfile": {"id": rt.PROFILE}, "approvalsReviewer": "user",
+                        "approvalPolicy": params.get("approvalPolicy") or tomllib.loads(self.config.read_text())["approval_policy"]}
             if method == "mcpServerStatus/list":
                 servers = tomllib.loads(self.config.read_text())["mcp_servers"]
                 return {"data": [{"name": name, "runtimeStatus": "connected" if spec["enabled"] else "disabled",
@@ -242,7 +245,7 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=code, text=True).strip() == opened.payload["commit"]
     assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=code)
     policy = tomllib.loads((code.parent / ".codex/config.toml").read_text())
-    assert (policy["web_search"], policy["approval_policy"]) == ("live", "never")
+    assert (policy["web_search"], policy["approval_policy"]) == ("live", "on-request")
     assert (policy["model"], policy["model_reasoning_effort"], policy["service_tier"]) == ("scratch-model", "high", "fast")
     assert policy["mcp_servers"]["outside"]["enabled"] is False
     server = policy["mcp_servers"][rt.READ_SERVER]
@@ -255,10 +258,16 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert key.startswith(research.THREAD_TOKEN_PREFIX)
     assert research.token_hash(key) == opened.payload["read_key_hash"] != opened.payload["handoff_key_hash"]
     fs = policy["permissions"][rt.PROFILE]["filesystem"]
-    assert not any(connection.is_relative_to(p) for p in fs if p.startswith("/"))
-    assert fs[str(code)] == "read" and ":root" not in fs
+    assert fs[str(connection)] == "deny"
+    assert fs[":root"] == "read"
     assert [p for p, access in fs.items() if access == "write"] == [str(code.parent / "tmp")]
-    assert not any(Path(cfg.instance_dir / "config.toml").is_relative_to(p) for p in fs if p.startswith("/"))
+    assert fs[str(cfg.instance_dir / "config.toml")] == "deny"
+    assert policy["approvals_reviewer"] == "user"
+    assert policy["features"]["exec_permission_approvals"]
+    assert not policy["permissions"][rt.PROFILE]["network"]["enabled"]
+    for text in ("uploads", "full absolute path", "one-off scripts", "HTML", "403", "require_escalated",
+                 "with_additional_permissions", "unattended", "denial"):
+        assert text in guidance
     assert cli.main(["research-thread", "list"]) == 0 and result["join_command"] in capsys.readouterr().out
     assert cli.main(["research-thread", "open", "--idle", "private CLI topic", "--ref", item]) == 0
     assert core.store.events(kinds=[rt.OPENED])[-1].actor == "human:cli"
@@ -324,7 +333,7 @@ def test_join_selects_research_profile_and_prevents_close(instance, codex, monke
     code = Path(opened.payload["checkout"])
     policy = tomllib.loads((code.parent / ".codex/config.toml").read_text())
     assert policy["default_permissions"] == rt.PROFILE
-    assert policy["permissions"][rt.PROFILE]["filesystem"][str(code)] == "read"
+    assert policy["permissions"][rt.PROFILE]["filesystem"][":root"] == "read"
 
     launches = []
     def interactive(cmd, *, pass_fds):
@@ -339,7 +348,8 @@ def test_join_selects_research_profile_and_prevents_close(instance, codex, monke
     monkeypatch.setattr(cli, "_interactive", interactive)
     assert cli.main(shlex.split(thread["join_command"])[1:]) == 0
     assert launches == [
-        ["codex", "resume", "--no-daemon", "-c", "notify=[]", "-C", str(code), "-a", "never", "--search", thread["thread_id"]]
+        ["codex", "resume", "--no-daemon", "-c", "notify=[]", "-c", 'approvals_reviewer="user"',
+         "-C", str(code), "-a", "on-request", "--search", thread["thread_id"]]
     ]
     core.close_research_thread(Caller.for_role("chief"), thread["thread_id"])
     assert not code.parent.exists()
@@ -371,6 +381,7 @@ def test_conflicting_project_config_fails_closed(instance, codex, monkeypatch):
 
 @pytest.mark.parametrize("problem", [
     "inherited", "command", "grant", "permissions", "profile", "connected", "still_connected", "extra", "missing", "incomplete",
+    "policy", "reviewer", "auto_review",
 ])
 def test_open_and_join_reject_unexpected_mcp(instance, codex, inherited, monkeypatch, problem):
     cfg, core = instance
@@ -388,12 +399,19 @@ def test_open_and_join_reject_unexpected_mcp(instance, codex, inherited, monkeyp
                     servers["later"] = {"command": "secret", "args": ["secret"], "env": {"KEY": "secret"}, "enabled": True}
                 elif problem == "permissions":
                     result["config"]["permissions"][rt.PROFILE]["filesystem"][":root"] = "write"
+                elif problem == "auto_review":
+                    result["config"]["approvals_reviewer"] = "auto_review"
                 elif problem == "command":
                     servers[rt.READ_SERVER]["command"] = "/other"
                 elif problem == "grant":
                     servers[rt.READ_SERVER]["enabled_tools"].append("research_report")
-        if problem == "profile" and method in ("thread/start", "thread/resume"):
-            result["activePermissionProfile"]["id"] = "other"
+        if method in ("thread/start", "thread/resume"):
+            if problem == "profile":
+                result["activePermissionProfile"]["id"] = "other"
+            elif problem == "policy":
+                result["approvalPolicy"] = "never"
+            elif problem == "reviewer":
+                result["approvalsReviewer"] = "auto_review"
         if method == "mcpServerStatus/list":
             connected = next(s for s in result["data"] if s["name"] == rt.READ_SERVER)
             if problem == "connected":
@@ -410,10 +428,10 @@ def test_open_and_join_reject_unexpected_mcp(instance, codex, inherited, monkeyp
 
     monkeypatch.setattr(rt.codex_app.AppServer, "request", conflicting)
     codex.clear()
-    with pytest.raises(HandleError, match="MCP|tool|profile|permissions"):
+    with pytest.raises(HandleError, match="MCP|tool|profile|permissions|approvals_reviewer"):
         with rt.prepare(cfg, core.store, chief.actor, "conflict", [], [], idle=False):
             pytest.fail("passed unattended preflight")
-    with pytest.raises(HandleError, match="MCP|tool|profile|permissions") as error:
+    with pytest.raises(HandleError, match="MCP|tool|profile|permissions|approvals_reviewer") as error:
         with rt.join(cfg, core.store, existing):
             pytest.fail("launched the client")
     if problem in ("inherited", "still_connected"):
@@ -440,7 +458,7 @@ def test_join_refreshes_only_inherited_servers(instance, codex, inherited):
             assert servers.pop(rt.READ_SERVER) == read_server
             assert servers == {name: {"enabled": False} for name in inherited}
             assert settings == original
-            assert "secret" not in path.read_text()
+            assert '"secret"' not in path.read_text() and "https://secret" not in path.read_text()
 
     inherited["later"] = {"command": "secret", "args": ["secret"]}
     check()
@@ -515,15 +533,19 @@ def test_legacy_thread_joins_without_mcp_and_closes(instance, codex, inherited):
     code = root / "code"
     code.mkdir(parents=True)
     (root / ".codex").mkdir()
+    (root / "tmp").mkdir()
     settings = rt._settings(cfg, root, handoff_socket.path(cfg.instance_dir), {"old": {"enabled": False}}, "handoff")
+    settings["approval_policy"] = "never"
     del settings["features"]["mcp_connection_sharing"]
+    del settings["approvals_reviewer"], settings["features"]["exec_permission_approvals"]
+    settings["permissions"][rt.PROFILE]["filesystem"] = {str(code): "read"}
     (root / ".codex/config.toml").write_text(tomlkit.dumps(settings))
     core.store.append(rt.OPENED, actor="human:cli", subject="legacy", payload={
         "checkout": str(code), "topic": "old topic", "handoff_key_hash": research.token_hash("handoff")})
     legacy, = rt.list_threads(core.store, cfg.name)
     assert legacy["title"] == "old topic" and legacy["first_turn"] == "idle"
     with rt.join(cfg, core.store, "legacy") as (argv, _):
-        assert argv[-1] == "legacy"
+        assert argv[-1] == "legacy" and argv[argv.index("-a") + 1] == "never"
         assert ("mcpServerStatus/list", {"threadId": "legacy"}) in codex
         assert not (root / rt.CONNECTION).exists()
         assert tomllib.loads((root / ".codex/config.toml").read_text())["mcp_servers"] == {"outside": {"enabled": False}}
@@ -638,6 +660,7 @@ def test_actual_cli_socket_accepts_only_its_open_thread_and_instance(instance, c
     settings = Path(opened.payload["checkout"]).parent / ".codex/config.toml"
     env = {**os.environ, **tomllib.loads(settings.read_text())["shell_environment_policy"]["set"],
            "SM_HOME": "/must-not-read-instance"}
+    env.pop("SM_HANDOFF_PIPE")  # Direct socket transport of already-open threads.
     label = rt.source_label(thread["thread_id"], "source provenance")
     cmd = [sys.executable, "-m", "shape_manipulator.cli", "-i", cfg.name, "handoff",
            "--summary", "Test submission", "--body-file", "-", "--source", label, "--ref", "evidence"]
@@ -733,7 +756,8 @@ def test_research_documents_survive_close(instance, research_handoff):
     assert [p.read_bytes() for p in paths] == [notes, data]
 
 
-def test_research_upload_at_limits(instance, research_handoff):
+@pytest.mark.parametrize("pipe", [False, True])
+def test_research_upload_at_limits(instance, research_handoff, monkeypatch, pipe):
     cfg, core = instance
     _, scratch, header = research_handoff
     large, tail, empty = [scratch / name for name in ("large", "tail", "empty")]
@@ -747,11 +771,41 @@ def test_research_upload_at_limits(instance, research_handoff):
             return await asyncio.to_thread(handoff_socket.submit, os.environ["SM_HANDOFF_SOCKET"], cfg.name,
                                            header["summary"], header["source"], b"brief", [], [], paths)
 
-    receipt = asyncio.run(exercise())
+    if pipe:
+        monkeypatch.setenv("SM_HANDOFF_PIPE", str(scratch))
+        with subprocess.Popen([sys.executable, "-I", "-m", "shape_manipulator.thread_reads",
+                               scratch.parent / rt.CONNECTION], stdin=subprocess.PIPE) as adapter:
+            try:
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        os.close(os.open(scratch / rt.INBOX, os.O_WRONLY | os.O_NONBLOCK))
+                        break
+                    except OSError:
+                        assert time.monotonic() < deadline and adapter.poll() is None
+                        time.sleep(0.05)
+                receipt = asyncio.run(exercise())
+            finally:
+                adapter.terminate()
+    else:
+        receipt = asyncio.run(exercise())
     files = core.handin_get(Caller.for_role("chief"), receipt)["attachments"]
     assert len(files) == handin_files.MAX_FILES
     for entry, path in zip(files, paths):
         assert Path(entry["path"]).read_bytes() == path.read_bytes()
+
+
+def test_research_pipe_rejects_replacement(instance, research_handoff, monkeypatch):
+    cfg, core = instance
+    _, scratch, header = research_handoff
+    monkeypatch.setenv("SM_HANDOFF_PIPE", str(scratch))
+    inbox = scratch / rt.INBOX
+    inbox.unlink()
+    inbox.write_bytes(b"untouched")
+    with pytest.raises(ValueError, match="private research hand-in pipe"):
+        handoff_socket.submit(os.environ["SM_HANDOFF_SOCKET"], cfg.name, header["summary"], header["source"],
+                              b"brief", [], [])
+    assert inbox.read_bytes() == b"untouched"
 
 
 def test_research_socket_refuses_invalid_uploads(instance, research_handoff):
@@ -857,8 +911,13 @@ def test_archive_failure_warns_and_still_closes(instance, codex, monkeypatch, ca
         rt.require_open(core.store, thread["thread_id"])
 
 
+DESKTOP = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+
+
 @pytest.mark.skipif(not shutil.which("codex"), reason="requires the Codex CLI")
-def test_installed_codex_live_reads_after_resume(instance, codex_config):
+@pytest.mark.parametrize("runtime", ["codex", pytest.param(str(DESKTOP), marks=pytest.mark.skipif(
+    not DESKTOP.exists(), reason="requires the bundled desktop runtime"))])
+def test_installed_codex_live_reads_after_resume(instance, codex_config, runtime):
     cfg, core = instance
     chief = Caller.for_role("chief")
     codex_config.parent.mkdir()
@@ -901,13 +960,22 @@ command = "/usr/bin/false"
             "threadId": thread, "server": rt.READ_SERVER, "tool": "item_get", "arguments": {"id": item}})
 
     # A fresh app-server can resume using just the thread ID.
-    with closing(rt.codex_app.AppServer(rt.APP_SERVER, cwd=codex_config.parent, env={})) as server:
+    command = [runtime, *rt.APP_SERVER[1:]]
+    with closing(rt.codex_app.AppServer(command, cwd=codex_config.parent, env={})) as server:
         server.initialize(experimental=True)
         resumed = server.request("thread/resume", {"threadId": thread})
         assert resumed["activePermissionProfile"]["id"] == rt.PROFILE
+        assert (resumed["approvalPolicy"], resumed["approvalsReviewer"]) == ("on-request", "user")
         with serving(cfg, core):
             result = lookup(server)
             assert "Created after opening" in str(result), result
+            env = tomllib.loads((code.parent / ".codex/config.toml").read_text())["shell_environment_policy"]["set"]
+            cmd = ["sm", "handoff", "--summary", "note", "--source", rt.source_label(thread, opened.payload["title"]),
+                   "--body-file", "-", "--attach", str(code / "source.txt")]
+            receipt = subprocess.check_output(cmd, input=b"through the offline shell", env=env, timeout=12)
+            record = core.handin_get(chief, receipt.decode().strip())
+            assert record["body"] == "through the offline shell"
+            assert Path(record["attachments"][0]["path"]).read_text() == "committed source"
         assert "Live sm lookup failed" in str(lookup(server))
         with serving(cfg, core):
             core.item_label(chief, item, add=["fresh"])
@@ -1020,3 +1088,89 @@ def test_join_across_turn_start_and_finish(instance, codex, monkeypatch):
     assert [m for m, _ in codex].count("turn/start") == 1
     assert [m for m, _ in codex].count("thread/start") == 1
     assert len(core.store.events(kinds=[rt.FINISHED])) == 1
+
+
+def test_research_block_list_covers_other_instances_and_late_files(instance, codex, codex_config, tmp_path):
+    cfg, core = instance
+    core.open_research_thread(Caller.for_role("chief"), "scope", idle=True)
+    root = Path(core.store.events(kinds=[rt.OPENED])[0].payload["checkout"]).parent
+    layer = tomllib.loads((root / ".codex/config.toml").read_text())
+    rules = layer["permissions"][rt.PROFILE]["filesystem"]
+    assert {k: v for k, v in rules.items() if v != "deny"} == {":root": "read", str(root / "tmp"): "write"}
+
+    def denied(path):
+        return any(path.match(pattern) or any(parent.match(pattern) for parent in path.parents)
+                   for pattern in rules if rules[pattern] == "deny")
+
+    for base in (cfg.instance_dir, cfg.instance_dir.parent / "next", config.root() / "new",
+                 tmp_path / ".shape-manipulator/live"):
+        for name in ("config.toml", "diagnostic-tokens.toml", "mcp-chief.json", "mcp-chief-host.json",
+                     "runs/run_new.mcp.json", "research-threads/session-next/reads.json",
+                     "research-threads/session-next/.codex/config.toml"):
+            assert denied(base / name), name
+        for name in ("state.db", "chief-code/memory/note", "runs/run_new.log", "worktrees/pkt/example"):
+            assert not denied(base / name), name
+    for name in (".ssh/id_ed25519", ".aws/credentials", ".config/gh/hosts.yml", ".config/gcloud/credentials.db",
+                 ".azure/token", ".git-credentials", ".netrc", ".claude.json", ".claude/.credentials.json",
+                 ".codex/auth.json", ".codex/.credentials.json", ".codex/secrets/gateway_oauth.json"):
+        assert denied(tmp_path / name), name
+    assert denied(codex_config) and denied(codex_config.parent / "auth.json")
+    for name in ("Documents/notes", "Library/Application Support/rex/uploads/new", ".codex/uploads/new",
+                 "codex-home/uploads/new", ".claude/uploads/session/new"):
+        assert not denied(tmp_path / name), name
+    env = layer["shell_environment_policy"]
+    assert env["inherit"] == "none"
+    assert "/opt/homebrew/bin" in env["set"]["PATH"].split(os.pathsep)
+
+
+def test_custom_credential_locations_are_checked_at_join(instance, codex, tmp_path, monkeypatch):
+    cfg, core = instance
+    custom = tmp_path / "login"
+    monkeypatch.setenv("GH_CONFIG_DIR", str(custom))
+    thread = core.open_research_thread(Caller.for_role("chief"), "scope", idle=True)["thread_id"]
+    root = Path(core.store.events(kinds=[rt.OPENED])[0].payload["checkout"]).parent
+    layer = tomllib.loads((root / ".codex/config.toml").read_text())
+    assert layer["permissions"][rt.PROFILE]["filesystem"][str(custom)] == "deny"
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "other"))
+    with pytest.raises(HandleError, match="credential paths changed"):
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("joined with an unprotected login location")
+
+
+@pytest.mark.parametrize("location", ["instance/config.toml", "instance/runs/job.mcp.json", ".ssh/test",
+                                       "sm-root/other/research-threads/session-a/reads.json", "codex-home/auth.json"])
+def test_hidden_hard_links_stop_open_and_join(instance, codex, tmp_path, location):
+    cfg, core = instance
+    chief = Caller.for_role("chief")
+    thread = core.open_research_thread(chief, "scope", idle=True)["thread_id"]
+    path = tmp_path / location
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    (tmp_path / "alias").hardlink_to(path)
+    with pytest.raises(HandleError, match="Linked research credential"):
+        core.open_research_thread(chief, "refuse", idle=True)
+    codex.clear()
+    with pytest.raises(HandleError, match="Linked research credential"):
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("handed over a thread with a second name for a credential")
+    assert not codex
+
+
+def test_linked_scratch_and_project_approval_overrides_rejected(instance, codex, tmp_path):
+    cfg, core = instance
+    thread = core.open_research_thread(Caller.for_role("chief"), "scope", idle=True)["thread_id"]
+    root = Path(core.store.events(kinds=[rt.OPENED])[0].payload["checkout"]).parent
+    scratch = root / "tmp"
+    scratch.rename(root / "old")
+    scratch.symlink_to(root / "code")
+    with pytest.raises(HandleError, match="scratch"):
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("allowed a writable checkout")
+    scratch.unlink()
+    (root / "old").rename(scratch)
+    rules = root / "code/.codex/rules"
+    rules.mkdir(parents=True)
+    (rules / "project.rules").write_text('prefix_rule(pattern=["curl"], decision="allow")')
+    with pytest.raises(HandleError, match="command rules"):
+        with rt.join(cfg, core.store, thread):
+            pytest.fail("accepted checkout-supplied approvals")

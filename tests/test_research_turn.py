@@ -12,6 +12,7 @@ import sys
 import termios
 import threading
 import time
+import tomllib
 from contextlib import closing, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,7 +42,12 @@ def wait_for(test, seconds=12):
 
 
 @pytest.fixture
-def provider(instance, codex_config):
+def tool_calls():
+    return {}
+
+
+@pytest.fixture
+def provider(instance, codex_config, tool_calls):
     """Keep the first response in flight until the test decides its outcome."""
     cfg, core = instance
     requests = []
@@ -49,6 +55,11 @@ def provider(instance, codex_config):
     release = threading.Event()
 
     class Provider(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"LocalNetworkProbe")
+
         def do_POST(self):
             body = self.rfile.read(int(self.headers["content-length"]))
             requests.append(json.loads(body))
@@ -72,7 +83,12 @@ def provider(instance, codex_config):
 
             with suppress(OSError):
                 emit(type="response.created", response={"id": f"resp_{n}"})
-                if n == 1:
+                if n in tool_calls:
+                    release.wait(25)
+                    name, args = tool_calls[n]
+                    emit(type="response.output_item.done", item={"type": "function_call", "name": name,
+                         "call_id": f"call_{n}", "arguments": json.dumps(args)})
+                elif n == 1:
                     progress.wait(25)
                     message("commentary", "LiveProgress123")
                     release.wait(25)
@@ -367,6 +383,236 @@ def test_terminal_disconnect_leaves_turn_with_owner(instance, provider):
         expect(b"esc to interrupt")
         release.set()
         expect(b"Findings789")
+    # The TUI can display the final message before turn/completed reaches the owner.
+    wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
     outcome, = core.store.events(kinds=[rt.FINISHED])
     assert outcome.payload["state"] == "finished"
     assert len(requests) == 2
+
+
+def network_request():
+    return "exec_command", {"cmd": "curl -I --max-time 3 https://example.com",
+                            "sandbox_permissions": "with_additional_permissions",
+                            "additional_permissions": {"network": {"enabled": True}}}
+
+
+@CODEX
+@pytest.mark.parametrize("live", [True, False])
+def test_manual_command_prompt(instance, provider, tool_calls, live):
+    cfg, core = instance
+    requests, progress, release = provider
+    # Live join must prompt in the same turn, even before any user message.
+    tool_calls[2 if live else 3] = network_request()
+    result = core.open_research_thread(CHIEF, TITLE, FRAMING)
+    wait_for(lambda: requests)
+    progress.set()
+    if not live:
+        release.set()
+        wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
+        root = Path(core.store.events(kinds=[rt.OPENED])[0].payload["checkout"]).parent
+        wait_for(lambda: not rt.owned(root))
+    with terminal(result["join_command"]) as (expect, send):
+        if live:
+            expect(b"esc to interrupt")
+            release.set()
+        else:
+            expect(b"Findings789")
+            send(b"TryWebsite")
+            time.sleep(0.3)
+            send(b"\r")
+        expect(b"Yes, proceed")
+        expect(b"network")
+        send(b"\x1b")
+        expect(b"interrupted")
+    assert any("with_additional_permissions" in str(item.get("tools"))
+               for item in [requests[0], *requests[0]["input"]])
+    assert len(requests) == (2 if live else 3)
+
+
+@CODEX
+def test_disconnect_declines_pending_prompt(instance, provider, tool_calls):
+    from websockets.sync.client import unix_connect
+
+    cfg, core = instance
+    requests, progress, release = provider
+    tool_calls[2] = network_request()
+    result = core.open_research_thread(CHIEF, TITLE, FRAMING)
+    progress.set()
+    with rt.join(cfg, core.store, result["thread_id"]) as (argv, _):
+        endpoint = argv[argv.index("--remote") + 1].removeprefix("unix://")
+        with unix_connect(endpoint) as client:
+            client.send(json.dumps({"id": 1, "method": "initialize"}))
+            assert "result" in json.loads(client.recv(timeout=5))
+            release.set()
+            while (message := json.loads(client.recv(timeout=5))).get("method") != "item/commandExecution/requestApproval":
+                assert message.get("method") != "turn/completed"
+    wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
+    assert any("rejected" in str(item["output"]) for item in requests[-1]["input"]
+               if item["type"] == "function_call_output")
+
+
+@CODEX
+def test_unattended_escalation_is_rejected_without_waiting(instance, provider, tool_calls):
+    cfg, core = instance
+    requests, progress, release = provider
+    tool_calls[1] = network_request()
+    tool_calls[2] = "exec_command", {"cmd": "touch ../outside", "sandbox_permissions": "require_escalated",
+                                     "justification": "Test writing outside scratch"}
+    release.set()
+    core.open_research_thread(CHIEF, TITLE, FRAMING)
+    wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
+    assert len(requests) == 3
+    for request in requests[1:]:
+        results = [item["output"] for item in request["input"] if item["type"] == "function_call_output"]
+        assert "rejected" in str(results[-1])
+
+
+@CODEX
+def test_file_tool_denials_and_late_upload(instance, provider, tool_calls, tmp_path):
+    from PIL import Image
+
+    cfg, core = instance
+    requests, progress, release = provider
+    secret = cfg.instance_dir / "mcp-probe.json"
+    alias = tmp_path / "alias.png"
+    upload = tmp_path / "Library/Application Support/rex/uploads/new.png"
+    image = Image.new("RGB", (32, 32), "teal")
+    image.save(secret, format="PNG")
+    alias.symlink_to(secret)
+    for n, path in enumerate((secret, alias, upload), 2):
+        tool_calls[n] = "view_image", {"path": str(path)}
+    core.open_research_thread(CHIEF, TITLE, FRAMING)
+    wait_for(lambda: requests)
+    upload.parent.mkdir(parents=True)
+    image.save(upload)
+    progress.set()
+    release.set()
+    wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
+    results = [i["output"] for i in requests[-1]["input"] if i["type"] == "function_call_output"]
+    if "sandbox_apply: Operation not permitted" in str(results[-1]):
+        pytest.skip("macOS refused a nested file sandbox")
+    assert len(results) == 4
+    assert all("input_image" not in str(x) for x in results[1:3])
+    assert "input_image" in str(results[3])
+
+
+@CODEX
+@pytest.mark.parametrize("network", [False, True])
+def test_approved_shell_command(instance, provider, tool_calls, tmp_path, codex_config, network):
+    cfg, core = instance
+    requests, progress, release = provider
+    outside = tmp_path / "approved"
+    if network:
+        url = tomllib.loads(codex_config.read_text())["model_providers"]["fixture"]["base_url"]
+        tool_calls[2] = network_request()
+        tool_calls[2][1]["cmd"] = f"curl -fsS --max-time 3 {url}/probe"
+    else:
+        tool_calls[2] = "exec_command", {"cmd": f"touch {shlex.quote(str(outside))}",
+                                         "sandbox_permissions": "require_escalated",
+                                         "justification": "Allow a file outside scratch?"}
+    result = core.open_research_thread(CHIEF, TITLE, FRAMING)
+    progress.set()
+    with terminal(result["join_command"]) as (expect, send):
+        expect(b"esc to interrupt")
+        release.set()
+        expect(b"Yes, proceed")
+        assert not outside.exists()
+        time.sleep(1)
+        send(b"\r")
+        expect(b"Findings789")
+    results = [i["output"] for i in requests[-1]["input"] if i["type"] == "function_call_output"]
+    if "sandbox_apply: Operation not permitted" in str(results[-1]):
+        pytest.skip("macOS refused a nested sandbox after native approval")
+    if network:
+        assert "LocalNetworkProbe" in results[-1]
+    else:
+        assert outside.exists()
+
+
+@CODEX
+def test_shell_scope_and_scratch_script(instance, provider, tool_calls, tmp_path):
+    cfg, core = instance
+    requests, progress, release = provider
+    fake = [tmp_path / name for name in (
+        "instance/mcp-chief.json", "instance/diagnostic-tokens.toml", "instance/runs/run_late.mcp.json",
+        "sm-root/other/research-threads/session-test/reads.json", ".ssh/id_ed25519",
+        ".config/gh/hosts.yml", ".aws/credentials", ".claude/.credentials.json", ".codex/auth.json",
+    )]
+    early = tmp_path / "early"
+    early.write_text("before")
+    core.open_research_thread(CHIEF, TITLE, f"Read {early}")
+    wait_for(lambda: requests)
+    code = Path(core.store.events(kinds=[rt.OPENED])[0].payload["checkout"])
+    scratch = code.parent / "tmp"
+    for path in fake:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("private")
+    protected = fake + [cfg.instance_dir / "config.toml", code.parent / "reads.json",
+                        code.parent / ".codex/config.toml"]
+    for alias in (cfg.instance_dir / "runs/../config.toml", cfg.instance_dir / "CONFIG.TOML",
+                  Path("/System/Volumes/Data") / cfg.instance_dir.relative_to("/") / "config.toml"):
+        if alias.exists() and alias.samefile(cfg.instance_dir / "config.toml"):
+            protected.append(alias)
+    for n, path in enumerate(protected):
+        (tmp_path / f"link-{n}").symlink_to(path)
+    (tmp_path / "late").write_text("after")
+    probe = f"""
+import os, subprocess
+from pathlib import Path
+home = Path({str(tmp_path)!r})
+scratch = Path(os.environ["TMPDIR"])
+for n, path in enumerate({list(map(str, protected))!r}):
+    for candidate in (Path(path), home / f"link-{{n}}"):
+        try:
+            candidate.read_bytes()
+        except PermissionError:
+            continue
+        raise AssertionError(candidate)
+try:
+    os.link(home / "instance/config.toml", scratch / "alias")
+    (scratch / "alias").read_bytes()
+except PermissionError:
+    pass
+else:
+    raise AssertionError("Readable credential hard link in scratch")
+for path in (Path("source.txt"), home / "outside"):
+    try:
+        path.write_text("unauthorized")
+    except PermissionError:
+        continue
+    raise AssertionError(path)
+for args in (["commit", "--allow-empty", "-m", "test"], ["push", "origin", "HEAD:refs/heads/probe"]):
+    assert subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args]).returncode
+page = scratch / "report.html"
+page.write_text("<p>" + (home / "early").read_text() + (home / "late").read_text() + "</p>")
+print(page)
+"""
+    tool_calls[2] = "exec_command", {"cmd": 'cat > "$TMPDIR/report.py" <<\'PY\'\n' + probe
+                                     + '\nPY\npython -I "$TMPDIR/report.py"'}
+    progress.set()
+    release.set()
+    wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
+    results = [i["output"] for i in requests[-1]["input"] if i["type"] == "function_call_output"]
+    if "sandbox_apply: Operation not permitted" in str(results[-1]):
+        pytest.skip("macOS refused a nested shell sandbox")
+    assert str(scratch / "report.html") in str(results[-1])
+    assert (scratch / "report.html").read_text() == "<p>beforeafter</p>"
+    assert (code / "source.txt").read_text() == "committed source"
+    assert not (tmp_path / "outside").exists()
+
+
+@CODEX
+def test_live_test_command_uses_a_separate_instance(instance, provider, codex_config):
+    cfg, core = instance
+    requests, progress, release = provider
+    progress.set()
+    release.set()
+    original = tomllib.loads(codex_config.read_text())
+    script = Path(__file__).parents[1] / "ops/test-research-thread.py"
+    result = subprocess.run([sys.executable, script], input="q\n", text=True, capture_output=True, timeout=40)
+    assert result.returncode == 0, result.stderr
+    folder = Path(re.search(r"Test folder  (.+)", result.stdout)[1])
+    assert "Removed the test instance" in result.stdout
+    assert not folder.exists() and cfg.instance_dir.exists()
+    assert not core.store.events(kinds=[rt.OPENED])
+    assert tomllib.loads(codex_config.read_text()) == original

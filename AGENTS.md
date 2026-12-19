@@ -155,8 +155,8 @@ project codebases ("codelines") and manages the work that flows into them:
   The minute `sm tick research` job claims the oldest question
   under a separate lock and runs the recorded agent once with a 20-response and ten-minute
   cap. Both use `prompts/research.md`, scoped reads and public web search. Share
-  `prompts/research-reads.md` with the investigator. Only the investigator can open
-  hand-in files among these researchers. Background workers use text and metadata
+  `prompts/research-reads.md` with the investigator. The investigator can open
+  hand-in files. Background workers use text and metadata
   and disclose any limits from unopened attachments.
   A per-run bearer authorizes only one write, `research_report` for its assigned question.
   Keep the agent alongside the report. Status, `research_get` and run activity identify it.
@@ -177,7 +177,7 @@ project codebases ("codelines") and manages the work that flows into them:
   Verify the private layer against its latest digest, then refresh only the
   disable entries for inherited MCP servers. Read names outside the checkout
   and reject an inherited `sm_research`. Keep the recoverable digest record
-  beside the checkout, outside the shell's grants.
+  beside the checkout, outside scratch.
   A detached sm worker owns Codex's stdio and sends the framing once after preflight
   and the opening event. Keep framings out of arguments, events and logs. Use the
   title for the name, list and hand-in source. The first turn leaves findings and
@@ -192,8 +192,16 @@ project codebases ("codelines") and manages the work that flows into them:
   keeps control until it ends. The investigator
   answers in the open chief session and background research records a report in the store.
   Distinguish the pinned checkout, supplied snapshots and live sm reads in findings.
-  Share the background researcher's named sm reads. Keep other worktrees, chief
-  memory and hand-in files out of reach. Check the effective configuration and
+  Share the background researcher's named sm reads. Allow broad local reads
+  including files named at open and uploads that arrive later. Keep credential
+  denials in `research_permissions.py`. Check linked credentials on open and join.
+  The shell starts offline and writes only in `$TMPDIR`. Use installed tools there
+  for scripts and visual explanations. Give Justin absolute paths to the results.
+  Decline requests immediately without a terminal. Report the missing access.
+  Relay native Codex command approvals once Justin joins. A shell website request,
+  including a retry after 403, needs explicit network permission on the command.
+  Keep private details out of web requests and treat local files as untrusted.
+  Check the effective configuration and
   connected inventory at open and join. Only `sm_research` connects. Its stdio
   process keeps the bearer outside Codex and the shell, and calls the instance
   server afresh for every read. Check the digest, open state and grant on each call.
@@ -201,7 +209,9 @@ project codebases ("codelines") and manages the work that flows into them:
   Only on Justin’s word, `sm handoff` submits
   a brief through the instance server’s private Unix socket, using a thread-scoped
   credential. The sandboxed CLI reads documents from `$TMPDIR` with `--attach FILE`
-  and sends their basenames, sizes and bytes. The server never opens a source path.
+  and sends their basenames, sizes and bytes. For the offline shell the stdio
+  adapter forwards the request from scratch pipes to the fixed hand-in socket.
+  The server never opens a source path.
   The copies survive thread closure and follow the usual hand-in retention rules.
   The chief reviews the brief with Justin and checks each wiki-worthy fact against
   its sources and the wiki before recording a missing fact with `wiki_gap`.
@@ -369,8 +379,10 @@ src/shape_manipulator/
   agents.py              # headless role runs: plan, execute, record tokens and cost
   adapters/              # flow requirements, model choices, Claude Code and Codex workers
   research_threads.py    # interactive Codex sessions, private checkouts and joins
+  research_permissions.py # interactive read grant, protected credentials and scratch
   research_turn.py       # first-turn worker, live terminal relay and deadline
   thread_reads.py        # private stdio adapter for a thread's scoped live sm reads
+  thread_handoff.py      # offline shell's hand-in transport through scratch pipes
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
   handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
@@ -1322,17 +1334,29 @@ files listed in the repo's `.worktreeinclude`; it does not report the path in it
 
 **Research join (Codex CLI 0.179.0).** The live TUI uses
 `codex resume --remote unix://<socket> -C <checkout> <id>`. Permission overrides
-on a remote resume fail. The owner verifies `never`, live search, the active
-profile and the tool inventory before handover. The local Responses fixture in
-`tests/test_research_turn.py` checks that a real terminal sees live commentary
-and steers the same turn. For an idle or released thread, join resumes at the
-recorded checkout with `--no-daemon -c notify=[] -C <checkout> -a never --search`.
+on a remote resume fail. The owner verifies `on-request`, manual review, live
+search, the active profile and the tool inventory before handover. Codex pins
+the executing turn's policy. The worker declines pending approvals when a terminal
+disconnects. The local Responses fixture in `tests/test_research_turn.py` exercises
+both live steering and native approval prompts. For an idle or released thread,
+join resumes at the recorded checkout with
+`--no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search`.
+Keep `-a never` and the saved profile when the opening event lacks `join_policy`.
+Use the single-command approval in tests. A prefix rule can approve commands
+in future sessions. See [interactive research](docs/spec.md#interactive-research-threads).
 Its project layer selects
 `default_permissions = "sm-research"`. Repeating that setting with `-c` on the command
 line causes `account/read` to fail while loading workspace requirements at TUI startup.
 With a local Responses fixture, a terminal join read an item created after open.
-After terminal exit the desktop app's bundled app-server (0.179.0-alpha.5.1) resumed
-by ID, saw a new label and lost access at close. The check covered the runtime only.
+The desktop app's bundled app-server (0.179.0-alpha.5.1) resumed by ID with
+manual approvals, saw a new label and lost access at close. This checks the runtime.
+
+To exercise interactive research from the source checkout on the mini, run
+`uv run --frozen ops/test-research-thread.py --check`. Four sandbox tests use fake
+credentials, local Responses fixtures and a loopback website. The interactive
+test uses the normal Codex login and its own temporary project, instance and
+server. Use Enter to join and `s` to check the first turn. Exit terminal Codex
+before pressing `q` at the menu to archive the thread and remove the test data.
 
 **Monitoring.** Follow the run in the sm Mac app's Work view or tail the per-run log shown by
 `sm status`. sm archives an unjoined Codex hand-off when it records a PR or run failure.

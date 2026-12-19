@@ -10,6 +10,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import thread_handoff
 from .mcp_server import registered_tools
 from .research_threads import READ_SERVER, read_connection
 
@@ -36,4 +37,7 @@ def server(url: str, token: str, tools: list[str]) -> MCPServer:
 
 
 if __name__ == "__main__":
-    server(**read_connection(Path(sys.argv[1]))).run()
+    path = Path(sys.argv[1])
+    connection = read_connection(path)
+    thread_handoff.start(path.parent)
+    server(**connection).run()
