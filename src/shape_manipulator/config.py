@@ -62,6 +62,7 @@ for _role in ("compactor", "completion"):
     ROLE_DEFAULTS[_role]["codex"] = RoleSettings("codex", "gpt-6.3-astra", "low")
 RESEARCH_AGENTS = tuple(ROLE_DEFAULTS["research"])
 ROLE_KEYS = {f"policy.{role}_{key}": (role, key) for role in ROLE_DEFAULTS for key in ("agent", "model", "effort")}
+THREAD_KEYS = {f"policy.research_thread_{field}": field for field in ("model", "effort")}
 
 
 DEFAULT_PORT = 8737
@@ -319,6 +320,19 @@ class ImplementerSettings:
         return f"{public_identifier(cfg, self.values[key])} (until {when}, then {pin})"
 
 
+def set_implementer_pins(doc: tomlkit.TOMLDocument, pins: dict[str, str]) -> None:
+    """Detach interactive research from the saved route before replacing either pin."""
+    table = doc.setdefault("implementer", tomlkit.table())
+    if any(key in pins and pins[key] != table.get(key) for key in PACKET_IMPLEMENTER_KEYS):
+        policy = doc.setdefault("policy", {})
+        if "research_thread_model" not in policy and "research_thread_effort" not in policy:
+            # Empty model and absent effort keep catalog defaults even on offline edits.
+            policy["research_thread_model"] = table.get("model", "")
+            if "reasoning_effort" in table:
+                policy["research_thread_effort"] = table["reasoning_effort"]
+    table.update(pins)
+
+
 def route_defaults(implementer: dict) -> dict[str, str]:
     values = ImplementerSettings(implementer).values
     return {k: values[k] for k in PACKET_IMPLEMENTER_KEYS if k in values}
@@ -377,6 +391,15 @@ class Config:
     @property
     def route_settings(self) -> dict[str, dict[str, str]]:
         return {"default": route_defaults(self.implementer), **self.routes}
+
+    def research_thread_pins(self) -> dict[str, str]:
+        """Read the independent pair, or the original saved route until the first edit."""
+        pins = {field: self.policy[f"research_thread_{field}"] for field in THREAD_KEYS.values()
+                if f"research_thread_{field}" in self.policy}
+        if pins:
+            return pins
+        return {field: self.implementer[key] for field, key in (("model", "model"), ("effort", "reasoning_effort"))
+                if key in self.implementer}
 
     def custom(self, role: str) -> bool:
         return role in DEFAULT_AGENTS and (role in self.custom_commands or self.agents[role] != DEFAULT_AGENTS[role])

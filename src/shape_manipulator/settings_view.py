@@ -25,6 +25,8 @@ EDITABLE = {
              else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
     "policy.research_model": "At the next run. A model change uses its default unless you also set effort.",
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
+    "policy.research_thread_model": "For new Codex threads. Changing the model selects its default effort.",
+    "policy.research_thread_effort": "For new Codex threads. Open threads keep their settings.",
     "implementer.service_tier": "Applies to all routes at the next kickoff.",
     "routes.NAME": "At the next shaping pass or hand-off kickoff.",
 }
@@ -49,17 +51,19 @@ def catalog_view(cfg: config.Config, home: Path) -> dict:
     return {"models": models, "defaults": {k: v for k, v in defaults.items() if visible(v)}}
 
 
-def research_catalog(cfg: config.Config) -> dict:
+def research_catalog(cfg: config.Config, *, interactive: bool = False) -> dict:
     """Report each adapter independently so one missing CLI cannot hide the other."""
     result = {}
-    for agent in research.FLOW.defaults:
+    for agent in ("codex",) if interactive else research.FLOW.defaults:
         try:
-            choices = research.FLOW.models(cfg, agent)
+            choices = adapters.codex.models(cfg) if interactive else research.FLOW.models(cfg, agent)
         except adapters.Unavailable as exc:
             result[agent] = {"error": str(exc)}
         else:
             result[agent] = {"models": {name: {"reasoning_effort": choice.efforts, "default_effort": choice.default}
                                         for name, choice in choices.items()}}
+            if default := adapters.default_model(choices):
+                result[agent]["defaults"] = {"model": default}
     return result
 
 
@@ -133,6 +137,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
     public = inspection.public_settings(cfg, home)
     revision = hashlib.sha256(json.dumps([home.name, public], sort_keys=True).encode()).hexdigest()
     managed = job_installed(home, "serve")
+    thread_pins = cfg.research_thread_pins()
 
     def row(key, title, note=None, **fields):
         section, name = key.split(".", 1)
@@ -158,7 +163,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         pins = [entry["pinned"] for entry in fields.get("overrides", {}).values()]
         if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
             result["editable"] = True
-            result["restart"] = (managed and key not in ("service.runbook", "project.context_path")
+            result["restart"] = (managed and key not in config.THREAD_KEYS
+                                 and key not in ("service.runbook", "project.context_path")
                                  and not key.startswith("policy.chief_"))
         return result
 
@@ -243,6 +249,10 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             "Choose the default agent for new questions and the repository for lesson proposals.",
             *role_rows("reviewer", "Lesson reviewer"),
             *role_rows("research", "Background research"),
+            row("policy.research_thread_model", "Interactive research model", role="research_thread",
+                modelEfforts=True, catalogDefault=not thread_pins.get("model")),
+            row("policy.research_thread_effort", "Interactive research effort", role="research_thread",
+                modelEfforts=True, catalogDefault="effort" not in thread_pins),
             row("policy.lesson_issue_repo", "Lesson issue repository", "On the next preview or approval."),
             row("timer_seconds.reviewer", "Lesson review interval (seconds)", LAUNCHD),
             row("timer_seconds.research", "Research queue check interval (seconds)", LAUNCHD),

@@ -15,7 +15,7 @@ import tomlkit
 from . import codex_app, inspection
 from .agents import RunPlan, is_app_server, locked
 from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, configured_routes, edit_config,
-                     packet_route_name, route_defaults, validate_identifiers, validate_packet_implementer)
+                     packet_route_name, route_defaults, set_implementer_pins, validate_identifiers, validate_packet_implementer)
 from .store import Store
 
 
@@ -207,8 +207,7 @@ def configure_document(
         pins[key] = value
     validate_identifiers(pins)
     if any(table.get(k) != v for k, v in pins.items()):
-        table = doc.setdefault("implementer", tomlkit.table())
-        table.update(pins)
+        set_implementer_pins(doc, pins)
     if key is not None:
         set_override(doc, key, value, until)
     table = doc.get("implementer", {})

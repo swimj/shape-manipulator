@@ -195,6 +195,12 @@ to make an edit work without his say-so.
   their agent. Workers use new settings on their next run. For chief changes,
   reopen Chief after an idle stop or relaunch or resume in Terminal. Use
   `sm runs` to check the recorded agent, model, effort and token usage.
+- For interactive research, read `research_thread_model` and `research_thread_effort`
+  in `config_view.policy`. Use `args=["policy.research_thread_model", "MODEL"]`
+  to select a Codex model with its default effort. Include `"--effort", "high"`
+  for an explicit level or edit `policy.research_thread_effort` alone. Read back
+  both values. Only new threads pick up the change. They use the saved service
+  tier and ignore temporary overrides.
 - Read `config_view.routes` for hand-off models and efforts. Set any route with
   `args=["routes.default", "MODEL", "--effort", "high"]`, using the name Justin specified.
   Omit `--effort` for the model’s catalog default. Remove a route with

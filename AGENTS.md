@@ -146,6 +146,13 @@ project codebases ("codelines") and manages the work that flows into them:
   packet handles or IDs, answered question IDs or IDs of hand-ins he accepted or filed
   as references.
   Check refs before starting Codex. Include the report or the brief with attachment metadata.
+  Use `policy.research_thread_model` and `policy.research_thread_effort` for new
+  threads. Start from the saved default route, taking missing values from the
+  Codex adapter’s catalog. Keep reads offline. Preserve the starting pair under
+  the config lock before changing either saved route pin. A model change uses
+  its default effort unless Justin supplies one. Use the saved service tier and
+  ignore temporary overrides. Open, join and archive use standard Codex even
+  with a custom implementer. Join keeps the thread’s verified project layer.
   sm seeds an idle Codex thread at the fetched base. Justin runs the
   returned `research-thread join` command in a terminal on the mini. To continue in the
   app, he types `/app` in that session and exits terminal Codex to release control. The investigator
@@ -418,7 +425,8 @@ and timers last with the part they serve. Check coverage against `inspection.pub
 Opening Project Settings also reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Read research models independently with
 `config --json --catalog policy.research_model`. Use each adapter’s choices for
-the draft model. Preview the model default without posting a derived effort
+the draft model. Interactive research always uses the Codex entry with no
+agent picker. Preview the model default without posting a derived effort
 as an explicit pin. Disable the editor for a model without effort.
 List each route once, with `default` first. Every route has an
 editable model and effort. Show **Service tier (all routes)** separately. The default
@@ -990,6 +998,7 @@ sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config policy.research_agent codex  # default for new background questions
+sm -i <project> config policy.research_thread_model MODEL --effort high  # new interactive threads
 sm -i <project> config routes.default MODEL --effort high
 sm -i <project> config routes.light MODEL --effort high  # use this route at the next kickoff
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route

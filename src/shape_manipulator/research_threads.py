@@ -17,15 +17,17 @@ from typing import Any
 
 import tomlkit
 
-from . import codex_app, codex_permissions, handoff_socket, implementer, inspection, research
+from . import codex_app, codex_permissions, handoff_socket, inspection, research
+from .adapters import codex
 from .agents import locked, prompt
 from .codex_permissions import PROFILE
 from .codex_trust import trust_worktree
-from .config import Config, ImplementerSettings, LockBusy
+from .config import Config, LockBusy
 from .core import Caller, Core, HandleError
 from .dispatch import Project, run_cmd
 from .store import Store
 
+APP_SERVER = ["codex", "app-server", "--listen", "stdio://"]
 OPENED = "research_thread_opened"
 CLOSED = "research_thread_closed"
 READ_SERVER = "sm_research"
@@ -171,12 +173,17 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
     env = {"PATH": os.pathsep.join(search_path),
            "TMPDIR": str(root / "tmp"), "SM_HANDOFF_SOCKET": str(socket_path),
            "SM_HANDOFF_KEY": handoff_key, "SM_INSTANCE": cfg.name}
-    settings = ImplementerSettings(cfg.implementer).values
+    selection = codex.thread_settings(cfg)
+    settings = {"model": selection.model}
+    if selection.effort is not None:
+        settings["model_reasoning_effort"] = selection.effort
+    if "service_tier" in cfg.implementer:
+        settings["service_tier"] = cfg.implementer["service_tier"]
     policy = codex_permissions.settings(profile)
     policy["features"]["mcp_connection_sharing"] = False
     return {**policy, "mcp_servers": servers,
             "shell_environment_policy": {"inherit": "none", "set": env},
-            **{"model_reasoning_effort" if k == "reasoning_effort" else k: v for k, v in settings.items()}}
+            **settings}
 
 
 def _check_thread(server: codex_app.AppServer, response: dict, allowed: dict, disabled: dict) -> None:
@@ -206,8 +213,7 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
         layer = root / ".codex"
         layer.mkdir()
         trust_worktree(root)
-        argv = implementer.app_server_argv(cfg)
-        with closing(codex_app.AppServer(argv, cwd=code, env={})) as server:
+        with closing(codex_app.AppServer(APP_SERVER, cwd=code, env={})) as server:
             server.initialize(experimental=True)
             config_read = {"cwd": str(code)}
             inherited = server.request("config/read", config_read)["config"].get("mcp_servers") or {}
@@ -238,7 +244,7 @@ def prepare(cfg: Config, store: Store, caller: Caller, topic: str, refs: list[st
     except BaseException:
         if thread_id is not None:
             with suppress(OSError, codex_app.AppServerError):
-                codex_app.set_thread_archived(argv, code, thread_id, archived=True)
+                codex_app.set_thread_archived(APP_SERVER, code, thread_id, archived=True)
         shutil.rmtree(root)
         raise
 
@@ -268,7 +274,7 @@ def close(cfg: Config, store: Store, caller: Caller, thread_id: str) -> dict:
         else:
             details = {}
             try:
-                codex_app.set_thread_archived(implementer.app_server_argv(cfg), home, thread_id, archived=True)
+                codex_app.set_thread_archived(APP_SERVER, home, thread_id, archived=True)
             except (OSError, codex_app.AppServerError) as exc:
                 details["archive_warning"] = f"Could not archive Codex thread: {exc}"
             seq = store.append(CLOSED, actor=caller.actor, subject=thread_id, payload=details).seq
@@ -296,7 +302,6 @@ def _resume(cfg: Config, opened: dict, thread_id: str) -> list[str]:
     cwd = Path(opened["checkout"])
     if not cwd.is_dir():
         raise HandleError(f"research checkout is missing: {cwd}")
-    argv = implementer.app_server_argv(cfg)
     layer_text = (cwd.parent / ".codex/config.toml").read_text()
     allowed = {}
     if "read_key_hash" in opened:
@@ -309,7 +314,7 @@ def _resume(cfg: Config, opened: dict, thread_id: str) -> list[str]:
         allowed = _read_server(cwd.parent, opened["read_tools"])
     settings = tomllib.loads(layer_text)
     disabled = {k: v for k, v in settings.get("mcp_servers", {}).items() if v.get("enabled") is False}
-    with closing(codex_app.AppServer(argv, env={}, cwd=cwd)) as server:
+    with closing(codex_app.AppServer(APP_SERVER, env={}, cwd=cwd)) as server:
         server.initialize(experimental=True)
         effective = server.request("config/read", {"cwd": str(cwd)})["config"]
         codex_permissions.check_config(effective, settings, allowed=allowed)

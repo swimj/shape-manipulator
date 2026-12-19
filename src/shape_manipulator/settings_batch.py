@@ -90,11 +90,17 @@ def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str,
 def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict[str, dict],
                 *, check_all_routes: bool = True) -> None:
     roles = _stage_roles(doc, cfg, edits)
+    other_edits = edits.keys() - config.ROLE_KEYS.keys() - config.THREAD_KEYS.keys()
+    thread = {config.THREAD_KEYS[key]: edit["value"] for key, edit in edits.items() if key in config.THREAD_KEYS}
+    if thread:
+        selection = adapters.codex.thread_settings(cfg, thread)
+        doc.setdefault("policy", {}).update(research_thread_model=selection.model,
+                                            research_thread_effort=selection.effort or "")
     deadlines = []
     routes = {}
     pin_defaults = False
     for key, edit in edits.items():
-        if key in config.ROLE_KEYS or ("routes.default" in edits and key in config.DEFAULT_ROUTE_ALIASES):
+        if key not in other_edits or ("routes.default" in edits and key in config.DEFAULT_ROUTE_ALIASES):
             continue
         section, name = key.split(".", 1)
         value = edit.get("value")
@@ -119,7 +125,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
             if until:
                 deadlines.append(until)
             elif value is not None:
-                doc.setdefault("implementer", {})[name] = value
+                config.set_implementer_pins(doc, {name: value})
             implementer.set_override(doc, name, value, until)
             pin_defaults |= value is not None
         else:
@@ -156,7 +162,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
                 headless_codex.probe(wiki.CODEX if role == "compactor" else completion.CODEX, selection)
             except ValueError as exc:
                 raise ValueError(f"Cannot use Codex for {role}. {exc}") from None
-    check_implementer = bool(settings.values or routes or staged.routes) and bool(edits.keys() - config.ROLE_KEYS.keys())
+    check_implementer = bool(settings.values or routes or staged.routes) and bool(other_edits)
     if not check_implementer:
         return
     if routes and not agents.is_app_server(cfg):
@@ -172,7 +178,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     if any(inspection.public_identifier(cfg, v) == "[redacted]" for v in defaults.values()):
         raise ValueError("Codex returned a private default. Set public implementer pins before saving.")
     if pin_defaults and defaults:
-        doc.setdefault("implementer", {}).update(defaults)
+        config.set_implementer_pins(doc, defaults)
     for name, edit in routes.items():
         model = edit["value"]
         try:
@@ -189,7 +195,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
                 if alias in edits and edits[alias] != {"value": value}:
                     raise ValueError(f"Conflicting edits for routes.default and {alias}.")
             # Replace only the saved pair. Active overrides keep their own deadlines.
-            doc.setdefault("implementer", {}).update(pair)
+            config.set_implementer_pins(doc, pair)
             table.update(pair)
         else:
             doc.setdefault("routes", {})[name] = pair

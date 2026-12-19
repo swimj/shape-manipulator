@@ -455,6 +455,7 @@ struct Setting: Codable, Identifiable {
     }
     let overrides: [String: Override]?
     let modelEfforts: Bool?
+    var catalogDefault: Bool?
 
     var isDefaultRoute: Bool { key == "routes.default" }
     var removable: Bool { isRoute && !adding && !isDefaultRoute }
@@ -493,6 +494,7 @@ struct Setting: Codable, Identifiable {
     var implementer: Bool { key.hasPrefix("implementer.") }
     var displayed: String {
         if adding { return "(unset)" }
+        if catalogDefault == true { return "Catalog default" }
         if modelEfforts == true && key.hasSuffix("_effort") && value == nil { return "No effort setting" }
         let current = value ?? (isRoute || implementer ? "(unpinned)" : "(unset)")
         if isRoute { return routeLabel(model: saved("model"), effort: saved("reasoning_effort")) }
@@ -568,9 +570,13 @@ struct SettingsDraft {
             && !base.groups.contains { $0.rows.contains { $0.key == row.key } }
     }
 
+    private func agent(for role: String) -> String? {
+        role == "research_thread" ? "codex" : value("policy.\(role)_agent")
+    }
+
     func usesCodex(_ row: Setting) -> Bool {
         guard let role = row.role else { return row.implementer || row.isRoute }
-        return !row.key.hasSuffix("_agent") && value("policy.\(role)_agent") == "codex"
+        return !row.key.hasSuffix("_agent") && agent(for: role) == "codex"
     }
 
     func switchedDefault(_ row: Setting) -> String? {
@@ -582,18 +588,18 @@ struct SettingsDraft {
     func modelCatalog(for row: Setting, codex: ModelCatalog?, research: [String: ModelCatalog]) -> ModelCatalog? {
         if row.modelEfforts == true {
             guard let role = row.role, !row.key.hasSuffix("_agent"),
-                  let agent = value("policy.\(role)_agent") else { return nil }
+                  let agent = agent(for: role) else { return nil }
             return research[agent]
         }
         return usesCodex(row) ? codex : nil
     }
 
     func hasNoEffort(_ row: Setting, research: [String: ModelCatalog]) -> Bool {
-        guard row.modelEfforts == true, row.key.hasSuffix("_effort"), let role = row.role,
-              let model = value("policy.\(role)_model") else { return false }
+        guard row.modelEfforts == true, row.key.hasSuffix("_effort"), let role = row.role else { return false }
         let catalog = modelCatalog(for: row, codex: nil, research: research)
-        if let choices = catalog?.models?[model]?.reasoning_effort { return choices.isEmpty }
-        return row.value == nil && edit(for: "policy.\(role)_model") == nil
+        let model = value("policy.\(role)_model") ?? catalog?.defaults?["model"]
+        if let model, let choices = catalog?.models?[model]?.reasoning_effort { return choices.isEmpty }
+        return row.catalogDefault != true && row.value == nil && edit(for: "policy.\(role)_model") == nil
     }
 
     mutating func remove(_ key: String, research: [String: ModelCatalog] = [:]) {
@@ -708,7 +714,7 @@ struct ModelSelection {
     init(edit: SettingEdit, draft: SettingsDraft, catalog: ModelCatalog) {
         if let role = edit.setting.role {
             let choosingModel = edit.key.hasSuffix("_model")
-            model = choosingModel ? edit.value : draft.value("policy.\(role)_model") ?? ""
+            model = choosingModel ? edit.value : draft.value("policy.\(role)_model") ?? catalog.defaults?["model"] ?? ""
             options = catalog.models?[model]
             values = choosingModel ? catalog.names : options?.reasoning_effort
             let effortKey = "policy.\(role)_effort"
