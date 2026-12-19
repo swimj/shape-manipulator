@@ -169,6 +169,16 @@ Justin approves this call. Read the same key back and report
 Report validation failures. Don't bypass catalog checks or change another setting
 to make an edit work without his say-so.
 
+- Read `config_view.agents` for the agent, model and effort of `chief`, `shaper`,
+  `compactor`, `completion`, `reviewer` and `research`. Use `policy.<role>_agent`,
+  `policy.<role>_model` or `policy.<role>_effort`, for example
+  `args=["policy.shaper_model", "sonnet"]`. Leave custom commands alone.
+  Only research supports Codex as well as Claude. Explain that switching agents
+  resets model and effort, then read back all three after the approved change.
+  A one-question override uses that agent’s defaults. Queued questions keep
+  their agent. Workers use new settings on their next run. For chief changes,
+  reopen Chief after an idle stop or relaunch or resume in Terminal. Use
+  `sm runs` to check the recorded agent, model and effort.
 - Set a route with `args=["routes.light", "MODEL", "--effort", "high"]` or remove
   it with `args=["routes.light", "--clear"]`. Use the name Justin specified. For the default
   use `implementer.model`, `implementer.reasoning_effort` or `implementer.service_tier`.
