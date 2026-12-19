@@ -16,7 +16,6 @@ import os
 import subprocess
 import sys
 import time
-from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.resources import files
@@ -31,7 +30,7 @@ from .core import (
     Caller, Core, intake_created_cutoff,
 )
 from .ids import new_id
-from .steering import Steering
+from .steering import Kickoff, Steering
 from .store import Store, utc_iso
 
 if TYPE_CHECKING:
@@ -260,28 +259,15 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     })
     if amendment and not is_app_server(cfg):
         argv = DEFAULT_AGENTS["implementer"]  # this thread predates the configured harness change
-    task = amendment["reply"] if amendment else packet_task(packet)
+    task = amendment["reply"] if amendment else kickoff_task(cfg, packet)
     defer_answer = DEFER_ANSWER
     app_server_config = {}
     turn_timeout = None
     if packet.get("execution") == "attached":
         turn_timeout = 3600
-        task = prompt("implementer-attached.md").replace("{packet}", task.rstrip())
         defer_answer = "Justin will join this thread. End this turn with your plan and questions. Leave the worktree untouched."
-    else:
-        if amendment or is_app_server(cfg):
-            app_server_config["features.default_mode_request_user_input"] = True
-            if not amendment:
-                task += f"\n{HANDOFF_INSTRUCTION}\n"
-        if not amendment:
-            if packet.get("owned_branch"):
-                task += f"\nUse the branch `{packet['owned_branch']}` for your changes. " \
-                        "It has been created on origin at your starting commit.\n"
-            task += f"\nOpen your PR against `{packet.get('base_branch') or cfg.base_branch}`"
-            if cfg.merge_policy == "auto":
-                task += " and merge it using the repository's merge method once checks pass.\n"
-            else:
-                task += " and leave it for a human to review and merge.\n"
+    elif amendment or is_app_server(cfg):
+        app_server_config["features.default_mode_request_user_input"] = True
     return RunPlan(
         "implementer", run_id, repo, argv, task,
         instance_dir / "runs" / f"{run_id}.log",
@@ -293,6 +279,21 @@ def plan_implementer(cfg: Config, instance_dir: Path, packet: dict[str, Any], re
     )
 
 
+def kickoff_task(cfg: Config, packet: dict[str, Any], guidance: tuple[str, ...] = ()) -> str:
+    task = packet_task(packet, guidance)
+    if packet.get("execution") == "attached":
+        return prompt("implementer-attached.md").replace("{packet}", task.removesuffix("\n"))
+    if is_app_server(cfg):
+        task += f"\n{HANDOFF_INSTRUCTION}\n"
+    if packet.get("owned_branch"):
+        task += f"\nUse the branch `{packet['owned_branch']}` for your changes. " \
+                "It has been created on origin at your starting commit.\n"
+    task += f"\nOpen your PR against `{packet.get('base_branch') or cfg.base_branch}`"
+    if cfg.merge_policy == "auto":
+        return task + " and merge it using the repository's merge method once checks pass.\n"
+    return task + " and leave it for a human to review and merge.\n"
+
+
 def is_app_server(cfg: Config) -> bool:
     """Return whether the configured implementer uses the Codex app-server protocol."""
     argv = cfg.agents["implementer"]
@@ -301,7 +302,7 @@ def is_app_server(cfg: Config) -> bool:
 
 def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bool = True,
                        pass_fds: tuple[int, ...] = (), settings: dict[str, str] | None = None,
-                       on_thread_started: Callable[[str, dict[str, str]], None] | None = None,
+                       on_thread_started: Callable[[str, dict[str, str]], Kickoff | None] | None = None,
                        steering: Steering | None = None) -> RunResult:
     """Run the implementer as a named Codex app-server thread, logging live."""
     from functools import partial
@@ -351,11 +352,13 @@ def notify(cfg: Config, title: str, message: str) -> bool:
         return False
 
 
-def packet_task(packet: dict[str, Any]) -> str:
-    """The brief an agent gets: what to build, in product terms, plus Justin's note in his words."""
+def packet_task(packet: dict[str, Any], guidance: tuple[str, ...] = ()) -> str:
+    """The brief, decision note and ordered kickoff guidance in Justin's words."""
     parts = [f"# {packet['title']}", "", packet["body_md"].strip()]
     if packet.get("decision_note"):
         parts += ["", packet["decision_note"].strip()]
+    if guidance:
+        parts += ["", "## Additional guidance from Justin", "", "\n\n".join(guidance)]
     return "\n".join(parts) + "\n"
 
 
@@ -438,7 +441,7 @@ def _log_harness_line(activity: RunActivity, line: str) -> None:
 
 
 def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict[str, str] | None = None,
-            pass_fds: tuple[int, ...] = (), call_tool: Callable | None = None) -> RunResult:
+            pass_fds: tuple[int, ...] = (), call_tool: Callable | None = None, kickoff: Kickoff | None = None) -> RunResult:
     """Run the harness, writing a readable live log as it goes (`tail -f` it)."""
     import threading
 
@@ -490,8 +493,17 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
             timer = threading.Timer(timeout, expire)
             timer.start()
         try:
-            with suppress(BrokenPipeError), proc.stdin:
-                proc.stdin.write(plan.task)
+            if kickoff:
+                kickoff.record("sending")
+            try:
+                with proc.stdin:
+                    proc.stdin.write(plan.task)
+            except BrokenPipeError:
+                if kickoff:
+                    kickoff.record("unconfirmed", "the implementer closed its input before the write finished")
+            else:
+                if kickoff:
+                    kickoff.record("kickoff")
             for line in proc.stdout:
                 out_lines.append(line)
                 if not custom:

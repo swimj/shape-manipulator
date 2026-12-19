@@ -208,11 +208,11 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
         def next_message(self, timeout):
             if not store.events(kinds=["run_steer_requested"]):
                 core.run_steer(shaper, "p", "Keep the existing default.")
-                core.chief_steer(chief, "p", guidance)
-                core.chief_steer(chief, "p", "Use the same caption.")
+                core.guidance_add(chief, "p", guidance)
+                core.guidance_add(chief, "p", "Use the same caption.")
             msg = super().next_message(timeout)
             if msg and msg.get("method") == "turn/completed":
-                core.chief_steer(chief, "p", "Arrived at the end.")
+                core.guidance_add(chief, "p", "Arrived at the end.")
             return msg
 
         def send(self, msg):
@@ -267,7 +267,7 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
     connection = Mock()
     resumed.poll("turn_2", connection)
     connection.start_request.assert_not_called()
-    core.chief_steer(chief, "p", "Do this only while unattended.")
+    core.guidance_add(chief, "p", "Do this only while unattended.")
     store.append("run_joined", actor="human:attach", subject="p")
     resumed.poll("turn_2", connection)
     connection.start_request.assert_not_called()

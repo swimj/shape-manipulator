@@ -13,7 +13,7 @@ from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, can_prioriti
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks
 from .projector import NEEDS_YOU, OPEN_PACKET
 from .restack import rebase_refusal
-from .steering import RECENT_STEERS
+from .steering import PACKET_GUIDANCE, RECENT_STEERS
 from .store import open_reader
 
 
@@ -254,6 +254,10 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
         for packet in completed:
             packet["completion"] = _completion(json.loads(packet.pop("payload")), packet.pop("harvested_at"),
                                                packet.pop("pending_seq") is not None)
+        if index_version >= 41:
+            for packet in packets + completed:
+                if guidance := rows(PACKET_GUIDANCE, (packet["id"],)):
+                    packet["guidance"] = guidance
         events = rows("""
             SELECT e.seq,e.ts,e.kind,e.subject,e.actor,p.handle,
                    CASE WHEN e.kind='pr_feedback_requested' THEN 'Justin via chief · PR feedback requested'

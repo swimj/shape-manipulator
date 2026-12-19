@@ -1016,7 +1016,7 @@ def test_packet_routing_through_mcp(tmp_path, monkeypatch):
         assert pinned["implementer"] == low and pinned["route"] == "pinned"
 
 
-def test_chief_steer_by_handle_uses_the_authenticated_role(server):
+def test_guidance_add_by_handle_uses_the_authenticated_role(server):
     cfg, core = server
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
     item = core.intake_add(chief, "Export JSON")
@@ -1026,14 +1026,21 @@ def test_chief_steer_by_handle_uses_the_authenticated_role(server):
     core.store.append("run_steering_opened", actor="dispatcher", subject=packet["id"], payload={"run_id": "r", "turn_id": "u"})
     args = {"packet_id": packet["handle"], "message": "  Add CSV too.\r\n\tUse UTF-8.  "}
     before = core.store.max_seq()
-    for role, tool in [("chief", "run_steer"), ("shaper", "chief_steer")]:
+    for role, tool in [("chief", "run_steer"), ("shaper", "guidance_add")]:
         refused = call(cfg, role, tool, args)
         assert refused.is_error and "refused" in refused.content[0].text
     assert core.store.max_seq() == before
-    queued = payload(call(cfg, "chief", "chief_steer", args))
+    queued = payload(call(cfg, "chief", "guidance_add", args))
     steer, = payload(call(cfg, "shaper", "packet_get", {"id": packet["id"]}))["steers"]
     assert (steer["seq"], steer["actor"], steer["status"], steer["message"]) == (
         queued["seq"], "human:chief", "pending", args["message"])
+    entry = {"packet_id": packet["handle"], "seq": queued["seq"]}
+    replacement = "  CSV only.\n"
+    payload(call(cfg, "chief", "guidance_edit", {**entry, "message": replacement}))
+    result = payload(call(cfg, "chief", "guidance_withdraw", entry))
+    assert result["status"] == "withdrawn"
+    guidance, = payload(call(cfg, "shaper", "packet_get", {"id": packet["handle"]}))["guidance"]
+    assert (guidance["actor"], guidance["message"], guidance["status"]) == ("human:chief", replacement, "withdrawn")
 
 
 def test_running_server_reads_policy_on_each_use(tmp_path, monkeypatch):

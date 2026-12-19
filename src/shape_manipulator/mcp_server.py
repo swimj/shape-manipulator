@@ -265,10 +265,21 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "pr_feedback", id=id, message=message)
 
     @registry.add_tool
-    async def chief_steer(ctx: Context, packet_id: str, message: str) -> dict[str, Any]:
-        """Queue Justin's exact words for an active Codex hand-off by packet id or handle, even when
-        they change the brief. Use packet_get to check delivery by the returned sequence. [chief]"""
-        return await call(ctx, "chief_steer", packet_id=packet_id, message=message)
+    async def guidance_add(ctx: Context, packet_id: str, message: str) -> dict[str, Any]:
+        """Add Justin's exact words after go by packet id or handle, even when they change the brief.
+        sm selects kickoff or steer. Check the returned seq in packet_get.guidance. [chief]"""
+        return await call(ctx, "guidance_add", packet_id=packet_id, message=message)
+
+    @registry.add_tool
+    async def guidance_edit(ctx: Context, packet_id: str, seq: int, message: str) -> dict[str, Any]:
+        """Replace waiting guidance with Justin's exact words. Use its seq from packet_get.guidance.
+        Kickoff entries lock at run start and steers when sending begins. [chief]"""
+        return await call(ctx, "guidance_edit", packet_id=packet_id, seq=seq, message=message)
+
+    @registry.add_tool
+    async def guidance_withdraw(ctx: Context, packet_id: str, seq: int) -> dict[str, Any]:
+        """On Justin's word withdraw waiting guidance by its seq from packet_get.guidance. [chief]"""
+        return await call(ctx, "guidance_withdraw", packet_id=packet_id, seq=seq)
 
     @registry.add_tool
     async def chief_launch(ctx: Context, launch_id: int | None = None) -> dict[str, Any]:
@@ -365,7 +376,7 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
         """Read a packet by id or handle, including its state, recorded worktree path, body,
-        partial_item_ids, items with their packet_links and states, amendments and steers
+        partial_item_ids, items with their packet_links and states, amendments, guidance and steers
         with their authors and delivery states. [all roles]"""
         return await call(ctx, "packet_get", id=id)
 

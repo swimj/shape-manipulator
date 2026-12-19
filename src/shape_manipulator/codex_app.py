@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Callable, TextIO
 from .activity import RunActivity
 
 if TYPE_CHECKING:
-    from .steering import Steering
+    from .steering import Kickoff, Steering
 
 STEER_POLL_SECONDS = 1.0
 CLIENT_INFO = {"name": "shape-manipulator", "title": "shape-manipulator", "version": "1"}
@@ -273,7 +273,7 @@ def run_thread(
     defer_answer: str = DEFER_ANSWER,
     activity_path: Path | None = None,
     settings: dict[str, str] | None = None,
-    on_thread_started: Callable[[str, dict[str, str]], None] | None = None,
+    on_thread_started: Callable[[str, dict[str, str]], Kickoff | None] | None = None,
     steering: Steering | None = None,
     server_factory: Callable[..., AppServer] = AppServer,
 ) -> ThreadResult:
@@ -300,7 +300,6 @@ def run_thread(
         result.thread_id = response["thread"]["id"]
         log.write(f"# codex thread {result.thread_id}: \"{name}\" (open it in the Codex app)\n\n")
         log.flush()
-        turn_params = {"threadId": result.thread_id, "input": [{"type": "text", "text": task}]}
         existing = _reply_turn(server, reply) if reply else None
         if existing:
             result.turn_id = existing["id"]
@@ -308,8 +307,11 @@ def run_thread(
                 if item.get("type") == "agentMessage":
                     result.text = item["text"]
         else:
+            kickoff = None
             if on_thread_started:
-                on_thread_started(result.thread_id, _effective_settings(server, response) if settings else {})
+                kickoff = on_thread_started(result.thread_id, _effective_settings(server, response) if settings else {})
+            # The thread-start callback commits the final kickoff, including concurrent edits.
+            turn_params = {"threadId": result.thread_id, "input": [{"type": "text", "text": kickoff.task if kickoff else task}]}
             if reply:
                 if reply.before_send:
                     reply.before_send()
@@ -319,7 +321,21 @@ def run_thread(
                     server.request("thread/name/set", {"threadId": result.thread_id, "name": name})
                 except AppServerError:
                     pass  # a name is a convenience
-            result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
+            if kickoff:
+                turn_params["clientUserMessageId"] = kickoff.client_id
+                kickoff.record("sending")
+            try:
+                result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
+            except (AppServerDisconnected, OSError):
+                if kickoff:
+                    kickoff.record("unconfirmed", "lost the kickoff acknowledgement")
+                raise
+            except AppServerError as exc:
+                if kickoff:
+                    kickoff.record("undelivered", str(exc))
+                raise
+            if kickoff:
+                kickoff.record("kickoff")
 
         if reply and reply.on_receipt:
             reply.on_receipt(result.turn_id)
@@ -333,6 +349,7 @@ def run_thread(
         if steering:
             steering.open(result.turn_id)
             steering_open = True
+            steering.poll(result.turn_id, server)
         while deadline is None or time.monotonic() < deadline:
             wait = 5.0
             if steering:

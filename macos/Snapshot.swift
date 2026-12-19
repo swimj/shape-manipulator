@@ -28,6 +28,7 @@ struct Packet: Codable, Identifiable {
     let urgent: Int?
     let revised_seq, revision_kept_go: Int?
     let decision_note: String?
+    let guidance: [PacketGuidance]?
     var discussion_owner: String?
     let question, pr_url, pr_state, failure: String?
     let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
@@ -184,6 +185,22 @@ struct Steer: Codable, Identifiable {
     let actor, reason: String?
     var author: String { steerAuthor(actor) }
     var id: Int { seq }
+}
+
+struct PacketGuidance: Codable, Identifiable {
+    let seq: Int
+    let actor, status, delivery, message: String
+    let reason: String?
+    var id: Int { seq }
+    var author: String { steerAuthor(actor) }
+    var stateLabel: String {
+        switch status {
+        case "waiting": return delivery == "kickoff" ? "Waiting for kickoff" : "Waiting to steer"
+        case "sending": return delivery == "kickoff" ? "Sending kickoff" : "Sending steer"
+        case "kickoff": return "In the kickoff"
+        default: return status.capitalized
+        }
+    }
 }
 
 func snapshotDate(_ timestamp: String) -> Date? {

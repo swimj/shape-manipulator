@@ -39,7 +39,9 @@ SPEC_ROLES = {
     "chief_reload": {"chief"},
     "pr_rebase": {"chief"},
     "pr_feedback": {"chief"},
-    "chief_steer": {"chief"},
+    "guidance_add": {"chief"},
+    "guidance_edit": {"chief"},
+    "guidance_withdraw": {"chief"},
     "intake_add": {"chief"},
     "handin_get": {"chief", "research"},
     "handin_accept": {"chief"},
@@ -125,7 +127,9 @@ EXAMPLE_ARGS = {
     "chief_reload": {"tools_version": "launch"},
     "pr_rebase": {"id": "pkt_x"},
     "pr_feedback": {"id": "pkt_x", "message": "Change the label."},
-    "chief_steer": {"packet_id": "pkt_x", "message": "Also update the export."},
+    "guidance_add": {"packet_id": "pkt_x", "message": "Also update the export."},
+    "guidance_edit": {"packet_id": "pkt_x", "seq": 1, "message": "Keep the old caption."},
+    "guidance_withdraw": {"packet_id": "pkt_x", "seq": 1},
     "intake_add": {"text": "x"},
     "handin_get": {"id": "hin_x"},
     "handin_accept": {"id": "hin_x"},
@@ -1434,7 +1438,7 @@ def test_recorded_handle_is_kept_and_a_taken_one_is_replaced():
     assert [r[0] for r in store.query("SELECT handle FROM packets ORDER BY created_seq")] == ["zz", "q4"]
 
 
-@pytest.mark.parametrize(("handle", "caller"), [("run_steer", SHAPER), ("chief_steer", CHIEF)])
+@pytest.mark.parametrize(("handle", "caller"), [("run_steer", SHAPER), ("guidance_add", CHIEF)])
 def test_steer_requires_the_dispatcher_owned_handoff_turn(core, handle, caller):
     item = core.intake_add(CHIEF, "label")["id"]
     pid = propose(core, [item])
@@ -1451,8 +1455,9 @@ def test_steer_requires_the_dispatcher_owned_handoff_turn(core, handle, caller):
     with pytest.raises(HandleError, match="Codex app-server hand-off .*claude"):
         steer()
     record("run_started", run_id="r", thread_id="t", harness="codex")
-    with pytest.raises(HandleError, match="no active Codex app-server turn"):
-        steer()
+    if caller == SHAPER:
+        with pytest.raises(HandleError, match="no active Codex app-server turn"):
+            steer()
     record("run_steering_opened", run_id="r", turn_id="turn")
     with pytest.raises(HandleError, match="non-empty"):
         steer("   ")
@@ -1461,6 +1466,6 @@ def test_steer_requires_the_dispatcher_owned_handoff_turn(core, handle, caller):
         steer()
     attached = propose(core, [core.intake_add(CHIEF, "preview")["id"]], execution="attached")
     core.store.append("run_started", actor="dispatcher", subject=attached, payload={"run_id": "ra", "thread_id": "ta"})
-    with pytest.raises(HandleError, match="hand-off"):
+    with pytest.raises(HandleError, match="attached"):
         steer(packet=attached)
     assert not core.store.events(kinds=["run_steer_requested"])

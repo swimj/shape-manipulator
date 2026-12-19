@@ -131,7 +131,7 @@ def test_dispatch_fills_review_lanes_and_steers_each_turn(lanes, monkeypatch):
             assert core._packet(child)["state"] == core._packet(fourth)["state"] == "approved"
             for view in (snapshot(cfg)["packets"], core.status(CHIEF)["in_flight"]):
                 assert {p["id"] for p in view if p["state"] == "running"} == set(order[:3])
-            core.chief_steer(CHIEF, first, messages[first])
+            core.guidance_add(CHIEF, first, messages[first])
             core.run_steer(SHAPER, parent, messages[parent])
             finish[first].set()
             assert started[fourth].wait(10) and core._packet(first)["state"] == "pr_open"

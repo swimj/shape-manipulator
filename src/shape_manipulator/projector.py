@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS packets (
     review_note   TEXT,                  -- the shaper's review of an urgent packet
     worktree      TEXT,
     thread_id     TEXT,                  -- the implementer's agent thread or session
+    awaiting_turn INTEGER NOT NULL DEFAULT 0, -- accepts held guidance until the first steering window
     steer_turn_id TEXT,                  -- turn currently owned by a hand-off dispatcher
     harness       TEXT NOT NULL DEFAULT 'codex',
     joined        INTEGER NOT NULL DEFAULT 0,
@@ -170,12 +171,22 @@ CREATE TABLE IF NOT EXISTS restack_comments (
     pr_url    TEXT NOT NULL,
     body      TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kickoff_guidance (
+    seq         INTEGER PRIMARY KEY,
+    packet_id   TEXT NOT NULL,
+    message     TEXT NOT NULL,
+    run_id      TEXT,
+    thread_id   TEXT,
+    status      TEXT NOT NULL,
+    reason      TEXT
+);
+CREATE INDEX IF NOT EXISTS kickoff_by_packet ON kickoff_guidance(packet_id, seq);
 CREATE TABLE IF NOT EXISTS run_steers (
     seq         INTEGER PRIMARY KEY,
     packet_id   TEXT NOT NULL,
     run_id      TEXT NOT NULL,
     thread_id   TEXT NOT NULL,
-    turn_id     TEXT NOT NULL,
+    turn_id     TEXT,                    -- bound when the dispatcher opens the turn
     message     TEXT NOT NULL,
     status      TEXT NOT NULL,
     reason      TEXT,
@@ -183,6 +194,7 @@ CREATE TABLE IF NOT EXISTS run_steers (
 );
 CREATE INDEX IF NOT EXISTS run_steers_pending ON run_steers(status, run_id, seq);
 CREATE INDEX IF NOT EXISTS run_steers_recent ON run_steers(updated_seq);
+CREATE INDEX IF NOT EXISTS steers_by_packet ON run_steers(packet_id, seq);
 CREATE TABLE IF NOT EXISTS tensions (
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
@@ -291,7 +303,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 40
+INDEX_VERSION = 41
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -303,6 +315,7 @@ INDEX_TABLES: dict[str, str] = {
     "restack_comments": "seq",
     "tensions": "id",
     "packet_amendments": "seq",
+    "kickoff_guidance": "seq",
     "run_steers": "seq",
     "context_documents": "path",
     "wiki_pages": "path",
@@ -355,6 +368,15 @@ def _on(*kinds: str) -> Callable[[Handler], Handler]:
 
 
 def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
+    if cols.get("state") in ("blocked", "failed", "pr_open", "merge_blocked", "merged",
+                             "rejected", "abandoned", "dismissed"):
+        cols.update(awaiting_turn=0, steer_turn_id=None)
+        reason = _str(e.payload.get("reason")) or f"packet became {cols['state']} before delivery"
+        _end_pending_steers(conn, e, reason)
+        # A closed parent can block a child before its kickoff. It can still be approved again.
+        if e.payload.get("stop_reason") != "parent_closed":
+            conn.execute("UPDATE kickoff_guidance SET status='undelivered', reason=? WHERE packet_id=?"
+                         " AND status IN ('waiting','committed')", (reason, e.subject))
     sets = ", ".join(f"{c} = ?" for c in cols)
     conn.execute(
         f"UPDATE packets SET {sets}, updated_seq = ? WHERE id = ?",
@@ -362,6 +384,11 @@ def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
     )
     if "state" in cols:
         _refresh_packet_items(conn, e)
+
+
+def _end_pending_steers(conn: sqlite3.Connection, e: Event, reason: str) -> None:
+    conn.execute("UPDATE run_steers SET status='undeliverable', reason=?, updated_seq=?"
+                 " WHERE packet_id=? AND status='pending'", (reason, e.seq, e.subject))
 
 
 def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, *, revisit_at: str | None = None, **cols: Any) -> None:
@@ -641,14 +668,44 @@ def _packet_amended(conn: sqlite3.Connection, e: Event) -> None:
 @_on("run_resumed")
 def _run_resumed(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="running", run_id=_str(e.payload.get("run_id")), run_started_at=e.ts,
-                joined=0, stop_reason=None, question=None, model=None, reasoning_effort=None, service_tier=None)
+                joined=0, awaiting_turn=1, steer_turn_id=None, stop_reason=None, question=None,
+                model=None, reasoning_effort=None, service_tier=None)
+
+
+@_on("guidance_added")
+def _guidance_added(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("INSERT INTO kickoff_guidance(seq,packet_id,message,status) VALUES (?,?,?,'waiting')",
+                 (e.seq, e.subject, _str(e.payload.get("message"))))
+
+
+@_on("guidance_edited", "guidance_withdrawn")
+def _guidance_changed(conn: sqlite3.Connection, e: Event) -> None:
+    # A request sequence belongs to exactly one queue. Never touch the packet's dispatch claim.
+    seq = _seq(e.payload.get("seq"))
+    field, value = ("message", _str(e.payload.get("message"))) if e.kind == "guidance_edited" else ("status", "withdrawn")
+    conn.execute(f"UPDATE kickoff_guidance SET {field}=? WHERE seq=? AND packet_id=? AND status='waiting'",
+                 (value, seq, e.subject))
+    conn.execute(f"UPDATE run_steers SET {field}=?, updated_seq=? WHERE seq=? AND packet_id=? AND status='pending'",
+                 (value, e.seq, seq, e.subject))
+
+
+@_on("kickoff_guidance_status")
+def _kickoff_status(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE kickoff_guidance SET status=?, reason=? WHERE packet_id=? AND run_id=?"
+                 " AND status IN ('committed','sending','unconfirmed')",
+                 (_str(e.payload.get("status")), _str(e.payload.get("reason")) or None,
+                  e.subject, _str(e.payload.get("run_id"))))
 
 
 @_on("run_steering_opened", "run_steering_closed")
 def _steering_window(conn: sqlite3.Connection, e: Event) -> None:
     turn = _str(e.payload.get("turn_id")) if e.kind == "run_steering_opened" else None
-    conn.execute("UPDATE packets SET steer_turn_id=? WHERE id=? AND run_id=?",
-                 (turn, e.subject, _str(e.payload.get("run_id"))))
+    run = _str(e.payload.get("run_id"))
+    conn.execute("UPDATE packets SET awaiting_turn=0, steer_turn_id=? WHERE id=? AND run_id=?",
+                 (turn, e.subject, run))
+    if turn:
+        conn.execute("UPDATE run_steers SET turn_id=? WHERE packet_id=? AND run_id=?"
+                     " AND turn_id IS NULL AND status='pending'", (turn, e.subject, run))
 
 
 @_on("run_steer_requested")
@@ -656,7 +713,7 @@ def _steer_requested(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     conn.execute("INSERT INTO run_steers(seq,packet_id,run_id,thread_id,turn_id,message,status,updated_seq)"
                  " VALUES (?,?,?,?,?,?,'pending',?)",
-                 (e.seq, e.subject, _str(p.get("run_id")), _str(p.get("thread_id")), _str(p.get("turn_id")),
+                 (e.seq, e.subject, _str(p.get("run_id")), _str(p.get("thread_id")), _str(p.get("turn_id")) or None,
                   _str(p.get("message")), e.seq))
 
 
@@ -669,7 +726,8 @@ def _steer_status(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("run_joined")
 def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
-    _set_packet(conn, e, joined=1)
+    _set_packet(conn, e, joined=1, awaiting_turn=0)
+    _end_pending_steers(conn, e, "Justin joined the thread before delivery")
     # A terminal or PR thread can be reopened without changing the packet's outcome.
     conn.execute("""UPDATE packets SET state='running', question=NULL, failure=NULL, blocked_seq=NULL,
                         blocked_turn_id=NULL, reply_deferred=NULL, stop_reason=NULL
@@ -791,6 +849,9 @@ def _packet_dismissed(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_queued(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     _set_packet(conn, e, state="queued")
+    # Only a fresh queue attempt can reuse a definitively unsent kickoff.
+    conn.execute("UPDATE kickoff_guidance SET status='waiting', reason=NULL, run_id=NULL, thread_id=NULL"
+                 " WHERE packet_id=? AND status='undelivered'", (e.subject,))
     if p.get("worktree"):
         _set_packet(conn, e, worktree=_str(p.get("worktree")))
     if p.get("branch"):
@@ -849,8 +910,14 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
         # run_resumed already claimed this run. A human may have joined it since.
         _set_packet(conn, e, **settings)
         return
+    run = _str(p.get("run_id")) or None
+    thread = _str(p.get("thread_id")) or None
+    conn.executemany("UPDATE kickoff_guidance SET status='committed', run_id=?, thread_id=?"
+                     " WHERE seq=? AND packet_id=? AND status='waiting'",
+                     ((run, thread, _seq(seq), e.subject) for seq in _list(p.get("guidance_seqs"))))
     _set_packet(
-        conn, e, state="running", run_id=_str(p.get("run_id")) or None, run_started_at=e.ts,
+        conn, e, state="running", run_id=run, run_started_at=e.ts, steer_turn_id=None,
+        awaiting_turn=0,
         merge_policy=_str(p.get("merge_policy")) or None,
         base_branch=_str(p.get("base_branch")) or None,
         base_commit=None if p.get("stacked") is False else _str(p.get("base_commit")) or None,
@@ -858,6 +925,8 @@ def _run_started(conn: sqlite3.Connection, e: Event) -> None:
         context_version=0 if p.get("context_version") == 0 else _seq(p.get("context_version")),
         branch=_str(p.get("branch")) or None, harness=_str(p.get("harness")) or "codex", joined=0, **settings,
     )
+    if thread and run and p.get("harness", "codex") == "codex":
+        conn.execute("UPDATE packets SET awaiting_turn=1 WHERE id=? AND execution='handoff'", (e.subject,))
     for col in ("thread_id", "worktree"):
         if p.get(col):
             _set_packet(conn, e, **{col: _str(p[col])})

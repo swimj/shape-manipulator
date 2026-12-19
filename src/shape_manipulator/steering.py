@@ -1,4 +1,4 @@
-"""Turn-bound input from Justin or the shaper. Only the dispatcher holding the turn sends it."""
+"""Packet guidance and turn-bound input. Only the dispatcher holding the turn sends it."""
 
 from __future__ import annotations
 
@@ -22,9 +22,48 @@ RECENT_STEERS = f"""SELECT s.seq, s.packet_id, p.handle, s.run_id, s.actor, s.me
                     WHERE {OPEN_PACKET}
                     ORDER BY s.updated_seq DESC LIMIT 20"""
 
+# One public vocabulary for packet reads, including steers from older logs.
+GUIDANCE = f"""(
+    SELECT g.seq, g.packet_id, e.actor, g.message, 'kickoff' AS delivery,
+           CASE g.status WHEN 'committed' THEN 'sending' ELSE g.status END AS status, g.reason
+    FROM kickoff_guidance g JOIN events e ON e.seq=g.seq
+    UNION ALL
+    SELECT seq, packet_id, actor, message, 'steer',
+           CASE status WHEN 'pending' THEN 'waiting' WHEN 'delivered' THEN 'steered'
+                       WHEN 'undeliverable' THEN 'undelivered' ELSE status END, reason
+    FROM {STEERS_WITH_ACTOR}
+)"""
+
+PACKET_GUIDANCE = f"SELECT seq,actor,message,delivery,status,reason FROM {GUIDANCE} WHERE packet_id=? ORDER BY seq"
+
 
 def client_message_id(steer: Row) -> str:
     return f"{steer['run_id']}-steer-{steer['seq']}"
+
+
+@dataclass(frozen=True)
+class Kickoff:
+    """One receipt covers all guidance frozen into this run's first message."""
+    store: Store
+    packet_id: str
+    run_id: str
+    actor: str
+    task: str = ""  # Recovery only needs the receipt identity.
+
+    @property
+    def client_id(self) -> str:
+        return f"{self.run_id}-kickoff"
+
+    def record(self, status: str, reason: str = "") -> None:
+        self.store.append("kickoff_guidance_status", actor=self.actor, subject=self.packet_id,
+                          payload={"run_id": self.run_id, "status": status, "reason": reason})
+
+    def reconcile(self, turns: list[dict]) -> None:
+        # A joined thread can have other turns. Only a positive receipt proves
+        # the kickoff arrived when we lost the response to turn/start.
+        if any(item.get("type") == "userMessage" and item.get("clientId") == self.client_id
+               for turn in turns if turn.get("itemsView") == "full" for item in turn["items"]):
+            self.record("kickoff")
 
 
 @dataclass
@@ -64,12 +103,19 @@ class Steering:
         self._log(steer, status, reason)
 
     def poll(self, turn_id: str, server: AppServer) -> None:
-        pending = self.store.query(f"SELECT * FROM {STEERS_WITH_ACTOR} WHERE run_id=? AND turn_id=? AND status='pending'"
+        pending = self.store.query("SELECT seq FROM run_steers WHERE run_id=? AND turn_id=? AND status='pending'"
                                    " ORDER BY seq", (self.run_id, turn_id))
-        for steer in pending:
+        for (seq,) in pending:
+            # Race edits and withdrawals under the same write lock. Commit the exact
+            # attempt before touching the pipe so recovery can check its receipt.
+            with self.store.transaction():
+                steer = self.store.query_one(f"SELECT * FROM {STEERS_WITH_ACTOR} WHERE seq=? AND packet_id=?"
+                                             " AND run_id=? AND turn_id=? AND status='pending'",
+                                             (seq, self.packet_id, self.run_id, turn_id))
+                if not steer:
+                    continue
+                self._event("run_steer_sending", steer)
             self._log(steer, "queued")
-            # Persist the attempt before touching the pipe so recovery can check its receipt.
-            self._event("run_steer_sending", steer)
             # Serialize the write with a human join. Wait for the acknowledgement outside the transaction.
             with self.store.transaction():
                 owner = self.store.query_one("SELECT 1 FROM packets WHERE id=? AND run_id=? AND steer_turn_id=?"

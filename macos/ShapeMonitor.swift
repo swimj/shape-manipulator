@@ -1065,11 +1065,36 @@ private struct PacketDetail: View {
         }
     }
 
+    @ViewBuilder
+    private var guidance: some View {
+        if let entries = packet.guidance, !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Guidance").font(.headline)
+                ForEach(entries) { entry in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(verbatim: entry.author).fontWeight(.medium)
+                            Text(verbatim: entry.stateLabel)
+                                .foregroundStyle(["undelivered", "unconfirmed"].contains(entry.status) ? Color.orange : Color.secondary)
+                        }
+                        .font(.callout)
+                        Text(verbatim: entry.message).fixedSize(horizontal: false, vertical: true)
+                        if let reason = entry.reason {
+                            Text(verbatim: reason).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .textSelection(.enabled)
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 status
                 if let decision = packet.decision_note { note("Decision note", decision) }
+                guidance
                 if let question = packet.question { note("Question", question) }
                 if let failure = packet.failure { note("Failure", failure) }
                 pullRequest

@@ -1,7 +1,7 @@
 # Completion writer: {project}
 
 A piece of work for **{project}** has just merged. Your task holds the brief that the coding
-agent was given, its amendments with Justin's answers and full replies, his delivered steers,
+agent was given including Justin's kickoff guidance, his answers and full replies, his delivered steers,
 and his feedback delivered on the open PR. These can change the goal or acceptance. Use the merged pull requests
 (titles, descriptions and diffs) to judge what the agent delivered against that guidance.
 

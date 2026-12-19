@@ -39,6 +39,9 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
             "packet_cleared",
             "packet_flagged",
             "packet_amended",
+            "guidance_added",
+            "guidance_edited",
+            "guidance_withdrawn",
             "run_reply_deferred",
             "run_steer_requested",
         }
@@ -50,7 +53,8 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
          "pr_branch_created", "pr_conflict_changed", "pr_rebase_requested", "pr_restack_pending",
          "pr_restacked", "pr_restack_commented", "pr_restack_authorized",
          "pr_feedback_requested", "pr_feedback_progress", "pr_feedback_delivered", "pr_feedback_finished",
-         "packet_abandoned", "run_steering_opened", "run_steering_closed", "run_steer_sending", "run_steer_result"}
+         "packet_abandoned", "kickoff_guidance_status", "run_steering_opened", "run_steering_closed",
+         "run_steer_sending", "run_steer_result"}
     ),
     "completion": frozenset({"packet_merged"}),
     "context": frozenset({"context_written", "context_deleted"}),

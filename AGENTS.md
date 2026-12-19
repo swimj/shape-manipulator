@@ -86,8 +86,9 @@ project codebases ("codelines") and manages the work that flows into them:
   state. Whole items stay `in_packet`. Split items follow all their deliveries.
   On his word `packet_prioritize` sets or clears urgency on an approved, unstarted packet
   or moves it before another approval. The chief reads back the resulting queue.
-  On his word it can send his exact guidance to a running hand-off with `chief_steer`,
-  including changes to the approved goal or acceptance. For feedback on an open PR,
+  On his word it uses `guidance_add` after go for his exact guidance, including changes
+  to the approved goal or acceptance. Use `guidance_edit` or `guidance_withdraw` on a
+  waiting entry by its original sequence. For feedback on an open PR,
   `pr_feedback` resumes the original Codex hand-off with his exact words.
   It delegates questions about open PRs to its read-only investigator. The investigator
   uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
@@ -212,7 +213,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **Self-contained briefs.** Project context gives agents shared background. State every
   task requirement in the brief. The coding agent receives the packet's title,
-  body and Justin's note. The hand-off kickoff names the selected PR target and who merges its PR.
+  body, Justin's note and his waiting guidance. The hand-off kickoff names the selected PR target and who merges its PR.
   Each run records the context version at start alongside its checkout commit.
   `sm runs` shows the pair when context exists. Replies and PR turns keep their
   own starting version through retries.
@@ -444,6 +445,8 @@ Clicking an attach command on the packet page copies it and briefly shows “Cop
 The snapshot skips steering-window opens and closes when selecting the latest 40 events for Recent activity.
 Run records show the role, agent, model, effort and duration when available in Recent activity.
 The Hand-off steers group and `sm status` show the 20 most recently updated steers on open packets, including failed packets.
+Work packet pages show all `guidance` entries with their text, author, state and any reason.
+Keep this optional snapshot field read-only in the app.
 The app posts local notifications for arrivals in Needs you and for each brief revision.
 It keeps a revision cursor per SSH host and instance so it can catch up after a relaunch.
 
@@ -626,10 +629,15 @@ dispatcher or PR turn owns the thread or a terminal attach session is open. An a
 thread with free locks is eligible. If the PR already merged, the next harvest records
 its completion and wiki delta.
 
-The chief's `chief_steer` and the shaper's in-brief `run_steer` share a queue for the
-dispatcher-owned Codex app-server turn. The packet, run log and Mac activity show the
-author and delivery state. The completion pass reads Justin's delivered steers and PR feedback alongside
-his amendments. A lost acknowledgement is checked against turn history without resending.
+Keep Justin's guidance separate from the brief and queue claim. In the initial
+`run_started` transaction, freeze waiting entries in order after the decision note
+for both execution modes. Save and send that same text. Confirm the kickoff on
+turn acceptance. A later `guidance_add` on an unjoined Codex hand-off waits for
+its turn to open or joins the active turn's queue alongside the shaper's in-brief
+`run_steer`. Recheck each pending entry under the write lock at `run_steer_sending`.
+An unsent steer ends with its run. Check lost acknowledgements against turn
+history without resending. The completion pass reads confirmed kickoff guidance,
+Justin's delivered steers, PR feedback and amendments.
 
 The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
 Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR
