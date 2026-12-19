@@ -454,27 +454,33 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def status(ctx: Context, guidance_version: str = "", tools_version: str = "",
-                     peek: bool = False) -> dict[str, Any]:
-        """Digest: proposals awaiting a decision, deferred packets, open tensions, in-flight and failed packets,
-        active lessons, lesson proposals, and completions since this role last looked. Chiefs also see pending
-        outside hand-ins, the next sync and whether it is due, holds that came due, PR replies and Mac app decisions
-        since their last look, open context candidates, project context binding, open or stopped research
-        and newly answered questions. Set peek=true to include older answers and preserve the last-look cursor. Chiefs pass their current guidance_version and
+                     peek: bool = False, full: bool = False, notice_seq: int | None = None) -> dict[str, Any]:
+        """Compact digest of decisions, discussions, tensions, blocked questions, ready plans, failures,
+        deferred and in-flight packets, lessons, hand-ins, held count and due holds. Chiefs also see sync,
+        candidates, project context, research and notices since last look. Read truncated fields by record ID
+        or handle. Pass a returned notice_seq alone for original notice text without moving cursors.
+        Set peek=true to include older research answers and preserve cursors. full=true includes all holds
+        and detailed summaries (default for shaper). Chiefs pass their current guidance_version and
         tools_version={tools_version}. [chief, shaper, research]"""
-        return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version, peek=peek)
+        return await call(ctx, "status", guidance_version=guidance_version, tools_version=tools_version,
+                          peek=peek, full=full, notice_seq=notice_seq)
 
     @registry.add_tool
-    async def packet_get(ctx: Context, id: str) -> dict[str, Any]:
-        """Read a packet by id or handle, including its state, recorded worktree path, body,
-        partial_item_ids, items with their packet_links and states, amendments, guidance and steers
-        with their authors and delivery states, and pr_feedback history with outcomes and replies. [all roles]"""
-        return await call(ctx, "packet_get", id=id)
+    async def packet_get(ctx: Context, id: str, full: bool = False) -> dict[str, Any]:
+        """Read a packet by id or handle, including full brief, question, worktree, partial_item_ids,
+        amendments, guidance, steers and pr_feedback history. Chief and research see item previews.
+        Use item_get for one or full=true for all item text, refs and packet_links. [all roles]"""
+        return await call(ctx, "packet_get", id=id, full=full)
 
     @registry.add_tool
-    async def packet_list(ctx: Context, state: str | None = None) -> list[dict[str, Any]]:
-        """Packet summaries, optionally filtered by state (proposed, discuss, deferred, approved, queued,
-        running, blocked, pr_open, merge_blocked, merged, failed, rejected, abandoned, dismissed). [chief, shaper, compactor, research]"""
-        return await call(ctx, "packet_list", state=state)
+    async def packet_list(ctx: Context, state: str | None = None, after: int = 0, limit: int = 20,
+                          full: bool = False) -> dict[str, Any]:
+        """Oldest first, returns packets, total and next_after. Keep filters and pass next_after as after
+        until null (limit 1-50). Defaults to unfinished packets including failed, with finished_counts.
+        Filter by state (proposed, discuss, deferred, approved, queued, running, blocked, pr_open,
+        merge_blocked, failed, merged, rejected, abandoned, dismissed). full=true for detailed summaries,
+        packet_get by handle for a brief or truncated fields. [chief, shaper, compactor, research]"""
+        return await call(ctx, "packet_list", state=state, after=after, limit=limit, full=full)
 
     @registry.add_tool
     async def packet_decide(
@@ -535,13 +541,14 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "tension_resolve", id=id, resolution=resolution, follow_ups=follow_ups)
 
     @registry.add_tool
-    async def item_list(ctx: Context, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
-        """List intake with its state, text, refs, labels, disposition note, revisit time and open tensions.
-        Each item's packet_links give all packets, their states and partial coverage.
-        Holds include revisit_kind, current prerequisites and the release that made them due.
-        Omit state for open and held items, or choose open, held, in_packet, subsumed or dropped.
-        A dropped item's note gives Justin's reason. Supply a label for an exact match. [chief, shaper, research]"""
-        return await call(ctx, "item_list", state=state, label=label)
+    async def item_list(ctx: Context, state: str | None = None, label: str | None = None,
+                        after: int = 0, limit: int = 20, full: bool = False) -> dict[str, Any]:
+        """Oldest first, returns items, total and next_after. Keep filters and pass next_after as after
+        until null (limit 1-50). Defaults to open and held. Choose open, held, in_packet, subsumed or
+        dropped and/or match a label exactly. Text previews mark truncated fields. Read item_get before
+        judging overlap. full=true includes text, refs, notes, holds, tensions and packet_links
+        (default for shaper). [chief, shaper, research]"""
+        return await call(ctx, "item_list", state=state, label=label, after=after, limit=limit, full=full)
 
     @registry.add_tool
     async def item_get(ctx: Context, id: str) -> dict[str, Any]:

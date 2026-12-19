@@ -202,6 +202,7 @@ def test_deferred_packet_group_and_snapshot(capsys):
     assert "Waiting for your decision" not in board
     status = json.loads(run(capsys, "status", "--json")[1])
     parked, = status["deferred"]
+    assert parked["decision_note"] == "After launch"
     assert parked["handle"] == "42" and status["awaiting_decision"] == []
     snap = json.loads(run(capsys, "snapshot")[1])
     packet, = snap["packets"]

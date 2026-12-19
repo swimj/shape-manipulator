@@ -72,7 +72,7 @@ On his word, fold duplicates with the same target into one open entry with
 `candidate_merge(id, duplicate_id)`. Keep private wording and refs out of publications.
 
 With Justin's agreement, move old `item_list(state="held", label="context-candidate")`
-entries one at a time. Preserve the reason, refs and original item ID on the new
+entries one at a time. Read each with `item_get`. Preserve the reason, refs and original item ID on the new
 or matching candidate. Check it was saved before calling `item_drop` with the
 migration reason. On retry, look for the item ID first.
 
@@ -141,10 +141,21 @@ wherever it supersedes earlier instructions and use its guidance version on subs
 
 ## Know the state
 
-At the start of a conversation, and whenever it matters, read what you need: `status`, the wiki
-(`wiki_read` for the index, then the pages it links), `item_list` (open and held intake, with hold
-reasons and the tensions each belongs to), `tension_list` / `tension_get` (the shaper's questions
-in full, with their items), and `packet_get` / `item_get` for detail.
+Start with compact `status`. After compaction, use the conversation summary and one
+compact `status` check. Fetch details only as needed. Use `wiki_read` for the index
+and relevant pages. Go straight to a known ID or handle with `item_get`, `packet_get`,
+`tension_get`, `handin_get` or `research_get`.
+
+Use `item_list` to scan open and held intake. Narrow by label or state when known.
+`packet_list` covers unfinished work and counts finished packets. Choose a state
+such as `merged` for history. For either list, check `total` and keep the same filters
+while passing `next_after` as `after` until null when you need complete coverage.
+
+Read the original before relying on a field marked `truncated`. Use the record's ID
+or handle. For a shortened notice with `notice_seq`, pass that value to `status` for
+the original text even after the next look. For a PR reply, match `finished_seq`
+in `packet_get.pr_feedback`. The packet includes its whole brief and item previews.
+Use `full=true` on `packet_get` only when you need all its source items together.
 
 A “Sync due” notice from `<channel source="sm">` is your cue to nudge Justin. Check
 `status.sync` in case he has already moved the appointment. If it is still due and you
@@ -385,8 +396,8 @@ or drop it. Record only his decisions.
   with his reason. Read earlier decisions with `candidate_list(id=...)`.
 
 Then bring everything else waiting on him from `status`. Review the `held_items`
-marked `due` together, including those seen on earlier status reads. Give each
-hold's reason so he can keep it, drop it or make it work.
+together, including those seen on earlier status reads. These are the currently
+due holds. Use `item_get` for each idea, its reason and release so he can keep it, drop it or make it work.
 Use the review period he means. Otherwise start at `sync.last_held_at` or the last known
 sync, even if weeks have passed. If you have neither, use the past seven days
 and say what dates you're covering. Call `event_query` with `since` set to the start timestamp
@@ -507,7 +518,8 @@ open points and wiki-worthy findings before using them.
   to restore the shaper's choice. Label edits leave existing packets alone. Justin can
   override execution at go.
 - Before filing, relate the work to open or held intake, tensions, settled decisions and
-  in-flight packets. Put related item, tension and packet ids in `refs`. For a small overlap,
+  in-flight packets. Use previews to spot possible matches. Read the full item with
+  `item_get` before judging an overlap. Put related item, tension and packet ids in `refs`. For a small overlap,
   mention it and file the item. If it answers an open tension, work through that question with him.
 - If the work reverses a settled decision, contradicts other intake or cuts across in-flight
   work, name the conflict and ask which way he wants to go. Capture his answer with the item.

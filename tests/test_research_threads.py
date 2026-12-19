@@ -594,7 +594,7 @@ def test_thread_credentials_are_bound_and_read_only(instance, codex, caplog):
         response = httpx.post(cfg.mcp_url, headers={"Authorization": f"Bearer {key}"},
                               json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert response.status_code == 401
-        assert payload(call(cfg, other, "item_list")) == []
+        assert payload(call(cfg, other, "item_list"))["items"] == []
     assert key not in caplog.text and other not in caplog.text
 
 

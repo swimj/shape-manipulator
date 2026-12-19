@@ -21,7 +21,7 @@ def test_candidate_lifecycle_upgrade_history_and_replay(tmp_path):
         old.conn.execute(f"PRAGMA user_version = {projector.INDEX_VERSION - 1}")
     with closing(Store(path)) as store:
         core = Core(store)
-        assert core.item_list(CHIEF)[0]["text"] == "Existing intake"
+        assert core.item_list(CHIEF)["items"][0]["text"] == "Existing intake"
         assert core.candidate_list(CHIEF) == []
         a = core.candidate_add(CHIEF, "direction", "Try fewer reviews", "Delays", "Sync", ["hin_a"])["id"]
         b = core.candidate_add(CHIEF, "direction", "Batch reviews", "Interruptions", "Chat", ["b", "c"])["id"]
@@ -105,7 +105,7 @@ def test_candidates_never_wake_or_feed_the_shaper(tmp_path, monkeypatch):
     assert len(core.event_query(CHIEF)["events"]) == 5
     for caller in (SHAPER, RESEARCH):
         assert "context_candidates" not in core.status(caller)
-    assert core.item_list(CHIEF) == []
+    assert core.item_list(CHIEF)["items"] == []
     shape = core.shaper_context(SHAPER)
     assert shape["new_events"] == shape["open_items"] == []
     assert shape["policy"]["pending_proposals"] == 0 and shape["policy"]["may_propose"]

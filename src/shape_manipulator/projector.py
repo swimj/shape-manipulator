@@ -21,7 +21,8 @@ from .ids import is_handle, short_handle
 if TYPE_CHECKING:
     from .store import Event
 
-OPEN_PACKET = "state NOT IN ('merged', 'rejected', 'abandoned', 'dismissed')"
+FINISHED_PACKET_STATES = ("merged", "rejected", "abandoned", "dismissed")
+OPEN_PACKET = f"state NOT IN {FINISHED_PACKET_STATES}"
 # Failed runs still need attention on the board, but no longer cover a live part.
 LIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "running",
                       "blocked", "pr_open", "merge_blocked")

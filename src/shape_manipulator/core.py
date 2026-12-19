@@ -23,7 +23,7 @@ from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, pa
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
 from .ids import PREFIXES, new_id, short_handle
-from .projector import EXECUTIONS, LIVE_PACKET_STATES
+from .projector import EXECUTIONS, FINISHED_PACKET_STATES, LIVE_PACKET_STATES, OPEN_PACKET
 from .steering import GUIDANCE, PACKET_GUIDANCE, RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
@@ -230,6 +230,20 @@ def _utc_timestamp(value: str, name: str) -> str:
         raise HandleError(f"{name} must be an ISO 8601 timestamp with a UTC offset or Z") from None
 
 
+def _preview(row: dict, *fields: str) -> dict:
+    """Shorten only named prose fields, preserving identifiers and structured values."""
+    for field in fields:
+        value = row.get(field)
+        if isinstance(value, str) and len(value) > 120:
+            row[field] = value[:119] + "…"
+            row.setdefault("truncated", []).append(field)
+    return row
+
+
+def _item_preview(item: dict) -> dict:
+    return _preview({key: item[key] for key in ("id", "text", "state", "labels")}, "text")
+
+
 def candidate_status(store: Store) -> dict:
     candidates = []
     for row in store.query("SELECT id, target, change FROM context_candidates WHERE state = 'open' ORDER BY created_seq"):
@@ -337,9 +351,9 @@ def reference_sources(store: Store) -> list[dict[str, Any]]:
     return [{**dict(row), "pinned": bool(row["pinned"])} for row in rows]
 
 
-def unseen_app_actions(store: Store) -> list[dict[str, Any]]:
+def unseen_app_actions(store: Store, *, compact: bool = False) -> list[dict[str, Any]]:
     kinds = (*APP_ACTION_BY_EVENT, "packet_reprioritized")
-    rows = store.query(f"""SELECT p.handle, p.title, e.kind, e.ts, json_extract(e.payload, '$.note') AS note,
+    rows = store.query(f"""SELECT e.seq, p.handle, p.title, e.kind, e.ts, json_extract(e.payload, '$.note') AS note,
                                   json_extract(e.payload, '$.urgent') AS urgent, target.handle AS before_handle
                            FROM events e JOIN packets p ON p.id = e.subject
                            LEFT JOIN packets target ON target.id = json_extract(e.payload, '$.before')
@@ -354,8 +368,13 @@ def unseen_app_actions(store: Store) -> list[dict[str, Any]]:
                 action = "urgent" if row["urgent"] else "not-urgent"
         else:
             action = APP_ACTION_BY_EVENT[row["kind"]]
-        actions.append({"handle": row["handle"], "title": row["title"], "action": action,
-                        "note": row["note"], "ts": row["ts"]})
+        entry = {"handle": row["handle"], "title": row["title"], "action": action,
+                 "note": row["note"], "ts": row["ts"]}
+        if compact:
+            _preview(entry, "title", "note")
+            if "note" in entry.get("truncated", ()):
+                entry["notice_seq"] = row["seq"]
+        actions.append(entry)
     return actions
 
 
@@ -576,6 +595,26 @@ class Core:
             "feedback_question", "feedback_outcome", "feedback_reply",
         )
         return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p)}
+
+    def _compact_packet(self, p: dict) -> dict:
+        keys = ("id", "handle", "title", "state", "size", "execution", "revision_kept_go")
+        entry = {key: p[key] for key in keys}
+        entry["route"] = self._route(p)
+        for key in ("urgent", "revised_seq", "pr_url", "model", "reasoning_effort", "service_tier",
+                    "failure", "feedback_question", "feedback_outcome", "restack_attention", "pr_conflicting"):
+            if p.get(key):
+                entry[key] = p[key]
+        if stage := feedback_stage(p):
+            entry["feedback_stage"] = stage
+        if p["state"] == "discuss":
+            entry.update(discussion_owner=p["discussion_owner"], review_note=p["review_note"],
+                         decision_note=p["decision_note"])
+        if p["state"] == "blocked":
+            entry["plan" if p["stop_reason"] == "plan_ready" else "question"] = p["question"]
+            if p["reply_deferred"]:
+                entry["reply_deferred"] = p["reply_deferred"]
+        return _preview(entry, "title", "failure", "feedback_question", "review_note", "decision_note",
+                        "plan", "question", "reply_deferred")
 
     # -- chief -----------------------------------------------------------
 
@@ -1074,33 +1113,101 @@ class Core:
                               payload={"next_at": next_at})
             return sync_status(self.store, now)
 
+    def _status_holds(self, caller: Caller, now: str, peek: bool, compact: bool) -> tuple[list, list | None]:
+        """Current holds and unacknowledged releases share the status transaction."""
+        due_holds = None
+        pending = []
+        if caller.role == "chief":
+            pending = holds.observe(self.store, now, peek=peek)
+            due_holds = [{"id": row["id"], "text": row["text"], "seq": row["seq"], **json.loads(row["payload"])}
+                         for row in self.store.query("""
+                SELECT i.id, i.text, e.seq, e.payload
+                FROM events e JOIN items i ON i.id = e.subject
+                WHERE e.kind = 'item_revisit_due' AND e.seq > ? ORDER BY e.seq
+            """, (self.store.get_cursor("chief:revisits"),))]
+            if peek:
+                due_holds.extend(pending)
+            for notice in due_holds:
+                seq = notice.pop("seq", None) or notice["hold_seq"]
+                notice.pop("hold_seq", None)
+                if not compact:
+                    continue
+                _preview(notice, "text", "reason")
+                for work in notice.get("release", {}).get("prerequisites", []):
+                    for link in [work, *work.get("folded_into", []), *work.get("packets", [])]:
+                        _preview(link, "text", "title")
+                        if "truncated" in link:
+                            notice["notice_seq"] = seq
+                if "truncated" in notice:
+                    notice["notice_seq"] = seq
+        if compact:
+            # A peek can see a release before its event exists. Keep it visible alongside
+            # recorded releases and legacy undated holds, without expanding each wait graph.
+            if caller.role == "research":
+                pending = list(holds.pending(self.store, now))
+            pending_ids = {item["id"] for item in pending}
+            held_items = [
+                {"id": i["id"], "labels": i["labels"], "due": True}
+                for i in _rows(self.store.query("SELECT id, labels, revisit_at, revisit_due_seq FROM items"
+                                                " WHERE state = 'held' ORDER BY created_seq"))
+                if i["revisit_due_seq"] or i["revisit_at"] is None or i["id"] in pending_ids
+            ]
+        else:
+            held_items = [
+                {"id": i["id"], "text": i["text"], "reason": i["note"], "labels": i["labels"],
+                 "revisit_at": i["revisit_at"], **holds.details(self.store, i, now)}
+                for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
+            ]
+        return held_items, due_holds
+
+    def _notice(self, caller: Caller, seq: int) -> dict:
+        """Look up immutable prose that can disappear from the current item or packet."""
+        _require(type(seq) is int and 0 < seq < 2**63, "expected a notice sequence")
+        events = self.store.events(after=seq - 1, through=seq)
+        if events:
+            event, = events
+            if event.kind == "packet_merged":
+                completion = event.payload.get("completion")
+                return {"packet_id": event.subject,
+                        "summary": completion.get("summary") if isinstance(completion, dict) else None}
+            if caller.role == "chief":
+                if event.kind in ("item_held", "item_revisit_due"):
+                    item = self._item(event.subject)
+                    return {"id": item["id"], "text": item["text"], **event.payload}
+                if event.actor == "human:app" and event.kind in APP_ACTION_BY_EVENT:
+                    return {"packet_id": event.subject, "note": event.payload.get("note")}
+        raise HandleError("no matching status notice")
+
     @handle("chief", "shaper", "research")
     def status(self, caller: Caller, guidance_version: str | None = None,
-               tools_version: str | None = None, peek: bool = False) -> dict[str, Any]:
-        cursor_role = "shaper:status" if caller.role == "shaper" else "chief:status"
+               tools_version: str | None = None, peek: bool = False, full: bool = False,
+               notice_seq: int | None = None) -> dict[str, Any]:
         settings = self._settings()
+        if notice_seq is not None:
+            result = self._notice(caller, notice_seq)
+        else:
+            result = self._digest(caller, settings, peek, full)
+        if caller.role == "chief" and guidance_version is not None:
+            from . import chief_guidance
+
+            guidance = chief_guidance.build(self.project, settings, hosted=caller.hosted)
+            if notice := guidance.restart_notice(self.instance_dir.name, tools_version or ""):
+                result["chief_guidance_stale"] = notice
+            elif guidance_version != guidance.version:
+                result["chief_guidance_stale"] = "Call chief_reload now and use the returned guidance version."
+        return result
+
+    def _digest(self, caller: Caller, settings: Config, peek: bool, full: bool) -> dict[str, Any]:
+        compact = not full and caller.role != "shaper"
+        summary = self._compact_packet if compact else self._summary
+        cursor_role = "shaper:status" if caller.role == "shaper" else "chief:status"
         service_status = None
         with self.store.transaction():
             last_look = self.store.get_cursor(cursor_role)
             now = self.clock()
             sync = sync_status(self.store, now) if caller.role == "chief" else None
             candidates = candidate_status(self.store) if caller.role == "chief" else None
-            due_holds = None
-            if caller.role == "chief":
-                due_holds = [{"id": row["id"], "text": row["text"], **json.loads(row["payload"])}
-                             for row in self.store.query("""
-                    SELECT i.id, i.text, e.payload
-                    FROM events e JOIN items i ON i.id = e.subject
-                    WHERE e.kind = 'item_revisit_due' AND e.seq > ? ORDER BY e.seq
-                """, (self.store.get_cursor("chief:revisits"),))]
-                due_holds.extend(holds.observe(self.store, utc_iso(now), peek=peek))
-                for notice in due_holds:
-                    notice.pop("hold_seq", None)
-            held_items = [
-                {"id": i["id"], "text": i["text"], "reason": i["note"], "labels": i["labels"],
-                 "revisit_at": i["revisit_at"], **holds.details(self.store, i, utc_iso(now))}
-                for i in _rows(self.store.query("SELECT * FROM items WHERE state = 'held' ORDER BY created_seq"))
-            ]
+            held_items, due_holds = self._status_holds(caller, utc_iso(now), peek, compact)
             if caller.role == "chief":
                 from .research_threads import list_threads
 
@@ -1117,7 +1224,7 @@ class Core:
                     from .service import history
 
                     service_status = history(self.store)
-                app_actions = unseen_app_actions(self.store)
+                app_actions = unseen_app_actions(self.store, compact=compact)
                 feedback = _rows(self.store.query(
                     FEEDBACK_HISTORY + " AND f.seq>? AND json_type(f.payload,'$.outcome') IS NOT NULL ORDER BY f.seq",
                     (self.store.get_cursor("chief:pr_feedback"),)))
@@ -1158,24 +1265,26 @@ class Core:
             "waiting_on_parent": dependencies,
             "pr_stacks": pr_stacks(self._packets(("pr_open", "merge_blocked"))),
             "awaiting_decision": [
-                self._summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
+                summary(p) for p in self._packets(("proposed",)) if not p["go_on_clear"]
             ],
-            "deferred": [self._summary(p) for p in self._packets(("deferred",))],
+            "deferred": [summary(p) for p in self._packets(("deferred",))],
             "fast_lane_in_review": [
-                self._summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
+                summary(p) for p in self._packets(("proposed",)) if p["go_on_clear"]
             ],
-            "ready_for_you": [{**self._summary(p), "plan": p["question"]} for p in blocked
+            "ready_for_you": [summary(p) if compact else {**summary(p), "plan": p["question"]} for p in blocked
                               if p["stop_reason"] == "plan_ready"],
-            "with_shaper": [self._summary(p) for p in discussions if p["discussion_owner"] == "shaper"],
-            "in_discussion": [self._summary(p) for p in discussions if p["discussion_owner"] == "human"],
+            "with_shaper": [summary(p) for p in discussions if p["discussion_owner"] == "shaper"],
+            "in_discussion": [summary(p) for p in discussions if p["discussion_owner"] == "human"],
             "open_tensions": [{k: t[k] for k in ("id", "title", "item_ids", "packet_id")} for t in self._open_tensions()],
             "held_items": held_items,
-            "in_flight": [self._summary(p) for p in in_flight],
-            "merge_blocked": [self._summary(p) for p in self._packets(("merge_blocked",))],
-            "failed": [self._summary(p) for p in self._packets(("failed",))],
-            "blocked": [{**self._summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
-                        for p in blocked if p["stop_reason"] != "plan_ready" and not p["reply_queued"]],
-            "awaiting_resume": [self._summary(p) for p in blocked if p["reply_queued"]],
+            "in_flight": [summary(p) for p in in_flight],
+            "merge_blocked": [summary(p) for p in self._packets(("merge_blocked",))],
+            "failed": [summary(p) for p in self._packets(("failed",))],
+            "blocked": [
+                summary(p) if compact else {**summary(p), "question": p["question"], "reply_deferred": p["reply_deferred"]}
+                for p in blocked if p["stop_reason"] != "plan_ready" and not p["reply_queued"]
+            ],
+            "awaiting_resume": [summary(p) for p in blocked if p["reply_queued"]],
             "completions_since_last_look": completions,
             "active_lessons": self.lesson_list(caller),
             "lesson_proposals": lessons.proposals(self.store, settings.policy["lesson_issue_repo"], self.project),
@@ -1185,6 +1294,25 @@ class Core:
             "runs": self._run_stats(),
             "through_seq": through,
         }
+        if compact:
+            for entry in completions:
+                if "truncated" in _preview(entry, "summary"):
+                    entry["notice_seq"] = entry["seq"]
+            for entry in result["open_tensions"] + dependencies:
+                _preview(entry, "title")
+            for entry in result["active_lessons"]:
+                _preview(entry, "what_happened", "why_premature")
+            for entry in result["lesson_proposals"]:
+                _preview(entry, "rationale", "error")
+            for entry in result["recent_steers"]:
+                _preview(entry, "message", "reason")
+            for entry in feedback or []:
+                _preview(entry, "message", "reply", "reason", "result")
+            for group in (questions or {}).values():
+                for entry in group:
+                    _preview(entry, "question", "reason")
+            for entry in (inbox or []) + (sources or []):
+                _preview(entry, "summary", "source")
         if sync is not None:
             result["sync"] = sync
         if candidates is not None:
@@ -1205,18 +1333,10 @@ class Core:
             result["service"] = service_status
         if caller.role == "chief" and (context := project_context.status(self.store, settings.project or self.project)):
             result["project_context"] = context
-        if caller.role == "chief" and guidance_version is not None:
-            from . import chief_guidance
-
-            guidance = chief_guidance.build(self.project, settings, hosted=caller.hosted)
-            if notice := guidance.restart_notice(self.instance_dir.name, tools_version or ""):
-                result["chief_guidance_stale"] = notice
-            elif guidance_version != guidance.version:
-                result["chief_guidance_stale"] = "Call chief_reload now and use the returned guidance version."
         return result
 
     @handle(*ALL_ROLES)
-    def packet_get(self, caller: Caller, id: str) -> dict[str, Any]:
+    def packet_get(self, caller: Caller, id: str, full: bool = False) -> dict[str, Any]:
         p = self._packet(id)
         p["route"] = self._route(p)
         p["amendments"] = packet_amendments(self.store, p["id"])
@@ -1232,15 +1352,35 @@ class Core:
             )
         ]
         self._add_packet_links(p["items"], [p])
+        if not full and caller.role in ("chief", "research"):
+            p["items"] = [_item_preview(item) for item in p["items"]]
         return p
 
+    def _page(self, table: str, where: str, params: list, after: int, limit: int) -> tuple[list[dict], dict]:
+        _require(type(after) is int and 0 <= after < 2**63, "after must be a nonnegative sequence")
+        _require(type(limit) is int and 1 <= limit <= 50, "limit must be from 1 to 50")
+        # One creation event per record. Count all matches, including earlier pages.
+        sql = f"FROM {table} WHERE {where}"
+        total = self.store.query_one(f"SELECT count(*) {sql}", params)[0]
+        rows = _rows(self.store.query(f"SELECT * {sql} AND created_seq > ? ORDER BY created_seq LIMIT ?",
+                                      [*params, after, limit + 1]))
+        more = len(rows) > limit
+        rows = rows[:limit]
+        return rows, {"total": total, "next_after": rows[-1]["created_seq"] if more else None}
+
     @handle("chief", "shaper", "compactor", "research")
-    def packet_list(self, caller: Caller, state: str | None = None) -> list[dict[str, Any]]:
-        sql, params = "SELECT * FROM packets", []
-        if state is not None:
-            sql += " WHERE state = ?"
-            params.append(state)
-        return [self._summary(p) for p in _rows(self.store.query(sql + " ORDER BY created_seq", params))]
+    def packet_list(self, caller: Caller, state: str | None = None, after: int = 0, limit: int = 20,
+                    full: bool = False) -> dict[str, Any]:
+        where, params = (OPEN_PACKET, []) if state is None else ("state = ?", [state])
+        with self.store.transaction():
+            rows, page = self._page("packets", where, params, after, limit)
+            if state is None:
+                counts = dict(self.store.query(
+                    f"SELECT state, count(*) FROM packets WHERE NOT ({OPEN_PACKET}) GROUP BY state"
+                ))
+                page["finished_counts"] = {key: counts.get(key, 0) for key in FINISHED_PACKET_STATES}
+        summary = self._summary if full else self._compact_packet
+        return {**page, "packets": [summary(p) for p in rows]}
 
     @handle("chief", writes=True)
     def packet_decide(
@@ -1375,25 +1515,35 @@ class Core:
         ]
 
     @handle("chief", "shaper", "research")
-    def item_list(self, caller: Caller, state: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
+    def item_list(self, caller: Caller, state: str | None = None, label: str | None = None,
+                  after: int = 0, limit: int = 20, full: bool = False) -> dict[str, Any]:
         if state is None:
             states: tuple[str, ...] = ("open", "held")
         else:
             _require(state in ITEM_STATES, f"state must be one of {ITEM_STATES}")
             states = (state,)
-        sql = f"SELECT * FROM items WHERE state IN ({_placeholders(states)})"
+        sql = f"state IN ({_placeholders(states)})"
         params = list(states)
         if label is not None:
             sql += " AND EXISTS (SELECT 1 FROM json_each(items.labels) WHERE value = ?)"
             params.append(_label(label))
-        rows = _rows(self.store.query(sql + " ORDER BY created_seq", params))
+        with self.store.transaction():
+            rows, page = self._page("items", sql, params, after, limit)
         out = []
+        detailed = full or caller.role == "shaper"
         for item in rows:
-            view = self._item_view(item)
-            view["tensions"] = [t["id"] for t in self._tensions_for_item(item["id"]) if t["state"] == "open"]
+            if detailed:
+                view = self._item_view(item)
+                view["tensions"] = [t["id"] for t in self._tensions_for_item(item["id"]) if t["state"] == "open"]
+            else:
+                view = _item_preview(item)
+                if item["state"] == "held":
+                    details = holds.details(self.store, item, utc_iso(self.clock()))
+                    view.update(revisit_at=item["revisit_at"], due=details["due"])
             out.append(view)
-        self._add_packet_links(out)
-        return out
+        if detailed:
+            self._add_packet_links(out)
+        return {**page, "items": out}
 
     @handle("chief", "shaper", "research")
     def item_get(self, caller: Caller, id: str) -> dict[str, Any]:

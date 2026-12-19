@@ -352,8 +352,8 @@ def test_packet_get_and_list(core):
     pkt = propose(core, [a])
     got = core.packet_get(COMPACTOR, pkt)
     assert got["items"][0]["text"] == "a" and got["state"] == "proposed"
-    assert [p["id"] for p in core.packet_list(CHIEF, state="proposed")] == [pkt]
-    assert core.packet_list(CHIEF, state="merged") == []
+    assert [p["id"] for p in core.packet_list(CHIEF, state="proposed")["packets"]] == [pkt]
+    assert core.packet_list(CHIEF, state="merged")["packets"] == []
     with pytest.raises(HandleError):
         core.packet_get(CHIEF, "pkt_nope")
 
@@ -415,12 +415,12 @@ def test_chief_reads_items_and_tensions(core):
     hold = core.item_hold(SHAPER, b, "waiting on the sync rewrite")
     t = core.tension_open(SHAPER, "Merge or overwrite?", "On conflict, merge or last-write-wins?", [a])["id"]
 
-    listed = {i["id"]: i for i in core.item_list(CHIEF)}
+    listed = {i["id"]: i for i in core.item_list(CHIEF, full=True)["items"]}
     assert listed[a]["tensions"] == [t] and listed[b]["note"] == "waiting on the sync rewrite"
-    assert [i["id"] for i in core.item_list(CHIEF, state="held")] == [b]
+    assert [i["id"] for i in core.item_list(CHIEF, state="held")["items"]] == [b]
     with pytest.raises(HandleError):
         core.item_list(CHIEF, state="bogus")
-    assert core.status(CHIEF)["held_items"] == [
+    assert core.status(CHIEF, full=True)["held_items"] == [
         {"id": b, "text": "later idea", "reason": "waiting on the sync rewrite", "labels": [],
          "revisit_at": hold["revisit_at"], "revisit_kind": "interval", "prerequisites": [], "due": False, "release": None}
     ]
@@ -438,9 +438,9 @@ def test_label_edits_on_subsumed_and_packet_items(core):
     packet = propose(core, [newer])
     for item, state in [(older, "subsumed"), (newer, "in_packet")]:
         core.item_label(CHIEF, item, add=["Design notes"])
-        match, = core.item_list(CHIEF, state=state, label="design notes")
+        match, = core.item_list(CHIEF, state=state, label="design notes")["items"]
         assert match["id"] == item and match["labels"] == ["design notes"]
-    assert core.item_list(CHIEF, label="design notes") == []
+    assert core.item_list(CHIEF, label="design notes")["items"] == []
     assert core.packet_get(CHIEF, packet)["items"][0]["labels"] == ["design notes"]
     assert core.item_get(CHIEF, older)["subsumed_by_item"]["labels"] == ["design notes"]
 
@@ -672,7 +672,7 @@ def test_split_item_follows_both_deliveries_and_keeps_history(core, first_result
     assert before["state"] == "in_packet" and before["packet_id"] == second
     assert [l["packet_id"] for l in before["packet_links"]] == [first, second]
     assert all(l["partial"] and l["state"] == "proposed" for l in before["packet_links"])
-    assert core.item_list(CHIEF, "in_packet")[0]["packet_links"] == before["packet_links"]
+    assert core.item_list(CHIEF, "in_packet", full=True)["items"][0]["packet_links"] == before["packet_links"]
     assert core.packet_get(SHAPER, first)["items"][0]["packet_links"] == before["packet_links"]
     context = core.shaper_context(SHAPER)
     assert context["open_items"] == []
@@ -689,7 +689,7 @@ def test_split_item_follows_both_deliveries_and_keeps_history(core, first_result
     finish(second, second_result)
     remaining = core.item_get(CHIEF, item)
     assert remaining["state"] == "in_packet" and remaining["packet_id"] == remaining["packet"]["id"] == first
-    assert core.item_list(SHAPER) == []
+    assert core.item_list(SHAPER)["items"] == []
     assert core.shaper_context(SHAPER)["linked_items"][0]["packet_links"] == remaining["packet_links"]
     core.store.rebuild_index()
     finish(first, first_result)
@@ -908,7 +908,7 @@ def test_abandon_reopens_items_and_replacement_needs_a_decision(core, stop):
     event, = core.store.events(kinds=["packet_abandoned"])
     assert (event.subject, event.actor, event.payload) == (pid, SHAPER.actor, {"reason": reason})
     assert result["seq"] == event.seq and result["state"] == "abandoned"
-    assert [(i["id"], i["packet_id"]) for i in core.item_list(SHAPER, "open")] == [(i, pid) for i in items]
+    assert [(i["id"], i["packet_id"]) for i in core.item_list(SHAPER, "open")["items"]] == [(i, pid) for i in items]
 
     revised = propose(core, items, body_md="Check the new behavior.", supersedes=handle)
     assert core.packet_get(CHIEF, revised)["supersedes"] == pid
@@ -939,7 +939,7 @@ def test_defer_frees_slot_and_undefer_restores_the_brief_at_capacity(core):
     items = [core.intake_add(CHIEF, str(i))["id"] for i in range(6)]
     proposals = [propose(core, [item]) for item in items[:4]]
     pkt = propose(core, [items[4]], builds_on=proposals[0], wiki_refs=["export.md"], execution="attached")
-    original = core.packet_get(CHIEF, pkt)
+    original = core.packet_get(CHIEF, pkt, full=True)
     assert core.shaper_context(SHAPER)["policy"]["may_propose"] is False
     with pytest.raises(HandleError, match="max_pending_proposals"):
         propose(core, [items[5]])
@@ -954,7 +954,7 @@ def test_defer_frees_slot_and_undefer_restores_the_brief_at_capacity(core):
     assert ctx["policy"]["pending_proposals"] == 4 and ctx["policy"]["may_propose"]
     deferred = deepcopy(original)
     deferred["items"][0]["packet_links"][0]["state"] = "deferred"
-    assert core.packet_get(CHIEF, pkt) == {**deferred, "state": "deferred", "decision_note": "After launch",
+    assert core.packet_get(CHIEF, pkt, full=True) == {**deferred, "state": "deferred", "decision_note": "After launch",
                                           "updated_seq": parked["seq"]}
     assert packet["item_ids"] == [items[4]] and core.item_get(CHIEF, items[4])["state"] == "in_packet"
     assert core.store.verify() == []
@@ -971,7 +971,7 @@ def test_defer_frees_slot_and_undefer_restores_the_brief_at_capacity(core):
     assert restored["state"] == "proposed"
     assert core.store.events()[-1].kind == "packet_undeferred"
     assert core.shaper_context(SHAPER)["policy"]["pending_proposals"] == 6
-    assert core.packet_get(CHIEF, pkt) == {**original, "updated_seq": restored["seq"]}
+    assert core.packet_get(CHIEF, pkt, full=True) == {**original, "updated_seq": restored["seq"]}
     with pytest.raises(HandleError, match="undefer requires deferred"):
         core.packet_decide(CHIEF, pkt, "undefer")
     assert core.store.verify() == []
@@ -1021,12 +1021,12 @@ def test_revise_pending_packet_absorbs_intake_and_replays(core, discuss):
     assert packet["revised_seq"] == core.status(CHIEF)["awaiting_decision"][0]["revised_seq"] == revision["seq"]
     assert packet["item_ids"] == [original, held, late]
     assert {i["id"] for i in packet["items"] if i["state"] == "in_packet"} == {original, late, held}
-    assert core.item_list(CHIEF) == []
+    assert core.item_list(CHIEF)["items"] == []
     assert core.store.verify() == []
     core.store.rebuild_index()
     assert core.packet_get(CHIEF, pkt) == packet
     core.packet_decide(CHIEF, pkt, "no_go")
-    assert {i["id"] for i in core.item_list(CHIEF, "open")} == {original, late, held}
+    assert {i["id"] for i in core.item_list(CHIEF, "open")["items"]} == {original, late, held}
 
 
 @pytest.mark.parametrize("unavailable", ["in_packet", "subsumed"])
@@ -1121,7 +1121,7 @@ def test_timed_and_legacy_holds_in_shaper_context(core):
     assert (event.kind, event.actor, event.payload) == (
         "item_held", CHIEF.actor, {"reason": "Wait for launch", "revisit_at": deadline, "revisit_kind": "explicit"})
     assert core.item_get(CHIEF, timed)["revisit_at"] == deadline
-    assert [i["revisit_at"] for i in core.item_list(CHIEF, state="held")] == [deadline, None]
+    assert [i["revisit_at"] for i in core.item_list(CHIEF, state="held")["items"]] == [deadline, None]
 
     now += timedelta(days=7) - timedelta(microseconds=1)
     core.store.rebuild_index()
@@ -1166,8 +1166,8 @@ def test_drop_retires_item_and_preserves_elapsed_notice(core, starting_state):
     core.store.rebuild_index()
     detail = core.item_get(CHIEF, item)
     assert (detail["state"], detail["note"], detail["revisit_at"]) == ("dropped", reason, None)
-    assert core.item_list(CHIEF) == []
-    entry, = core.item_list(CHIEF, state="dropped", label="someday")
+    assert core.item_list(CHIEF)["items"] == []
+    entry, = core.item_list(CHIEF, state="dropped", label="someday", full=True)["items"]
     assert (entry["id"], entry["note"]) == (item, reason)
     context = core.shaper_context(SHAPER)
     assert context["open_items"] == context["new_events"] == []
