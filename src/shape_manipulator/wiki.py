@@ -9,15 +9,18 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import agents
+from . import agents, headless_codex
 from .config import Config
 from .core import (
-    DIRECTION_INDEX_LINE, DIRECTION_PAGE, Caller, Core, index_with_direction, publish_wiki_batch, validate_wiki_path,
+    DIRECTION_INDEX_LINE, DIRECTION_PAGE, Caller, Core, HandleError, index_with_direction, publish_wiki_batch,
+    validate_wiki_path,
 )
 from .harvest import export_merged_source
 from .ids import new_id
 from .projector import wiki_changes
 from .store import Store
+
+CODEX = headless_codex.Policy(tools=("wiki_pending", "wiki_read", "wiki_publish"), max_responses=96)
 
 
 # Each directory component contains a non-dot character or consists of one or
@@ -68,6 +71,13 @@ def plan(cfg: Config, home: Path, *, rebuild: bool = False) -> agents.RunPlan:
     run_id = new_id("run")
     prompt = agents.prompt("wiki-rebuild.md" if rebuild else "compactor.md").replace("{project}", cfg.name)
     mcp_config = home / "runs" / f"{run_id}.mcp.json"
+    settings = cfg.role_settings("compactor", "claude" if rebuild else None)
+    if settings.agent == "codex":
+        run = agents.RunPlan("compactor", run_id, home, [], "", home / "runs" / f"{run_id}.log",
+                             mcp_config, settings=settings)
+        headless_codex.configure(run, CODEX, prompt + "\nwiki_publish stages the batch. Finish after its receipt. "
+                                 "sm commits it only after a successful turn.")
+        return run
     argv = agents._fill(cfg, "compactor", {"mcp_config": str(mcp_config), "prompt_text": prompt, "mcp_url": cfg.mcp_url})
     if rebuild:
         if Path(argv[0]).name == "claude":
@@ -79,16 +89,56 @@ def plan(cfg: Config, home: Path, *, rebuild: bool = False) -> agents.RunPlan:
             argv[i:i+1] = agents.READ_TOOLS
     return agents.RunPlan("compactor", run_id, home, argv, "", home / "runs" / f"{run_id}.log",
                           mcp_config, subject="weekly rebuild" if rebuild else "", use_mcp=not rebuild,
-                          settings=cfg.role_settings("compactor"))
+                          settings=settings)
 
 
-def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bool, dry_run: bool, timeout: int) -> int:
+def _compact_codex(cfg: Config, store: Store, run: agents.RunPlan, through: int, timeout: int,
+                   pass_fds: tuple[int, ...]) -> agents.RunResult:
+    # Bind the tools to the worker's caller. Codex never needs the long-lived role
+    # token. Hold the proposed write in memory, without holding a DB transaction.
+    core = Core(store, instance_dir=run.cwd, policy=cfg.policy, project=cfg.project)
+    caller = Caller.for_role(run.role, run.run_id)
+    batch = None
+
+    def call_tool(name: str, args: dict) -> dict:
+        nonlocal batch
+        if name == "wiki_pending":
+            if args["through_seq"] not in (None, through):
+                raise HandleError("Use the starting sequence")
+            return core.wiki_pending(caller, through)
+        if name == "wiki_read":
+            return core.wiki_read(caller, **args)
+        if name != "wiki_publish" or args["through_seq"] != through or (batch and args != batch):
+            raise HandleError("Submit one batch for this run")
+        batch = args
+        return {"staged": True}
+
+    result = agents.execute(cfg, run, timeout=timeout, pass_fds=pass_fds, call_tool=call_tool)
+    if not result.exit_code:
+        try:
+            if batch is None:
+                raise HandleError("Codex finished without calling wiki_publish")
+            # Apply the ordinary role, snapshot and source checks at commit.
+            agents.call_and_wake(core, cfg, caller, "wiki_publish", batch)
+        except HandleError as exc:
+            result.exit_code = 1
+            result.text = str(exc)
+            with run.log_path.open("a") as log:
+                log.write(f"# Publication failed: {exc}\n")
+    return result
+
+
+def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bool, dry_run: bool,
+            timeout: int, pass_fds: tuple[int, ...] = ()) -> int:
     if not force and not due(store, cfg, scheduled=scheduled):
         print("compactor: nothing due")
         return 0
     run = plan(cfg, home)
     if dry_run:
-        print("compactor: custom command" if cfg.custom("compactor") else f"cd {run.cwd}\n{' '.join(run.argv)}")
+        if run.codex_policy:
+            print(f"codex app-server in an empty directory ({run.settings.model}, {run.settings.effort})")
+        else:
+            print("compactor: custom command" if cfg.custom("compactor") else f"cd {run.cwd}\n{' '.join(run.argv)}")
         return 0
     actor = f"compactor:{run.run_id}"
     with store.transaction():
@@ -101,7 +151,12 @@ def compact(cfg: Config, store: Store, home: Path, *, force: bool, scheduled: bo
             )],
         }
     run.task = f"Compact the wiki through starting sequence {start.seq}.\n" + json.dumps(context, ensure_ascii=False)
-    result = agents.execute(cfg, run, timeout=timeout)
+    if run.codex_policy:
+        result = _compact_codex(cfg, store, run, start.seq, timeout, pass_fds)
+        if result.exit_code:
+            print(result.text, file=sys.stderr)
+    else:
+        result = agents.execute(cfg, run, timeout=timeout)
     published = store.query_one("SELECT seq,json_extract(payload,'$.summary') AS summary FROM events"
                                 " WHERE kind='wiki_compacted' AND actor=?", (actor,))
     if not published and not result.exit_code:
