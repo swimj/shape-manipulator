@@ -228,9 +228,8 @@ wire_api = "responses"
     root = Path(opened.payload["checkout"]).parent
     policy = tomllib.loads((root / ".codex/config.toml").read_text())
     profile = policy["permissions"][rt.PROFILE]
-    assert not profile["network"]["domains"]
-    assert not any((cfg.instance_dir / diagnostics.TOKEN_FILE).is_relative_to(p)
-                   for p in profile["filesystem"] if p.startswith("/"))
+    assert not profile["network"]["enabled"]
+    assert profile["filesystem"][str(cfg.instance_dir / diagnostics.TOKEN_FILE)] == "deny"
     assert TOOLS <= set(opened.payload["read_tools"])
     assert TOKEN not in str((policy, rt.read_connection(root / rt.CONNECTION)))
     with rt.join(cfg, core.store, thread):

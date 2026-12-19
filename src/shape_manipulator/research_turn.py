@@ -76,8 +76,7 @@ def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context:
 
 
 def _endpoint(root: Path) -> Path:
-    # Short enough for sockaddr_un. The shell has a grant only for the
-    # instance's hand-in socket, never this separate endpoint.
+    # Short enough for sockaddr_un. No shell grant for this endpoint.
     endpoint = handoff_socket.path(root).with_suffix(".turn")
     handoff_socket.check_directory(endpoint.parent)
     return endpoint
@@ -143,6 +142,7 @@ class Owner:
         self.joined = False
         self.request_seq = 0
         self.requests: dict[str, int | str] = {}
+        self.pending: dict[int | str, str] = {}
 
     def receive(self, client: ServerConnection) -> None:
         try:
@@ -151,11 +151,22 @@ class Owner:
         finally:
             self.app.inbox.put({"client": client, "line": None})
 
+    def reject(self, request_id: int | str, method: str) -> None:
+        # Decline the operation without cancelling the rest of the turn.
+        if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+            self.app.send({"id": request_id, "result": {"decision": "decline"}})
+        else:
+            self.app.send({"id": request_id, "error": {"code": -32601, "message": "Unattended research"}})
+
     def attach(self, client: ServerConnection, line: str | None) -> None:
         if line is None:
             if client is self.terminal:
                 self.terminal = None
                 self.requests.clear()
+                # Never leave Codex waiting on a prompt in a disconnected TUI.
+                for request_id, method in self.pending.items():
+                    self.reject(request_id, method)
+                self.pending.clear()
             if client is self.reservation:
                 self.reservation = None
             return
@@ -198,6 +209,8 @@ class Owner:
                 key = f"terminal-{self.request_seq}"
                 self.requests[key] = message["id"]
                 message["id"] = key
+            elif "id" in message:
+                self.pending.pop(message["id"], None)
             self.app.send(message)
 
     def monitor(self, turn_id: str, deadline: float) -> None:
@@ -225,9 +238,13 @@ class Owner:
                     if msg["id"] not in self.requests:
                         continue
                     msg["id"] = self.requests.pop(msg["id"])
+                elif method and "id" in msg:
+                    self.pending[msg["id"]] = method
+                elif method == "serverRequest/resolved":
+                    self.pending.pop(msg["params"]["requestId"], None)
                 _send(self.terminal, msg)
             elif method and "id" in msg:
-                self.app.send({"id": msg["id"], "error": {"code": -32601, "message": "Unattended research"}})
+                self.reject(msg["id"], method)
             if method == "turn/completed" and not done:
                 params = msg["params"]
                 turn = params["turn"]

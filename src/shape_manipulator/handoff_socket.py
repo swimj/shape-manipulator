@@ -62,22 +62,37 @@ def submit(endpoint: str, project: str | None, summary: str, source: str, body: 
     request = json.dumps(message, ensure_ascii=False).encode()
     if len(request) > WIRE_LIMIT:
         raise HandleError("hand-in and metadata exceed the socket request limit")
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(UPLOAD_TIMEOUT if files else 10)
-        client.connect(endpoint)
-        client.sendall(request + b"\n")
-        with client.makefile("rb") as stream:
-            response = json.loads(stream.readline(4096))
-            if files and "error" not in response:
-                if response != {"ready": True}:
-                    raise HandleError("research hand-in server did not accept attachments")
-                for file in files:
-                    client.sendall(file.data)
-                client.shutdown(socket.SHUT_WR)
-                response = json.loads(stream.readline(4096))
+    data = b"".join(file.data for file in files)
+    if folder := os.environ.get("SM_HANDOFF_PIPE"):
+        from .thread_handoff import submit as send
+
+        reply = send(Path(folder), request + b"\n" + data)
+    else:
+        reply = exchange(endpoint, request, data)
+    response = json.loads(reply)
     if "error" in response:
         raise HandleError(response["error"])
     return response["id"]
+
+
+def exchange(endpoint: Path | str, request: bytes, data: bytes) -> bytes:
+    header = json.loads(request)
+    if not isinstance(header, dict):
+        raise ValueError("Invalid research hand-in header")
+    upload = "attachments" in header
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(UPLOAD_TIMEOUT if upload else 10)
+        client.connect(str(endpoint))
+        client.sendall(request + b"\n")
+        with client.makefile("rb") as stream:
+            reply = stream.readline(4096)
+            if upload and "error" not in (response := json.loads(reply)):
+                if response != {"ready": True}:
+                    raise ValueError("research hand-in server did not accept attachments")
+                client.sendall(data)
+                client.shutdown(socket.SHUT_WR)
+                reply = stream.readline(4096)
+            return reply
 
 
 def _authorize(store: Store, project: str, message: dict) -> str:

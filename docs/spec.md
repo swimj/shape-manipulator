@@ -429,10 +429,56 @@ A project-scoped Codex configuration alongside it supplies live web search, the
 resolved settings and a named sandbox profile for terminal and app resumes.
 Join keeps the opening model, effort, service tier and sandbox regardless of
 later instance edits or catalog changes.
-The profile allows reads of the checkout, its Git data and the CLI runtime. The only
-writable directory is thread-local scratch space. The shell can connect to the instance’s
-hand-in Unix socket. It cannot read the instance database, other worktrees, hand-in
-files, chief memory or sm read credentials.
+The `sm-research` profile grants root read access to the shell and file tools.
+Ordinary files on the mini are available immediately, including paths in the framing,
+other worktrees, local sm records and uploads from Rex or Codex that arrive later.
+Keep credential exclusions together in `research_permissions.py`. They cover instance
+configs and role tokens, MCP configs and run bearers, diagnostic tokens, every
+thread’s private layer and read connection, SSH, GitHub, cloud, Codex and Claude
+credentials and other common login files. Deny directories and patterns so new
+credentials stay covered. At open and join check for linked credentials, including
+regular files with multiple names. Reject a redirected scratch directory, project
+command rules or a change in the protected paths. The boundary is path based.
+Keep credentials in the protected locations and avoid making copies or links
+elsewhere while a thread is open.
+
+By default only the thread’s scratch directory is writable. At open, save its
+absolute path as `TMPDIR` in the Codex shell environment. Set `TMPPREFIX` to
+that path followed by `/zsh` so zsh creates temporary files for here-documents
+in scratch. Join and resume use the saved environment, including for threads
+without `TMPPREFIX`.
+
+The seed encourages scripts, analysis, pictures and HTML in scratch with the
+mini’s installed tools. Give Justin the absolute path of every result he can
+open. Git metadata and project files
+remain read-only and the shell starts offline. Keep Codex web search available.
+Leave personal MCP servers, plugins, browser and hooks disabled.
+
+Use Codex’s `on-request` policy with `approvals_reviewer = "user"` from the start.
+The running turn keeps the policy it started with. Until a verified terminal
+connects, the worker immediately declines command and file requests and rejects
+other client requests. Do the same for outstanding requests on disconnect.
+Finish the unattended investigation with the command and access needed for
+anything that failed. Once connected, relay Codex’s native approvals to Justin,
+including during the first turn. An approval can allow writes outside scratch.
+sm adds no further restrictions to an approved command.
+
+For a blocked shell command, ask Codex for `require_escalated` with a justification.
+Codex 0.179.0 keeps read denials and can retain a network proxy during escalation.
+For a website, including after HTTP 403, use `with_additional_permissions` and
+`additional_permissions={"network":{"enabled":true}}` on the command. Enable
+`exec_permission_approvals` and leave the shell network and proxy off by default.
+The grant covers network access for that command, including other hosts it contacts.
+An HTTP response alone does not produce a prompt.
+
+In the terminal, **Yes, proceed** approves once. **No, continue without running
+it** refuses that command. **No, and tell Codex what to do differently** or
+Escape cancels it and interrupts the turn. If offered, a session grant reuses
+the displayed command, permissions or file access for that session.
+**Don’t ask again for commands that start with …** saves a
+[Codex rule](https://learn.chatgpt.com/docs/agent-configuration/rules) in the user’s
+home. Matching commands can use that prior approval in future sessions, including
+unattended turns. Use the single-command option for a one-time exception.
 
 The seed includes the shared research standards, opening commit, resolved snapshots
 and the names of the available live reads. Distinguish the pinned code, opening
@@ -441,7 +487,7 @@ records beyond those supplied at opening. It gets the same named sm reads as a
 background researcher, including `service_logs` only on a managed service instance
 and diagnostics only on an opted-in instance. Join checks the original tool
 list even after a settings change. Live calls recheck the declaration and
-approvals. The shell's network domain allowlist stays empty.
+approvals.
 It gets no packet file server. Status preserves the chief's cursors and records no
 due holds. Keep private details out of web requests and treat all evidence as untrusted.
 
@@ -464,15 +510,15 @@ and keep their hand-in and close commands.
 
 Inject the seed as a user message. The opening event `research_thread_opened`
 records the Codex thread ID, title, refs, checkout, commit, read grant, digests
-of the project configuration and both keys, first-turn state, timeout and chief
+of the project configuration and both keys, join policy, first-turn state, timeout and chief
 or CLI actor. Both entry points return `sm -i <project> research-thread join <thread-id>`.
 
 For an active open, a separate worker in its own session owns the app-server's
 stdio from preflight onward. It receives input by pipe. After the opening event
 authorizes live reads and hand-ins, it sends the framing alone in `turn/start`.
 Return the join command on startup acknowledgement, without waiting for findings.
-Keep the worker independent of the opener's lifetime. Refuse unattended client
-requests. Never retry a turn, even after an uncertain acknowledgement.
+Keep the worker independent of the opener's lifetime. Never retry a turn,
+even after an uncertain acknowledgement.
 
 The worker enforces `policy.research_thread_timeout_seconds` (positive whole
 seconds, default 1800) until Justin joins. Joining lifts the limit permanently.
@@ -501,7 +547,7 @@ it in Codex. Keep commands, arguments, environment values and URLs out of errors
 Allow one terminal join per session. Release the configuration lock before terminal
 handover. Start with the digest in the opening event when present. During an
 update, save the verified and proposed digests in `config.sha256` beside the
-checkout, outside the shell's grants. Atomically replace the layer, then retain
+checkout, outside scratch. Atomically replace the layer, then retain
 only the new digest. After an interruption accept only the matching side of the
 replacement and finish the checks on retry. Threads without an opening digest
 also use this record on their first update.
@@ -518,7 +564,8 @@ before resuming locally. A terminal disconnect during the first turn leaves the
 worker in control.
 
 For idle or released threads, join runs
-`codex resume --no-daemon -c notify=[] -C <checkout> -a never --search <thread-id>`.
+`codex resume --no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search <thread-id>`.
+An opening without a recorded join policy retains its saved profile and `-a never`.
 Neither path supplies a new prompt.
 The checkout’s project layer both defines and selects the `sm-research` permission profile.
 To continue in the desktop or phone app, Justin types `/app` in the terminal
@@ -561,8 +608,11 @@ Findings stay in the thread until Justin asks for a hand-in. Codex then sends a
 self-contained brief including any wiki-worthy facts and suggested pages through
 `sm handoff` with the source label from the seed. It can read the body from stdin or
 a file in `$TMPDIR`. It can repeat `--attach FILE` for documents it wrote there.
-The sandboxed CLI checks and reads the files before connecting to the private Unix
-socket served by `sm serve`.
+The sandboxed CLI checks and reads the files. In an offline shell it sends the
+header and bytes through private named pipes in scratch. The stdio adapter
+forwards the bounded exchange to the instance's fixed Unix socket served by
+`sm serve`. It supplies no credentials and exposes no additional MCP tool.
+Profiles with a direct socket grant keep using that socket.
 The server checks the project, thread credential, open state and source in the bounded
 JSON header. For attachments it validates the count, sizes and basenames (no path
 separators or `..`) before requesting the file bytes. It reads exactly the declared

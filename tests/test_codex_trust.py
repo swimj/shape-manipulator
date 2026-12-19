@@ -5,7 +5,22 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator.codex_trust import trust_worktree
+from shape_manipulator.codex_trust import forget_test_worktree, trust_worktree
+
+
+def test_remove_only_test_project_trust(codex_config, tmp_path):
+    project = tmp_path / "throwaway"
+    original = b"# private\n[projects.other]\ntrust_level = 'trusted'\n"
+    codex_config.parent.mkdir()
+    codex_config.write_bytes(original)
+    trust_worktree(project)
+    forget_test_worktree(project)
+    assert codex_config.read_bytes() == original
+    trust_worktree(project)
+    changed = codex_config.read_bytes() + b"another_setting = true\n"
+    codex_config.write_bytes(changed)
+    forget_test_worktree(project)
+    assert codex_config.read_bytes() == changed
 
 
 def test_trust_appends_once_and_preserves_the_config(codex_config, tmp_path):
