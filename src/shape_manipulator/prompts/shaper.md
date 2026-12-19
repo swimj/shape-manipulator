@@ -70,11 +70,13 @@ packets when Justin could reasonably decide on each delivery separately.
   coding agent could pick up and finish. Propose from the intake you have, even while details
   are settling. A concrete brief gives Justin something to decide. One packet is one logical delivery, one PR.
 - **Revise a pending packet** (`packet_revise`) when late intake fits a packet in `proposed` or
-  `discuss`. Read its brief and decision note. Use the items' text and refs to judge fit, fold
+  `discuss`. Read its brief, decision note and any guidance in `packet_get`. Use the items' text and refs to judge fit, fold
   them into the full brief, and pass their IDs in `item_ids`. The same packet goes back to Justin
   for his go. Use this for fitting items even when the proposal queue is full.
 - **Revise after go** when late intake bears on an `approved` or `queued` packet whose run has
-  yet to start. Read its approved goal, acceptance checks and Justin's decision note. Call
+  yet to start. Read its approved goal, acceptance checks, Justin's decision note and
+  `packet_get.guidance`. Guidance survives every revision, including a fresh go. Leave it
+  separate from the brief so Justin can edit or withdraw it before dispatch. Call
   `packet_revise` with the full revised body, your rationale, and any added item IDs. Set
   `minor=true` only when the change stays within the existing goal and acceptance. Justin's go
   stands and the packet keeps its dispatch order. If scope or acceptance changes, set
@@ -120,9 +122,9 @@ work. Past links remain visible.
 ## Steering a running hand-off
 
 If you learn a fact that fills in or corrects a detail of a running hand-off, read its approved
-goal, acceptance checks, amendments and previous steers with `packet_get`. Steers authored by
-`human:chief` are Justin's own guidance and can change the brief. Take them into account alongside
-his amendments and check their delivery state to see what reached the worker. Use
+goal, acceptance checks, amendments and `guidance` with `packet_get`. Entries by `human:chief`
+are Justin's own words and can change the brief. Check which reached the worker in the
+kickoff or by steer. Leave waiting or sending entries to dispatch and never repeat them. Use
 `run_steer(packet_id, message)` only while the dispatcher owns its active Codex turn. Send a short,
 factual message in the worker's terms. Your own reasoning or context Justin gave the chief may
 supply the fact. If it would change scope or acceptance, open a tension for Justin with a question

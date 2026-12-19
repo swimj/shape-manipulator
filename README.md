@@ -332,6 +332,18 @@ harvest continues tracking the PR.
 
 Continue on the mini or use remote control from your laptop or phone. If the thread hasn’t appeared on the other device, send one message in the thread on the mini first.
 
+### Adding guidance after go
+
+Tell the chief “for k7, also keep the keyboard shortcut.” It sends your exact words.
+Before work starts, each entry follows your go note in the opening message, including
+for attached plans. You can ask the chief to edit or withdraw it until the run starts.
+During an unjoined Codex hand-off, the chief can steer the agent as soon as its turn
+opens. You can change a waiting steer until sending begins.
+
+Open the packet in **Work** to see each entry and its delivery state. An unconfirmed
+message may have arrived. sm checks the receipt without sending it again. Answer a
+blocked hand-off through the chief or join the thread. For a PR, give feedback below.
+
 ### Revising or rebasing a hand-off PR
 
 To revise an open hand-off PR, tell the chief “on k7’s PR: change the label to Apply” or run

@@ -93,9 +93,9 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | outside:handoff on submission, chief on Justin's word for review and pin changes |
 | research | research_thread_opened, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
-| shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:upgrade` for dating undated holds |
+| shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
-| dispatch | packet_queued, run_started, run_resumed, run_joined, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
+| dispatch | packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
 | context | context_written, context_deleted | chief on Justin's explicit word |
@@ -113,11 +113,12 @@ The projector applies each event to the index tables in the same transaction as 
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_question (unresolved feedback outcome), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **restack_comments** holds each completed restack’s PR URL and comment until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge.
-- **run_steers** stores each message with its request sequence, packet, run, thread, turn and delivery status. Its request event identifies the author.
+- **kickoff_guidance** stores each entry by its original event sequence, with packet, current text, run, thread, delivery status and reason.
+- **run_steers** stores each message with its request sequence, packet, run, thread, turn, delivery status and reason. The turn is null while a steer awaits the first turn of its run. In both queues the original event identifies the author.
 - **interventions** stores one lesson per `premature_delegation` event. The event sequence is its stable ID. The lesson keeps its packet ID, `what_happened`, `why_premature`, state, and the note and actor from its closure.
 - **lesson_proposals** stores each draft under its proposal event sequence, with the lesson ID, outcome, rationale, decision and note. Local intake approvals name their item. Issue approvals pin the repository and retain filing errors for retry.
 - **context_documents** holds each path's current content, one-line description and latest event sequence. A deletion keeps the sequence with null text so the version advances even when the last document is removed. The log holds all revisions.
@@ -599,13 +600,65 @@ id before starting a turn. It records the recovered turn's outcome if the reply 
 The packet can open a PR, fail, or block on a fresh question. Justin can still attach manually.
 Hand-offs without an app-server thread use the existing manual path.
 
-During a dispatcher-owned Codex hand-off, the shaper can send a short, factual clarification or correction with `run_steer`. It must fit the approved goal and acceptance checks. A change to scope or acceptance goes to Justin as a tension on the relevant items. Attached work and hand-offs Justin has joined are ineligible.
+### Guidance after go
 
-When Justin asks the chief to tell the running agent something, the chief can send his exact words with `chief_steer`, including a change to the goal or acceptance. It gives its opinion first if his direction looks risky or contradicts the brief. His instruction goes straight into the same turn-bound queue. Request, sending and result events carry the message author's actor (`human:chief` for Justin). Sending and result events also name the dispatcher in their payload. The chief reports the delivery state from `packet_get`.
+When Justin wants to tell an agent something after go, the chief calls
+`guidance_add` with his exact words, including formatting. His instruction can
+change the goal or acceptance. The chief gives its opinion first if his direction
+looks risky or contradicts the brief. Refuse blank messages and internal sm IDs.
+The chief can replace or withdraw a waiting entry by its original request sequence.
+An edit keeps the entry's place. A withdrawal stays visible in the history.
 
-The dispatcher polls once a second and sends each pending message verbatim with `turn/steer` on the owning connection. The recorded turn ID binds the request to that turn. A matching acknowledgement records delivery. When the turn ends or Justin joins, unsent steers become undeliverable. If the worker blocks, the shaper can reconsider the context alongside Justin's eventual answer through the usual `run_reply` path. A subsequent turn starts with only its own input.
+On an approved or queued packet in either mode, `guidance_added` records a waiting
+kickoff entry. Guidance lives outside the brief and leaves the decision, queue
+position and packet's `updated_seq` alone. It survives a minor revision and a return
+to proposal for a fresh go. A lost queue claim or restart before run start leaves
+the entries available for the eventual kickoff.
 
-If the dispatcher loses an acknowledgement, the steer is shown as unconfirmed. Dispatch checks stored turn history for the matching client message ID on its next pass. A receipt confirms delivery. A finished turn with full history and no receipt marks the steer undeliverable. Recovery never sends the message again.
+The initial `run_started` transaction checks the queue claim, reads the waiting
+entries in order and freezes the final message. It records their `guidance_seqs`
+on the run. Both the saved kickoff and the first turn use that message. Adds,
+edits and withdrawals take the same SQLite write lock. Once run start commits,
+kickoff entries are locked. A new entry for an unjoined Codex hand-off becomes
+a steer. A started attached packet or a thread Justin has joined directs him to
+the thread. A blocked hand-off uses its tension and reply. An open hand-off PR
+uses `pr_feedback`. Other refusals explain why delivery is unavailable.
+
+`kickoff_guidance_status` records the send attempt and its result. Codex confirms
+delivery by accepting `turn/start`. For a command-line harness the confirmation
+is a completed write to its input. A failure before sending or a rejected turn
+leaves the entries undelivered with a reason. Only a new queue attempt can reuse
+those unsent entries. A lost acknowledgement stays unconfirmed until dispatch
+finds the kickoff's client message ID in thread history. Never retry uncertain
+delivery automatically.
+
+From hand-off start until the dispatcher opens the turn, the chief can queue
+`run_steer_requested` against the run and thread. Opening the window binds those
+requests to that turn. The shaper can use `run_steer` only on an active turn for
+an in-scope factual clarification or correction. It raises a tension for a change
+of scope or acceptance. Steer request, sending and result events carry the
+author's actor (`human:chief` for Justin). Sending and result events also name
+the dispatcher in their payload.
+
+The dispatcher drains pending steers in sequence order immediately on opening,
+then polls once a second. It rereads each pending message in the transaction
+that records `run_steer_sending`. This locks out further edits and withdrawals.
+Only the owning dispatcher sends the verbatim text via `turn/steer` with the
+expected turn ID. On a join, turn end, startup failure or dispatcher exit,
+unsent steers become undeliverable with a reason. They never transfer to a
+subsequent run. The shaper can reconsider a clarification alongside Justin's
+answer to a blocked question through the ordinary reply path.
+
+A matching acknowledgement confirms a steer. After a lost acknowledgement the
+steer is unconfirmed. Dispatch checks the recorded turn for its client message
+ID on the next pass. A receipt confirms delivery. A finished turn with full
+history and no receipt marks it undeliverable. Recovery never sends it again.
+
+`packet_get.guidance` combines both queues by original sequence. It includes
+`seq`, `actor`, `message`, `delivery` (kickoff or steer), `status` and `reason`.
+The states are `waiting`, `sending`, `kickoff`, `steered`, `withdrawn`, `undelivered`
+and `unconfirmed`. The chief reports the state and any reason. The shaper reads
+it before revising or steering. `packet_get.steers` retains turn-specific details.
 
 ### Intake holds
 
@@ -696,7 +749,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `status(guidance_version?, tools_version?, peek?)` | chief, shaper, research | For the chief, list holds that came due and app actions since its last look, pending outside briefs, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek includes older research answers and preserves the cursor. Research runs always preserve the cursor. Show proposals awaiting a decision, deferred packets, open tensions, held items with their reasons and revisit times, active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?)` / `item_get(id)` | chief, shaper, research | Read intake text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?)` / `tension_get(id)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
-| `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments and steers with their authors and delivery states |
+| `packet_get(id)` | all MCP roles | Read a packet by full id or handle, including its parent, partial item IDs, each item's packet links, decision note, amendments, guidance and steers with their authors and delivery states |
 | `packet_list(state?)` | chief, shaper, compactor, research | list packet summaries in any state, including dismissed packets and their decision notes |
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred hand-off before go. |
@@ -720,7 +773,9 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
 | `run_steer(packet_id, message)` | shaper | Queues a clarification or correction for the active hand-off turn. The message must fit the approved goal and acceptance. |
-| `chief_steer(packet_id, message)` | chief | Queues Justin's words for the active Codex hand-off turn by packet id or handle. Returns the request sequence and pending status. |
+| `guidance_add(packet_id, message)` | chief | Add Justin's words after go by packet ID or handle. Returns the request sequence, delivery path and waiting status. |
+| `guidance_edit(packet_id, seq, message)` | chief | Replace Justin's waiting entry with his exact words. |
+| `guidance_withdraw(packet_id, seq)` | chief | Withdraw Justin's waiting entry. |
 | `restack_onto_base(tension_id)` | shaper | pr_restack_authorized. Applies the chief’s answer to the current closed-parent question |
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
 | `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
@@ -747,10 +802,10 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your steers for running hand-offs, your feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
-| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body and Justin's decision note; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off |
+| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body, Justin's decision note and kickoff guidance; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off |
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
 | Research | `claude -p` or an ephemeral Codex app-server thread with `prompts/investigator.md` and `prompts/research.md` | one chief question, picked up on the minute | investigator reads and web tools | the assigned question’s report |
 | Lesson reviewer | `claude -p` with `prompts/reviewer.md` | weekly, with eligible lessons | lessons, packets, later events, wiki and sm guidance | lesson proposals |
@@ -769,7 +824,7 @@ Rules that keep runs safe:
 - **CLI command history.** Each completed instance command appends its UTC finish time, subcommand, redacted arguments, exit code, duration in seconds and a short failure diagnostic to `commands.jsonl`. The instance keeps the current file and one rotated copy, each up to 256 KiB. This operational history lives outside SQLite. The chief reads it with `command_history`. Flags, numeric options, parser choices and recognized setting values are visible. Free text, JSON payloads, paths, custom setting values and terminal output stay private.
 - Commands from a chief shell carry `"caller": "chief"` in the log and `command_history`. Mac Settings reads and edits carry `"caller": "app"`. Plain terminal runs omit the field, including the command that starts the chief. The marker comes from the launch environment and grants no permissions.
 - Both `upgrade` and `config --all-instances` record their overall result in each target instance. The upgrade duration includes the install and restart. Interactive `chief` and `attach` record the client exit when the session ends. A usage error leaves a record when sm can identify the subcommand and instance. The global instance listing, server, timer jobs and Mac snapshot and heartbeat polls are omitted. A command keeps its usual output and exit status if writing its history fails.
-- **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. Dispatch saves the first hand-off message, including its PR target and merge instruction, beside that log as `<run id>.kickoff.txt`. On a resumed hand-off, `handoff_run` returns the original instructions and the continuation's log, with both run IDs. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
+- **Run records.** Headless runs log to `~/.shape-manipulator/<project>/runs/<run id>.log`. Dispatch saves the opening message for both modes beside that log as `<run id>.kickoff.txt`. On a resumed hand-off, `handoff_run` returns the original instructions and the continuation's log, with both run IDs. The interactive chief's usage comes from Claude Code's local transcripts. Each run event identifies the role and run ID in its actor.
 
 ## Shaper policy v1
 
@@ -874,11 +929,11 @@ Out: ...
 Constraints, risks, things to avoid.
 ```
 
-The agent receives `# <title>`, the body, and Justin's decision note (in his words) if he left one. For a Codex app-server hand-off, the kickoff includes a line explaining that nobody is watching live and asking the agent to use the structured user-input tool or end its turn with the question. Attached work adds an opening instruction to inspect the code, write the plan and questions in the thread, and stop before implementation.
+The agent receives `# <title>`, the body, Justin's decision note if present and any waiting guidance in order. For a Codex app-server hand-off, the kickoff includes a line explaining that nobody is watching live and asking the agent to use the structured user-input tool or end its turn with the question. Attached work adds an opening instruction to inspect the code, write the plan and questions in the thread, and stop before implementation.
 
 ### Completion record (written by sm at merge)
 
-When a packet's PRs have merged, the harvester runs one short headless pass on Claude or Codex (`prompts/completion.md`, no tools or web access, structured output). It reads the brief, then Justin's amendments (the recorded answer and full reply for each) and his delivered chief steers and PR feedback in sequence order. It compares this guidance with the merged PRs' titles, descriptions and diffs and receives the list of wiki pages. Its output includes the following fields.
+When a packet's PRs have merged, the harvester runs one short headless pass on Claude or Codex (`prompts/completion.md`, no tools or web access, structured output). It reads the brief with confirmed kickoff guidance, then Justin's amendments (the recorded answer and full reply for each) and his delivered chief steers and PR feedback in sequence order. It compares this guidance with the merged PRs' titles, descriptions and diffs and receives the list of wiki pages. Its output includes the following fields.
 
 - `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
 - `changes`: notable changes by area
@@ -1315,6 +1370,10 @@ When a packet has an attach command, its page displays the command in monospaced
 Follow implementer turns on the packet page in Work. It shows elapsed time and the latest activity while the dispatcher owns the running turn. The disclosure shows up to 20 timestamped agent messages, commands, edits, steers and errors in arrival order, with times local to the laptop. The elapsed clock uses the timestamp of `run_started` or `run_resumed`. Dispatch records the prepared worktree and thread ID in `run_started` when the app-server opens the thread. Each refresh reads a bounded tail of that run's `runs/<run id>.activity.jsonl`, which the runner writes alongside the full live log. On the mini, `sm status` prints the running packet’s `tail -f` command for `<instance>/runs/<run id>.log`.
 
 For running Codex hand-offs, `sm status` and the snapshot include the effective `model`, `reasoning_effort` and `service_tier` recorded on `run_started`. Work displays the model and effort under the packet title and adds the tier for speeds other than `default`. Older events and snapshots can omit these fields.
+
+The packet page shows the full ordered guidance list, including on recently merged
+packets. The optional version 1 packet field `guidance` matches `packet_get.guidance`.
+Each read-only entry shows its author, verbatim text, delivery state and any reason.
 
 The run log and activity feed distinguish Justin’s guidance via the chief from the shaper’s steers and show their delivery outcomes. `sm status`, the snapshot and Recent activity list the author, message and delivery state of the 20 most recently updated steers on open packets. Failed packets remain open. Merging, dismissing, abandoning or rejecting a packet removes its steers from this list.
 
