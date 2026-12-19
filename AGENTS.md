@@ -243,7 +243,7 @@ Both chief launch paths use the same settings. Include only the chief’s own
 selection in its launch fingerprint. Workers read settings at launch. Record
 reported models when available and requested values otherwise. Match chief
 transcript usage to the launch for that session and time. Keep replay compatible
-with records without settings. Implementer pins and named routes are separate.
+with records without settings. Hand-off routes and their shared service tier are separate from role settings.
 
 ## Repo layout
 
@@ -366,10 +366,13 @@ The app shows each section’s purpose and timing above its rows. Put models fir
 and timers last with the part they serve. Check coverage against `inspection.public_settings`.
 
 Opening Project Settings also reads `config --json --catalog` separately. Reloads reuse those
-public Codex choices. Implementer and route menus narrow by model and flag conflicting
-efforts or tiers before confirmation. Missing catalog choices leave text entry available.
-Merge policy, lanes, role agents, models and efforts, chief shell and idle settings, the runbook path, project context folder, implementer defaults and overrides,
-and named routes share one in-memory draft per SSH host and instance. Edits show
+public Codex choices. List each route once, with `default` first. Every route has an
+editable model and effort. Show **Service tier (all routes)** separately. The default
+route offers **Overrides** for model and effort and no removal option. Show the
+effective values, expiries and saved values. Start the route editor from the saved pair.
+Menus narrow by model and flag conflicting efforts or tiers before confirmation. Missing catalog choices leave text entry available.
+Merge policy, lanes, role agents, models and efforts, chief shell and idle settings, the runbook path, project context folder, routes, service tier
+and temporary overrides share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits
 and offers one server restart for the marked rows on managed instances.
@@ -513,10 +516,16 @@ datetime. Each read checks expiry. An active override appears as `fast (until 23
 Use `sm config <key> --clear-override` to restore the pin early, or set a new pin to replace
 the override. Both forms accept `--all-instances`.
 
-`sm config routes` lists the effective default and each named route’s model and effort.
-Set or replace one with `sm config routes.light MODEL --effort high`. Omit the effort
-to store the catalog default. An offline set requires both values. Read a single route
-with its key alone and remove it with `--clear`. Route edits accept `--all-instances`.
+`sm config routes` lists hand-off models and efforts, with `default` first.
+Use `sm config routes.default MODEL --effort high` for any route, substituting its name.
+Omit the effort to store the catalog default. An offline set requires both values.
+Read a route with its key alone. Use `--clear` to remove a route. The default route
+cannot be removed. Route edits accept `--all-instances`. Service tier applies to all routes.
+
+Store the default pair only in `[implementer]`. Editing `routes.default` preserves
+temporary overrides. Read their expiry and saved values in `config_view.routes.default.overrides`.
+The aliases `implementer.model` and `implementer.reasoning_effort` also work in batches.
+Refuse conflicting edits before saving. Reserve `pinned` for packet-specific choices.
 
 `sm routes` labels each hand-off and groups totals by the route and settings recorded at
 kickoff, such as `default · gpt-6.3-astra/high` or `complex · gpt-6.3-astra/max`.
@@ -598,7 +607,7 @@ Then the server requires an attached proposal with the default route. Only attac
 packets can take new items with that label on revision. Editing labels leaves existing
 packets unchanged. Justin can always override execution on go.
 Hand-off packets carry a route name from `shaper_context.routes`.
-At dispatch each named route supplies one model and effort from its `[routes.NAME]` table.
+At dispatch each route supplies one model and effort. Store additional routes in `[routes.NAME]` tables.
 The built-in `default` uses the effective instance settings. On Justin's word the chief can
 select a route by name or pin model or effort with `packet_route` or the go decision.
 An empty `implementer` object restores the default.
@@ -822,7 +831,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   for sync frequency. The chief never reads, prints or edits `config.toml`. Only the
   main shell-enabled chief gets the stdio tool. It runs the installed CLI for this
   instance even when `sm serve` is down.
-  Routes, implementer defaults, merge policy and lane counts take effect without
+  Routes, service tier, merge policy and lane counts take effect without
   a restart. When a restart is needed, use `sm config KEY [VALUE] --restart`.
   HTTP tools and the live notice stream recover automatically. Read `status` to
   catch up on missed events. If the connection stays down after the server is back,
@@ -927,7 +936,7 @@ sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config policy.research_agent codex  # default for new background questions
-sm -i <project> config implementer.reasoning_effort high
+sm -i <project> config routes.default MODEL --effort high
 sm -i <project> config routes.light MODEL --effort high  # use this route at the next kickoff
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
@@ -1092,7 +1101,7 @@ Codex app-server (the default implementer):
   model turn. When `reasoningEffort` is null, `model/list` supplies the model's
   `defaultReasoningEffort`. A null `serviceTier` uses standard speed, pinned as `default`.
   `sm -i <project> config` shows the catalog's model IDs and the effective model's supported
-  efforts and service tiers. Set a value with `sm -i <project> config implementer.<key> <value>`.
+  efforts and service tiers. Set the pair with `sm -i <project> config routes.default MODEL --effort EFFORT`.
   A model switch requires a compatible effort and tier, including as overrides expire. A rejection lists the choices
   for the target model. Tier choices include `default`, catalog tier IDs and advertised speed
   aliases such as `fast`. When the catalog omits tier metadata, sm checks the identifier's syntax.
