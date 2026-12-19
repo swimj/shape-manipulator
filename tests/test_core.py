@@ -20,6 +20,9 @@ COMPACTOR = Caller.for_role("compactor", "run_test")
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
     "open_research_thread": {"chief"},
+    "research_thread_servers": {"chief"},
+    "research_thread_allow": {"chief"},
+    "research_thread_remove": {"chief"},
     "close_research_thread": {"chief"},
     "research_ask": {"chief"},
     "research_get": {"chief"},
@@ -115,6 +118,9 @@ SPEC_ROLES = {
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
     "open_research_thread": {"title": "Investigate", "framing": "Explore the options."},
+    "research_thread_servers": {},
+    "research_thread_allow": {"id": "test-thread", "server": "test"},
+    "research_thread_remove": {"id": "test-thread", "server": "test"},
     "close_research_thread": {"id": "test-thread"},
     "research_ask": {"question": "When?"},
     "research_get": {"id": "q-1"},

@@ -622,7 +622,7 @@ class Core:
 
     @handle("chief", writes=True)
     def open_research_thread(self, caller: Caller, title: str, framing: str = "", refs: list[str] | None = None,
-                             idle: bool = False) -> dict:
+                             idle: bool = False, allow_server: str | None = None, unattended: bool = False) -> dict:
         from . import config, research_threads
         from .codex_app import AppServerError
         from .dispatch import CommandError
@@ -630,6 +630,11 @@ class Core:
         _nonempty(title, "title")
         _require(title.isprintable() and len(title) <= 100, "title must be one line of at most 100 characters")
         _require(type(idle) is bool, "idle must be a boolean")
+        _require(type(unattended) is bool, "unattended must be a boolean")
+        _require(not unattended or allow_server is not None, "unattended requires a named MCP server")
+        if allow_server is not None:
+            _nonempty(allow_server, "allow_server")
+        servers = {allow_server: unattended} if allow_server is not None else {}
         if not idle or framing:
             _nonempty(framing, "framing")
         _require(refs is None or isinstance(refs, list) and all(isinstance(r, str) and r for r in refs),
@@ -640,15 +645,39 @@ class Core:
         try:
             if idle:
                 with research_threads.prepare(cfg, self.store, caller.actor, title, refs, context,
-                                              idle=True, framing=framing) as (event, _, _):
+                                              idle=True, framing=framing, servers=servers) as (event, _, _):
                     return research_threads.receipt(cfg, event)
             from . import research_turn
 
-            return research_turn.launch(cfg, caller.actor, title, refs, context, framing)
-        except AppServerError:
+            return research_turn.launch(cfg, caller.actor, title, refs, context, framing, servers)
+        except HandleError:
+            raise
+        except (AppServerError, ValueError):
             raise HandleError("Codex could not prepare the research thread. Check the Codex configuration.") from None
         except (CommandError, OSError) as exc:
             raise HandleError(f"Could not prepare research thread: {exc}") from exc
+
+    @handle("chief")
+    def research_thread_servers(self, caller: Caller, id: str | None = None) -> dict:
+        from . import research_mcp
+
+        summary = research_mcp.summary(research_mcp.grants(self.store, id)) if id is not None else {}
+        return {"available_servers": research_mcp.available(self.instance_dir), **summary}
+
+    @handle("chief", writes=True)
+    def research_thread_allow(self, caller: Caller, id: str, server: str, unattended: bool = False) -> dict:
+        from . import research_mcp
+
+        _nonempty(server, "server")
+        _require(type(unattended) is bool, "unattended must be a boolean")
+        return research_mcp.change(self.store, self.instance_dir, caller, id, server, remove=False, unattended=unattended)
+
+    @handle("chief", writes=True)
+    def research_thread_remove(self, caller: Caller, id: str, server: str) -> dict:
+        from . import research_mcp
+
+        _nonempty(server, "server")
+        return research_mcp.change(self.store, self.instance_dir, caller, id, server, remove=True)
 
     @handle("chief", writes=True)
     def close_research_thread(self, caller: Caller, id: str) -> dict:

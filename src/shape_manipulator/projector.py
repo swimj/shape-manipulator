@@ -1320,7 +1320,8 @@ def _lesson_closed(conn: sqlite3.Connection, e: Event) -> None:
 
 
 # Kinds that are recorded in the log but change no index table.
-for _kind in ("research_thread_opened", "research_thread_closed", "research_thread_finished", "compaction_started", "rebuild_diffed",
+for _kind in ("research_thread_opened", "research_thread_closed", "research_thread_finished", "research_thread_mcp_changed",
+              "compaction_started", "rebuild_diffed",
               "service_deploy_started", "service_deploy_target", "service_restart_started", "service_rollback_started",
               "service_deploy_succeeded", "service_deploy_failed",
               "service_rolled_back", "service_rollback_failed", "service_restarted", "service_restart_failed",

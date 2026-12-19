@@ -1640,8 +1640,25 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
 
     cfg = config.load()
     with closing(_store(cfg)) as store:
+        core = Core(store, instance_dir=cfg.instance_dir)
+        caller = Caller("chief", "human:cli")
+        if args.action == "servers":
+            result = core.research_thread_servers(caller, args.thread_id)
+            print("Available:", ", ".join(result["available_servers"]) or "(none)")
+            if args.thread_id:
+                print("Allowed:", ", ".join(result["allowed_servers"]) or "(none)")
+                print("Unattended:", ", ".join(result["unattended_servers"]) or "(none)")
+            return 0
+        if args.action in ("allow", "remove"):
+            if args.action == "allow":
+                result = core.research_thread_allow(caller, args.thread_id, args.server, args.unattended)
+                print(result["warning"])
+            else:
+                result = core.research_thread_remove(caller, args.thread_id, args.server)
+            print("Allowed:", ", ".join(result["allowed_servers"]) or "(none)")
+            print(result["effect"])
+            return 0
         if args.action == "open":
-            core = Core(store, instance_dir=cfg.instance_dir)
             framing = ""
             if args.framing_file:
                 try:
@@ -1651,14 +1668,16 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
                     raise HandleError("Cannot read the UTF-8 framing file") from None
             elif not args.idle:
                 raise HandleError("Supply --framing-file PATH (or - for stdin), or use --idle")
-            result = core.open_research_thread(Caller("chief", "human:cli"), args.title, framing, args.ref, args.idle)
+            result = core.open_research_thread(caller, args.title, framing, args.ref, args.idle,
+                                               args.allow_server, args.unattended)
+            if "warning" in result:
+                print(result["warning"], result["effect"], file=sys.stderr)
             if result["reason"]:
                 print(result["reason"], file=sys.stderr)
             print(result["join_command"])
             return 0
         if args.action == "close":
-            core = Core(store, instance_dir=cfg.instance_dir)
-            result = core.close_research_thread(Caller("chief", "human:cli"), args.thread_id)
+            result = core.close_research_thread(caller, args.thread_id)
             print(f"{result['thread_id']} closed")
             if result.get("archive_warning"):
                 print(result["archive_warning"], file=sys.stderr)
@@ -1668,6 +1687,9 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
                 reason = f" ({thread['reason']})" if thread["reason"] else ""
                 print(f"{thread['state']}  {thread['first_turn']}{reason}  {thread['title']}  "
                       f"{thread['join_command'] or thread['thread_id']}")
+                if thread["allowed_servers"]:
+                    print("  MCP:", ", ".join(name + (" (unattended)" if name in thread["unattended_servers"] else "")
+                                              for name in thread["allowed_servers"]))
             return 0
         try:
             with research_threads.join(cfg, store, args.thread_id) as (argv, lock_fd):
@@ -1785,16 +1807,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
 
-    p = command("research-thread", "one instance", "open, list, join or close interactive Codex research")
+    p = command("research-thread", "one instance", "manage interactive Codex research and personal MCP access")
     actions = p.add_subparsers(dest="action", required=True)
     start = actions.add_parser("open", help="start an interactive investigation and print the join command")
     start.add_argument("title", help="short name for lists, Codex and hand-ins")
     start.add_argument("--framing-file", metavar="PATH", help="Justin's exact UTF-8 framing, or - for stdin")
     start.add_argument("--idle", action="store_true", help="wait for Justin's first message instead of starting a turn")
+    start.add_argument("--allow-server", metavar="NAME", help="allow one configured personal MCP server at join")
+    unattended = "also allow this server and its tools without prompting in the unattended first turn"
+    start.add_argument("--unattended", action="store_true", help=unattended)
     start.add_argument("--ref", action="append", default=[],
                        help="item or tension ID, wiki path, packet handle or ID, answered question (q-…) "
                             "or hand-in (hin_…) accepted or filed as a reference")
     actions.add_parser("list", help="show open and closed research threads and commands to join open ones")
+    servers = actions.add_parser("servers", help="list available MCP server names and optionally a thread's grants")
+    servers.add_argument("thread_id", nargs="?")
+    allow = actions.add_parser("allow", help="allow a personal MCP server on this thread at the next join")
+    allow.add_argument("thread_id")
+    allow.add_argument("server")
+    allow.add_argument("--unattended", action="store_true", help=unattended)
+    remove = actions.add_parser("remove", help="remove a personal MCP server on this thread at the next join")
+    remove.add_argument("thread_id")
+    remove.add_argument("server")
     close = actions.add_parser("close", help="retire the session and remove its checkout and scratch space")
     close.add_argument("thread_id")
     app_help = ("To continue in the Codex desktop or phone app, type /app in that session, then exit terminal Codex. "

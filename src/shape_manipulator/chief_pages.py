@@ -21,7 +21,7 @@ LISTS = {
 }
 SEQUENCED = {"event_query": "events", "item_list": "items", "packet_list": "packets"}
 PAGED_READS = {
-    *LISTS, *SEQUENCED, "status", "config_view", "research_get", "pr_read", "chief_launch", "handin_get",
+    *LISTS, *SEQUENCED, "status", "config_view", "research_get", "research_thread_servers", "pr_read", "chief_launch", "handin_get",
     "packet_get", "item_get", "tension_get", "wiki_read", "context_read", "service_status", "handoff_run",
 }
 MORE = "Repeat with the same arguments and next_after as after."

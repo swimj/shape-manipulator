@@ -139,6 +139,26 @@ grant network. **No** or Escape blocks it and can interrupt the turn.
 Choosing **Don’t ask again** for a command prefix can carry your approval into
 other threads and future sessions.
 
+Personal MCP servers are off by default. Ask the chief to allow a named server
+from your Codex settings for one thread, or use the CLI.
+
+```sh
+sm -i demo research-thread servers <thread-id>
+sm -i demo research-thread allow <thread-id> notes
+sm -i demo research-thread join <thread-id>
+sm -i demo research-thread remove <thread-id> notes
+```
+
+Exit the current session and rejoin in a terminal to apply either change.
+If access needs to change during the first turn, join waits for that turn to
+finish. A fresh desktop or phone session on the mini uses the last applied
+settings. To allow a server at open, add `--allow-server notes`. Include
+`--unattended` only if you want sm to approve its tools during the first turn.
+
+**Personal servers run outside Codex’s file block list and read-only rules.**
+They can write files or reach private accounts. Codex prompts for tool calls
+when joined. Server startup and resource discovery can happen without asking.
+
 Exit terminal Codex before closing the thread with
 `sm -i <project> research-thread close <thread-id>`. Closing revokes both reads and
 hand-ins. See [interactive research](docs/spec.md#interactive-research-threads)

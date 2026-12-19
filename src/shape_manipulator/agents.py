@@ -181,7 +181,8 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     result = core.call(caller, name, **kwargs)
     if not HANDLES[name].writes or name in (
-        "open_research_thread", "close_research_thread", "research_ask", "research_report",
+        "open_research_thread", "close_research_thread", "research_thread_allow", "research_thread_remove",
+        "research_ask", "research_report",
         "candidate_add", "candidate_edit", "candidate_review", "candidate_merge",
         "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
     ):
