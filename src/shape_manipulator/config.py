@@ -32,6 +32,8 @@ from typing import Any
 
 import tomlkit
 
+from .diagnostics import validate_settings as validate_diagnostics
+
 ROLES = ("chief", "shaper", "compactor", "reviewer")
 IMPLEMENTER_KEYS = ("model", "reasoning_effort", "service_tier")
 PACKET_IMPLEMENTER_KEYS = ("model", "reasoning_effort")
@@ -395,6 +397,7 @@ class Config:
     implementer: dict[str, Any] = field(default_factory=dict)
     routes: dict[str, dict[str, str]] = field(default_factory=dict)
     service_runbook: str | None = None
+    diagnostics: dict[str, Any] | None = None
     custom_commands: set[str] = field(default_factory=set)
 
     @property
@@ -648,6 +651,7 @@ def from_document(path: Path, data: dict) -> Config:
         db_path=Path(server.get("db_path", path.parent / "state.db")).expanduser(),
         tokens={k: v for k, v in dict(data.get("roles", {})).items() if k in ROLES},  # old configs list "implementer"
         project=project, service_runbook=runbook,
+        diagnostics=validate_diagnostics(data["diagnostics"]) if "diagnostics" in data else None,
         policy={**DEFAULT_POLICY, **policy},
         agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **data.get("agents", {})},
         custom_commands=set(data.get("agents", {})),
@@ -709,6 +713,8 @@ def render(cfg: Config) -> str:
         lines += [tomlkit.dumps({"implementer": cfg.implementer}).rstrip(), ""]
     if cfg.service_runbook is not None:
         lines += [tomlkit.dumps({"service": {"runbook": cfg.service_runbook}}).rstrip(), ""]
+    if cfg.diagnostics is not None:
+        lines += [tomlkit.dumps({"diagnostics": cfg.diagnostics}).rstrip(), ""]
     if cfg.project:
         lines.append("[project]")
         lines.extend(f"{k} = {_toml_value(v)}" for k, v in cfg.project.items() if k != "transition")

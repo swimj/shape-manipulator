@@ -11,6 +11,7 @@ dist/
 *.db-wal
 *.db-shm
 config.toml
+diagnostic-tokens.toml
 mcp-*.json
 commands.jsonl
 commands.jsonl.1

@@ -48,7 +48,7 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     worktrees = Path(cfg.project.get("worktree_root") or home / "worktrees").expanduser().resolve()
     private = [
         *(str(home / name) for name in chief_reads.PRIVATE_FILES), str(home / "mcp-*.json"),
-        str(home.parent / "*/config.toml"), str(home.parent / "*/mcp-*.json"),
+        *(str(home.parent / "*" / name) for name in chief_reads.PRIVATE_FILES), str(home.parent / "*/mcp-*.json"),
         str(home.parent / "*/runs/*.mcp.json"), str(home / "runs/*.mcp.json"),
         "~/.claude.json", "~/.gitconfig", "~/.config/git/config", "~/.git-credentials", "~/.config/gh", "~/.netrc",
     ]
