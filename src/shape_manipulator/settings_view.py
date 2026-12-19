@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import config, inspection
 
-# The parser and the editor share these canonical keys. The built-in route is read-only.
+# The parser and the editor share these canonical keys.
 CHIEF = "The host stops when idle. Reopen Chief to apply changes."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 EDITABLE = {
@@ -24,7 +24,7 @@ EDITABLE = {
     **{key: (CHIEF + " Terminal chiefs pick up changes at launch or resume." if role == "chief"
              else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
-    **{f"implementer.{key}": "At the next turn using instance defaults." for key in config.IMPLEMENTER_KEYS},
+    "implementer.service_tier": "Applies to all routes at the next kickoff.",
     "routes.NAME": "At the next shaping pass or hand-off kickoff.",
 }
 
@@ -103,7 +103,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
 
     def row(key, title, note=None, **fields):
         section, name = key.split(".", 1)
-        canonical = "routes.NAME" if section == "routes" and name != "default" else key
+        canonical = "routes.NAME" if section == "routes" else key
         value = None if key == "routes.NAME" else public[section][name]
         if section == "agents":
             value = " · ".join(str(v) for v in value.values())
@@ -111,6 +111,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         elif section == "implementer":
             fields.update(public["implementer_overrides"].get(name, {}))
         elif section == "routes" and value is not None:
+            if "overrides" in value:
+                fields["overrides"] = value["overrides"]
             fields["effort"] = value.get("reasoning_effort")
             value = value.get("model")
         if canonical in EDITABLE:
@@ -120,7 +122,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         if isinstance(value, bool):
             value = str(value).lower()
         result = dict(key=key, title=title, value=str(value) if value is not None else None, note=note, **fields)
-        if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned")):
+        pins = [entry["pinned"] for entry in fields.get("overrides", {}).values()]
+        if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
             result["editable"] = True
             result["restart"] = (managed and key not in ("service.runbook", "project.context_path")
                                  and not key.startswith("policy.chief_"))
@@ -152,15 +155,12 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         group(
             "Hand-offs and implementers",
             "Dispatch starts approved work with the settings in effect at kickoff.",
-            row("implementer.model", "Default model"),
-            row("implementer.reasoning_effort", "Default reasoning effort"),
-            row("implementer.service_tier", "Default service tier"),
+            *(row(f"routes.{name}", f"Route · {name}") for name in public["routes"]),
+            row("routes.NAME", "Add route"),
+            row("implementer.service_tier", "Service tier (all routes)"),
             row("agents.implementer", "Implementer tool"),
             row("project.merge_policy", "Merge policy", choices=["review", "auto"]),
             row("policy.handoff_lanes", "Hand-off lanes"),
-            row("routes.default", "Default route", "Uses the implementer defaults at kickoff."),
-            *(row(f"routes.{name}", f"Route · {name}") for name in public["routes"] if name != "default"),
-            row("routes.NAME", "Add route"),
             row("timer_seconds.dispatcher", "Dispatch interval (seconds)", LAUNCHD),
         ),
         group(

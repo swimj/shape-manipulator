@@ -12,7 +12,7 @@ from typing import Any
 
 import tomlkit
 
-from . import codex_app
+from . import codex_app, inspection
 from .agents import RunPlan, is_app_server, locked
 from .config import (DEFAULT_AGENTS, IMPLEMENTER_KEYS, Config, ImplementerSettings, configured_routes, edit_config,
                      packet_route_name, route_defaults, validate_identifiers, validate_packet_implementer)
@@ -72,20 +72,23 @@ def _choices(catalog: list[dict[str, Any]], model: str | None) -> dict[str, list
     return choices
 
 
-def read_catalog(cfg: Config, home: Path, *, require_pins: bool = False) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def read_catalog(cfg: Config, home: Path, *, require_pins: bool = False,
+                 replacing_pair: bool = False) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """Read all models once and resolve missing defaults without writing any pins."""
     cwd = Path(cfg.project.get("repo_path") or home).expanduser()
     settings = ImplementerSettings(cfg.implementer)
     # Validation needs the permanent fallback even when an override is active.
     known = settings.pins if require_pins else settings.values
+    # A replacement pair needs only the shared tier. Never probe an obsolete pair.
+    needed = ("service_tier",) if replacing_pair else IMPLEMENTER_KEYS
     defaults = {}
     with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
         server.initialize()
         catalog = list(codex_app.model_entries(server))
-        if any(key not in known for key in IMPLEMENTER_KEYS):
+        if any(key not in known for key in needed):
             try:
-                discovered = codex_app.discover_settings(server, cwd, settings.pins, catalog)
-                defaults = {k: v for k, v in discovered.items() if k not in known}
+                discovered = codex_app.discover_settings(server, cwd, {} if replacing_pair else settings.pins, catalog)
+                defaults = {k: v for k, v in discovered.items() if k in needed and k not in known}
             except (OSError, codex_app.AppServerError):
                 if require_pins:
                     raise
@@ -234,7 +237,8 @@ def configure(cfg: Config, instance_dir: Path, *, key: str | None = None, value:
             show_choices=show_choices, offline=offline, cwd=cwd)
         routes = {"default": route_defaults(settings.values), **configured_routes(doc)}
     if bootstrap and not offline and all(k in settings.pins for k in IMPLEMENTER_KEYS):
-        print(f"{cfg.name}: pinned implementer " + ", ".join(f"{k}={v}" for k, v in settings.pins.items()), flush=True)
+        pins = ", ".join(f"{k}={inspection.public_identifier(cfg, v)}" for k, v in settings.pins.items())
+        print(f"{cfg.name}: pinned implementer {pins}", flush=True)
     return settings, choices, routes
 
 

@@ -30,6 +30,7 @@ from .core import (
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
+from .inspection import public_identifier, public_routes
 from .settings_view import EDITABLE, catalog_view, runbook_warning, settings_view, validation_message
 from .store import Store, dumps
 
@@ -1058,7 +1059,9 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 
 def _config_key(key: str) -> str:
-    if key in ("merge_policy", "routes", "routes.default") or (key in EDITABLE and key != "routes.NAME"):
+    if key in ("merge_policy", "routes", "routes.default") or key in config.DEFAULT_ROUTE_ALIASES:
+        return key
+    if key in EDITABLE and key != "routes.NAME":
         return key
     if key.startswith("routes.") and config.valid_route_name(key.removeprefix("routes.")):
         return key
@@ -1069,11 +1072,13 @@ def _route_config(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     from . import implementer
 
     cfg = config.load(home / "config.toml")
-    routes = cfg.route_settings
+    routes = public_routes(cfg, config.ImplementerSettings(cfg.implementer), cfg.routes)
     if args.key == "routes":
         current = json.dumps(routes)
         return current, current
     name = args.key.removeprefix("routes.")
+    if public_identifier(cfg, name) != name:
+        raise ValueError("A route name must be a public identifier")
     old = json.dumps(routes[name]) if name in routes else "(unset)"
     if doc is None:
         return old, old
@@ -1086,16 +1091,30 @@ def _route_config(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     choice = {"model": args.value}
     if args.effort is not None:
         choice["reasoning_effort"] = args.effort
-    if args.offline:
-        config.validate_packet_implementer(choice)
-    else:
+    config.validate_packet_implementer(choice)
+    if name == "default":
+        from .settings_batch import stage_batch
+
+        if args.offline:
+            doc.setdefault("implementer", {}).update(choice)
+        else:
+            edit = {"value": args.value}
+            if args.effort is not None:
+                edit["effort"] = args.effort
+            try:
+                stage_batch(doc, cfg, home, {args.key: edit}, check_all_routes=False)
+            except ValueError as exc:
+                raise ValueError(validation_message(cfg, exc)) from None
+        settings = config.ImplementerSettings(doc["implementer"])
+        return old, json.dumps(public_routes(cfg, settings, {})["default"])
+    if not args.offline:
         cwd = Path(cfg.project.get("repo_path") or home).expanduser()
         values = implementer.packet_settings(cfg, cwd, config.ImplementerSettings(cfg.implementer).values,
                                              choice, model_default_effort=args.effort is None)
         choice["reasoning_effort"] = values["reasoning_effort"]
     if doc.get("routes", {}).get(name) != choice:
         doc.setdefault("routes", {})[name] = choice
-    return old, json.dumps(choice)
+    return old, json.dumps({k: public_identifier(cfg, v) for k, v in choice.items()})
 
 
 def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocument | None,
@@ -1152,11 +1171,11 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
     if key.startswith("implementer."):
         cfg = config.load(path)
         pin = key.removeprefix("implementer.")
-        old = config.ImplementerSettings(cfg.implementer).label(pin)
+        old = config.ImplementerSettings(cfg.implementer).label(pin, cfg)
         if doc is None:
             return old, old
         settings, _, _ = implementer.configure_document(doc, cfg, home, key=pin, value=value, until=until)
-        return old, settings.label(pin)
+        return old, settings.label(pin, cfg)
     if doc is None:
         cfg = config.load(path)
         current = cfg.merge_policy if merge_policy else str(cfg.handoff_lanes)
@@ -1341,8 +1360,10 @@ def cmd_config(args: argparse.Namespace) -> int:
         return _failure(args, 2, "--restart requires a config key", "error: ")
     if args.clear and (args.value is not None or not (route_key or args.key in ("service.runbook", "project.context_path"))):
         return _failure(args, 2, "--clear requires routes.NAME, service.runbook or project.context_path without a value", "error: ")
-    if args.key in ("routes", "routes.default") and (args.value is not None or args.clear):
-        return _failure(args, 2, "set or clear routes.NAME, or use implementer keys to edit the default", "error: ")
+    if args.key == "routes.default" and args.clear:
+        return _failure(args, 2, config.DEFAULT_ROUTE_REQUIRED, "error: ")
+    if args.key == "routes" and (args.value is not None or args.clear):
+        return _failure(args, 2, "set or clear routes.NAME", "error: ")
     if args.effort is not None and not (route_key and args.value is not None):
         return _failure(args, 2, "--effort requires routes.NAME MODEL", "error: ")
     if args.until is not None and (not implementer_key or args.value is None):
@@ -1352,6 +1373,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     if args.offline and not ((implementer_key and args.value is not None) or
                              (route_key and args.value is not None and args.effort is not None)):
         return _failure(args, 2, "--offline requires an implementer key and value or routes.NAME MODEL --effort EFFORT", "error: ")
+    cfg = None
     try:
         until = config.parse_until(args.until) if args.until is not None else None
         if args.json or args.if_current is not None:
@@ -1390,20 +1412,29 @@ def cmd_config(args: argparse.Namespace) -> int:
                     for field, value in vars(cfg.role_settings(role)).items():
                         print(f"policy.{role}_{field} = {value}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
-            print(f"routes = {json.dumps(routes)}")
+            print(f"routes = {json.dumps(public_routes(cfg, settings, routes))}")
+            for field in config.PACKET_IMPLEMENTER_KEYS:
+                if field in choices:
+                    options = ", ".join(public_identifier(cfg, v) for v in choices[field])
+                    print(f"  {field} choices: {options or '(none)'}")
     except (ValueError, OSError, RuntimeError) as exc:
+        if cfg is not None and isinstance(exc, ValueError) and implementer_key:
+            exc = ValueError(validation_message(cfg, exc))
         return _failure(args, 1, exc, "instance settings: ", "Could not read or update instance settings")
-    for name in (key,) if key else config.IMPLEMENTER_KEYS:
-        line = f"implementer.{name} = {settings.label(name)}"
-        if key is None and choices:
-            if name in choices:
-                line += f"  (choices: {', '.join(choices[name]) or '(none)'})"
-            elif settings.values.get("model") not in choices["model"]:
-                line += "  (configured model is missing from the catalog)"
-            else:
-                line += "  (Codex omits tier choices, so only identifier syntax is checked)"
-        print(line)
-    changed = args.restart and config.ImplementerSettings(cfg.implementer, settings.now).label(key) != settings.label(key)
+    name = key or "service_tier"
+    line = f"implementer.{name} = {settings.label(name, cfg)}"
+    if key is None:
+        if name in choices:
+            tiers = ", ".join(public_identifier(cfg, v) for v in choices[name])
+            line += f"  (choices: {tiers or '(none)'})"
+        elif choices and settings.values.get("model") not in choices["model"]:
+            line += "  (configured model is missing from the catalog)"
+        elif choices:
+            line += "  (Codex omits tier choices, so only identifier syntax is checked)"
+        line += "  (all routes)"
+    print(line)
+    before = config.ImplementerSettings(cfg.implementer, settings.now)
+    changed = args.restart and before.label(key, cfg) != settings.label(key, cfg)
     return _apply_config_changes(args, [home], [home] if changed else [])
 
 
@@ -1689,7 +1720,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_handoff)
 
     p = command("config", "one instance", "show or set instance settings (all instances with --all-instances)",
-                description="Show effective settings and Codex catalog choices. A model change must support "
+                description="Set a route with routes.default MODEL --effort EFFORT or routes.NAME MODEL --effort EFFORT. "
+                            "The default route cannot be removed. Editing it preserves temporary overrides. "
+                            "implementer.model and implementer.reasoning_effort are aliases for its saved values. "
+                            "Service tier applies to all routes. A model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.formatter_class = argparse.RawDescriptionHelpFormatter

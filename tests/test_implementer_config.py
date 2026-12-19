@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from shape_manipulator import (
-    agents, cli, codex_app, command_log, config, inspection, launchd, server_restart, upgrade_pending,
+    agents, cli, codex_app, command_log, config, implementer, inspection, launchd, server_restart, upgrade_pending,
 )
 from shape_manipulator.core import Caller, HandleError
 from shape_manipulator.overview import snapshot
@@ -53,10 +53,11 @@ def catalog(tmp_path, monkeypatch):
 def test_list_and_edit_model_effort_and_tier(catalog, capsys):
     path, factory, server = catalog
     assert cli.main(["config"]) == 0
-    assert capsys.readouterr().out.splitlines()[-3:] == [
-        "implementer.model = first  (choices: first, second, legacy)",
-        "implementer.reasoning_effort = high  (choices: low, high)",
-        "implementer.service_tier = default  (choices: default, priority, fast)",
+    assert capsys.readouterr().out.splitlines()[-4:] == [
+        'routes = {"default": {"model": "first", "reasoning_effort": "high"}}',
+        "  model choices: first, second, legacy",
+        "  reasoning_effort choices: low, high",
+        "implementer.service_tier = default  (choices: default, priority, fast)  (all routes)",
     ]
     factory.assert_called_once()
     assert [c.args[0] for c in server.request.call_args_list] == ["model/list", "model/list", "thread/start"]
@@ -399,7 +400,7 @@ def test_repair_unknown_offline_model_before_first_bootstrap(catalog, capsys):
     assert cli.main(["config", "--offline", "implementer.model", "typo"]) == 0
     before = path.read_bytes()
     assert cli.main(["config"]) == 0
-    assert "implementer.model = typo  (choices: first, second, legacy)" in capsys.readouterr().out
+    assert '"model": "typo"' in (out := capsys.readouterr().out) and "model choices: first, second, legacy" in out
     assert path.read_bytes() == before
     assert cli.main(["config", "implementer.model", "first"]) == 0
     probe = server.request.call_args
@@ -413,7 +414,7 @@ def test_catalog_helps_repair_a_preexisting_unknown_model(catalog, capsys):
         doc["implementer"] = {"model": "retired", "reasoning_effort": "low", "service_tier": "default"}
     before = path.read_bytes()
     assert cli.main(["config"]) == 0
-    assert "implementer.model = retired  (choices: first, second, legacy)" in capsys.readouterr().out
+    assert '"model": "retired"' in (out := capsys.readouterr().out) and "model choices: first, second, legacy" in out
     assert cli.main(["config", "implementer.reasoning_effort", "low"]) == 1
     assert "Valid options: first, second, legacy" in capsys.readouterr().err and path.read_bytes() == before
     assert cli.main(["config", "implementer.model", "second"]) == 0
@@ -435,7 +436,7 @@ def test_app_server_unavailable_requires_explicit_override(catalog, capsys, pinn
     if pinned:
         assert cli.main(["config"]) == 0
         view = capsys.readouterr()
-        assert "implementer.model = first" in view.out and "app-server exited" in view.err
+        assert '"model": "first"' in view.out and "app-server exited" in view.err
     factory.reset_mock()
     assert cli.main(["config", "--offline", "implementer.model", "two words"]) == 1
     assert path.read_bytes() == before
@@ -791,7 +792,7 @@ def test_public_config_read_only_and_redacted(catalog, capsys):
         assert secret not in result.out + result.err
     assert "[redacted]" in result.out
     _, rows = public_rows(capsys)
-    assert not rows["implementer.model"].get("editable") and not rows["routes.small"].get("editable")
+    assert not rows["routes.default"].get("editable") and not rows["routes.small"].get("editable")
     assert rows["implementer.service_tier"]["value"] is None
     assert path.read_bytes() == before
     factory.assert_not_called()
@@ -828,9 +829,8 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     keys = [[row["key"] for row in group["rows"]] for group in groups]
     assert sorted(key for group in keys for key in group) == sorted(expected)
     assert keys == [
-        ["implementer.model", "implementer.reasoning_effort", "implementer.service_tier",
-         "agents.implementer", "project.merge_policy", "policy.handoff_lanes",
-         "routes.default", "routes.small", "routes.NAME", "timer_seconds.dispatcher"],
+        ["routes.default", "routes.small", "routes.NAME", "implementer.service_tier",
+         "agents.implementer", "project.merge_policy", "policy.handoff_lanes", "timer_seconds.dispatcher"],
         ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_shell", "policy.chief_idle_seconds", "policy.sync_interval_days",
          "policy.hold_revisit_days", "timer_seconds.chief-usage"],
         ["policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "policy.max_pending_proposals", "policy.build_bias_hours", "policy.shape_on_request",
@@ -860,8 +860,11 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
                 *config.ROLE_KEYS, "service.runbook", "project.context_path", "routes.NAME",
-                *(f"implementer.{key}" for key in config.IMPLEMENTER_KEYS)}
-    assert set(EDITABLE) == expected == {key for key, row in rows.items() if row.get("editable")}
+                "implementer.service_tier"}
+    assert set(EDITABLE) == expected
+    assert expected | {"routes.default"} == {key for key, row in rows.items() if row.get("editable")}
+    assert rows["routes.default"]["note"] == EDITABLE["routes.NAME"]
+    assert "all routes" in rows["implementer.service_tier"]["title"]
     for key, note in EDITABLE.items():
         assert note and note in help_text and rows[key]["note"] == note
         assert cli._config_key(key.replace("NAME", "small"))
@@ -911,7 +914,7 @@ def test_confirmed_route_and_override_edits(catalog, capsys):
     assert "routes.small" not in edit("--clear", "--", "routes.small")
     until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     rows = edit("--until=" + until, "--", "implementer.reasoning_effort", "low")
-    assert rows["implementer.reasoning_effort"]["pinned"] == "high"
+    assert rows["routes.default"]["overrides"]["reasoning_effort"]["pinned"] == "high"
     assert rows["routes.default"]["effort"] == "low"
     rows = edit("--clear-override", "--", "implementer.reasoning_effort")
     assert rows["routes.default"]["effort"] == "high"
@@ -936,7 +939,7 @@ def test_confirmed_edit_redacts_hidden_pin_in_validation_error(catalog, capsys):
     with config.edit_config(path) as doc:
         doc["implementer"] = {"model": "private:model", "reasoning_effort": "high", "service_tier": "default"}
     revision, rows = public_rows(capsys)
-    assert rows["implementer.model"]["value"] == "[redacted]"
+    assert rows["routes.default"]["value"] == "[redacted]"
     assert cli.main(["config", "--if-current=" + revision, "--", "implementer.reasoning_effort", "low"]) == 1
     result = capsys.readouterr()
     assert "[redacted]" in result.err and "private:model" not in result.err + result.out
@@ -1066,7 +1069,7 @@ def test_batch_route_tier_and_override_expiries(catalog, capsys):
     assert batch(revision, edits) == 0
     assert not config.load(path).routes
     revision, rows = public_rows(capsys)
-    assert rows["implementer.model"]["pinned"] == "first"
+    assert rows["routes.default"]["overrides"]["model"]["pinned"] == "first"
     assert batch(revision, {key: {"clear": True} for key in edits if key.startswith("implementer.")}) == 0
     assert "overrides" not in config.load(path).implementer
 
@@ -1074,7 +1077,7 @@ def test_batch_route_tier_and_override_expiries(catalog, capsys):
 @pytest.mark.parametrize("edits", [
     {}, [], '{"policy.chief_shell":{"value":"true"},"policy.chief_shell":{"value":"false"}}',
     {"roles.chief": {"value": "secret"}}, {"policy.sync_interval_days": {"value": "1"}},
-    {"routes.default": {"value": "first"}}, {"routes.NAME": {"value": "first"}},
+    {"routes.pinned": {"value": "first"}}, {"routes.NAME": {"value": "first"}},
     {"policy.chief_shell": {"clear": True}}, {"policy.handoff_lanes": {"value": "1", "until": "22:00"}},
     {"implementer.model": {"value": "second", "effort": "low"}}, {"routes.quick": {"value": 42}},
 ])
@@ -1154,3 +1157,129 @@ def test_batch_requires_revision_and_single_online_scope(catalog, capsys):
         assert batch(revision, payload, *flags) == 2
     assert path.read_bytes() == before
     factory.assert_not_called()
+
+
+def test_default_route_aliases_and_packet_resolution(catalog, capsys):
+    path, _, _ = catalog
+    command = ["config", "routes.default"]
+    assert cli.main([*command, "first", "--effort", "high"]) == 0
+    before = path.read_bytes()
+    assert cli.main([*command, "second", "--effort", "high"]) == 1
+    assert path.read_bytes() == before
+    assert cli.main([*command, "second"]) == 0
+    assert "routes" not in tomllib.loads(path.read_text())
+    capsys.readouterr()
+    for key, expected in (("model", "second"), ("reasoning_effort", "low")):
+        assert cli.main(["config", "implementer." + key]) == 0
+        assert capsys.readouterr().out.splitlines()[-1] == f"implementer.{key} = {expected}"
+    assert cli.main(["config", "implementer.model", "first"]) == 0
+    assert cli.main(["config", "implementer.reasoning_effort", "high"]) == 0
+    assert cli.main(command) == 0
+    assert 'routes.default = {"model": "first", "reasoning_effort": "high"}' in capsys.readouterr().out
+    assert cli.main([*command, "first", "--effort", "low"]) == 0
+    cfg = config.load(path)
+    for choice in ({}, {"model": "second"}, {"reasoning_effort": "high"}):
+        route = "pinned" if choice else "default"
+        result = implementer.kickoff_settings(cfg, path.parent, {"route": route, "implementer": choice},
+                                              Mock(cwd=path.parent))
+        assert result.applied_route == route and result.requested == choice
+        assert result.values == {"model": "first", "reasoning_effort": "low", "service_tier": "default", **choice}
+
+
+def test_default_route_bulk_and_offline(catalog, capsys):
+    demo, factory, _ = catalog
+    assert cli.main(["config", "--offline", "routes.default", "future", "--effort", "max"]) == 0
+    assert config.load(demo).implementer == {"model": "future", "reasoning_effort": "max"}
+    factory.assert_not_called()
+    other = pinned_instance("other", tier="priority")
+    before = [p.read_bytes() for p in (demo, other)]
+    command = ["config", "--all-instances", "routes.default"]
+    assert cli.main([*command, "--clear"]) != 0
+    assert "Cannot remove routes.default" in capsys.readouterr().err
+    assert cli.main([*command, "second"]) == 1
+    assert "other: Unsupported implementer.service_tier" in capsys.readouterr().err
+    assert [p.read_bytes() for p in (demo, other)] == before
+    assert cli.main([*command, "first"]) == 0
+    for path in (demo, other):
+        assert config.load(path).route_settings["default"] == {"model": "first", "reasoning_effort": "high"}
+
+
+def test_default_batch_alias_conflicts_and_clear(catalog, capsys):
+    path, _, _ = catalog
+    revision, _ = public_rows(capsys)
+    before = path.read_bytes()
+    assert batch(revision, {"routes.default": {"clear": True}}) == 1
+    assert "Cannot remove routes.default" in capsys.readouterr().err
+    edit = {"routes.default": {"value": "second"}, "policy.handoff_lanes": {"value": "3"}}
+    for edits in ({"implementer.model": {"value": "first"}, **edit},
+                  {**edit, "implementer.reasoning_effort": {"value": "high"}}):
+        assert batch(revision, edits) == 1
+        assert "Conflicting edits" in capsys.readouterr().err
+        assert path.read_bytes() == before
+    assert batch(revision, {**edit, "implementer.reasoning_effort": {"value": "low"}}) == 0
+    assert config.load(path).implementer == {"model": "second", "reasoning_effort": "low"}
+
+
+def test_default_route_saved_pair_under_overrides(catalog, capsys, monkeypatch):
+    path, _, _ = catalog
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(config, "implementer_now", lambda: now)
+    until = (now + timedelta(days=1)).isoformat()
+    assert cli.main(["config", "implementer.reasoning_effort", "low", "--until", until]) == 0
+    assert cli.main(["config", "implementer.model", "second", "--until", until]) == 0
+    assert cli.main(["config", "routes.default", "first", "--effort", "low"]) == 0
+    capsys.readouterr()
+    revision, rows = public_rows(capsys)
+    active = rows["routes.default"]
+    assert active["value"] == "second" and active["effort"] == "low"
+    assert active["overrides"]["model"] == {"until": until, "pinned": "first"}
+    assert batch(revision, {"routes.default": {"value": "first", "effort": "high"}}) == 0
+    route = inspection.public_config(path.parent)["routes"]["default"]
+    assert route["model"] == "second" and route["reasoning_effort"] == "low"
+    assert route["overrides"]["reasoning_effort"] == {"until": until, "pinned": "high"}
+    capsys.readouterr()
+    assert cli.main(["config", "routes.default"]) == 0
+    assert json.loads(capsys.readouterr().out.split(" = ")[1]) == route
+    now += timedelta(days=1)
+    assert config.load(path).route_settings["default"] == {"model": "first", "reasoning_effort": "high"}
+
+
+def test_default_override_redacts_saved_and_effective_values(catalog, capsys):
+    path, _, _ = catalog
+    token = config.load(path).tokens["chief"]
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {
+            "model": token, "reasoning_effort": "low", "service_tier": "default",
+            "overrides": {
+                "model": {"value": "first", "until": datetime.now(UTC) + timedelta(days=1)},
+                "reasoning_effort": {"value": "private:effort", "until": datetime.now(UTC) + timedelta(days=2)},
+            },
+        }
+    before = path.read_bytes()
+    for args in ([], ["routes"], ["routes.default"], ["--all-instances", "routes.default"],
+                 ["implementer.model"], ["implementer.reasoning_effort"], ["--json"]):
+        assert cli.main(["config", *args]) == 0
+        result = capsys.readouterr()
+        assert "[redacted]" in result.out
+        assert token not in result.out + result.err and "private:effort" not in result.out + result.err
+    route = inspection.public_config(path.parent)["routes"]["default"]
+    assert route["overrides"]["model"]["pinned"] == route["reasoning_effort"] == "[redacted]"
+    revision, rows = public_rows(capsys)
+    assert not rows["routes.default"].get("editable")
+    for key in ("routes.default", "implementer.model", "implementer.reasoning_effort"):
+        assert batch(revision, {key: {"value": "first"}}) == 1
+        assert "not publicly editable" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_default_route_validates_saved_pair_at_override_expiry(catalog, capsys):
+    path, _, _ = catalog
+    until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    assert cli.main(["config", "implementer.reasoning_effort", "low", "--until", until]) == 0
+    capsys.readouterr()
+    revision, _ = public_rows(capsys)
+    before = path.read_bytes()
+    assert cli.main(["config", "routes.default", "second", "--effort", "high"]) == 1
+    assert batch(revision, {"routes.default": {"value": "second", "effort": "high"}}) == 1
+    assert capsys.readouterr().err.count("Unsupported implementer.reasoning_effort 'high'") == 2
+    assert path.read_bytes() == before

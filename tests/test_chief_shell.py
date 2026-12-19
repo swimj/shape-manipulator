@@ -386,7 +386,9 @@ for line in sys.stdin:
             assert "sonnet" in await run("policy.shaper_model", "sonnet")
             assert config.load(path).role_settings("shaper").model == "sonnet"
             assert "Available agents: claude" in await run("policy.chief_agent", "codex", code=1)
-            await run("implementer.model", "demo")
+            assert "Cannot remove routes.default" in await run("routes.default", "--clear", code=2)
+            await run("routes.default", "demo", "--effort", "high")
+            assert "implementer.model = demo" in await run("implementer.model")
             await run("routes.light", "demo")
             assert '"reasoning_effort": "high"' in await run("routes.light")
             assert config.load(path).implementer["model"] == "demo"

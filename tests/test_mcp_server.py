@@ -751,14 +751,15 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
         assert view["project"]["merge_policy"] == "review" and view["project"]["base_branch"] == "main"
         assert view["agents"]["shaper"] == {"harness": "custom"}
         assert view["agents"]["implementer"]["harness"] == "codex app-server"
-        assert view["implementer"] == {k: cfg.implementer[k] for k in config.IMPLEMENTER_KEYS}
+        assert view["implementer"] == {"service_tier": "priority"}
+        assert view["routes"]["default"] == {"model": "test-model", "reasoning_effort": "high"}
         assert view["timer_seconds"]["shaper"] == 12 * 3600 and view["policy"]["notify_command_configured"]
         assert view["timer_seconds"]["harvester"] == 90
         with config.edit_config(path) as doc:
             doc["project"]["merge_policy"] = "auto"
             del doc["implementer"]
         updated = payload(call(cfg, "chief", "config_view"))
-        assert updated["project"]["merge_policy"] == "auto" and updated["implementer"]["model"] is None
+        assert updated["project"]["merge_policy"] == "auto" and updated["routes"]["default"] == {}
         assert config.load(path).implementer == {}
 
         filters = {"subject": packet["handle"].upper(), "kinds": ["item_added", "packet_proposed", "packet_go"]}
