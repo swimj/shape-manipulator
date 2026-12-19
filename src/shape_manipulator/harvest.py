@@ -24,6 +24,7 @@ from .core import Core, _rows, holds_handoff_lane, packet_amendments, packet_ste
 from . import chief_copy, completion as completion_mod, implementer, launchd, pr_feedback
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
+from .feedback_reply import REWORK_DELIVERIES
 from .ids import new_id
 from .lessons import close_merged_lessons
 from .restack import PRIdentityChanged, Restack, pending
@@ -273,8 +274,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             packet["guidance"] = _rows(store.query(PACKET_GUIDANCE, (pid,)))
             packet["pr_feedback"] = _rows(store.query(
                 "SELECT e.seq,json_extract(e.payload,'$.message') AS message FROM events e"
-                " JOIN events d ON d.subject=e.subject AND json_extract(d.payload,'$.request_seq')=e.seq"
-                " WHERE e.subject=? AND e.kind='pr_feedback_requested' AND d.kind='pr_feedback_delivered' ORDER BY e.seq",
+                f" JOIN {REWORK_DELIVERIES} d ON d.subject=e.subject AND d.request_seq=e.seq"
+                " WHERE e.subject=? AND e.kind='pr_feedback_requested' ORDER BY e.seq",
                 (pid,)))
             c = write_completion(packet, merged)
             record = {
