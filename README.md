@@ -103,10 +103,18 @@ The chief tells you if the requested agent is unavailable. `sm status` shows the
 beside each question. Use `sm -i <project> call research_get id=q-37` to read a report.
 `sm runs` shows Claude costs and Codex token counts.
 
-To drive an investigation in Codex, ask the chief for a research thread or run
-`sm -i <project> research-thread open "Compare the options" --ref q-37`.
-Repeat `--ref` for answered questions, accepted hand-ins, filed references,
-items, tensions, packets or wiki pages. Run the returned join command on the mini.
+To drive an investigation in Codex, give the chief your framing or run
+`sm -i <project> research-thread open "Storage options" --framing-file question.md --ref q-37`.
+Use a short title and supply the exact prompt in a UTF-8 file or with
+`--framing-file -` for stdin. Repeat `--ref` for answered questions, accepted
+hand-ins, filed references, items, tensions, packets or wiki pages.
+
+Codex starts investigating immediately. Run the printed join command on the mini
+to watch and steer the turn, read its findings or continue after a failure.
+Use `--idle` to wait for your first message. The framing file is optional then.
+`research-thread list` shows progress and the join commands. The chief hears
+when the first turn finishes or fails. The unattended limit defaults to 30
+minutes and ends when you join.
 The checkout stays at its opening commit. Codex can look up current sm records,
 including ones you didn't name, while `sm serve` is running. It can read hand-in
 text and attachment metadata. To send a brief to the chief's inbox, ask for a hand-in.
@@ -165,6 +173,7 @@ Open threads keep the settings they started with.
 sm -i demo config --json --catalog policy.research_thread_model
 sm -i demo config policy.research_thread_model gpt-6.1-terra --effort high
 sm -i demo config policy.research_thread_effort medium
+sm -i demo config policy.research_thread_timeout_seconds 1800
 ```
 
 For a model with no effort setting, leave effort out. When a model supports

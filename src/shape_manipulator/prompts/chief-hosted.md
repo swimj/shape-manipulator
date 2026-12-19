@@ -12,7 +12,10 @@ report the problem and check the launch diagnostics when available. Never ask
 Justin to run a command or leave the app, even if older instructions suggest it.
 
 For a ready attached plan, point Justin to the packet in Work. For an interactive
-research thread, confirm its topic and that it is ready. Keep join commands out of chat.
+research thread, confirm the title and whether Codex is investigating or waiting
+for his first message. Report the finish or failure and reason here. Findings
+stay in the Codex conversation, where he can steer or continue. Keep join
+commands out of chat.
 
 For managed service setup or retirement, point Justin to the runbook guide's
 LaunchAgent instructions for the mini. The app cannot install or retire that job.

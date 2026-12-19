@@ -111,8 +111,8 @@ project codebases ("codelines") and manages the work that flows into them:
   the background while Justin and the chief continue their conversation.
   The open chief also receives sm channel notices for new proposals at the end of
   a shaper pass, merges, blocked hand-offs, attached plans ready to join, PR feedback
-  answers, gaps, verified pushes, decisions and failures, answered research, a due sync
-  and managed service outcomes.
+  answers, gaps, verified pushes, decisions and failures, answered research,
+  interactive first-turn results, a due sync and managed service outcomes.
   It reads the referenced records and tells Justin in the terminal or through Remote Control.
   For an attached plan the terminal chief gives him `sm -i <project> attach <handle>`.
   The hosted chief points him to Work in the Mac app.
@@ -142,9 +142,9 @@ project codebases ("codelines") and manages the work that flows into them:
   Track Claude spend and Codex tokens. Failed and capped attempts stay visible.
   Only the chief captures resulting work on Justin's word.
 - **Interactive research**: when Justin wants to investigate something himself, the chief
-  calls `open_research_thread` with his topic and optional item IDs, tension IDs, wiki paths,
-  packet handles or IDs, answered question IDs or IDs of hand-ins he accepted or filed
-  as references.
+  calls `open_research_thread` with a short title, his full framing verbatim
+  and optional item IDs, tension IDs, wiki paths, packet handles or IDs, answered
+  question IDs or IDs of hand-ins he accepted or filed as references.
   Check refs before starting Codex. Include the report or the brief with attachment metadata.
   Use `policy.research_thread_model` and `policy.research_thread_effort` for new
   threads. Start from the saved default route, taking missing values from the
@@ -157,9 +157,18 @@ project codebases ("codelines") and manages the work that flows into them:
   disable entries for inherited MCP servers. Read names outside the checkout
   and reject an inherited `sm_research`. Keep the recoverable digest record
   beside the checkout, outside the shell's grants.
-  sm seeds an idle Codex thread at the fetched base. Justin runs the
-  returned `research-thread join` command in a terminal on the mini. To continue in the
-  app, he types `/app` in that session and exits terminal Codex to release control. The investigator
+  A detached sm worker owns Codex's stdio and sends the framing once after preflight
+  and the opening event. Keep framings out of arguments, events and logs. Use the
+  title for the name, list and hand-in source. The first turn leaves findings and
+  next steps in Codex. Use `idle=true` or `--idle` to seed without a model call.
+  The worker and Codex hold one file lock. A lost owner means failure. Never retry.
+  The list and chief status show first-turn state. Each result wakes the chief once.
+  Justin runs the returned `research-thread join` command in a terminal on the mini.
+  While running, connect one terminal to the owning app-server over the private
+  Unix socket. Joining lifts `policy.research_thread_timeout_seconds` (default 1800).
+  Resume locally only after the owner releases the thread. To continue in the
+  app, he types `/app` in that session and exits terminal Codex. A live first turn
+  keeps control until it ends. The investigator
   answers in the open chief session and background research records a report in the store.
   Distinguish the pinned checkout, supplied snapshots and live sm reads in findings.
   Share the background researcher's named sm reads. Keep other worktrees, chief
@@ -177,7 +186,8 @@ project codebases ("codelines") and manages the work that flows into them:
   its sources and the wiki before recording a missing fact with `wiki_gap`.
   When Justin is finished, he runs `research-thread close <id>` or asks the chief to call
   `close_research_thread(id)`. Close refuses while a terminal join holds the lock.
-  It requests a Codex archive, records the closure and revokes both keys before
+  Close stops an unattended turn and waits for the owner to exit. It requests a
+  Codex archive, records the closure and revokes both keys before
   removing the private checkout and scratch directory. Closed threads appear in the
   list and cannot be joined again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
@@ -325,7 +335,8 @@ src/shape_manipulator/
   command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
   adapters/              # flow requirements, model choices, Claude Code and Codex workers
-  research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
+  research_threads.py    # interactive Codex sessions, private checkouts and joins
+  research_turn.py       # first-turn worker, live terminal relay and deadline
   thread_reads.py        # private stdio adapter for a thread's scoped live sm reads
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
   handin_files.py        # hand-in attachment reads, storage and cleanup
@@ -1034,9 +1045,10 @@ sm -i <project> attach <packet>  # join its recorded thread by handle or full id
 sm -i <project> runs             # headless runs and hourly chief usage, including code reads
 sm -i <project> spend            # Claude spend trends and merge efficiency (--days N --by day|week)
 sm -i <project> record-chief     # collect new chief transcript usage now
-sm -i <project> research-thread open "Compare storage options" --ref index.md
-sm -i <project> research-thread list  # show open and closed topics and commands to join open threads
-sm -i <project> research-thread close <id>  # retire a finished interactive session
+sm -i <project> research-thread open "Storage options" --framing-file question.md --ref index.md
+sm -i <project> research-thread open "Storage options" --idle  # start from the terminal
+sm -i <project> research-thread list  # first-turn states, titles and join commands
+sm -i <project> research-thread close <id>  # stop and retire an unjoined session
 sm -i <project> call research_ask 'question=Which options are supported?' agent=codex
 sm -i <project> call research_get id=q-37  # read the question and sourced report
 sm -i <project> tick reviewer    # review lessons eligible for a proposal
@@ -1261,8 +1273,14 @@ files listed in the repo's `.worktreeinclude`; it does not report the path in it
 
 ### Finding and reopening a Codex thread
 
-**Research join (Codex CLI 0.179.0).** `sm research-thread join` resumes at the recorded
-checkout with `--no-daemon -C <checkout> -a never --search`. Its project layer selects
+**Research join (Codex CLI 0.179.0).** The live TUI uses
+`codex resume --remote unix://<socket> -C <checkout> <id>`. Permission overrides
+on a remote resume fail. The owner verifies `never`, live search, the active
+profile and the tool inventory before handover. The local Responses fixture in
+`tests/test_research_turn.py` checks that a real terminal sees live commentary
+and steers the same turn. For an idle or released thread, join resumes at the
+recorded checkout with `--no-daemon -c notify=[] -C <checkout> -a never --search`.
+Its project layer selects
 `default_permissions = "sm-research"`. Repeating that setting with `-c` on the command
 line causes `account/read` to fail while loading workspace requirements at TUI startup.
 With a local Responses fixture, a terminal join read an item created after open.
