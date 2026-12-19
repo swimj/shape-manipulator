@@ -257,6 +257,7 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
             return {"data": [{"id": turn, "status": "completed", "itemsView": "full", "items": []}
                              for turn in ("latest", "first")]}
         assert method == "turn/start"
+        assert "outputSchema" not in params
         assert holds_handoff_lane(core.store, child) and next_packet(core.store) is None
         job = core._packet(child)["restack_job"]
         message = params["input"][0]["text"]

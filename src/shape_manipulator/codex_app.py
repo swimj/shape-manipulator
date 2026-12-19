@@ -55,6 +55,7 @@ class ReplyTurn:
     client_id: str  # stable across dispatch retries, outside the text sent to the model
     before_send: Callable[[], None] | None = None
     on_receipt: Callable[[str], None] | None = None
+    output_schema: dict[str, Any] | None = None
 
 
 class AppServerError(RuntimeError):
@@ -282,6 +283,13 @@ def run_thread(
     activity = RunActivity(log, activity_path, cwd)
     server = server_factory(argv, env=env, cwd=cwd)
     result = ThreadResult(exit_code=1, text="", duration_s=0.0)
+    schema = reply.output_schema if reply else None
+
+    def read_message(item: dict) -> None:
+        if item.get("type") in ("agentMessage", "agent_message"):
+            if schema is None or item.get("phase") in (None, "final_answer"):
+                result.text = str(item.get("text") or "")
+
     steering_open = False
     try:
         server.initialize()
@@ -304,8 +312,7 @@ def run_thread(
         if existing:
             result.turn_id = existing["id"]
             for item in existing["items"]:
-                if item.get("type") == "agentMessage":
-                    result.text = item["text"]
+                read_message(item)
         else:
             kickoff = None
             if on_thread_started:
@@ -316,6 +323,8 @@ def run_thread(
                 if reply.before_send:
                     reply.before_send()
                 turn_params["clientUserMessageId"] = reply.client_id
+                if schema is not None:
+                    turn_params["outputSchema"] = schema
             else:
                 try:
                     server.request("thread/name/set", {"threadId": result.thread_id, "name": name})
@@ -379,8 +388,8 @@ def run_thread(
             if method in ("item/started", "item/completed"):
                 item = params.get("item") or {}
                 activity.item(item, started=method == "item/started")
-                if method == "item/completed" and item.get("type") in ("agentMessage", "agent_message"):
-                    result.text = str(item.get("text") or "")
+                if method == "item/completed":
+                    read_message(item)
             elif method == "error":
                 activity.error(params.get("error"))
             elif method == "thread/tokenUsage/updated":

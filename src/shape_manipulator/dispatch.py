@@ -511,7 +511,7 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 job.setdefault("context_version", project_context.version(store))
                 if job.get("kind") == "feedback":
                     job.setdefault("started_at", now_iso())
-                    note = "Revising PR · Justin's feedback"
+                    note = "PR feedback · working on Justin's message"
                 else:
                     note = f"Resolving restack conflict onto {job['base_branch']}"
                 pending(store, pr_turn, actor, job, note)

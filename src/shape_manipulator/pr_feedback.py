@@ -7,7 +7,7 @@ import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, implementer, launchd
+from . import agents, feedback_reply, implementer, launchd
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, run_cmd
@@ -70,13 +70,32 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
     return {"id": pid, "seq": event.seq, "status": "queued"}
 
 
-def prompt(store: Store, job: dict) -> str:
+def prompt(store: Store, job: dict, *, auto: bool) -> str:
     message = store.query_one("SELECT json_extract(payload,'$.message') FROM events WHERE seq=?",
                               (job["request_seq"],))[0]
     ref = "refs/heads/" + job["branch"]
-    return (message + "\n\nAddress this feedback, commit your changes and push to the same PR "
-            f"{job['pr_url']} on {shlex.quote(job['branch'])}. Use an ordinary push. If you rewrote history, "
-            f"use {shlex.quote('--force-with-lease=' + ref + ':' + job['lease'])} and stop if the lease fails. ")
+    merge = ("Only after you push a fix in this turn, merge the PR using the repository's merge method "
+             "once checks pass." if auto else "Leave the PR open for human review and merge.")
+    return message + f"""
+
+The message above is from Justin about your open PR {job['pr_url']}. Use the original brief and
+your work on this PR to decide what he needs. These instructions govern this turn.
+
+- For curiosity, answer directly, starting with yes or no when it fits. Explain why. Change nothing.
+- For confirmation or a quality assessment, check the implementation. If it holds, explain how
+  it is addressed and change nothing. If you find a gap, fix it and push before replying.
+- For plain feedback, make the requested change and push it.
+- For a decision Justin needs to make or work beyond the original brief, stop and ask him in
+  your final reply instead of guessing. Nobody is watching live.
+
+Leave the PR and worktree unchanged for an answer. Never merge for "answered" or "needs_decision".
+For changes, verify your work, commit and push to the same PR on {shlex.quote(job['branch'])}.
+Use an ordinary push. If you rewrote history, use {shlex.quote('--force-with-lease=' + ref + ':' + job['lease'])}
+and stop if the lease fails. {merge}
+
+Return your outcome and a complete reply to Justin. Use "answered" when no change was needed,
+"fixed" only after pushing a change (explain what was wrong and what changed), or
+"needs_decision" with your question for Justin."""
 
 
 def check_before_send(stack: Restack, p: dict, job: dict) -> None:
@@ -89,15 +108,44 @@ def check_before_send(stack: Restack, p: dict, job: dict) -> None:
         raise CommandError("PR or worktree head moved before the feedback turn")
 
 
+def verification_job(stack: Restack, p: dict, job: dict, result: agents.RunResult) -> dict:
+    """Freeze the report and local evidence before releasing the worktree."""
+    outcome, reply = feedback_reply.parse(result.text)
+    verify = {**job, "stage": "verify", "outcome": outcome, "reply": reply or " | ".join(result.asked)}
+    if result.exit_code:
+        verify["error"] = f"PR feedback turn failed (exit {result.exit_code})"
+    elif not outcome:
+        verify["error"] = "Missing or unreadable PR feedback outcome or reply"
+    else:
+        try:
+            verify["result"] = _local_head(stack, p, outcome, may_be_merged=True)
+        except (CommandError, OSError) as exc:
+            verify["error"] = str(exc)
+    return verify
+
+
+def _local_head(stack: Restack, p: dict, outcome: str, *, may_be_merged: bool) -> str:
+    # A decision can leave work for a follow-up. An auto merge can remove the
+    # branch, leaving a detached checkout of the commit GitHub must confirm.
+    detached = may_be_merged and outcome == "fixed" and p["merge_policy"] == "auto"
+    return stack.worktree_head(p, allow_edits=outcome == "needs_decision", allow_detached=detached)
+
+
 def finish(stack: Restack, p: dict, job: dict, *, head: str | None = None, reason: str | None = None) -> str:
-    stack.store.append("pr_feedback_finished", actor=stack.actor, subject=p["id"],
-                       payload={"request_seq": job["request_seq"], "result": head, "reason": reason})
-    return reason or "Verified the revised PR head"
+    outcome = None if reason else job["outcome"]
+    stack.store.append("pr_feedback_finished", actor=stack.actor, subject=p["id"], payload={
+        "request_seq": job["request_seq"], "result": head, "reason": reason,
+        "outcome": outcome, "reply": job.get("reply") or job.get("last_message"),
+    })
+    return reason or feedback_reply.LABELS[outcome]
 
 
 def verify(stack: Restack, p: dict, job: dict) -> str:
     from .restack import PRIdentityChanged
 
+    outcome = job.get("outcome")
+    if job.get("error") or not isinstance(outcome, str) or outcome not in feedback_reply.LABELS:
+        return finish(stack, p, job, reason=job.get("error") or "Missing PR feedback outcome")
     try:
         pr = stack.view(p)
     except PRIdentityChanged as exc:
@@ -108,14 +156,25 @@ def verify(stack: Restack, p: dict, job: dict) -> str:
     head = pr.get("headRefOid")
     if not head:
         raise CommandError("Waiting for GitHub to report the PR head")
+    try:
+        local = _local_head(stack, p, outcome, may_be_merged=pr["state"] == "MERGED")
+    except (CommandError, OSError) as exc:
+        return finish(stack, p, job, reason=str(exc))
+    if local != job["result"]:
+        return finish(stack, p, job, reason="Worktree HEAD moved after the feedback turn")
+    if outcome != "fixed":
+        if head != job["lease"] or pr["state"] != "OPEN":
+            return finish(stack, p, job, reason="PR changed during a feedback turn reporting no push")
+        if outcome == "answered" and local != head:
+            return finish(stack, p, job, reason="Answer left unpushed commits in the worktree")
+        return finish(stack, p, job)
     if head == job["lease"]:
-        if job["result"] and job["result"] != head and pr["state"] == "OPEN":
+        if local != head and pr["state"] == "OPEN":
             ref = "refs/heads/" + job["branch"]
             remote = stack.git(Path(p["worktree"]), "ls-remote", "--refs", "origin", ref).split()
-            if remote and remote[0] == job["result"]:
+            if remote and remote[0] == local:
                 return "Waiting for GitHub to report the pushed feedback commit"
-        return finish(stack, p, job, reason=job["last_message"])
-    # An auto merge may delete the branch. GitHub retains its final head.
-    if job["result"] != head and (job["result"] or pr["state"] != "MERGED"):
+        return finish(stack, p, job, reason="Agent reported a fix but the PR head did not change")
+    if local != head:
         return finish(stack, p, job, reason="PR head differs from the feedback turn's commit")
     return finish(stack, p, job, head=head)

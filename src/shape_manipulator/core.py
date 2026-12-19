@@ -21,6 +21,7 @@ from typing import Any, Callable
 from . import command_log, handin_files, inspection, lessons, project_context
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
+from .feedback_reply import FEEDBACK_HISTORY
 from .ids import PREFIXES, new_id, short_handle
 from .projector import EXECUTIONS, LIVE_PACKET_STATES
 from .steering import GUIDANCE, PACKET_GUIDANCE, RECENT_STEERS, STEERS_WITH_ACTOR
@@ -553,7 +554,8 @@ class Core:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
-            "implementer", "model", "reasoning_effort", "service_tier", "restack_note", "feedback_question",
+            "implementer", "model", "reasoning_effort", "service_tier", "restack_note",
+            "feedback_question", "feedback_outcome", "feedback_reply",
         )
         return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p)}
 
@@ -981,15 +983,20 @@ class Core:
             sources = reference_sources(self.store) if inbox is not None else None
             app_actions = None
             questions = None
+            feedback = None
             if caller.role == "chief":
                 if settings.service_runbook:
                     from .service import history
 
                     service_status = history(self.store)
                 app_actions = unseen_app_actions(self.store)
+                feedback = _rows(self.store.query(
+                    FEEDBACK_HISTORY + " AND f.seq>? AND json_type(f.payload,'$.outcome') IS NOT NULL ORDER BY f.seq",
+                    (self.store.get_cursor("chief:pr_feedback"),)))
                 questions = research_status(self.store, self.store.get_cursor("chief:research"), all_answers=peek)
                 if not peek:
                     self.store.set_cursor("chief:app_actions", through)
+                    self.store.set_cursor("chief:pr_feedback", through)
                     self.store.set_cursor("chief:research", through)
                     self.store.set_cursor("chief:revisits", through)
             if not peek and caller.role != "research":
@@ -1061,6 +1068,8 @@ class Core:
             result["reference_sources"] = sources
         if app_actions is not None:
             result["app_actions_since_last_look"] = app_actions
+        if feedback is not None:
+            result["pr_feedback_since_last_look"] = feedback
         if due_holds is not None:
             result["holds_due_since_last_look"] = due_holds
         if questions is not None:
@@ -1084,6 +1093,7 @@ class Core:
         p = self._packet(id)
         p["route"] = self._route(p)
         p["amendments"] = packet_amendments(self.store, p["id"])
+        p["pr_feedback"] = _rows(self.store.query(FEEDBACK_HISTORY + " AND f.subject=? ORDER BY f.seq", (p["id"],)))
         p["steers"] = packet_steers(self.store, p["id"])
         p["guidance"] = _rows(self.store.query(PACKET_GUIDANCE, (p["id"],)))
         p["items"] = [

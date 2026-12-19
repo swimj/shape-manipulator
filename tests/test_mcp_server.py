@@ -318,6 +318,12 @@ def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
             event = append("pr_feedback_finished", "pkt_ff", result="new-head", reason=None)
             assert chief_events.wakes_chief(event.kind, event.payload)
             assert message(notifications) == "sm event. PR feedback addressed: ff."
+            for outcome, label in (("answered", "answered"), ("fixed", "fixed and pushed"),
+                                   ("needs_decision", "needs your decision")):
+                event = append("pr_feedback_finished", "pkt_ff", outcome=outcome, reply=secret,
+                               result="new-head" if outcome == "fixed" else None)
+                assert chief_events.wakes_chief(event.kind, event.payload)
+                assert message(notifications) == f"sm event. PR feedback {label}: ff."
         append("packet_merged", "pkt_dd")
         with connected_chief(cfg) as notifications:
             with pytest.raises(ValueError), producer.transaction():

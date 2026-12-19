@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import feedback_reply
 from .ids import is_handle
 
 if TYPE_CHECKING:
@@ -24,7 +25,7 @@ PACKET_NOTICE_LABELS = {
     "packet_merged": "Packet merged",
     "run_blocked": "Hand-off blocked on a question",
 }
-FEEDBACK_ADDRESSED = "PR feedback addressed"
+LEGACY_ADDRESSED = "PR feedback addressed"
 SERVICE_OUTCOMES = {
     "service_deploy_succeeded": "deployed",
     "service_deploy_failed": "deploy failed",
@@ -38,10 +39,15 @@ SERVICE_OUTCOMES = {
 def _feedback_notice(payload: dict) -> str | None:
     reason = payload.get("reason")
     if isinstance(reason, str) and reason:
-        return "PR feedback needs you"
+        return feedback_reply.FAILURE_LABEL
+    if "outcome" in payload:
+        outcome = payload["outcome"]
+        if isinstance(outcome, str) and outcome in feedback_reply.LABELS:
+            return feedback_reply.LABELS[outcome]
+        return feedback_reply.FAILURE_LABEL
     result = payload.get("result")
     if reason in (None, "") and isinstance(result, str) and result:
-        return FEEDBACK_ADDRESSED
+        return LEGACY_ADDRESSED
     return None
 
 
@@ -224,7 +230,7 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 through = row["seq"] - 1
                 break
             reply = (kind in DECISION_EVENTS or kind == "run_blocked" or
-                     (kind == "pr_feedback_finished" and label != FEEDBACK_ADDRESSED))
+                     label in (feedback_reply.LABELS["needs_decision"], feedback_reply.FAILURE_LABEL))
             if kind == "research_finished":
                 label += f" · {row['subject']}"
             items.append({
@@ -257,7 +263,7 @@ def notices(store: Store, after: int, through: int) -> list[str]:
 
     merged = set(groups.get("Packet merged", ()))
     for label, ids in groups.items():
-        if label == FEEDBACK_ADDRESSED:
+        if label == LEGACY_ADDRESSED:
             ids = [handle for handle in ids if handle not in merged]
         handles = list(dict.fromkeys(ids))
         if handles:
