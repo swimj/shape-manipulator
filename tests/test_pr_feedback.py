@@ -321,6 +321,10 @@ def test_undelivered_feedback(handoffs, interruption):
     assert core._packet(pid)["restack_job"] is None
     assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
     assert not core.store.events(kinds=["pr_feedback_delivered"])
+    if interruption == "merge":
+        exchange, = core.packet_get(CHIEF, pid)["pr_feedback"]
+        assert exchange["request_seq"] == request.seq and "before dispatch" in exchange["reason"]
+        assert exchange["outcome"] is None
 
 
 def test_head_moves_while_waiting_for_lane(handoffs, monkeypatch, archive_codex):

@@ -73,7 +73,7 @@ this command. In the Mac app, reopen Chief (⌘1) after the host stops when idle
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
 conversation. It uses the investigator for independent PR reviews and active packet
-worktree reads. Questions about an open, unjoined Codex hand-off PR go to its implementer.
+worktree reads. Questions about an unjoined Codex hand-off go to its implementer, even after merge.
 With `project.repo_path` set, the chief and shaper use the wiki for orientation and project context for intent
 and read the published base for precise details. The chief reads `current/` and the shaper
 gets a checkout pinned for each pass. Both report missing project facts for the wiki.
@@ -169,7 +169,7 @@ want to restart the managed server after active work finishes.
 Use `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
 feedback turns, steer requests and outcomes by route and kickoff settings. Each combination
 has its own total, such as `default · gpt-6.3-astra/high`. Answers that need no change
-contribute tokens but don't count as rework. A missing model or effort appears
+and all post-merge questions contribute tokens but don't count as rework. A missing model or effort appears
 as `unverified`. Add `--json` for packet-level data and totals.
 
 ### Hand a thread’s findings to the chief
@@ -350,7 +350,16 @@ blocked hand-off through the chief or join the thread. For a PR, give feedback b
 
 Tell the chief “On k7’s PR, why did you choose Apply?” or run
 `sm -i <project> feedback k7 "Why did you choose Apply?"`. Your exact words go to the
-original Codex thread while its hand-off PR is open and you haven't joined it.
+original Codex thread for a hand-off you haven't joined.
+
+**After merge**, you can still ask why the implementer made a choice or ask it to
+check the code. sm restores the thread and gives it read-only access to the
+merge commit, even if the original worktree is gone. The implementer can read
+and search files. It can't run commands, change code or push. If it finds a gap,
+the chief explains it and offers to file intake. Only your explicit agreement
+creates an item. The packet stays merged and dependent work can start.
+
+**While the PR is open**, the implementer can also make changes.
 
 - Ask why and the implementer explains without changing anything.
 - Ask “Does Apply work with the keyboard?” and it checks. It explains how the shortcut

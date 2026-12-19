@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import threading
 import time
@@ -212,6 +213,11 @@ def _start(server: codex_app.AppServer, cwd: Path, disabled: dict, deadline: flo
             or response["thread"].get("ephemeral") is not True):
         raise HandleError("Codex did not start an ephemeral read-only thread without project instructions")
     thread = response["thread"]["id"]
+    _check_tools(server, thread, allowed, disabled, deadline)
+    return thread, response
+
+
+def _check_tools(server: codex_app.AppServer, thread: str, allowed: dict, disabled: dict, deadline: float) -> None:
     status = server.request("mcpServerStatus/list", {"threadId": thread}, timeout=_remaining(deadline))
     expected = {name: set(spec["enabled_tools"]) for name, spec in allowed.items()}
     for entry in status["data"]:
@@ -222,7 +228,34 @@ def _start(server: codex_app.AppServer, cwd: Path, disabled: dict, deadline: flo
             raise HandleError("Codex exposed unexpected or unavailable tools")
     if status.get("nextCursor") or expected:
         raise HandleError("Codex did not confirm the complete tool list")
-    return thread, response
+
+
+@contextmanager
+def inspection_thread(thread: str, checkout: Path, settings: dict[str, str], pass_fds: tuple[int, ...]):
+    """Resume a writable implementer under the restricted worker profile, without a shell."""
+    selection = RoleSettings("codex", settings["model"], settings["reasoning_effort"])
+    deadline = time.monotonic() + 120  # Startup only. The turn has no deadline.
+    files = {"merged_files": {
+        "command": sys.executable, "args": ["-I", "-m", "shape_manipulator.investigator_files",
+                                             "--checkout", str(checkout)],
+        "required": True, "default_tools_approval_mode": "approve", "enabled_tools": ["read", "search"],
+    }}
+    with _server(Policy(servers=tuple(files)), selection, deadline, pass_fds) as (server, cwd, disabled):
+        # Keep the worker in the empty directory. Only the file reader sees the
+        # checkout, so project-local configuration cannot supply tools or hooks.
+        response = server.request("thread/resume", {
+            "threadId": thread, "cwd": str(cwd), "excludeTurns": True, "useSearchMcp": False,
+            "permissions": PROFILE, "approvalPolicy": "never", "model": selection.model,
+            "serviceTier": settings.get("service_tier"),
+            "config": {"mcp_servers": {**disabled, **files}, "model_reasoning_effort": selection.effort},
+        }, timeout=_remaining(deadline))
+        if (response["thread"]["id"] != thread or response.get("model") != selection.model
+                or response.get("cwd") != str(cwd) or response.get("approvalPolicy") != "never"
+                or (response.get("activePermissionProfile") or {}).get("id") != PROFILE
+                or response.get("sandbox") != {"type": "readOnly", "networkAccess": False}):
+            raise HandleError("Codex did not confirm a read-only resume with networking disabled")
+        _check_tools(server, thread, files, disabled, deadline)
+        yield server, response
 
 
 def probe(policy: Policy, selection: RoleSettings) -> None:

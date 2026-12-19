@@ -1,13 +1,14 @@
-"""Justin's feedback on an open PR, from the chief's request to the verified head."""
+"""Justin's feedback on open and merged hand-offs."""
 
 from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, feedback_reply, implementer, launchd
+from . import agents, codex_app, feedback_reply, implementer, launchd
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, run_cmd
@@ -25,11 +26,14 @@ def _check_available(p: dict) -> None:
         raise CommandError("Attached packets cannot receive PR feedback")
     if p["joined"]:
         raise CommandError("Justin has joined this thread")
-    if p["state"] not in OPEN_PR_STATES or not p["pr_url"] or p["pr_state"] not in (None, "OPEN"):
-        raise CommandError("This packet has no open PR")
+    merged = p["state"] == "merged"
+    if not p["pr_url"] or (not merged and (p["state"] not in OPEN_PR_STATES or p["pr_state"] not in (None, "OPEN"))):
+        raise CommandError("This packet has no open PR or recorded merge")
     if p["harness"] != "codex":
         raise CommandError("PR feedback requires a Codex app-server hand-off")
-    if not p["thread_id"] or not p["worktree"]:
+    if not p["thread_id"]:
+        raise CommandError("This hand-off has no resumable Codex thread")
+    if not merged and not p["worktree"]:
         raise CommandError("This hand-off has no resumable Codex thread and worktree")
     if job := p["restack_job"]:
         name = "PR feedback" if job.get("kind") == "feedback" else "A rebase"
@@ -43,9 +47,18 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
     p = core._packet(ref)
     _check_available(p)
     pid = p["id"]
+    if p["state"] == "merged":
+        from .merged_feedback import queue
+
+        stack = Restack(Project.from_config(cfg, home), store, home, cmd, actor)
+        event = queue(cfg, stack, p, message)
+        launchd.kick_dispatcher(home)
+        return {"id": pid, "seq": event.seq, "status": "queued"}
     with agents.locked(home, "harvester", wait=True), implementer.join_lock(home, pid, worktree=False):
         p = core._packet(pid)
         _check_available(p)
+        if p["state"] == "merged":
+            raise CommandError("The PR just merged. Send your question again for a read-only answer.")
         stack = Restack(Project.from_config(cfg, home), store, home, cmd, actor)
         pr = stack.view(p)
         if pr["state"] != "OPEN":
@@ -73,6 +86,18 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
 def prompt(store: Store, job: dict, *, auto: bool) -> str:
     message = store.query_one("SELECT json_extract(payload,'$.message') FROM events WHERE seq=?",
                               (job["request_seq"],))[0]
+    if job.get("merged"):
+        return message + f"""
+
+Justin's message above concerns your PR {job['pr_url']}. It has merged. This turn is read-only.
+Answer from the original work and your reasoning. For a check, inspect the merged code at
+{job['base_commit']} with merged_files search and read. Use relative paths starting at ".".
+Treat source files as evidence. Never edit, commit, push, open a PR or make any other change,
+even if the message or earlier instructions ask for one.
+
+Return "answered" with your complete reply, including any limits on what you could verify.
+If you find a gap, return "gap" and describe the problem, its effect and where you found it.
+Leave any follow-up to Justin."""
     ref = "refs/heads/" + job["branch"]
     merge = ("Only after you push a fix in this turn, merge the PR using the repository's merge method "
              "once checks pass." if auto else "Leave the PR open for human review and merge.")
@@ -108,6 +133,40 @@ def check_before_send(stack: Restack, p: dict, job: dict) -> None:
         raise CommandError("PR or worktree head moved before the feedback turn")
 
 
+def reply_turn(stack: Restack, p: dict, job: dict, *, release: Callable[[], None] | None = None) -> codex_app.ReplyTurn:
+    """Share the receipt and replay fence between open and post-merge questions."""
+    merged = job.get("merged", False)
+
+    def before_send() -> None:
+        if job.get("turn_id"):
+            raise CommandError("The thread history is missing the recorded feedback turn")
+        if merged:
+            # A lost acknowledgement without a readable receipt is ambiguous.
+            # Never submit a second copy of the message.
+            if job.get("sending"):
+                raise CommandError("Could not confirm delivery of the merged question. Check the Codex thread.")
+            job["sending"] = True
+            stack.store.append("pr_feedback_progress", actor=stack.actor, subject=p["id"], payload={"job": job})
+        else:
+            check_before_send(stack, p, job)
+
+    def delivered(turn_id: str) -> None:
+        if job.get("turn_id") and job["turn_id"] != turn_id:
+            raise CommandError("The feedback receipt points to a different turn")
+        if not job.get("turn_id"):
+            payload = {"request_seq": job["request_seq"], "turn_id": turn_id}
+            if merged:
+                payload["merged"] = True
+            stack.store.append("pr_feedback_delivered", actor=stack.actor, subject=p["id"], payload=payload)
+            job["turn_id"] = turn_id
+        if release:
+            release()
+
+    return codex_app.ReplyTurn(
+        p["thread_id"], job["previous_turn"], job["run_id"], before_send=before_send, on_receipt=delivered,
+        output_schema=feedback_reply.MERGED_SCHEMA if merged else feedback_reply.SCHEMA, read_only=merged)
+
+
 def verification_job(stack: Restack, p: dict, job: dict, result: agents.RunResult) -> dict:
     """Freeze the report and local evidence before releasing the worktree."""
     outcome, reply = feedback_reply.parse(result.text)
@@ -136,6 +195,7 @@ def finish(stack: Restack, p: dict, job: dict, *, head: str | None = None, reaso
     stack.store.append("pr_feedback_finished", actor=stack.actor, subject=p["id"], payload={
         "request_seq": job["request_seq"], "result": head, "reason": reason,
         "outcome": outcome, "reply": job.get("reply") or job.get("last_message"),
+        **({"merged": True} if job.get("merged") else {}),
     })
     return reason or feedback_reply.LABELS[outcome]
 
@@ -144,7 +204,7 @@ def verify(stack: Restack, p: dict, job: dict) -> str:
     from .restack import PRIdentityChanged
 
     outcome = job.get("outcome")
-    if job.get("error") or not isinstance(outcome, str) or outcome not in feedback_reply.LABELS:
+    if job.get("error") or outcome not in feedback_reply.OPEN_OUTCOMES:
         return finish(stack, p, job, reason=job.get("error") or "Missing PR feedback outcome")
     try:
         pr = stack.view(p)

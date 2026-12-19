@@ -47,6 +47,7 @@ struct Packet: Codable, Identifiable {
     var feedbackLabel: String? {
         switch feedback_outcome {
         case "answered": return "PR feedback answered"
+        case "gap": return "PR feedback found a gap"
         case "fixed": return "PR feedback fixed and pushed"
         case "needs_decision": return state == "merged" ? "PR feedback question" : "PR feedback needs your decision"
         default:

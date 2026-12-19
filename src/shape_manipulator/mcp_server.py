@@ -261,9 +261,10 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def pr_feedback(ctx: Context, id: str, message: str) -> dict[str, Any]:
-        """Send Justin's verbatim question, check or change request about an open, unjoined Codex hand-off PR.
-        The original implementer answers, fixes and pushes, or asks for a decision. Match the returned seq
-        to request_seq in packet_get.pr_feedback for the outcome and reply. [chief]"""
+        """Send Justin's exact words to the original implementer of an unjoined Codex hand-off.
+        On an open PR it can answer, fix and push, or ask for a decision. After merge it can only
+        answer or report a gap. Offer intake for a gap and wait for Justin's explicit agreement.
+        Match the returned seq to request_seq in packet_get.pr_feedback for the outcome and reply. [chief]"""
         return await call(ctx, "pr_feedback", id=id, message=message)
 
     @registry.add_tool

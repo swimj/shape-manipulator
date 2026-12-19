@@ -3,21 +3,31 @@
 import json
 
 
+OPEN_OUTCOMES = ("answered", "fixed", "needs_decision")
+MERGED_OUTCOMES = ("answered", "gap")
 LABELS = {
     "answered": "PR feedback answered",
     "fixed": "PR feedback fixed and pushed",
     "needs_decision": "PR feedback needs your decision",
+    "gap": "PR feedback found a gap",
 }
 FAILURE_LABEL = "PR feedback needs you"
-SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "outcome": {"type": "string", "enum": list(LABELS)},
-        "reply": {"type": "string"},
-    },
-    "required": ["outcome", "reply"],
-}
+
+
+def _schema(outcomes: tuple[str, ...]) -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "outcome": {"type": "string", "enum": list(outcomes)},
+            "reply": {"type": "string"},
+        },
+        "required": ["outcome", "reply"],
+    }
+
+
+SCHEMA = _schema(OPEN_OUTCOMES)
+MERGED_SCHEMA = _schema(MERGED_OUTCOMES)
 
 # The request sequence links each exchange even after later turns or a merge.
 FEEDBACK_HISTORY = """
@@ -36,7 +46,8 @@ FEEDBACK_HISTORY = """
 # without a verified answer still count, including those without a request ID.
 REWORK_DELIVERIES = """(
     SELECT d.subject, json_extract(d.payload,'$.request_seq') AS request_seq
-    FROM events d WHERE d.kind='pr_feedback_delivered' AND NOT EXISTS (
+    FROM events d WHERE d.kind='pr_feedback_delivered' AND json_extract(d.payload,'$.merged') IS NOT 1
+    AND NOT EXISTS (
         SELECT 1 FROM events f WHERE f.subject=d.subject AND f.kind='pr_feedback_finished'
         AND json_extract(f.payload,'$.request_seq')=json_extract(d.payload,'$.request_seq')
         AND json_extract(f.payload,'$.outcome')='answered'
@@ -51,7 +62,7 @@ def _unique_fields(pairs: list[tuple]) -> dict:
     return fields
 
 
-def parse(text: str) -> tuple[str | None, str]:
+def parse(text: str, *, merged: bool = False) -> tuple[str | None, str]:
     """Accept only a complete report. Keep a readable reply even on failure."""
     try:
         report = json.loads(text, object_pairs_hook=_unique_fields)
@@ -65,6 +76,6 @@ def parse(text: str) -> tuple[str | None, str]:
     if not reply.strip():
         return None, text
     outcome = report.get("outcome")
-    if len(report) != 2 or not isinstance(outcome, str) or outcome not in LABELS:
+    if len(report) != 2 or outcome not in (MERGED_OUTCOMES if merged else OPEN_OUTCOMES):
         return None, reply
     return outcome, reply
