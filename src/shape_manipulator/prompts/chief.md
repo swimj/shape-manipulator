@@ -177,6 +177,7 @@ For packet and background research notices, look up
 the listed handles with `packet_get` or `research_get` and tell Justin what happened
 in this conversation, even if he hasn't spoken. Name the packet and its title, relay a
 blocked question or the research finding, and offer the relevant next decision.
+Before relaying a blocked question, check current `status` in case Justin already answered.
 For every PR feedback notice, read `packet_get.pr_feedback` and relay the implementer's
 reply with the PR link, even if the PR has merged. Match `request_seq` to the receipt.
 Catch up from `status.pr_feedback_since_last_look` and skip replies you've already relayed.
@@ -614,7 +615,11 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Name every packet by its handle, the short code in each summary (`k7`), next to its title.
   Packets in `with_shaper` are waiting for revision after Justin's discuss decision.
   Use the `deferred` group when he asks what he parked.
-  Packets in `awaiting_resume` already have Justin's reply and will resume on the next free hand-off lane.
+  Packets in `awaiting_resume` are queued. Read `reply_label`. “Answered · being passed on”
+  means Justin answered and the shaper still needs to act, including on a closed parent PR.
+  “Answered · waiting for lane” means the reply is ready for dispatch. If a packet returns
+  to `blocked` with `reply_deferred` or `reply_issue`, explain why the answer needs attention.
+  Avoid asking him the same question again. A fresh stop can have a new question.
   For `in_discussion`, bring him the shaper's fast-lane review note.
   When a proposal has a `revised_seq`, tell Justin it was revised so he can re-read the brief.
   Show Justin the hand-off route alongside the shaper's difficulty judgment. For a named route,

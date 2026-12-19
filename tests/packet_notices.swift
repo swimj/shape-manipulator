@@ -56,3 +56,42 @@ var olderRow = packet("queued", revised: 6)
 olderRow["revision_kept_go"] = 1
 let older = try view(60, olderRow)
 assert(older.packetNotices(since: queued, revisionsAfter: 5).map(\.reason) == ["Revised after go"])
+
+var stop = packet("blocked")
+stop["blocked_seq"] = 10
+stop["question"] = "Which date?"
+let question = try view(10, stop)
+assert(question.workUnits.map(\.group) == ["Needs you"])
+var answer = stop
+answer["reply_queued"] = 1
+answer["reply_label"] = "Answered · being passed on"
+let passing = try view(11, answer)
+assert(passing.workUnits.map(\.group) == ["Queued"])
+assert(passing.packets[0].statusLabel == "Answered · being passed on")
+assert(passing.packetNotices(since: question, revisionsAfter: 10).isEmpty)
+answer["reply_label"] = "Answered · waiting for lane"
+let lane = try view(12, answer)
+assert(lane.workUnits.map(\.group) == ["Queued"])
+assert(lane.packets[0].statusLabel == "Answered · waiting for lane")
+answer["reply_label"] = nil  // older server
+let oldLane = try view(12, answer)
+assert(oldLane.packets[0].statusLabel == lane.packets[0].statusLabel)
+var problem = stop
+problem["reply_issue"] = "The answer changes the goal."
+let needsHelp = try view(12, problem)
+assert(needsHelp.workUnits.map(\.group) == ["Needs you"])
+for previous in [question, passing] {
+    assert(needsHelp.packetNotices(since: previous, revisionsAfter: 11).map(\.reason) == ["The answer changes the goal."])
+}
+assert(needsHelp.packetNotices(since: needsHelp, revisionsAfter: 12).isEmpty)
+stop["blocked_seq"] = 14
+let again = try view(15, stop)
+for previous in [question, passing, lane, needsHelp] {
+    assert(again.packetNotices(since: previous, revisionsAfter: 12).map(\.reason) == ["Hand-off question"])
+}
+assert(again.packetNotices(since: again, revisionsAfter: 15).isEmpty)
+stop["execution"] = "attached"
+stop["stop_reason"] = "plan_ready"
+let plan = try view(15, stop)
+assert(plan.workUnits.map(\.group) == ["Needs you"])
+assert(plan.packets[0].attentionReason == "attached plan ready")

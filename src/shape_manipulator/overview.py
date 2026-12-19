@@ -7,9 +7,10 @@ from contextlib import closing
 from math import inf
 from typing import Literal
 
+from . import replies
 from .activity import recent_activity
 from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
-from .core import DECISIONS, LESSONS_BY_STATE, REPLY_QUEUED, _rows, can_prioritize, feedback_stage
+from .core import DECISIONS, LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
 from .dependencies import BEFORE_START, PACKETS_WITH_PARENT, STOPPED_PARENT, ordered_packets, pr_stacks
 from .projector import NEEDS_YOU, OPEN_PACKET
 from .restack import rebase_refusal
@@ -68,7 +69,7 @@ def heartbeat(cfg: Config) -> dict:
         version = db.execute("PRAGMA user_version").fetchone()[0]
         needing_you = f"SELECT id, state FROM {_packet_source(version)} p WHERE ({NEEDS_YOU})"
         if version >= 7:  # packet amendments identify the stop they answer
-            needing_you += f" AND NOT ({REPLY_QUEUED})"
+            needing_you += f" AND NOT ({replies.queued_sql(db)})"
         if version >= 25:
             needing_you += " AND NOT (state='merge_blocked' AND joined=0 AND json_extract(restack_job,'$.kind') IS 'feedback')"
             needing_you += " UNION SELECT id,state FROM packets WHERE state='pr_open' AND feedback_question IS NOT NULL"
@@ -180,7 +181,7 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
         run_fields = ("stop_reason,joined,harness" if index_version >= 12
                       else "NULL AS stop_reason,0 AS joined,'codex' AS harness")
         if index_version >= 7:
-            run_fields += f",({REPLY_QUEUED}) AS reply_queued"
+            run_fields += f",blocked_seq,reply_deferred,{replies.stage_sql(db)} AS reply_stage"
         # Packet pages keep these details when the packet moves to Recently merged.
         detail_fields = "p.decision_note"
         if index_version >= 15:
@@ -227,6 +228,14 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
         runs_dir = (cfg.instance_dir or cfg.db_path.parent) / "runs"
         routes = cfg.route_settings
         for packet in packets:
+            if index_version >= 7:
+                if issue := replies.issue(packet):
+                    packet["reply_issue"] = issue
+                label = replies.LABELS.get(packet.pop("reply_stage"))
+                packet.pop("reply_deferred")
+                packet["reply_queued"] = int(label is not None)
+                if label:
+                    packet["reply_label"] = label
             route = packet["route"] = packet_route_name(packet, routes)
             pin = packet.pop("implementer", None)
             choice = pin if route == "pinned" else routes.get(route)
