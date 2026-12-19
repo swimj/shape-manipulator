@@ -87,6 +87,7 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
             policy[key] = value if type(value) in (int, float, bool) else "[redacted]"
     policy["notify_command_configured"] = bool(cfg.policy.get("notify_command"))
     policy["lesson_issue_repo"] = public_text(cfg.policy["lesson_issue_repo"], repo_slug)
+    policy["chief_permission_mode"] = public_text(cfg.policy["chief_permission_mode"])
     policy["research_agent"] = public_text(cfg.policy["research_agent"])
     pins = cfg.research_thread_pins()
     for field in config.THREAD_KEYS.values():

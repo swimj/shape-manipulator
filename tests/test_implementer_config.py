@@ -831,7 +831,8 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     assert keys == [
         ["routes.default", "routes.small", "routes.NAME", "implementer.service_tier",
          "agents.implementer", "project.merge_policy", "policy.handoff_lanes", "timer_seconds.dispatcher"],
-        ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_shell", "policy.chief_idle_seconds", "policy.sync_interval_days",
+        ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_permission_mode",
+         "policy.chief_shell", "policy.chief_idle_seconds", "policy.sync_interval_days",
          "policy.hold_revisit_days", "policy.hold_safety_net_days", "timer_seconds.chief-usage"],
         ["policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "policy.max_pending_proposals", "policy.build_bias_hours", "policy.shape_on_request",
          "policy.shaper_quiet_minutes", "policy.shaper_min_spacing_minutes", "policy.shaper_custodial_interval_hours",
@@ -860,6 +861,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
+                "policy.chief_permission_mode",
                 *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.NAME",
                 "implementer.service_tier"}
     assert set(EDITABLE) == expected
@@ -964,6 +966,22 @@ def test_app_settings_refuse_project_mismatch(catalog, monkeypatch, capsys):
 def batch(revision, edits, *flags):
     raw = edits if isinstance(edits, str) else json.dumps(edits)
     return cli.main(["-i", "demo", "config", "--if-current=" + revision, "--batch=" + raw, *flags])
+
+
+def test_batch_chief_permission_mode(catalog, monkeypatch, capsys):
+    path, _, _ = catalog
+    monkeypatch.setattr(launchd, "job_installed", lambda home, role: True)
+    key = "policy.chief_permission_mode"
+    revision, rows = public_rows(capsys)
+    assert rows[key]["value"] == "auto" and rows[key]["choices"] == ["auto", "manual"]
+    assert rows[key]["editable"] and not rows[key]["restart"]
+    original = path.read_bytes()
+    assert batch(revision, {key: {"value": "default"}, "policy.chief_shell": {"value": "false"}}) == 1
+    assert "auto or manual" in capsys.readouterr().err and path.read_bytes() == original
+    assert batch(revision, {key: {"value": "manual"}}) == 0
+    assert command_log.recent(path.parent, "config", 1)[0]["args"]["batch"] == [{"key": key, "value": "manual"}]
+    changed, rows = public_rows(capsys)
+    assert changed != revision and rows[key]["value"] == "manual"
 
 
 def test_batch_service_runbook(catalog, capsys):

@@ -433,7 +433,8 @@ editable model and effort. Show **Service tier (all routes)** separately. The de
 route offers **Overrides** for model and effort and no removal option. Show the
 effective values, expiries and saved values. Start the route editor from the saved pair.
 Menus narrow by model and flag conflicting efforts or tiers before confirmation. Missing catalog choices leave text entry available.
-Merge policy, lanes, role agents, models and efforts, chief shell and idle settings, the runbook path, project context folder, routes, service tier
+Merge policy, lanes, role agents, models and efforts, chief permission mode, shell and idle settings,
+the runbook path, project context folder, routes, service tier
 and temporary overrides share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits
@@ -569,7 +570,7 @@ sync or Justin's decision to skip schedules the next one that many days from now
 `sm check-shaper` job records each due sync once. Both forms of `sm status` show the schedule.
 
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the chief shell and idle settings, role settings, merge policy, hand-off lane count,
+It accepts the chief permission mode, shell and idle settings, role settings, merge policy, hand-off lane count,
 the service runbook, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
@@ -868,6 +869,12 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   The chief shell shares that read scope. The write hook and sandbox protect the files.
   Read refusals explain the agent's scope and identify a readable code copy or in-flight
   worktree when relevant.
+- **Chief permissions.** `policy.chief_permission_mode` defaults to `auto`, including
+  on existing instances. Set it to `manual` with `sm config`, Project Settings or
+  the approved settings tool. Both clients apply it on every launch and resume,
+  with or without the shell. Include it in the host fingerprint. The launch
+  record's `requested_permission_mode` identifies sm's choice. Claude Code falls
+  back to manual when auto is unavailable.
 - **Chief shell.** Bash and Monitor are on by default. Set `sm -i <project> config policy.chief_shell false`
   to turn both off on the next hosted resume or terminal launch. `--no-bash` and `--allow-bash` override the setting for
   one launch. `chief_launch.allow_bash` records the effective choice. The investigator has neither tool.
@@ -882,6 +889,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   The sandbox protects the codeline, packet worktrees, published checkouts, attachment
   trees, live state and role credentials. The shell pre-allows `pypi.org` and
   `files.pythonhosted.org` for fresh Python installs and blocks GitHub.
+  Other hosts require Justin's approval in either client. Manual mode uses
+  the sandbox network prompt. In auto, check the command's `allowed_domains`
+  and show Justin the extra hosts, including those absent from the command text.
 - **Chief CLI reads.** The launcher's private Unix socket accepts `sm status`, `work`,
   `events`, `runs`, `routes`, `spend`, `snapshot`, `heartbeat` and `config [KEY]` for
   this instance. Shell status preserves cursors. Help and `sm --version` run locally.
@@ -997,6 +1007,7 @@ uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
 sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
+sm -i <project> config policy.chief_permission_mode manual  # start the chief in manual on launch or resume
 sm -i <project> config policy.research_agent codex  # default for new background questions
 sm -i <project> config policy.research_thread_model MODEL --effort high  # new interactive threads
 sm -i <project> config routes.default MODEL --effort high
@@ -1127,19 +1138,26 @@ Claude Code `2.1.341` (interactive chief background tasks):
   and details through its existing tools. Disconnected sessions catch up through status.
   [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
 
-Claude Code `2.1.347` and Python Agent SDK `0.2.194` (chief shell)
+Claude Code `2.1.353` and Python Agent SDK `0.2.194` (chief permissions)
 
-- Set `permissions.defaultMode` to `"default"`. Enable `sandbox.enabled`,
+- Pass `--permission-mode` in the terminal and `permission_mode` in the SDK.
+  Use `auto` or Claude Code's `default` for manual. A transcript path and
+  a UUID can [restore different modes](https://code.claude.com/docs/en/sessions#permission-mode-on-resume)
+  with only `permissions.defaultMode`. Explicit selection overrides both.
+- Enable `sandbox.enabled`,
   `failIfUnavailable` and `autoAllowBashIfSandboxed`. Keep `allowUnsandboxedCommands` off.
   [Sandbox auto-allow](https://code.claude.com/docs/en/sandbox-reference#commands-auto-allow-can-still-ask-about)
   skips Monitor and some Bash syntax. The shared PreToolUse hook explicitly allows
-  both inside the sandbox. Its command checks give early refusals. Enforce file,
-  socket and network restrictions independently of how a command is spelled.
-- Both clients support [auto mode](https://code.claude.com/docs/en/agent-sdk/permissions#auto-mode-auto).
-  It can submit network requests to the classifier. Keep unapproved hosts and
-  settings edits subject to explicit approval. Only the launcher read socket
+  contained commands on both tools. Set `onFailure` to `block` on the chief's
+  PreToolUse hooks. Enforce file, socket and network restrictions independently
+  of how a command is spelled. Only the launcher read socket
   belongs in [`sandbox.network.allowUnixSockets`](https://code.claude.com/docs/en/settings-reference#sandbox-network-allowunixsockets).
-  The settings tool uses an [inline agent MCP server](https://code.claude.com/docs/en/sub-agents#scope-mcp-servers-to-a-subagent).
+- In [auto mode](https://code.claude.com/docs/en/sandbox-reference#new-hosts-and-unsandboxed-commands-by-permission-mode)
+  the sandbox refuses undeclared extra hosts. After all refusals, return
+  `ask` for Bash and Monitor calls requesting extra hosts. A classifier allow
+  still prompts in the terminal and reaches the SDK's `can_use_tool` callback.
+  Keep `mcp__chief_settings__change` in `permissions.ask` and mark the inline
+  MCP tool with [`anthropic/requiresUserInteraction`](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool).
 
 Codex app-server (the default implementer):
 

@@ -26,6 +26,12 @@ If both contain files, sm keeps the active memory index and prints the path to t
 tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.
 
+Both chiefs start in Claude Code's auto mode on every launch and resume.
+Choose **Project Settings → Chief → Starting permission mode** or run
+`sm -i <project> config policy.chief_permission_mode manual` to start in manual.
+Set it to `auto` to restore the default. If auto is unavailable, Claude Code
+starts in manual. Settings changes and extra network hosts still need your approval.
+
 Both the terminal chief and the chief host can run tests, builds, project CLIs,
 Git reads and pipelines without approval. Bash and Monitor require Claude Code's
 sandbox. Each launch gets a private `$SM_CHIEF_SCRATCH` directory with a detached
@@ -38,7 +44,9 @@ The chief leaves source code alone, even in scratch. Code changes go through
 packets. The shell can't write to the project, packet worktrees, published copies,
 attachments or live instance state. Private settings and role credentials stay
 unreadable. The shell pre-allows `pypi.org` and `files.pythonhosted.org` for fresh
-Python installs and blocks GitHub. Use `sm -i <project> chief --no-bash`
+Python installs and blocks GitHub. In auto mode, review the extra hosts requested
+for each command. In manual mode the sandbox asks when the command connects.
+Use `sm -i <project> chief --no-bash`
 for one session or `sm -i <project> config policy.chief_shell false` for the
 next terminal launch and the next time you reopen Chief after an idle stop.
 Use `--allow-bash` to enable the shell for one launch or set the key to `true`.
@@ -507,7 +515,7 @@ Refresh and ⌘R start a fresh read for the selected project, including during a
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes, role agents, models and efforts,
-chief shell access or idle timeout, the project context folder, the runbook path, a route or the service tier.
+chief permission mode, shell access or idle timeout, the project context folder, the runbook path, a route or the service tier.
 Each route has one row with a model and effort. Use **Overrides** on the default route
 to set or clear a temporary model or effort. **Edit…** starts from the saved pair. Choose **Update draft**
 to stage each change locally. The draft lists the old and new values. Use **Undo**
@@ -604,7 +612,7 @@ choosing **Allow** or **Deny**.
 
 The chief host stops when idle if its launch changes. This includes a
 new sm release, updated instructions, adding a managed service, a new attachment
-grant and changes to shell access or the idle timeout. It waits for the turn
+grant and changes to permission mode, shell access or the idle timeout. It waits for the turn
 and any pending approvals to finish. Reopen Chief (⌘1) to resume with the new
 settings. The app continues the transcript after a confirmed handover or reloads
 it from the host if it missed the end of the old session. Restarting the server
