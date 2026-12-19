@@ -1187,13 +1187,15 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
             return old, old
         doc.setdefault("policy", {})["chief_permission_mode"] = config.validate_chief_permission_mode(value)
         return old, value
-    if key == "policy.chief_idle_seconds":
-        old = str(config.load(path).policy["chief_idle_seconds"])
+    if key in ("policy.chief_idle_seconds", "policy.research_thread_timeout_seconds"):
+        name = key.removeprefix("policy.")
+        old = str(config.load(path).policy[name])
         if doc is None:
             return old, old
-        seconds = config.validate_chief_idle_seconds(int(value) if value.isdecimal() else None)
-        doc.setdefault("policy", {})["chief_idle_seconds"] = seconds
-        return old, str(seconds)
+        if not value.isdecimal() or int(value) <= 0:
+            raise ValueError(f"{key} must be a positive whole number")
+        doc.setdefault("policy", {})[name] = int(value)
+        return old, str(int(value))
     if key == "policy.chief_shell":
         old = str(config.load(path).policy["chief_shell"]).lower()
         if doc is None:
@@ -1457,6 +1459,7 @@ def cmd_config(args: argparse.Namespace) -> int:
                         print(f"  {research_choices(cfg)}")
             for field, value in _thread_labels(cfg).items():
                 print(f"policy.research_thread_{field} = {value}")
+            print(f"policy.research_thread_timeout_seconds = {cfg.policy['research_thread_timeout_seconds']}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             print(f"routes = {json.dumps(public_routes(cfg, settings, routes))}")
             for field in config.PACKET_IMPLEMENTER_KEYS:
@@ -1788,7 +1791,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_permission_mode (auto or manual), "
                         "policy.chief_shell (true or false), "
-                        "policy.chief_idle_seconds, policy.ROLE_agent/model/effort, project.context_path, "
+                        "policy.chief_idle_seconds, policy.research_thread_timeout_seconds, policy.ROLE_agent/model/effort, project.context_path, "
                         "service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
     scope = p.add_mutually_exclusive_group()

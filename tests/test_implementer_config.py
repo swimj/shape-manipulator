@@ -843,7 +843,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
         ["policy.reviewer_agent", "policy.reviewer_model", "policy.reviewer_effort",
          "policy.research_agent", "policy.research_model", "policy.research_effort",
          "policy.research_thread_model", "policy.research_thread_effort",
-         "policy.lesson_issue_repo", "timer_seconds.reviewer", "timer_seconds.research"],
+         "policy.lesson_issue_repo", "policy.research_thread_timeout_seconds", "timer_seconds.reviewer", "timer_seconds.research"],
         ["policy.completion_agent", "policy.completion_model", "policy.completion_effort", "policy.harvest_interval_seconds"],
         ["project.name", "project.repo_path", "project.github", "project.base_branch", "project.worktree_root",
          "project.context_path"],
@@ -861,7 +861,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     help_text = capsys.readouterr().out
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
-                "policy.chief_permission_mode",
+                "policy.chief_permission_mode", "policy.research_thread_timeout_seconds",
                 *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.NAME",
                 "implementer.service_tier"}
     assert set(EDITABLE) == expected

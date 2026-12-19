@@ -133,7 +133,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
                 if value not in ("true", "false"):
                     raise ValueError("policy.chief_shell must be true or false")
                 value = value == "true"
-            elif name in ("chief_idle_seconds", "handoff_lanes"):
+            elif name in ("chief_idle_seconds", "handoff_lanes", "research_thread_timeout_seconds"):
                 if not value.isdecimal():
                     raise ValueError(f"{key} must be a positive integer")
                 value = int(value)

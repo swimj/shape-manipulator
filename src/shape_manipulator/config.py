@@ -70,6 +70,7 @@ DEFAULT_PORT = 8737
 
 DEFAULT_POLICY: dict[str, Any] = {
     "research_agent": "claude",
+    "research_thread_timeout_seconds": 1800,
     "chief_permission_mode": "auto",
     "chief_shell": True,
     "chief_idle_seconds": 12 * 3600,
@@ -628,9 +629,9 @@ def from_document(path: Path, data: dict) -> Config:
     if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
         raise ValueError("policy.chief_shell must be true or false")
     validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))
-    for key in ("hold_revisit_days", "hold_safety_net_days"):
-        days = policy.get(key, DEFAULT_POLICY[key])
-        if type(days) is not int or days <= 0:
+    for key in ("hold_revisit_days", "hold_safety_net_days", "research_thread_timeout_seconds"):
+        value = policy.get(key, DEFAULT_POLICY[key])
+        if type(value) is not int or value <= 0:
             raise ValueError(f"policy.{key} must be a positive whole number")
     validate_sync_interval(policy.get("sync_interval_days", DEFAULT_POLICY["sync_interval_days"]))
     validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
