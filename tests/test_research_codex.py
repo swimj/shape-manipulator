@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, config, implementer, overview, research
+from shape_manipulator import adapters, agents, cli, codex_app, config, overview, research
 from shape_manipulator.core import Caller, HandleError, available_handles
 from test_mcp_server import call, free_port, payload, serving
 
@@ -35,6 +35,7 @@ def codex(instance, monkeypatch, research_binaries):
     class Server:
         mode = "success"
         turns = []
+        efforts = ["high"]
 
         def __init__(self, argv, *, env, cwd, pass_fds):
             assert argv[:4] == ["codex", "app-server", "--listen", "stdio://"]
@@ -58,7 +59,8 @@ def codex(instance, monkeypatch, research_binaries):
             if method == "model/list":
                 if "model_catalog_json" in self.settings:
                     return {"data": [{"model": "gpt-6.1-terra", "displayName": "sm headless"}]}
-                return {"data": [{"model": "gpt-6.1-terra", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}]}
+                return {"data": [{"model": "gpt-6.1-terra",
+                                  "supportedReasoningEfforts": [{"reasoningEffort": e} for e in self.efforts]}]}
             if method == "account/read":
                 return {"requiresOpenaiAuth": True, "account": None if self.mode == "logged-out" else {"type": "chatgpt"}}
             if method == "thread/start":
@@ -70,7 +72,8 @@ def codex(instance, monkeypatch, research_binaries):
                 assert self.servers["other"] == {"enabled": False}
                 if not self.pass_fds:
                     assert set(self.servers) == {"other"}  # Preflight gets no tools or assignment.
-                return {"thread": {"id": "thread", "ephemeral": True}, "model": "resolved-model", "reasoningEffort": "high",
+                effort = params["config"].get("model_reasoning_effort")
+                return {"thread": {"id": "thread", "ephemeral": True}, "model": "resolved-model", "reasoningEffort": effort,
                         "activePermissionProfile": {"id": "sm-headless"},
                         "approvalPolicy": "never", "instructionSources": [],
                         "sandbox": {"type": "readOnly", "networkAccess": self.mode == "network"}}
@@ -116,9 +119,6 @@ def codex(instance, monkeypatch, research_binaries):
         def close(self):
             self.closed = True
 
-    monkeypatch.setattr(implementer, "read_catalog", lambda *_, **kwargs: ([
-        {"model": "gpt-6.1-terra", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
-    ], {}))
     monkeypatch.setattr(codex_app, "AppServer", Server)
     return Server
 
@@ -215,7 +215,7 @@ def test_unavailable_refused_before_append(instance, codex, mode, monkeypatch):
     for agent in ("codex", None):
         with pytest.raises(HandleError, match="codex.*Available agents: claude"):
             core.research_ask(CHIEF, "What?", agent=agent)
-    monkeypatch.setattr(research, "which", lambda name: None)
+    monkeypatch.setattr(adapters, "which", lambda name: None)
     with pytest.raises(HandleError, match="claude.*Available agents: none"):
         core.research_ask(CHIEF, "What?", agent="claude")
     assert not core.store.events() and not codex.turns
@@ -257,3 +257,29 @@ def test_question_override_keeps_defaults_after_switch(instance, codex):
     assert server.options["model"] == "gpt-6.1-terra"
     assert server.options["config"]["model_reasoning_effort"] == "high"
     assert server.task["question"] == "Override" and "agent_override" not in server.task
+
+
+def test_provider_efforts_rechecked_at_intake_and_launch(instance, codex):
+    _, core, _ = instance
+    question = core.research_ask(CHIEF, "What?", agent="codex")
+    codex.efforts = ["low", "medium"]
+    with pytest.raises(adapters.ModelError, match="gpt-6.1-terra.*'high'. Valid efforts: low, medium"):
+        core.research_ask(CHIEF, "Refuse before appending", agent="codex")
+    assert cli.main(["tick", "research"]) != 0
+    assert not codex.turns and len(core.store.events(kinds=["research_asked"])) == 1
+    entry = core.research_get(CHIEF, question["id"])
+    assert entry["agent"] == "codex" and "Valid efforts: low, medium" in entry["reason"]
+
+
+def test_no_effort_codex_worker_omits_effort_at_launch(instance, codex):
+    cfg, core, home = instance
+    codex.efforts = []
+    with config.edit_config(home / "config.toml") as doc:
+        doc["policy"].update(research_agent="codex", research_effort="")
+    with serving(cfg, core):
+        core.research_ask(CHIEF, "What?")
+        assert cli.main(["tick", "research"]) == 0
+    server, = codex.turns
+    assert "model_reasoning_effort" not in server.options["config"]
+    run, = core.status(CHIEF)["runs"]["recent"]
+    assert run["effort"] is None and core.store.verify() == []

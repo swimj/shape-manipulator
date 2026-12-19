@@ -350,8 +350,9 @@ command = "false"
         thread.start()
         try:
             cfg = config.load()
-            for role, policy in (("compactor", wiki.CODEX), ("completion", completion.CODEX), ("research", research.CODEX)):
+            for role, policy in (("compactor", wiki.CODEX), ("completion", completion.CODEX)):
                 headless_codex.probe(policy, config.ROLE_DEFAULTS[role]["codex"])
+            research.FLOW.preflight(cfg, "codex")
             assert not requests and codex_config.read_bytes() == original
             # Persistent effort can enable a native clock independently of model metadata.
             cfg.policy.update(compactor_agent="codex", compactor_effort="persistent", completion_agent="codex")

@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import config, inspection
+from . import adapters, config, inspection, research
 
 # The parser and the editor share these canonical keys.
 CHIEF = "The host stops when idle. Reopen Chief to apply changes."
@@ -23,6 +23,7 @@ EDITABLE = {
     "policy.chief_idle_seconds": CHIEF,
     **{key: (CHIEF + " Terminal chiefs pick up changes at launch or resume." if role == "chief"
              else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
+    "policy.research_model": "At the next run. A model change uses its default unless you also set effort.",
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
     "implementer.service_tier": "Applies to all routes at the next kickoff.",
     "routes.NAME": "At the next shaping pass or hand-off kickoff.",
@@ -46,6 +47,38 @@ def catalog_view(cfg: config.Config, home: Path) -> dict:
             choices["default_effort"] = entry["defaultReasoningEffort"]
         models[entry["model"]] = choices
     return {"models": models, "defaults": {k: v for k, v in defaults.items() if visible(v)}}
+
+
+def research_catalog(cfg: config.Config) -> dict:
+    """Report each adapter independently so one missing CLI cannot hide the other."""
+    result = {}
+    for agent in research.FLOW.defaults:
+        try:
+            choices = research.FLOW.models(cfg, agent)
+        except adapters.Unavailable as exc:
+            result[agent] = {"error": str(exc)}
+        else:
+            result[agent] = {"models": {name: {"reasoning_effort": choice.efforts, "default_effort": choice.default}
+                                        for name, choice in choices.items()}}
+    return result
+
+
+def research_choices(cfg: config.Config) -> str:
+    selection = cfg.role_settings("research")
+    try:
+        models = research.FLOW.models(cfg, selection.agent)
+    except adapters.Unavailable as exc:
+        return str(exc)
+    lines = [f"research model choices: {', '.join(models)}"]
+    if options := models.get(selection.model):
+        if options.efforts:
+            lines.append(f"effort choices for {selection.model}: {', '.join(options.efforts)} "
+                         f"(default: {options.default or 'choose explicitly'})")
+        else:
+            lines.append(f"{selection.model} has no effort setting.")
+    else:
+        lines.append(f"{selection.model} is missing from the {selection.agent} catalog.")
+    return "\n  ".join(lines)
 
 
 def validation_message(cfg: config.Config, error: ValueError) -> str:
@@ -139,11 +172,14 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             key = f"policy.{role}_{field}"
             result = dict(key=key, role=role, title=f"{title} {field}", value=values[field],
                           note=EDITABLE[key], editable=True, restart=False)
+            if role == research.FLOW.role:
+                result["modelEfforts"] = True
             if field == "agent":
-                result["choices"] = list(config.ROLE_DEFAULTS[role])
+                defaults = research.FLOW.defaults if role == research.FLOW.role else config.ROLE_DEFAULTS[role]
+                result["choices"] = list(defaults)
                 result["defaults"] = {name: {"model": entry.model, "effort": entry.effort}
-                                      for name, entry in config.ROLE_DEFAULTS[role].items()}
-            elif field == "effort":
+                                      for name, entry in defaults.items()}
+            elif field == "effort" and role != research.FLOW.role:
                 result["claudeEfforts"] = list(config.CLAUDE_EFFORTS)
             yield result
 

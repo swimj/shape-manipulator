@@ -1465,7 +1465,8 @@ def test_background_research_across_mcp_cli_and_timer(tmp_path, monkeypatch, cap
         def harness(cfg, plan, timeout, pass_fds):
             assignment = json.loads(plan.task)
             assert assignment == {"id": first, "question": question, "refs": ["guide.md"]}
-            assert plan.role == "research" and timeout == research.MAX_SECONDS and len(pass_fds) == 1
+            assert plan.role == "research" and len(pass_fds) == 1
+            assert research.MAX_SECONDS - 1 < timeout <= research.MAX_SECONDS  # includes model discovery
             assert cli.main(["tick", "research"]) == 0 and "already running" in capsys.readouterr().out
             token = plan.mcp_servers["sm"]["headers"]["Authorization"].removeprefix("Bearer ")
             tokens.append(token)

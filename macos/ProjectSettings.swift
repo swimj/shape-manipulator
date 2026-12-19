@@ -12,10 +12,16 @@ struct ProjectSettings: View {
     @ViewState private var failure: String?
     @ViewState private var attempt = 0
     @ViewState private var catalog: ModelCatalog?
+    @ViewState private var research: [String: ModelCatalog] = [:]
     @ViewState private var loadingCatalog = true
+    @ViewState private var loadingResearch = false
     @ViewState private var catalogAttempt = 0
 
     private var draft: SettingsDraft? { drafts[connection] }
+    private var needsResearchCatalog: Bool {
+        (draft?.base ?? settings)?.groups.contains { $0.rows.contains { $0.modelEfforts == true } } == true
+    }
+
     private var stale: Bool {
         guard let draft, let settings else { return false }
         return draft.isStale(comparedTo: settings)
@@ -26,11 +32,12 @@ struct ProjectSettings: View {
             HStack {
                 Text(verbatim: connection.instance).font(.headline)
                 Spacer()
-                if loadingCatalog {
-                    ProgressView("Loading Codex models…").controlSize(.small)
-                } else if catalog == nil {
-                    Text("Codex catalog unavailable. Enter values manually.").foregroundStyle(.secondary)
-                    Button("Retry catalog") { catalogAttempt += 1 }
+                if loadingCatalog || loadingResearch {
+                    ProgressView("Loading models…").controlSize(.small)
+                } else if catalog == nil || (needsResearchCatalog && research.isEmpty) ||
+                            research.values.contains(where: { $0.error != nil }) {
+                    Text("Some model choices are unavailable.").foregroundStyle(.secondary)
+                    Button("Retry catalogs") { catalogAttempt += 1 }
                 }
                 Button("Reload settings", systemImage: "arrow.clockwise") { attempt += 1 }
                     .disabled((settings == nil && failure == nil) || draft?.saving == true)
@@ -78,6 +85,14 @@ struct ProjectSettings: View {
             catalog = result?.names.isEmpty == false ? result : nil
             loadingCatalog = false
         }
+        .task(id: needsResearchCatalog ? catalogAttempt : nil) {
+            loadingResearch = needsResearchCatalog
+            guard needsResearchCatalog else { return }
+            let choices = try? await connection.researchCatalog()
+            guard !Task.isCancelled else { return }
+            research = choices ?? [:]
+            loadingResearch = false
+        }
         // A save can outlive this tab. Reload on completion even if Justin has
         // switched projects and returned while the restart is still waiting.
         .task(id: draft?.saving == true ? nil : [attempt, connectionChange]) {
@@ -116,10 +131,12 @@ struct ProjectSettings: View {
                             Spacer()
                             Button("Undo") {
                                 var updated = current
-                                updated.remove(edit.key)
+                                updated.remove(edit.key, research: research)
                                 update(updated)
-                            }.disabled(current.switchedDefault(edit.setting) == edit.value)
+                            }.disabled(edit.automatic != nil || (edit.setting.modelEfforts != true &&
+                                current.switchedDefault(edit.setting) == edit.value))
                             Button("Edit…") { selected = edit }
+                                .disabled(current.hasNoEffort(edit.setting, research: research))
                         }.buttonStyle(.borderless).padding(.vertical, 4)
                     }
                 }
@@ -153,7 +170,8 @@ struct ProjectSettings: View {
                                     }.fixedSize().disabled(loadingCatalog || change != nil)
                                 }
                                 Button(row.adding ? "Add…" : "Edit…") { selected = change ?? SettingEdit(row) }
-                                    .disabled((loadingCatalog && current.usesCodex(row)) ||
+                                    .disabled((row.modelEfforts == true ? loadingResearch : loadingCatalog && current.usesCodex(row)) ||
+                                              current.hasNoEffort(row, research: research) ||
                                               row.overrideFields.contains { current.edit(for: $0.key) != nil })
                                     .accessibilityLabel("Edit \(row.title)")
                             }
@@ -173,9 +191,10 @@ struct ProjectSettings: View {
         }
         .disabled(current.saving)
         .sheet(item: $selected) { edit in
-            EditSetting(instance: connection.instance, draft: current, catalog: catalog, initial: edit) { result in
+            let models = current.modelCatalog(for: edit.setting, codex: catalog, research: research)
+            EditSetting(instance: connection.instance, draft: current, catalog: models, initial: edit) { result in
                 var updated = current
-                updated.stage(result, replacing: edit.key)
+                updated.stage(result, replacing: edit.key, research: research)
                 update(updated)
             }
         }
@@ -269,12 +288,14 @@ private struct EditSetting: View {
         self.catalog = catalog
         self.initial = initial
         self.stage = stage
-        _edit = ViewState(initialValue: initial)
+        var explicit = initial
+        explicit.automatic = nil
+        _edit = ViewState(initialValue: explicit)
     }
 
     private var row: Setting { edit.setting }
     private var selection: ModelSelection? {
-        guard draft.usesCodex(row), let catalog else { return nil }
+        guard let catalog, !catalog.names.isEmpty else { return nil }
         return ModelSelection(edit: edit, draft: draft, catalog: catalog)
     }
     private var duplicate: Bool {
@@ -308,8 +329,8 @@ private struct EditSetting: View {
                         }.pickerStyle(.segmented)
                     } else {
                         TextField(row.isRoute ? "Model" : "New value", text: $edit.value)
-                        if draft.usesCodex(row) {
-                            Text("Codex choices unavailable for this setting. Enter a value manually.")
+                        if draft.usesCodex(row) || row.modelEfforts == true {
+                            Text(catalog?.error ?? "Model choices unavailable for this setting. Enter a value manually.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -334,6 +355,13 @@ private struct EditSetting: View {
                         TextField("Until", text: $edit.until, prompt: Text("HH:MM on mini or ISO date and time"))
                         if !draft.isRouteOverride(row) {
                             Text("Leave blank to set a permanent pin and clear any override.").font(.caption)
+                        }
+                    }
+                    if row.modelEfforts == true, row.key.hasSuffix("_model"), let options = selection?.options {
+                        if let effort = options.default_effort {
+                            Text("Default effort · \(effort)")
+                        } else if options.reasoning_effort == [] {
+                            Text("This model has no effort setting.")
                         }
                     }
                     if let conflict = selection?.conflict {

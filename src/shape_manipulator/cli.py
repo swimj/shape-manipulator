@@ -31,7 +31,8 @@ from .core import (
 )
 from .ids import is_handle
 from .inspection import public_identifier, public_routes
-from .settings_view import EDITABLE, catalog_view, runbook_warning, settings_view, validation_message
+from .settings_view import (EDITABLE, catalog_view, research_catalog, research_choices, runbook_warning,
+                            settings_view, validation_message)
 from .store import Store, dumps
 
 if TYPE_CHECKING:
@@ -1148,10 +1149,18 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
 
         cfg = config.load(path)
         role, field = config.ROLE_KEYS[key]
-        old = getattr(cfg.role_settings(role), field)
+        old = getattr(cfg.role_settings(role), field) or "(no effort)"
         if doc is None:
             return old, old
-        stage_batch(doc, cfg, home, {key: {"value": value}})
+        edits = {key: {"value": value}}
+        if args.effort is not None:
+            edits["policy.research_effort"] = {"value": args.effort}
+        stage_batch(doc, cfg, home, edits)
+        if key == "policy.research_model":
+            before = cfg.role_settings(role)
+            after = config.from_document(path, doc.unwrap()).role_settings(role)
+            return (f"{before.model} (effort: {before.effort or 'not available'})",
+                    f"{after.model} (effort: {after.effort or 'not available'})")
         return old, value
     if key == "policy.chief_idle_seconds":
         old = str(config.load(path).policy["chief_idle_seconds"])
@@ -1298,13 +1307,19 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     if os.environ.get(command_log.CALLER_ENV) == "app" and args.instance != home.name:
         return _failure(args, 2, "The selected instance does not match the project. Check SM_HOME on the mini.")
     if args.json:
-        if args.key or args.if_current is not None:
+        research_models = args.catalog and args.key == "policy.research_model" and args.value is None
+        if (args.key and not research_models) or args.if_current is not None:
             return _failure(args, 2, "--json reads all public settings without a key", "error: ")
         try:
+            if research_models:
+                _print(research_catalog(config.load(home / "config.toml")))
+                return 0
             view = catalog_view if args.catalog else settings_view
             _print(view(config.load(home / "config.toml"), home))
         except (Exception, SystemExit):
             # Malformed private TOML can appear verbatim in parser diagnostics.
+            if research_models:
+                return _failure(args, 1, "Could not read the research model choices on the mini.")
             if args.catalog:
                 return _failure(args, 1, "Could not read the Codex model catalog on the mini.")
             return _failure(args, 1, "Could not read public settings. Check config.toml on the mini.")
@@ -1365,8 +1380,8 @@ def cmd_config(args: argparse.Namespace) -> int:
         return _failure(args, 2, config.DEFAULT_ROUTE_REQUIRED, "error: ")
     if args.key == "routes" and (args.value is not None or args.clear):
         return _failure(args, 2, "set or clear routes.NAME", "error: ")
-    if args.effort is not None and not (route_key and args.value is not None):
-        return _failure(args, 2, "--effort requires routes.NAME MODEL", "error: ")
+    if args.effort is not None and not ((route_key or args.key == "policy.research_model") and args.value is not None):
+        return _failure(args, 2, "--effort requires routes.NAME MODEL or policy.research_model MODEL", "error: ")
     if args.until is not None and (not implementer_key or args.value is None):
         return _failure(args, 2, "--until requires an implementer key and value", "error: ")
     if args.clear_override and (not implementer_key or args.value is not None):
@@ -1411,7 +1426,9 @@ def cmd_config(args: argparse.Namespace) -> int:
                     print(f"agents.{role} = custom")
                 else:
                     for field, value in vars(cfg.role_settings(role)).items():
-                        print(f"policy.{role}_{field} = {value}")
+                        print(f"policy.{role}_{field} = {value or '(no effort)'}")
+                    if role == "research" and not chief:
+                        print(f"  {research_choices(cfg)}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
             print(f"routes = {json.dumps(public_routes(cfg, settings, routes))}")
             for field in config.PACKET_IMPLEMENTER_KEYS:
@@ -1726,14 +1743,16 @@ def build_parser() -> argparse.ArgumentParser:
                 description="Set a route with routes.default MODEL --effort EFFORT or routes.NAME MODEL --effort EFFORT. "
                             "The default route cannot be removed. Editing it preserves temporary overrides. "
                             "implementer.model and implementer.reasoning_effort are aliases for its saved values. "
-                            "Service tier applies to all routes. A model change must support "
+                            "Use policy.research_model MODEL [--effort LEVEL] for background research. "
+                            "Read its model choices with --json --catalog policy.research_model. "
+                            "Service tier applies to all routes. A hand-off model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.epilog += "\n\nWhen changes take effect\n" + "\n".join(
         f"  {key}  {note}" for key, note in EDITABLE.items())
     p.add_argument("--json", action="store_true", help="read public settings and their revision without changing pins")
-    p.add_argument("--catalog", action="store_true", help="with --json, read public Codex model choices instead of settings")
+    p.add_argument("--catalog", action="store_true", help="with --json, read Codex choices or add policy.research_model for research choices")
     p.add_argument("--batch", metavar="JSON", help='with --if-current, apply a JSON object of public edits together, '
                    'e.g. {"policy.handoff_lanes":{"value":"2"}}')
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
@@ -1753,7 +1772,7 @@ def build_parser() -> argparse.ArgumentParser:
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
     override.add_argument("--clear", action="store_true", help="remove a named route, service declaration or context path setting")
-    p.add_argument("--effort", metavar="EFFORT", help="effort for routes.NAME MODEL (catalog default if omitted, required offline)")
+    p.add_argument("--effort", metavar="EFFORT", help="effort for routes.NAME MODEL or policy.research_model MODEL (required for offline routes)")
     p.add_argument("--restart", action="store_true",
                    help="with any key, restart managed servers after active work finishes")
     p.set_defaults(func=cmd_config)

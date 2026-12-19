@@ -78,6 +78,8 @@ class RunPlan:
     context_version: int | None = None
     settings: RoleSettings | None = None
     codex_policy: Policy | None = None
+    private_output: bool = False
+    unset_env: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.settings and self.settings.agent == "claude" and self.argv:
@@ -94,6 +96,7 @@ class RunResult:
     thread_id: str | None = None
     asked: list[str] = field(default_factory=list)
     turn_id: str | None = None
+    launch_error: ValueError | None = None
 
 
 def has_work(store: Store, role: str, *, now: datetime | None = None) -> bool:
@@ -444,7 +447,7 @@ def _log_harness_line(activity: RunActivity, line: str) -> None:
         activity.error(e.get("error") or e.get("message"))
 
 
-def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict[str, str] | None = None,
+def execute(cfg: Config, plan: RunPlan, *, timeout: float | None = None, env: dict[str, str] | None = None,
             pass_fds: tuple[int, ...] = (), call_tool: Callable | None = None, kickoff: Kickoff | None = None) -> RunResult:
     """Run the harness, writing a readable live log as it goes (`tail -f` it)."""
     import threading
@@ -478,9 +481,12 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
     if plan.revision_note:
         activity.record("revision", plan.revision_note)
     try:
+        child_env = {**os.environ, **plan.env, **(env or {})}
+        for key in plan.unset_env:
+            child_env.pop(key, None)
         proc = subprocess.Popen(
             plan.argv, cwd=plan.cwd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env={**os.environ, **plan.env, **(env or {})}, pass_fds=pass_fds,
+            stderr=subprocess.PIPE, env=child_env, pass_fds=pass_fds,
         )
         err_thread = threading.Thread(target=lambda: err_lines.extend(proc.stderr), daemon=True)
         err_thread.start()
@@ -510,7 +516,7 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
                     kickoff.record("kickoff")
             for line in proc.stdout:
                 out_lines.append(line)
-                if not custom:
+                if not custom and not plan.private_output:
                     _log_harness_line(activity, line)
             code = proc.wait()
             if timed_out.is_set():
@@ -537,7 +543,7 @@ def execute(cfg: Config, plan: RunPlan, *, timeout: int | None = None, env: dict
     log.write(f"\n# exit {code}, {duration}s\n")
     if usage:
         log.write(f"# usage: {json.dumps(usage)}\n")
-    if not custom:
+    if not custom and not plan.private_output:
         log.write("\n## final message\n\n" + text + "\n")
         if "".join(err_lines).strip():
             log.write("\n## stderr\n" + "".join(err_lines)[-4000:])

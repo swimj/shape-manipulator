@@ -45,13 +45,13 @@ DEFAULT_MERGE_POLICY = "review"
 class RoleSettings:
     agent: str
     model: str
-    effort: str
+    effort: str | None
 
     def flags(self) -> list[str]:
-        return ["--model", self.model, "--effort", self.effort]
+        return ["--model", self.model] + (["--effort", self.effort] if self.effort is not None else [])
 
 
-# Each entry is both an available adapter and its independent launch defaults.
+# Built-in pairs also apply to queued overrides and configs without explicit pins.
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLE_DEFAULTS = {
     role: {"claude": RoleSettings("claude", "opus" if role in ("chief", "shaper") else "claude-opus-5-5", "medium")}
@@ -397,7 +397,17 @@ class Config:
         default = choices[selected]
         model = self.policy.get(f"{role}_model", default.model)
         effort = self.policy.get(f"{role}_effort", default.effort)
-        if selected == "claude":
+        if role == "research":
+            from .adapters import ADAPTERS
+
+            # Config reads are offline. An empty stored effort encodes a model
+            # with no effort setting. An absent key keeps the built-in pair.
+            pattern = ADAPTERS[selected].MODEL_ID
+            if effort == "":
+                effort = None
+            elif not effort or public_identifier(self, effort) == "[redacted]":
+                raise ValueError("Invalid policy.research_effort")
+        elif selected == "claude":
             pattern = r"(?:opus|sonnet|haiku|claude-[a-zA-Z0-9][a-zA-Z0-9._-]*)(?:\[1m\])?"
             if effort not in CLAUDE_EFFORTS:
                 raise ValueError(f"Unsupported policy.{role}_effort. Available efforts: {', '.join(CLAUDE_EFFORTS)}")

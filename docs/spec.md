@@ -251,13 +251,32 @@ record wiki gaps, edit the wiki, create intake or make decisions.
 
 ### Background research
 
+The research role declares a headless flow with web search, published-code
+reads, packet file reads and named sm tools. Its grant names the individual sm
+handles and carries the assignment bearer, the private file reader and the
+optional published directory. The role owns question selection, the shared
+instructions, the limits and the report lifecycle. Each adapter translates the
+grant and tool names, checks the model, enforces confinement and runs the
+worker. Both return the existing run result with the execution details the
+harness can report. The chief’s investigator stays native to the chief.
+Interactive research threads use their own launcher.
+
+Use the same flow declaration and adapter registry for settings choices,
+edits, queue admission and launch. Reject unsupported flows and missing
+capabilities before starting a worker. Name the missing requirement and the
+agents that support the flow. A model mismatch lists valid models or the
+selected model’s valid efforts. A temporary failure names the tool, the
+failed check and the alternatives. Never drop a requirement, grant a shell,
+or retry on another agent.
+
 The chief records Justin’s “go find out, tell me later” question verbatim with optional
 refs. The question and refs together fit in 16 KiB of UTF-8 JSON. If he names an agent,
 the chief passes `agent="codex"` or `agent="claude"` to `research_ask`. Otherwise sm reads
-`policy.research_agent`, which defaults to `claude`. Check the executable before queuing.
-For Codex, verify the account and research permissions in an ephemeral thread without
-a question, tool grant or model turn. Refuse unknown or unavailable agents and list
-available choices. Never substitute another agent.
+`policy.research_agent`, which defaults to `claude`. Check the executable and model
+pair before queuing. For Codex, verify the account and research permissions
+in an ephemeral thread without a question, tool grant or model turn. Recheck
+the queued agent’s capabilities and effective pair at launch. A refusal after
+claiming the question records the reason on that attempt.
 
 `research_asked` puts the question and selected agent in a separate FIFO queue.
 An explicit choice different from the instance agent sets `agent_override`.
@@ -284,6 +303,8 @@ an unopened attachment limits the answer.
 
 Claude runs once in print mode with a private temporary MCP configuration, WebSearch
 and WebFetch. Its read hook confines built-in file tools to the published copy.
+Pass only the private config path on the command line. Keep raw output and
+diagnostics out of the log, including on failure.
 
 Codex uses the headless launcher with native live web search. The private file server reads
 published code through the current publication slot and refuses symlinks, hard-linked
@@ -1421,8 +1442,15 @@ When a model has no tier metadata, its tier accepts text under the CLI's syntax 
 
 The role rows carry the role name, supported agents and defaults. Switching agents
 replaces draft model and effort choices with that agent’s defaults. Undoing the
-switch clears the dependent edits. Claude uses text entry for the model and a list
-of efforts. Codex roles use the catalog and each role’s own draft model.
+switch clears the dependent edits. For background research, read
+`config --json --catalog policy.research_model` separately. Each supported
+agent supplies its own public `models` or a diagnostic. Offer the selected
+agent’s models and the draft model’s efforts. Show the default change on the
+draft and confirmation sheet. Send only explicit edits, including an effort
+chosen to match the old value. An empty list means the model has no effort
+setting. Disable that editor and allow undo of a conflicting explicit choice.
+Other Claude roles use text entry for the model and a list of efforts. Other
+Codex roles use the project catalog and each role’s own draft model.
 List each route once, with `default` first. Each has model and effort menus.
 **Service tier (all routes)** uses the draft’s effective default model for its menu.
 The default route offers **Overrides** for temporary model and effort edits and no
@@ -1723,7 +1751,7 @@ the chief checks which value was saved and reports the failure separately.
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
 - `[policy]`: `hold_revisit_days`, `hold_safety_net_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
-- `sm -i <project> config policy.research_agent codex` sets the background research default. The only valid values are `claude` and `codex`. Set it to `claude` to restore the default.
+- `sm -i <project> config policy.research_agent codex` sets the background research default. Set it to `claude` to restore the default. Use `sm config policy.research_model MODEL [--effort LEVEL]` to set the pair or `sm config policy.research_effort LEVEL` to edit effort alone. Read both agents’ model choices with `sm config --json --catalog policy.research_model`.
 - Each top-level `[routes.NAME]` table contains exactly one `model` and one `reasoning_effort`. Route names start with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens. The built-in `default` comes from the effective instance implementer settings. The name `pinned` identifies a packet-specific choice. The shaper reads the current route map in `shaper_context.routes`. Choosing a named route or pinning settings checks the combination against the Codex catalog.
 - `sm config routes` lists hand-off models and efforts with `default` first. Read one with `sm config routes.default`. Set any route with `sm config routes.default MODEL --effort high`, substituting its name. The default route cannot be removed. Editing it replaces the saved pair together and preserves active overrides. Omitting the effort selects and stores the model's catalog default. The catalog check includes the inherited service tier. With `--offline`, provide both model and effort. `sm config routes.light --clear` removes just that name. Waiting packets retain their route name and use the dispatch fallback if it is missing at kickoff.
 - Any `sm config` key accepts an optional `--restart` on a read or edit. With `--all-instances`, each instance whose configuration changed gets a restart, including servers that share a config file. If nothing changed, sm requests a restart for every selected instance.
@@ -2065,7 +2093,9 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - Claude roles connect to `http://127.0.0.1:<port>/mcp` using a private MCP config file. Background research receives a per-run credential. For configured roles, `sm mcp-config <role>` prints the client configuration.
 - `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` control each managed launch. The chief and shaper independently default to Claude with `--model opus --effort medium`. The compactor (including rebuilds), completion writer, lesson reviewer and background research default to Claude with `--model claude-opus-5-5 --effort medium`. Their role keys are `compactor`, `completion`, `reviewer` and `research`. Choosing Codex for `compactor` or `completion` selects `gpt-6.3-astra` at `low`. Choosing Codex for `research` selects `gpt-6.1-terra` at `high`.
 - `sm config`, the chief’s approved settings tool and Project Settings use the same edit validation. `config_view.agents` groups the effective fields by role. A custom role command appears as `custom` and disables role edits. Never infer settings from its private arguments. Hand-off routes and their shared service tier have their own controls.
-- An agent switch clears the model and effort before applying any explicit edits in the same batch. Validate the final pair against the Codex catalog or check Claude model syntax (a `claude-` ID or `opus`, `sonnet`, `haiku`, optionally with `[1m]`) and the CLI effort levels `low`, `medium`, `high`, `xhigh`, `max`. Refuse unsupported agents with the available choices. Never substitute another agent.
+- An agent switch clears the model and effort before applying explicit edits in the same batch. An agent-only change selects its built-in pair. For roles other than research, validate Codex against its catalog. For their Claude choices check model syntax (a `claude-` ID or `opus`, `sonnet`, `haiku`, optionally with `[1m]`) and the CLI effort levels `low`, `medium`, `high`, `xhigh`, `max`.
+- For research, a model change selects and saves that model’s default effort unless the edit also supplies an effort. Validate an explicit choice against the final model regardless of batch order. If levels exist without a default, require an explicit choice. With no effort setting, store an empty TOML string, return null in public settings and omit the launch option. Reject explicit efforts for that model. Loading the config file, reading a single key and reading `sm config --json` perform no discovery. Retain saved pairs, including explicit pins and the built-in effort for a missing key.
+- The Claude Code adapter reads `initialize.models` without a model override. Use advertised IDs and aliases, resolved models and supported effort levels. Query the applied effort with `apply_flag_settings` and `get_settings` in a disposable session without a user turn, personal settings, project tools or the environment effort override. Reject unlisted models. The Codex adapter uses the headless worker’s provider catalog in an empty directory for settings and checks the same model and effort vocabulary at preflight and worker start. Expose only public identifiers. No discovery call receives the assignment credential.
 - Only the chief’s own role settings enter its launch fingerprint. Workers resolve settings on the next run. `run_recorded` and `sm runs` use the reported model from Claude JSON, transcript messages or the Codex thread and the requested value if absent. Use the requested effort unless the agent reports one. Mark custom runs as custom. Missing fields in historical records stay unknown except for the research agent default.
 - The shaper without a repo, weekly reviewer and Claude incremental compactor run with only the instance’s MCP tools via `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - For the default Codex app-server implementer, the dispatcher creates a detached worktree at the selected target (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. The first message carries the brief and either the hand-off merge instruction or the attached planning instruction. Attached execution requires the resumable app-server harness. A hand-off can use a configured harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); a hand-off with a dependency or auto policy launches that harness from a detached checkout of its fetched target. The dispatcher identifies the harness's new checkout by its packet-specific name or the worktree paths in that harness's Git setup trace. With concurrent hand-offs, an ambiguous checkout needs Justin. sm finds PRs on the worktree’s current branch and on earlier branches in its stack. It excludes branches checked out in other worktrees. The codeline's own agent guidance governs how the agent sets up, verifies, commits and performs a merge. The agent names its branch unless dispatch supplied a managed stack branch.
@@ -2346,7 +2376,9 @@ shape-manipulator/
     dispatch.py        # dispatcher
     harvest.py         # harvester
     completion.py      # completion records written at merge
-    agents.py          # launching claude -p / codex exec runs
+    agents.py          # shared run plans, execution and usage
+    adapters/          # headless flow requirements, Claude Code and Codex adapters
+    research.py        # queued questions, scoped grants and reports
     cli.py             # the sm command
   prompts/             # role prompts: chief, shaper, reviewer, compactor, completion, attached brief
   ops/launchd/         # plist templates

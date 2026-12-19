@@ -125,7 +125,13 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Background research**: on Justin's request, the chief records his question and refs with
   `research_ask`. Pass `agent="codex"` or `agent="claude"` when he names one. Otherwise
   the question stores the current `policy.research_agent` (default `claude`). Refuse unavailable
-  agents before queuing. The minute `sm tick research` job claims the oldest question
+  agents before queuing. Declare the headless flow and required capabilities in
+  `research.FLOW`. Pass the named sm handles, scoped bearer, published code
+  path and packet file server to the adapter. Keep tool names, sandbox,
+  preflight and launch inside each adapter. Refuse missing capabilities,
+  incompatible pairs and temporary failures with alternatives. Never drop a
+  grant requirement or substitute another agent.
+  The minute `sm tick research` job claims the oldest question
   under a separate lock and runs the recorded agent once with a 20-response and ten-minute
   cap. Both use `prompts/research.md`, scoped reads and public web search. Share
   `prompts/research-reads.md` with the investigator. Only the investigator can open
@@ -260,16 +266,25 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 Use `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` with
 `sm config`, Project Settings or the approved chief settings tool. Keep the
-supported agents and defaults together in `config.ROLE_DEFAULTS`. Chief and
+built-in pairs together in `config.ROLE_DEFAULTS`. Chief and
 shaper independently default to Claude `opus` at medium. Compactor, completion,
 reviewer and research default to Claude `claude-opus-5-5` at medium. On Codex,
 compactor and completion default to `gpt-6.3-astra` at low and research defaults
 to `gpt-6.1-terra` at high. Wiki rebuilds use Claude with its compactor defaults
 when incremental compaction uses Codex. Validate Codex pairs against the
-catalog. Claude uses model syntax and the CLI’s effort levels. A switch resets
-model and effort before applying explicit edits. A per-question agent override
-uses that agent’s defaults. Keep queued agents fixed. Treat whole commands in
-`[agents]` as custom and refuse ineffective edits. Never expose their arguments.
+catalog. For Claude roles outside research, use model syntax and the CLI’s
+effort levels. A switch resets model and effort before applying explicit edits.
+
+Research uses its adapters for choices, settings edits, admission and launch.
+Read Claude Code’s unmodified model list and query applied defaults with
+control requests only. Use the headless Codex provider for Codex choices.
+A model-only edit stores the new model’s default. Honor an effort supplied
+in the same edit or list valid choices. An empty list means no effort option.
+Store an empty string for that case, expose null and omit the flag. Keep
+config file reads offline and preserve saved pins and built-in defaults.
+A per-question agent override uses that agent’s defaults. Keep queued agents
+fixed. Treat whole commands in `[agents]` as custom and refuse ineffective
+edits. Never expose their arguments.
 
 Both chief launch paths use the same settings. Include only the chief’s own
 selection in its launch fingerprint. Workers read settings at launch. Record
@@ -298,6 +313,7 @@ src/shape_manipulator/
   settings_batch.py      # public batch parsing and validation under the config lock
   command_log.py         # redacted, rotating per-instance CLI history
   agents.py              # headless role runs: plan, execute, record tokens and cost
+  adapters/              # flow requirements, model choices, Claude Code and Codex workers
   research_threads.py    # seeded interactive Codex sessions, private checkouts and joins
   thread_reads.py        # private stdio adapter for a thread's scoped live sm reads
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
@@ -400,7 +416,11 @@ The app shows each section’s purpose and timing above its rows. Put models fir
 and timers last with the part they serve. Check coverage against `inspection.public_settings`.
 
 Opening Project Settings also reads `config --json --catalog` separately. Reloads reuse those
-public Codex choices. List each route once, with `default` first. Every route has an
+public Codex choices. Read research models independently with
+`config --json --catalog policy.research_model`. Use each adapter’s choices for
+the draft model. Preview the model default without posting a derived effort
+as an explicit pin. Disable the editor for a model without effort.
+List each route once, with `default` first. Every route has an
 editable model and effort. Show **Service tier (all routes)** separately. The default
 route offers **Overrides** for model and effort and no removal option. Show the
 effective values, expiries and saved values. Start the route editor from the saved pair.
@@ -1061,6 +1081,16 @@ Claude Code `2.1.337` (packet worktrees):
   note. Merge and abandonment each closed access on the next read. The chief's Read
   tool kept its workspace boundary.
   [Claude Code subagent MCP servers](https://code.claude.com/docs/en/sub-agents#scope-mcp-servers-to-a-subagent)
+
+Claude Code `2.1.353` (research settings):
+
+- Without `--model`, the SDK `initialize` response lists aliases, resolved IDs
+  and supported levels. An explicit model argument can add a synthetic custom
+  entry. In a second isolated print process use `apply_flag_settings` with each
+  advertised model followed by `get_settings`. Check `applied.model` and
+  `applied.effort`. On the mini Opus 4.7 returned `xhigh`, Opus 4.6 returned
+  `high` and Haiku 4.5 returned null. No model turn is needed. Keep account
+  and settings responses private.
 
 Claude Code `2.1.339` (background research):
 
