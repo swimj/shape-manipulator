@@ -1,4 +1,4 @@
-"""Read-only stdio file tools for the chief's investigator and background researcher."""
+"""Scoped read-only file tools for investigation, research and merged hand-offs."""
 
 import os
 import sqlite3
@@ -17,10 +17,17 @@ from .service_runbook import SERVICE_LOG
 
 
 @contextmanager
-def _open_path(db: Path, path: str, *, directory: bool, service_home: Path | None = None,
+def _open_path(db: Path | None, path: str, *, directory: bool, service_home: Path | None = None,
                code: Path | None = None):
     try:
-        if service_home and not directory and Path(path) in (SERVICE_LOG, service_home / SERVICE_LOG):
+        if db is None:
+            # Post-merge inspection has one private checkout and no instance access.
+            relative = Path(path)
+            if (code is None or relative.is_absolute()
+                    or any(part.casefold() in (".git", "..") for part in relative.parts)):
+                raise ToolError("Use a relative source path inside the merged checkout.")
+            target = code / relative
+        elif service_home and not directory and Path(path) in (SERVICE_LOG, service_home / SERVICE_LOG):
             cfg = load_for_server(service_home)
             if not cfg or not cfg.service_runbook:
                 raise ToolError("No managed service declared for this instance.")
@@ -51,12 +58,12 @@ def _regular_file(info: os.stat_result) -> bool:
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
-def server(db: Path, service_home: Path | None = None, code: Path | None = None) -> MCPServer:
+def server(db: Path | None, service_home: Path | None = None, code: Path | None = None) -> MCPServer:
     mcp = MCPServer("packet-files")
 
     @mcp.tool()
     def read(file_path: str, offset: int = 0) -> dict[str, str | int | None]:
-        """Read a page of worktree text or service/logs/service.log. Pass next_offset to continue."""
+        """Read a page of text. Pass next_offset to continue."""
         if offset < 0:
             raise ToolError("Use a nonnegative byte offset.")
         with _open_path(db, file_path, directory=False, service_home=service_home, code=code) as fd:
@@ -111,8 +118,14 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("db", type=Path)
+    parser.add_argument("db", type=Path, nargs="?")
     parser.add_argument("service_home", nargs="?", type=Path)
     parser.add_argument("--published", type=Path)
+    parser.add_argument("--checkout", type=Path)
     args = parser.parse_args()
-    server(args.db, args.service_home, args.published).run()
+    if args.checkout:
+        server(None, code=args.checkout).run()
+    elif args.db:
+        server(args.db, args.service_home, args.published).run()
+    else:
+        parser.error("Specify a database or --checkout")

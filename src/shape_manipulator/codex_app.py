@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TextIO
@@ -56,6 +56,7 @@ class ReplyTurn:
     before_send: Callable[[], None] | None = None
     on_receipt: Callable[[str], None] | None = None
     output_schema: dict[str, Any] | None = None
+    read_only: bool = False
 
 
 class AppServerError(RuntimeError):
@@ -139,26 +140,37 @@ class AppServer:
         self.send({"method": "initialized"})
 
 
-def restore_thread(request: Callable, cwd: Path, thread_id: str) -> None:
-    params = {"archived": True, "cwd": str(cwd), "modelProviders": [],
+def _archived(request: Callable, cwd: Path | None, thread_id: str) -> bool:
+    params = {"archived": True, "modelProviders": [],
               "sourceKinds": ["cli", "vscode", "appServer"]}
+    if cwd is not None:
+        params["cwd"] = str(cwd)
+    else:
+        # A post-merge resume can change the cwd. The archive is shared by
+        # all projects in this Codex home.
+        params["includedThreadIds"] = [thread_id]
     while True:
         page = request("thread/list", params, timeout=5)
         if any(t["id"] == thread_id for t in page["data"]):
-            request("thread/unarchive", {"threadId": thread_id}, timeout=5)
-            return
+            return True
         if not page.get("nextCursor"):
-            return
+            return False
         params["cursor"] = page["nextCursor"]
 
 
-def set_thread_archived(argv: list[str], cwd: Path, thread_id: str, *, archived: bool) -> None:
+def restore_thread(request: Callable, cwd: Path | None, thread_id: str) -> None:
+    if _archived(request, cwd, thread_id):
+        request("thread/unarchive", {"threadId": thread_id}, timeout=5)
+
+
+def set_thread_archived(argv: list[str], cwd: Path, thread_id: str, *, archived: bool,
+                        any_cwd: bool = False) -> None:
     with closing(AppServer(argv, env={}, cwd=cwd)) as server:
         server.initialize(timeout=5)
-        if archived:
+        if archived and (not any_cwd or not _archived(server.request, None, thread_id)):
             server.request("thread/archive", {"threadId": thread_id}, timeout=5)
-        else:
-            restore_thread(server.request, cwd, thread_id)
+        elif not archived:
+            restore_thread(server.request, None if any_cwd else cwd, thread_id)
 
 
 def _thread_options(settings: dict[str, str], config: dict[str, Any]) -> dict[str, Any]:
@@ -276,12 +288,13 @@ def run_thread(
     settings: dict[str, str] | None = None,
     on_thread_started: Callable[[str, dict[str, str]], Kickoff | None] | None = None,
     steering: Steering | None = None,
-    server_factory: Callable[..., AppServer] = AppServer,
+    server_factory: Callable[..., AppServer] | None = None,
+    pass_fds: tuple[int, ...] = (),
 ) -> ThreadResult:
     """Run the brief in a new thread, or deliver a reply to an existing thread once."""
     started = time.monotonic()
     activity = RunActivity(log, activity_path, cwd)
-    server = server_factory(argv, env=env, cwd=cwd)
+    resources = ExitStack()
     result = ThreadResult(exit_code=1, text="", duration_s=0.0)
     schema = reply.output_schema if reply else None
 
@@ -292,19 +305,29 @@ def run_thread(
 
     steering_open = False
     try:
-        server.initialize()
-        options = {
-            "cwd": str(cwd),
-            "approvalPolicy": "never",
-            "sandbox": "workspace-write",
-            **_thread_options(settings or {}, config),
-        }
-        if reply:
-            response = server.request("thread/resume", {**options, "threadId": reply.thread_id, "excludeTurns": True})
-            if response["thread"]["id"] != reply.thread_id:
-                raise AppServerError("app-server resumed a different thread")
+        if reply and reply.read_only:
+            from .headless_codex import PROFILE, inspection_thread
+
+            if not settings:
+                raise AppServerError("Missing model settings for read-only inspection")
+            server, response = resources.enter_context(inspection_thread(reply.thread_id, cwd, settings, pass_fds))
         else:
-            response = server.request("thread/start", options)
+            server = (server_factory(argv, env=env, cwd=cwd) if server_factory
+                      else AppServer(argv, env=env, cwd=cwd, pass_fds=pass_fds))
+            resources.enter_context(closing(server))
+            server.initialize()
+            options = {
+                "cwd": str(cwd),
+                "approvalPolicy": "never",
+                "sandbox": "workspace-write",
+                **_thread_options(settings or {}, config),
+            }
+            if reply:
+                response = server.request("thread/resume", {**options, "threadId": reply.thread_id, "excludeTurns": True})
+                if response["thread"]["id"] != reply.thread_id:
+                    raise AppServerError("app-server resumed a different thread")
+            else:
+                response = server.request("thread/start", options)
         result.thread_id = response["thread"]["id"]
         log.write(f"# codex thread {result.thread_id}: \"{name}\" (open it in the Codex app)\n\n")
         log.flush()
@@ -320,6 +343,8 @@ def run_thread(
             # The thread-start callback commits the final kickoff, including concurrent edits.
             turn_params = {"threadId": result.thread_id, "input": [{"type": "text", "text": kickoff.task if kickoff else task}]}
             if reply:
+                if reply.read_only:
+                    turn_params.update(permissions=PROFILE, environments=[], approvalPolicy="never")
                 if reply.before_send:
                     reply.before_send()
                 turn_params["clientUserMessageId"] = reply.client_id
@@ -429,6 +454,6 @@ def run_thread(
             if steering_open:
                 steering.close("the turn ended before delivery")
         finally:
-            server.close()
+            resources.close()
         result.duration_s = round(time.monotonic() - started, 1)
     return result

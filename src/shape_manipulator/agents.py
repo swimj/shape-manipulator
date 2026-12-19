@@ -305,13 +305,13 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bo
                        on_thread_started: Callable[[str, dict[str, str]], Kickoff | None] | None = None,
                        steering: Steering | None = None) -> RunResult:
     """Run the implementer as a named Codex app-server thread, logging live."""
-    from functools import partial
-    from .codex_app import AppServer, run_thread
+    from .codex_app import run_thread
 
     plan.log_path.parent.mkdir(parents=True, exist_ok=True)
     # Codex protects the linked worktree's Git directory even when its parent is writable.
-    config = {**plan.app_server_config,
-              "sandbox_workspace_write": {"network_access": network_access, "writable_roots": git_dirs}}
+    config = {} if plan.reply and plan.reply.read_only else {
+        **plan.app_server_config,
+        "sandbox_workspace_write": {"network_access": network_access, "writable_roots": git_dirs}}
     with open(plan.log_path, "a", buffering=1) as log:
         log.write(f"# {plan.role} run {plan.run_id} for {plan.subject}\n# cwd: {plan.cwd}\n")
         if plan.revision_note:
@@ -320,7 +320,7 @@ def execute_app_thread(plan: RunPlan, *, git_dirs: list[str], network_access: bo
                        task=plan.task, config=config, log=log, timeout=plan.turn_timeout, reply=plan.reply,
                        defer_answer=plan.defer_answer, steering=steering, settings=settings,
                        activity_path=plan.log_path.with_suffix(".activity.jsonl"), on_thread_started=on_thread_started,
-                       server_factory=partial(AppServer, pass_fds=pass_fds))
+                       pass_fds=pass_fds)
         log.write(f"\n# exit {r.exit_code}, {r.duration_s}s\n")
         if r.usage:
             log.write(f"# usage: {json.dumps(r.usage)}\n")

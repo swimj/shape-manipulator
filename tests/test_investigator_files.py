@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import sys
 
 import pytest
 from mcp import ClientSession, StdioServerParameters
@@ -10,6 +11,33 @@ from mcp.client.stdio import stdio_client
 
 from shape_manipulator import cli, config
 from shape_manipulator.store import Store
+
+
+def test_merged_checkout_only_allows_relative_source_reads(tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "main.py").write_text("source")
+    (checkout / ".git").mkdir()
+    (checkout / ".git/config").write_text("private")
+    outside = tmp_path / "outside"
+    outside.write_text("private")
+    (checkout / "link").symlink_to(outside)
+    os.link(outside, checkout / "hardlink")
+
+    async def exercise():
+        params = StdioServerParameters(command=sys.executable, args=[
+            "-I", "-m", "shape_manipulator.investigator_files", "--checkout", str(checkout)])
+        async with stdio_client(params) as (r, w), ClientSession(r, w) as client:
+            await client.initialize()
+            assert {t.name for t in (await client.list_tools()).tools} == {"read", "search"}
+            result = await client.call_tool("search", {"path": "."})
+            assert result.structured_content == {"result": ["main.py"]}
+            for path in (str(outside), "../outside", ".git/config", "link", "hardlink"):
+                assert (await client.call_tool("read", {"file_path": path})).is_error
+            for path in ("..", ".git", str(tmp_path)):
+                assert (await client.call_tool("search", {"path": path})).is_error
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("closed", ["packet_merged", "packet_abandoned", "run_failed", "packet_dismissed"])
