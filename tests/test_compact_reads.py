@@ -251,3 +251,31 @@ def test_merge_during_digest_is_covered_by_next_check(monkeypatch):
     second = core.status(CHIEF, since_seq=first["through_seq"])
     entry, = first["completions_since_last_look"] + second["completions_since_last_look"]
     assert entry["packet_id"] == pid
+
+
+def test_concurrent_checkpoints_record_only_one_due_event(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Barrier
+
+    now = datetime(2026, 12, 19, tzinfo=UTC)
+    db = tmp_path / "state.db"
+    with closing(Store(db)) as terminal, closing(Store(db)) as hosted:
+        core = Core(terminal, clock=lambda: now)
+        item = core.intake_add(CHIEF, "Check after launch")["id"]
+        core.item_hold(CHIEF, item, "Wait", 1)
+        point = terminal.max_seq()
+        now += timedelta(days=1)
+        ready = Barrier(2)
+
+        def check(store):
+            ready.wait(timeout=5)
+            return Core(store, clock=lambda: now).status(CHIEF, since_seq=point)
+
+        with ThreadPoolExecutor(2) as pool:
+            first, second = pool.map(check, (terminal, hosted))
+        release, = terminal.events(kinds=["item_revisit_due"])
+        assert release.seq == first["through_seq"] == second["through_seq"]
+        assert first["holds_due_since_last_look"] == second["holds_due_since_last_look"]
+        assert first["holds_due_since_last_look"][0]["id"] == item
+        assert not terminal.query("SELECT * FROM cursors")

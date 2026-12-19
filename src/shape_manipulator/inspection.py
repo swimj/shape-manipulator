@@ -115,12 +115,12 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
 
 
 def event_page(store: Store, kinds: list[str], subject: str | None, after: int, limit: int,
-               since: str | None = None, *, include_candidates: bool = False, count: bool = False) -> dict:
+               since: str | None = None, *, include_candidates: bool = False, paged: bool = False) -> dict:
     # Limit what leaves SQLite even when a single wiki event contains an entire rebuild.
-    sql = """SELECT seq, ts, kind,
+    identity = "actor, subject" if paged else """
                     CASE WHEN length(actor)>512 THEN substr(actor,1,512)||'…' ELSE actor END AS actor,
-                    CASE WHEN length(subject)>1024 THEN substr(subject,1,1024)||'…' ELSE subject END AS subject,
-                    substr(CAST(payload AS BLOB),1,?) AS payload FROM events"""
+                    CASE WHEN length(subject)>1024 THEN substr(subject,1,1024)||'…' ELSE subject END AS subject"""
+    sql = f"SELECT seq, ts, kind, {identity}, substr(CAST(payload AS BLOB),1,?) AS payload FROM events"
     filters = ""
     params: list[Any] = []
     if not include_candidates:
@@ -147,7 +147,7 @@ def event_page(store: Store, kinds: list[str], subject: str | None, after: int, 
             event["payload"] = json.loads(raw)
         events.append(event)
     result = {"events": events, "next_after": events[-1]["seq"] if len(rows) > limit else None}
-    if count:
+    if paged:
         result["total"] = store.query_one("SELECT count(*) FROM events WHERE 1" + filters, params)[0]
     return result
 
@@ -341,7 +341,8 @@ def pr_read(home: Path, url: str, path: str | None, diff: bool, *, paged: bool =
         paths.append(name)
         remaining -= cost
     result = {"url": clean(url), "title": clean(meta["title"]), "state": meta["state"], "head_sha": head,
-              "base": clean(meta["baseRefName"]), "body": (body if paged else body[:ARTIFACT_BYTES // 2]).decode("utf-8", "ignore"),
+              "base": clean(meta["baseRefName"]),
+              "body": (body if paged else body[:ARTIFACT_BYTES // 2]).decode("utf-8", "ignore"),
               "body_truncated": not paged and len(body) > ARTIFACT_BYTES // 2,
               "files": paths, "files_truncated": len(paths) < meta["changedFiles"], "changed_files": meta["changedFiles"]}
 

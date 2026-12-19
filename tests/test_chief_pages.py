@@ -194,3 +194,17 @@ def test_status_continuations_are_one_check_even_across_another_merge():
     assert core.status(CHIEF)["completions_since_last_look"][0]["packet_id"] == ids[1]
     with pytest.raises(HandleError, match="unavailable"):
         ChiefPages().read(core, CHIEF, "status", {"after": results[0]["next_after"]})
+
+
+def test_event_page_preserves_long_identity_and_pages_payload_over_mcp(tmp_path):
+    cfg = config.Config(port=free_port(), tokens=dict(TOKENS), instance_dir=tmp_path)
+    core = Core(Store(":memory:"))
+    event = core.store.append("page_written", actor="worker" * 100, subject="p" * 1500 + ".md",
+                              payload={"content": BIG, "source_seqs": []})
+    with serving(cfg, core):
+        row, = payload(call(cfg, "chief", "event_query"))["events"]
+        assert row["actor"] == event.actor and row["subject"] == event.subject
+        assert row["payload_truncated"]
+        original = collect(lambda after: payload(call(cfg, "chief", "event_query",
+                                                      {"payload_seq": event.seq, "after": after})))
+        assert json.loads(original) == event.payload

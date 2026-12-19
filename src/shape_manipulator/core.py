@@ -756,7 +756,7 @@ class Core:
         if since is not None:
             since = _utc_timestamp(since, "since")
         return inspection.event_page(self.store, filters or [], subject, after, limit, since,
-                                     include_candidates=caller.role == "chief", count=caller.paged)
+                                     include_candidates=caller.role == "chief", paged=caller.paged)
 
     @handle("chief", "research")
     def handoff_run(self, caller: Caller, id: str, lines: int = 40) -> dict[str, Any]:
