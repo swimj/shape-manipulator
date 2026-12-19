@@ -207,3 +207,68 @@ temporary.until = "19:00"
 routeDraft.stage(temporary, replacing: temporary.key)
 let timedChanges = try changes(routeDraft.arguments(restart: false))
 precondition(timedChanges == ["implementer.model": ["value":"second", "until":"19:00"]])
+
+// Research previews follow the draft model. Only intentional effort edits reach the mini.
+let workerJSON = #"""
+{"revision":"workers","groups":[{"title":"Research","rows":[
+  {"key":"policy.research_agent","title":"Agent","value":"claude","note":"Next question.","role":"research",
+   "modelEfforts":true,"editable":true,"choices":["claude","codex"],"defaults":{"codex":{"model":"first","effort":"high"}}},
+  {"key":"policy.research_model","title":"Model","value":"opus","note":"Next run.","role":"research",
+   "modelEfforts":true,"editable":true},
+  {"key":"policy.research_effort","title":"Effort","value":"medium","note":"Next run.","role":"research",
+   "modelEfforts":true,"editable":true}
+]}]}
+"""#
+let workerCatalogJSON = #"""
+{"claude":{"models":{
+  "opus":{"reasoning_effort":["medium","high"],"default_effort":"medium"},
+  "alternate":{"reasoning_effort":["low","medium"],"default_effort":"low"},
+  "fixed":{"reasoning_effort":[],"default_effort":null}
+}}}
+"""#
+let workerSettings = try JSONDecoder().decode(InstanceSettings.self, from: Data(workerJSON.utf8))
+let workerRows = workerSettings.groups[0].rows
+var workerModels = try JSONDecoder().decode([String: ModelCatalog].self, from: Data(workerCatalogJSON.utf8))
+workerModels["codex"] = catalog
+var workerDraft = SettingsDraft(workerSettings)
+var workerAgent = SettingEdit(workerRows[0]), workerModel = SettingEdit(workerRows[1])
+let workerEffort = SettingEdit(workerRows[2])
+func workerSelection(_ edit: SettingEdit) -> ModelSelection {
+    let models = workerDraft.modelCatalog(for: edit.setting, codex: nil, research: workerModels)!
+    return ModelSelection(edit: edit, draft: workerDraft, catalog: models)
+}
+func stagedWorkerKeys() throws -> [String: [String: String]] {
+    try changes(workerDraft.arguments(restart: false))
+}
+precondition(workerSelection(workerModel).values == ["alternate", "fixed", "opus"])
+workerModel.value = "alternate"
+workerDraft.stage(workerModel, replacing: workerModel.key, research: workerModels)
+precondition(workerDraft.value(workerEffort.key) == "low" && workerSelection(workerEffort).values == ["low", "medium"])
+let modelOnly = try stagedWorkerKeys()
+precondition(modelOnly == [workerModel.key: ["value":"alternate"]])
+workerDraft.stage(workerEffort, replacing: workerEffort.key, research: workerModels)
+let explicitWorker = try stagedWorkerKeys()
+precondition(explicitWorker[workerEffort.key] == ["value":"medium"])
+workerModel.value = "fixed"
+precondition(workerSelection(workerModel).conflict?.contains("no effort") == true)
+workerDraft.stage(workerModel, replacing: workerModel.key, research: workerModels)
+precondition(workerDraft.value(workerEffort.key) == "medium")
+workerDraft.remove(workerEffort.key, research: workerModels)
+precondition(workerDraft.hasNoEffort(workerRows[2], research: workerModels))
+precondition(workerDraft.edit(for: workerEffort.key)?.proposed == "No effort setting")
+let fixedWorker = try stagedWorkerKeys()
+precondition(fixedWorker == [workerModel.key: ["value":"fixed"]])
+workerDraft.remove(workerModel.key, research: workerModels)
+precondition(workerDraft.edits.isEmpty)
+workerAgent.value = "codex"
+workerDraft.stage(workerAgent, replacing: workerAgent.key, research: workerModels)
+precondition(workerDraft.value(workerModel.key) == "first" && workerDraft.value(workerEffort.key) == "high")
+let switchedWorker = try stagedWorkerKeys()
+precondition(switchedWorker == [workerAgent.key: ["value":"codex"]])
+workerModel.value = "second"
+workerDraft.stage(workerModel, replacing: workerModel.key, research: workerModels)
+precondition(workerSelection(workerEffort).values == ["low"] && workerDraft.value(workerEffort.key) == "low")
+workerDraft.remove(workerModel.key, research: workerModels)
+precondition(workerDraft.value(workerEffort.key) == "high")
+workerDraft.remove(workerAgent.key, research: workerModels)
+precondition(workerDraft.edits.isEmpty)

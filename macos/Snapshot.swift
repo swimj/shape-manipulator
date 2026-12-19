@@ -436,6 +436,7 @@ struct ModelCatalog: Decodable {
     }
     let models: [String: Options]?
     let defaults: [String: String]?
+    let error: String?
 
     var names: [String] { models?.keys.sorted() ?? [] }
 }
@@ -453,6 +454,7 @@ struct Setting: Codable, Identifiable {
         let pinned: String?
     }
     let overrides: [String: Override]?
+    let modelEfforts: Bool?
 
     var isDefaultRoute: Bool { key == "routes.default" }
     var removable: Bool { isRoute && !adding && !isDefaultRoute }
@@ -466,7 +468,7 @@ struct Setting: Codable, Identifiable {
                            note: "Applies to the default route until the specified time.",
                            value: field == "model" ? value : effort, effort: nil, pinned: active?.pinned, until: active?.until,
                            choices: nil, defaults: nil, claudeEfforts: nil, role: nil,
-                           editable: true, restart: restart, overrides: nil)
+                           editable: true, restart: restart, overrides: nil, modelEfforts: nil)
         }
     }
 
@@ -491,6 +493,7 @@ struct Setting: Codable, Identifiable {
     var implementer: Bool { key.hasPrefix("implementer.") }
     var displayed: String {
         if adding { return "(unset)" }
+        if modelEfforts == true && key.hasSuffix("_effort") && value == nil { return "No effort setting" }
         let current = value ?? (isRoute || implementer ? "(unpinned)" : "(unset)")
         if isRoute { return routeLabel(model: saved("model"), effort: saved("reasoning_effort")) }
         if let until { return "\(current) (until \(until), then \(pinned ?? "(unpinned)"))" }
@@ -506,6 +509,8 @@ struct SettingEdit: Identifiable {
     var effort: String
     var until = ""
     var clear = false
+    // Display dependent changes in the confirmation sheet without sending them as explicit pins.
+    var automatic: String?
 
     init(_ setting: Setting) {
         self.setting = setting
@@ -516,6 +521,7 @@ struct SettingEdit: Identifiable {
 
     var key: String { setting.adding ? "routes." + name : setting.key }
     var proposed: String {
+        if let automatic { return automatic }
         if clear && setting.isRunbook { return "(unset)" }
         if clear { return setting.isRoute ? "(removed)" : setting.pinned ?? "(unpinned)" }
         if setting.isRoute {
@@ -573,14 +579,61 @@ struct SettingsDraft {
         return agent.setting.defaults?[agent.value]?[String(field)]
     }
 
-    mutating func remove(_ key: String) {
+    func modelCatalog(for row: Setting, codex: ModelCatalog?, research: [String: ModelCatalog]) -> ModelCatalog? {
+        if row.modelEfforts == true {
+            guard let role = row.role, !row.key.hasSuffix("_agent"),
+                  let agent = value("policy.\(role)_agent") else { return nil }
+            return research[agent]
+        }
+        return usesCodex(row) ? codex : nil
+    }
+
+    func hasNoEffort(_ row: Setting, research: [String: ModelCatalog]) -> Bool {
+        guard row.modelEfforts == true, row.key.hasSuffix("_effort"), let role = row.role,
+              let model = value("policy.\(role)_model") else { return false }
+        let catalog = modelCatalog(for: row, codex: nil, research: research)
+        if let choices = catalog?.models?[model]?.reasoning_effort { return choices.isEmpty }
+        return row.value == nil && edit(for: "policy.\(role)_model") == nil
+    }
+
+    mutating func remove(_ key: String, research: [String: ModelCatalog] = [:]) {
         failure = nil
         guard let row = edit(for: key)?.setting else { return }
         edits.removeAll { $0.key == key }
         if row.defaults != nil {
             edits.removeAll { $0.setting.role == row.role }
+        } else if row.modelEfforts == true {
+            previewDefaults(row, research: research)
         } else {
             restoreDefault(row)
+        }
+    }
+
+    private mutating func previewDefaults(_ row: Setting, research: [String: ModelCatalog]) {
+        guard let role = row.role else { return }
+        edits.removeAll { $0.setting.role == role && $0.automatic != nil }
+        let fields = base.groups.flatMap(\.rows).filter { $0.role == role }
+        guard let model = fields.first(where: { $0.key.hasSuffix("_model") }),
+              let effort = fields.first(where: { $0.key.hasSuffix("_effort") }) else { return }
+        func preview(_ field: Setting, _ value: String?, _ label: String) -> SettingEdit {
+            var change = SettingEdit(field)
+            change.value = value ?? ""
+            change.automatic = value ?? label
+            return change
+        }
+        let chosen = edit(for: model.key)
+        if chosen == nil, let name = switchedDefault(model) {
+            edits.append(preview(model, name, ""))
+        }
+        guard edit(for: effort.key) == nil else { return }
+        if let chosen {
+            let catalog = modelCatalog(for: model, codex: nil, research: research)
+            let options = catalog?.models?[chosen.value]
+            let label = options?.reasoning_effort == [] ? "No effort setting" :
+                (options == nil ? "Model default" : "Choose an effort")
+            edits.append(preview(effort, options?.default_effort, label))
+        } else if let level = switchedDefault(effort) {
+            edits.append(preview(effort, level, ""))
         }
     }
 
@@ -591,7 +644,7 @@ struct SettingsDraft {
         edits.append(edit)
     }
 
-    mutating func stage(_ edit: SettingEdit, replacing key: String) {
+    mutating func stage(_ edit: SettingEdit, replacing key: String, research: [String: ModelCatalog] = [:]) {
         guard edit.setting.editable == true, key == edit.key || !contains(edit.key) else { return }
         if edit.setting.isDefaultRoute && edit.clear { return }
         if isRouteOverride(edit.setting) && !edit.clear && edit.until.isEmpty { return }
@@ -599,6 +652,17 @@ struct SettingsDraft {
         edits.removeAll { $0.key == key }
         if edit.setting.defaults != nil {
             edits.removeAll { $0.setting.role == edit.setting.role }
+        }
+        if edit.setting.modelEfforts == true {
+            var explicit = edit
+            explicit.automatic = nil
+            let modelKey = "policy.\(edit.setting.role ?? "")_model"
+            let modelChanged = edit.key.hasSuffix("_effort") && self.edit(for: modelKey) != nil
+            if explicit.proposed != edit.setting.displayed || switchedDefault(edit.setting) != nil || modelChanged {
+                edits.append(explicit)
+            }
+            previewDefaults(edit.setting, research: research)
+            return
         }
         if edit.proposed != edit.setting.displayed || switchedDefault(edit.setting) != nil {
             edits.append(edit)
@@ -626,7 +690,7 @@ struct SettingsDraft {
     }
 
     func arguments(restart: Bool) throws -> [String] {
-        let changes = Dictionary(uniqueKeysWithValues: edits.map { ($0.key, $0.payload) })
+        let changes = Dictionary(uniqueKeysWithValues: edits.filter { $0.automatic == nil }.map { ($0.key, $0.payload) })
         let data = try JSONEncoder().encode(changes)
         var args = ["--if-current=" + base.revision, "--batch=" + String(decoding: data, as: UTF8.self)]
         if restart && !restartKeys.isEmpty { args.append("--restart") }
@@ -647,11 +711,22 @@ struct ModelSelection {
             model = choosingModel ? edit.value : draft.value("policy.\(role)_model") ?? ""
             options = catalog.models?[model]
             values = choosingModel ? catalog.names : options?.reasoning_effort
-            let effort = choosingModel ? draft.value("policy.\(role)_effort") : edit.value
+            let effortKey = "policy.\(role)_effort"
+            let effort: String?
+            if choosingModel && edit.setting.modelEfforts == true {
+                let staged = draft.edit(for: effortKey)
+                effort = staged?.automatic == nil ? staged?.value : nil
+            } else {
+                effort = choosingModel ? draft.value(effortKey) : edit.value
+            }
             if options == nil {
                 conflict = "Choose an available model."
             } else if let effort, options?.reasoning_effort?.contains(effort) == false {
-                conflict = "Update the effort for \(model)."
+                conflict = options?.reasoning_effort == [] ? "Undo the effort edit. This model has no effort setting." :
+                    "Update the effort for \(model)."
+            } else if choosingModel && edit.setting.modelEfforts == true && effort == nil &&
+                        options?.reasoning_effort?.isEmpty == false && options?.default_effort == nil {
+                conflict = "Choose an effort in this draft. This model has no default."
             } else {
                 conflict = nil
             }
@@ -755,6 +830,12 @@ struct Connection: Hashable {
     func modelCatalog() async throws -> ModelCatalog {
         try await command("config", arguments: ["--json", "--catalog"], sshConfig: nil) {
             try JSONDecoder().decode(ModelCatalog.self, from: $0)
+        }
+    }
+
+    func researchCatalog() async throws -> [String: ModelCatalog] {
+        try await command("config", arguments: ["--json", "--catalog", "policy.research_model"], sshConfig: nil) {
+            try JSONDecoder().decode([String: ModelCatalog].self, from: $0)
         }
     }
 
