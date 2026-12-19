@@ -152,7 +152,11 @@ project codebases ("codelines") and manages the work that flows into them:
   the config lock before changing either saved route pin. A model change uses
   its default effort unless Justin supplies one. Use the saved service tier and
   ignore temporary overrides. Open, join and archive use standard Codex even
-  with a custom implementer. Join keeps the thread’s verified project layer.
+  with a custom implementer. Serialize join checks before terminal handover.
+  Verify the private layer against its latest digest, then refresh only the
+  disable entries for inherited MCP servers. Read names outside the checkout
+  and reject an inherited `sm_research`. Keep the recoverable digest record
+  beside the checkout, outside the shell's grants.
   sm seeds an idle Codex thread at the fetched base. Justin runs the
   returned `research-thread join` command in a terminal on the mini. To continue in the
   app, he types `/app` in that session and exits terminal Codex to release control. The investigator

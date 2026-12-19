@@ -19,6 +19,11 @@ def _explicit(value):
     return value
 
 
+def _cannot_disable(name: str) -> HandleError:
+    return HandleError(f"Codex left unexpected MCP server {name!r} enabled. "
+                       "Disable or remove it in the conflicting Codex configuration and retry.")
+
+
 def check_config(effective: dict, required: dict, *, allowed: dict | None = None) -> None:
     # A codeline can supply a deeper project layer. Fail closed if it changes the
     # profile, inherits additional shell variables or enables an MCP.
@@ -34,7 +39,11 @@ def check_config(effective: dict, required: dict, *, allowed: dict | None = None
         raise HandleError("Codex did not disable external integrations")
     enabled = {name: spec for name, spec in (effective.get("mcp_servers") or {}).items()
                if spec.get("enabled", True)}
-    if enabled != (allowed or {}):
+    allowed = allowed or {}
+    for name in enabled:
+        if name not in allowed:
+            raise _cannot_disable(name)
+    if enabled != allowed:
         raise HandleError("Codex did not apply the required MCP servers and tools")
 
 
@@ -46,8 +55,10 @@ def check_tools(status: dict, allowed: dict, disabled: dict) -> None:
     for entry in status["data"]:
         name = entry.get("name")
         tools = entry.get("tools")
-        if name in disabled and entry.get("runtimeStatus") == "disabled" and not tools:
-            continue
+        if name in disabled:
+            if entry.get("runtimeStatus") == "disabled" and not tools:
+                continue
+            raise _cannot_disable(name)
         if (entry.get("runtimeStatus") != "connected" or entry.get("toolsError")
                 or entry.get("resources") or entry.get("resourceTemplates")
                 or not isinstance(tools, (dict, list)) or expected.pop(name, None) != set(tools)):
