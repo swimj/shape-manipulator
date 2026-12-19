@@ -18,7 +18,7 @@ from typing import Any
 
 import tomlkit
 
-from . import codex_app, codex_permissions, handoff_socket, inspection, research
+from . import codex_app, codex_permissions, diagnostics, handoff_socket, inspection, research
 from .adapters import codex
 from .agents import locked, prompt
 from .codex_permissions import PROFILE
@@ -84,6 +84,7 @@ def seed(project: str, thread_id: str, title: str, context: list[dict], commit: 
         "Hand-ins provide text and attachment metadata only. Say when an unopened attachment limits the answer. "
         "You cannot open attachments, other worktrees or chief memory.\n\n"
         f"{prompt('research-standards.md')}\n"
+        f"{prompt('diagnostics.md') if 'diagnostic_call' in tools else ''}"
         "Only when Justin asks for a hand-in, send a self-contained brief to the chief’s inbox with findings, "
         "sources, open points and wiki-worthy facts (suggest a page for each).\n"
         f"{command} --summary <one-line-summary> --body-file - (UTF-8 stdin)\n"
@@ -226,6 +227,9 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
         search_path.append(str(Path(rg).resolve().parent))
     if any((root / CONNECTION).is_relative_to(path) for path in filesystem if path.startswith("/")):
         raise HandleError("The research read credential would be accessible to the shell")
+    tokens = (cfg.instance_dir or cfg.db_path.parent).resolve() / diagnostics.TOKEN_FILE
+    if any(tokens.is_relative_to(path) for path in filesystem if path.startswith("/")):
+        raise HandleError("Diagnostic credentials would be accessible to the shell")
     network = {"enabled": True, "allow_local_binding": False, "domains": {}, "unix_sockets": {str(socket_path): "allow"}}
     profile = {"filesystem": filesystem, "network": network}
     env = {"PATH": os.pathsep.join(search_path),

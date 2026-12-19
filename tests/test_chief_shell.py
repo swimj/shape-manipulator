@@ -69,6 +69,7 @@ def test_contained_commands_run_without_approval(shell, command):
     "sm config routes.light --clear", "sm config policy.handoff_lanes 2", "sm config routes --restart",
     "sm --instance=demo mcp-config chief", "ls; sm mcp-config chief | cat",
     "cat current/private", "sm status && cat ../config.toml", "cat ../mcp-chief.json",
+    "cat ../diagnostic-tokens.toml",
     "git -C current log -- private", "git -C current show HEAD -- ../../config.toml",
 ])
 def test_obvious_writes_and_credentials_are_refused(shell, command):

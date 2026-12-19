@@ -573,19 +573,19 @@ def test_thread_credentials_are_bound_and_read_only(instance, codex, caplog):
     caller = verifier.caller(key, run_id=second.subject)
     assert caller.actor == f"research-thread:{first.subject}" and caller.role == "research"
     assert verifier.caller(other, run_id="chief").actor == f"research-thread:{second.subject}"
-    assert caller.read_grant == set(research.read_handles(cfg))
+    assert caller.tool_grant == set(research.read_handles(cfg))
     policy = tomllib.loads((root / ".codex/config.toml").read_text())
     assert verifier.caller(policy["shell_environment_policy"]["set"]["SM_HANDOFF_KEY"]) is None
     core.store.append("research_asked", actor=chief.actor, subject="q-1", payload={"question": "which?"})
     core.store.append("research_started", actor="sm:research", subject="q-1",
                       payload={"run_id": "other-run", "expires_at": time.time() + 600})
     before = core.store.max_seq()
-    for name in HANDLES.keys() - caller.read_grant:
+    for name in HANDLES.keys() - caller.tool_grant:
         with pytest.raises(RoleError):
             core.call(caller, name, **EXAMPLE_ARGS[name])
     assert core.store.max_seq() == before
     with serving(cfg, core):
-        assert {t.name for t in call(cfg, key, "__list__").tools} == caller.read_grant
+        assert {t.name for t in call(cfg, key, "__list__").tools} == caller.tool_grant
         for name in ("research_report", "research_get", "intake_add", "service_status", "wiki_pending"):
             assert call(cfg, key, name, EXAMPLE_ARGS[name], run_id="other-run").is_error
         assert core.store.max_seq() == before

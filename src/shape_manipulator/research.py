@@ -14,7 +14,7 @@ from pathlib import Path
 from . import adapters, agents, chief_copy
 from .adapters.claude import FILE_TOOLS, WEB_TOOLS
 from .config import DEFAULT_POLICY, Config
-from .core import HandleError, available_handles
+from .core import HANDLES, HandleError, available_handles
 from .ids import new_id
 from .store import Store
 
@@ -38,8 +38,14 @@ def packet_file_server(cfg: Config) -> dict:
 
 
 def read_handles(cfg: Config) -> list[str]:
-    return [name for name, spec in available_handles(cfg.service_runbook).items()
+    return [name for name, spec in available_handles(cfg).items()
             if "research" in spec.roles and not spec.writes]
+
+
+def recorded_reads(names: list[str]) -> frozenset[str]:
+    """A saved grant cannot pick up new tools or authorize a write."""
+    return frozenset(name for name in names if (spec := HANDLES.get(name))
+                     and "research" in spec.roles and not spec.writes)
 
 
 def investigator_tools(cfg: Config) -> list[str]:
@@ -47,23 +53,25 @@ def investigator_tools(cfg: Config) -> list[str]:
     return [*agents.READ_TOOLS, *WEB_TOOLS, *FILE_TOOLS, *reads]
 
 
-def _read_guidance(names: adapters.ToolNames, *, service: bool, attachments: bool = False) -> str:
+def _read_guidance(cfg: Config, names: adapters.ToolNames, *, attachments: bool = False) -> str:
     if attachments:
         handins = "Use `handin_get` and Read relevant attachments at the paths it returns."
     else:
         handins = ("Use `handin_get` for text and attachment metadata only. You cannot open attachments. "
                    "Say when an unopened attachment limits the answer.")
     reads = agents.prompt("research-reads.md").format(handins=handins, **vars(names))
-    if service:
+    if cfg.diagnostics:
+        reads += "\n" + agents.prompt("diagnostics.md")
+    if cfg.service_runbook:
         reads += (f"\nUse `service_logs` for recent lines. For older output, pass `service/logs/service.log` "
                   f"to {names.read} and page with `next_offset`. Only the combined log is readable. "
-                  "Stay out of releases and app data.\n")
+                  "Stay out of the release and app data directories.\n")
     return reads
 
 
-def investigator_prompt(code: Path | None, *, service: bool, attachments: bool) -> str:
+def investigator_prompt(cfg: Config, code: Path | None, *, attachments: bool) -> str:
     names = adapters.claude.tool_names(code, attachments=attachments)
-    reads = _read_guidance(names, service=service, attachments=attachments)
+    reads = _read_guidance(cfg, names, attachments=attachments)
     return "\n".join((agents.prompt("investigator.md"), agents.prompt("research-standards.md"), reads))
 
 
@@ -81,7 +89,7 @@ def plan_run(cfg: Config, home: Path, question: dict, token: str, run_id: str) -
     plan = agents.RunPlan("research", run_id, runs, [], json.dumps(assignment, ensure_ascii=False),
                           runs / f"{run_id}.log", runs / f"{run_id}.mcp.json", subject=question["id"],
                           settings=settings)
-    reads = _read_guidance(adapter.tool_names(code), service=bool(cfg.service_runbook))
+    reads = _read_guidance(cfg, adapter.tool_names(code))
     guidance = "\n".join((agents.prompt("research.md"), agents.prompt("research-standards.md"), reads))
     adapter.configure(cfg, plan, FLOW, grant, guidance)
     return plan
@@ -112,6 +120,7 @@ def tick(cfg: Config, store: Store, home: Path, *, timeout: int, dry_run: bool, 
     limit = max(0, min(timeout, MAX_SECONDS))
     store.append("research_started", actor="sm:research", subject=queued["id"],
                  payload={"run_id": run_id, "agent": queued["agent"],
+                          "read_tools": read_handles(cfg),
                           "token_hash": token_hash(token), "expires_at": time.time() + limit})
     plan = None
     try:

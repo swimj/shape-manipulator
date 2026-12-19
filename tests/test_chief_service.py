@@ -45,7 +45,8 @@ def test_chief_service_lifecycle_over_mcp(app, core):
         return status
 
     with serving(cfg, core), connected_chief(cfg) as notices:
-        assert {t.name for t in call(cfg, "chief", "__list__").tools} == set(HANDLES)
+        assert {t.name for t in call(cfg, "chief", "__list__").tools} == set(HANDLES) - {
+            "diagnostic_list", "diagnostic_call"}
         assert not payload(call(cfg, "chief", "service_status"))["running"]
         assert call(cfg, "chief", "service_deploy", {"commit": "HEAD"}).is_error
         assert call(cfg, "shaper", "service_deploy").is_error

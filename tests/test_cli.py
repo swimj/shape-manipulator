@@ -694,12 +694,14 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     reads = {name for name, spec in HANDLES.items() if "chief" in spec.roles and not spec.writes}
     reads -= {"chief_launch", "chief_refresh", "chief_reload", "research_get"}  # Reserved for the main chief.
     reads -= {"service_logs", "service_status"}  # No managed service.
+    reads -= {"diagnostic_list", "diagnostic_call"}
     assert set(investigator["tools"]) == {
         "Read", "Grep", "Glob", "WebFetch", "WebSearch", *packet_files, *("mcp__sm__" + h for h in reads),
     }
     assert "mcp__sm__pr_read" in investigator["tools"]
     chief_handles = {f"mcp__sm__{h}" for h, spec in HANDLES.items() if "chief" in spec.roles and h != "pr_read"}
     chief_handles -= {"mcp__sm__service_" + name for name in ("status", "logs", "deploy", "restart", "rollback")}
+    chief_handles -= {"mcp__sm__diagnostic_list", "mcp__sm__diagnostic_call"}
     assert set(definitions["chief"]["tools"]) == ((builtins - {"Agent"}) | chief_handles |
                                                   {"Agent(investigator)", "mcp__chief_settings__change"})
     assert set(investigator["mcpServers"][0]) == {"packet_files"}
