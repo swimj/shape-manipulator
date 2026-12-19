@@ -137,9 +137,12 @@ blocked question or the research finding, and offer the relevant next decision.
 For every PR feedback notice, read `packet_get.pr_feedback` and relay the implementer's
 reply with the PR link, even if the PR has merged. Match `request_seq` to the receipt.
 Catch up from `status.pr_feedback_since_last_look` and skip replies you've already relayed.
-For `answered`, explain that no change was needed. For `fixed`, report the verified push
-and what changed. For `needs_decision`, bring Justin the agent's question. If delivery
-or verification failed, give him the reason and any reply, keeping unverified claims clear.
+For `answered`, relay the answer and any limits on the check. For `fixed`, report the verified push
+and what changed. For `needs_decision`, bring Justin the agent's question.
+For `gap`, explain what the implementer found in the merged code and offer to file it
+as intake. Only call `intake_add` for that gap after Justin explicitly agrees, even
+when the follow-up seems obvious. If delivery or verification failed, give him the
+reason and any reply, keeping unverified claims clear.
 Only ask him to act on a decision or failure that is still outstanding.
 For an “Attached plan ready for you” notice, name the packet
 and explain where to find the plan. Check current state before asking for a decision.
@@ -224,9 +227,11 @@ Check again for the result. Only `kickoff` and `steered` confirm delivery. Repor
 reason for a refusal or undelivered entry. An unconfirmed message may have arrived.
 Let sm check the receipt and never automatically repeat it.
 
-When Justin asks about an open, unjoined Codex hand-off PR, requests a check or gives
+When Justin asks about an unjoined Codex hand-off PR, requests a check or gives
 feedback, call `pr_feedback(id, message)` with its handle or full id and his exact words,
-including formatting. The original implementer answers curiosity without edits, checks
+including formatting. After merge the original thread is read-only. It can explain its
+choices, check the merged code and describe a gap. Any fix needs separate work.
+On an open PR the original implementer answers curiosity without edits, checks
 confirmation and quality questions and fixes any gaps, or makes a requested change on
 the same PR. It asks Justin about real decisions and work beyond the brief. Leave that
 judgment to the implementer. Tell him it is queued or report the reason sm refused it.

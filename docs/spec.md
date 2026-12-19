@@ -12,13 +12,13 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
 
-- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief delegates worktree reads and independent PR inspection to the investigator. Justin’s questions on open, unjoined Codex hand-off PRs go to the original implementer.
+- **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief delegates worktree reads and independent PR inspection to the investigator. Justin’s questions on unjoined Codex hand-off PRs go to the original implementer, with read-only access after merge.
 - **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's approach to working with sm in `direction.md`. Project context supplies his product intent. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Internal agent roles change control state through typed sm tools. MCP and the local Codex compactor use the same role-checked handles. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Each headless role rebuilds its context from the store, does one job, and exits. Interactive chief conversations live for the duration of a session.
 - **Codex implements, Claude plans.** Claude fills the chief, shaper and lesson reviewer roles. The implementer defaults to a Codex app-server thread. Background research, incremental wiki compaction and completion records each default to Claude and can run on Codex.
-- **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The implementer receives no sm ids, wiki pages, tensions, completion formats, markers or MCP access. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
+- **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The implementer receives no sm ids, wiki pages, tensions, completion formats, markers or sm MCP access. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
@@ -541,7 +541,7 @@ Justin invokes `sm merge-stack <handle>` to squash-merge one review path into th
 
 The CLI prints each step as it starts and each confirmed merge as `<handle>: merged · <PR URL>`. It announces a wait for harvest if the lock is busy and allows two minutes to acquire it. Each git or gh call has a three-minute timeout. GitHub checks and merge confirmation share a fifteen-minute polling window per PR. A conflict, failed check, required review or timeout stops the command at the affected packet. A timeout names the step that stalled. Selecting a merged packet reports its merge. If the parent has merged and the selected child is the only PR left on the path and already targets the project base, the command names both packets and directs Justin to merge the child normally.
 
-At hand-off kickoff, sm names the selected target branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed turns and harvest follow that choice. For an unjoined hand-off with no recorded policy, PR open releases the lane.
+At hand-off kickoff, sm names the selected target branch and tells the agent who merges the PR. With `review` (the default), the agent opens it for human review and merge. With `auto`, the agent merges it after checks pass using the repository's merge method. The initial `run_started` records the policy. Resumed implementation turns and harvest follow that choice. Questions after merge are read-only under both policies. For an unjoined hand-off with no recorded policy, PR open releases the lane.
 
 If an auto hand-off finishes with an open PR, sm appends `pr_merge_blocked` with its URL, head branch and reason. The reason includes GitHub's known merge impediment and an excerpt from the agent's final message when available. Harvest can record the same outcome if it discovers the PR after dispatch exits. The packet appears in the status digest, Work’s “Needs you” group and the configured notification command. It holds its lane until Justin joins or harvest records a merge or closure. Repeated harvests leave the alert in place. Justin can fix or merge the PR, or close it unmerged. Harvest records the terminal outcome and wakes a waiting hand-off if this releases the lane.
 
@@ -609,6 +609,52 @@ needs Justin for feedback in Work and `sm status`. A separate merge block still 
 The next message clears the pending question. Each turn leaves the thread unjoined and
 the open PR available for another message or a rebase.
 
+### Read-only questions after merge
+
+The chief calls `pr_feedback(id, message)` and the CLI accepts `sm feedback <handle-or-id> "<message>"`
+for a merged, unjoined Codex hand-off. Refuse attached, joined or busy threads, missing
+or unreadable thread history and a second pending job. Look up the recorded PR by
+number in the project repository and confirm its URL, merged state and merge commit.
+Pin that commit and the thread's last turn ID in the request. An open-PR message
+still queued when harvest sees the merge finishes with an explicit delivery failure.
+
+Keep the packet merged and unjoined throughout. Leave its PR fields, completion,
+wiki delta and dependency eligibility intact. The dispatcher claims these questions
+without taking a hand-off lane or the harvester lock. Take the exclusive terminal
+attach, thread, join and implementer locks in that order. Refuse a join while a
+question is pending, including between recovery attempts. A worker in its own
+process session owns the app-server's input pipe so a dispatcher restart leaves
+the turn running. The worker saves the result and cleans up even if the dispatcher
+has exited. A surviving app-server inherits the locks that exclude a second worker
+and terminal.
+
+Use a temporary detached checkout at the merge commit with private refs and no
+remote. Borrow objects from the project and fetch a missing merge commit into
+the temporary clone. Keep the original worktree out of the turn even if it
+still exists. Restore an archived thread by ID independently
+of its old working directory. Use the restricted headless Codex launcher in an
+empty directory with its tool-free model catalog. Grant only the private
+`merged_files` reader's `read` and `search` on relative paths in the checkout.
+Exclude Git metadata, symlinks and hard-linked files. Verify the permission
+profile, read-only sandbox, disabled network, approval policy and MCP inventory
+on `thread/resume`. Require the same profile and no environments on `turn/start`.
+A failed check stops delivery.
+
+Start the message with Justin's exact words. Explain that the PR has merged
+and only an answer or check is allowed. The closed report has a nonblank `reply`
+and an `outcome` of `answered` or `gap`. The chief relays the answer or describes
+the gap and offers to file it. Only Justin's explicit agreement authorizes
+`intake_add` for a reported gap.
+
+Before sending, save the checkout fingerprint including the Git index, HEAD and
+refs in `pr_feedback_progress`. On restart recover the turn and final reply by
+the stable client message ID. Report an ambiguous send without resending.
+Compare the checkout with the original fingerprint after the turn. A change or
+unverifiable checkout records a failure and retains any reply without accepting
+the outcome. Save verification and the run atomically before cleanup. Retry
+checkout removal and archiving independently of turn delivery. Finish through
+`pr_feedback_finished`, the same packet history and chief cursor as open PRs.
+
 ## Open questions from the shaper
 
 The shaper asks you things only through tensions, and you answer them in conversation with the chief.
@@ -666,7 +712,7 @@ on the run. Both the saved kickoff and the first turn use that message. Adds,
 edits and withdrawals take the same SQLite write lock. Once run start commits,
 kickoff entries are locked. A new entry for an unjoined Codex hand-off becomes
 a steer. A started attached packet or a thread Justin has joined directs him to
-the thread. A blocked hand-off uses its tension and reply. An open hand-off PR
+the thread. A blocked hand-off uses its tension and reply. An open or merged hand-off PR
 uses `pr_feedback`. Other refusals explain why delivery is unavailable.
 
 `kickoff_guidance_status` records the send attempt and its result. Codex confirms
@@ -769,7 +815,7 @@ interval from the time of the action. Moving the appointment stores the agreed t
 | `config_view()` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. An unset implementer value is null. Notification commands appear only as enabled or disabled. |
 | `command_history(command?, limit?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?, since?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. |
-| `pr_feedback(id, message)` | chief | Queue Justin’s exact question, check or change request in the original thread of an open, unjoined Codex hand-off PR. Accepts a handle or full id. |
+| `pr_feedback(id, message)` | chief | Send Justin’s exact words to an unjoined Codex hand-off by handle or full id. Ask for an answer or check on an open or merged PR. Changes require an open PR. |
 | `pr_read(id, path?, diff?)` | chief (investigator in Claude), research | Read the packet's recorded PR in the project repository by packet handle or ID. Returns its URL, title, body, state, base branch, live head SHA, changed-file count and paths. The default includes the diff. Use `diff=false` for metadata alone or `path` for a file at that head. The body and path list each have an 8 KiB budget. The diff or file excerpt has a 16 KiB budget. Each reports truncation, including when GitHub omits paths. Non-UTF-8 file excerpts use base64. |
 | `pr_rebase(id)` | chief | On Justin’s request, rebase the packet’s open hand-off PR onto its current target. Accepts its handle or full id and reports the result or reason for refusal. |
 | `handoff_run(id, lines?)` | chief, research | Read the original kickoff and current hand-off log by packet ID or handle. The tail defaults to 40 lines, maximum 200. Each artifact has a 16 KiB read budget and a truncation flag. Long kickoffs retain both ends. Attached packets, unstarted packets and missing artifacts have null content. |
@@ -847,7 +893,7 @@ Each role has a defined trigger, input and output.
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
+| Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state | intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions on open and merged PRs and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, timed hold coming due, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body, Justin's decision note and kickoff guidance; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off |
@@ -861,7 +907,7 @@ Rules that keep runs safe:
 - **Idempotent.** A run that crashes before `run_complete` is simply rerun from the same cursor. The shaper checks for existing proposals before proposing duplicates.
 - **Hand-off lanes.** Each unjoined hand-off occupies one of the instance’s `policy.handoff_lanes` during eligible startup and while running. A stop for a question frees the lane under either merge policy. Recording a PR releases a review hand-off. An unjoined auto hand-off holds the lane in `pr_open` and `merge_blocked` until harvest records a merge or closure. Joining releases the lane immediately in either merge policy.
 - **Attached work.** Every eligible approved attached packet can start its own planning turn, including while other packets are starting, planning, waiting for Justin or running with him.
-- **Dispatch order.** Dispatch recovers existing claims first, then fills available lanes with queued replies in reply order, then queued PR feedback and rebase conflicts, then eligible approvals. An auto packet can run its own feedback or conflict turn in the lane it already holds. Urgent approvals come first. The queue key defaults to the approval sequence, with creation as the fallback. A fresh go gets a new place in the queue.
+- **Dispatch order.** Dispatch recovers existing claims first, then fills available lanes with queued replies in reply order, then queued open PR feedback and rebase conflicts, then eligible approvals. Post-merge questions run independently of these lanes. An auto packet can run its own feedback or conflict turn in the lane it already holds. Urgent approvals come first. The queue key defaults to the approval sequence, with creation as the fallback. A fresh go gets a new place in the queue.
 - **Dependency chains.** Among ordinary hand-offs, a child whose parent has started runs ahead of unrelated work as soon as it is eligible. The first run start, open PR or merge establishes the parent’s start. Competing chains use the parents’ queue keys. Siblings use their own keys. Each step applies the same rule. Status, `packet_prioritize` and Work show a waiting child in its expected place, following its parent when both await dispatch. Dispatch skips waiting packets and can use a free lane for other work.
 - **Queue decisions.** `packet_reprioritized` records an urgency flag or a move before a target packet ID. Run next marks a packet urgent. A `before` move on current approvals after the parent starts takes precedence over chain order, including through PR updates and merge. Earlier moves set the underlying queue order. A move adopts the target’s urgency and preserves approval history.
 - **Dispatcher lock.** One dispatcher claims packets in order, fetches the selected branch for each new worktree and supervises the turns concurrently. It checks for replies, new approvals and joins while turns are active. Dispatch exits when its turns finish and it finds no eligible work. On restart it checks each interrupted hand-off’s worktree for a PR and its recorded Codex thread for a stopped turn. A surviving harness holds its packet lock until exit. Recovery keeps the original kickoff and never launches it twice.
@@ -1202,7 +1248,7 @@ Each row names its project. Each group sorts newest first by event timestamp.
   must still have a question at that exact stop with no reply queued. An attached
   stop must still be a plan ready to join. For an open, unjoined hand-off PR,
   include only the latest outstanding decision or feedback delivery or verification failure.
-- **Updates** includes PR openings, blocked merges, PR answers and verified fixes, answered research,
+- **Updates** includes PR openings, blocked merges, PR answers, reported gaps and verified fixes, answered research,
   packet merges, due syncs, run and service failures, ordinary revisions before or after go
   and requests that no longer need a reply.
 
@@ -1512,7 +1558,7 @@ that ran. A missing model or effort puts the hand-off in `unverified`.
 Later replies and PR turns contribute to the same hand-off. Input counts
 uncached tokens and cache counts reads plus writes. Token sums include only recorded
 implementer usage. A dash (JSON null) means no value was recorded for that metric.
-Rework counts blocked stops, delivered PR feedback turns and steer requests. Exclude only
+Rework counts blocked stops, delivered PR feedback turns and steer requests. Exclude post-merge questions and
 verified `answered` exchanges from the PR count. Keep their recorded usage. The totals
 show the hand-off count, sums and outcome counts for each group.
 
@@ -1914,7 +1960,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - The shaper without a repo, weekly reviewer and Claude incremental compactor run with only the instance’s MCP tools via `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - For the default Codex app-server implementer, the dispatcher creates a detached worktree at the selected target (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. The first message carries the brief and either the hand-off merge instruction or the attached planning instruction. Attached execution requires the resumable app-server harness. A hand-off can use a configured harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); a hand-off with a dependency or auto policy launches that harness from a detached checkout of its fetched target. The dispatcher identifies the harness's new checkout by its packet-specific name or the worktree paths in that harness's Git setup trace. With concurrent hand-offs, an ambiguous checkout needs Justin. sm finds PRs on the worktree’s current branch and on earlier branches in its stack. It excludes branches checked out in other worktrees. The codeline's own agent guidance governs how the agent sets up, verifies, commits and performs a merge. The agent names its branch unless dispatch supplied a managed stack branch.
 - When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry, which remains after cleanup. Repeated preparation reuses the entry.
-- For dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
+- For writable dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback and rebase-conflict turns, and to external implementers such as `codex exec` and `claude -p`.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.
 - Headless Claude runs use `--output-format json`. Codex app-server runs use token usage notifications. Each run's exit, duration, tokens and available cost are recorded as `run_recorded`, shown in `status` and listed by `sm runs`.
@@ -2130,7 +2176,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   A completed shaper pass reports the handles it left awaiting a decision together.
   Merges, hand-offs blocked on a question, attached stops with `stop_reason = "plan_ready"`,
   answered research questions and due syncs also send notices. For an unjoined hand-off,
-  live and Inbox labels are “PR feedback answered”, “PR feedback fixed and pushed”
+  live and Inbox labels are “PR feedback answered”, “PR feedback found a gap”, “PR feedback fixed and pushed”
   and “PR feedback needs your decision”. A delivery or verification failure sends
   “PR feedback needs you”. Notices contain neither Justin’s message nor the agent’s reply.
   The chief reads and relays each reply, including a fix that arrived alongside a merge.
@@ -2161,7 +2207,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 ### Safety and durability
 
 - The MCP server binds to localhost only.
-- The implementer works in its packet worktree with write access to the codeline’s shared Git metadata, including refs and repository configuration. It receives no instance token or MCP tools.
+- During implementation the agent works in its packet worktree with write access to the codeline’s shared Git metadata, including refs and repository configuration. After merge the agent has only the private file reader. Neither path receives an instance token or sm control tools.
 - `sm backup` runs SQLite's online backup nightly to a second location off the machine.
 - `sm rebuild-index` and `sm verify` (replay the log and compare with the live index) catch projector bugs.
 - The mini must not sleep, and the launchd services must start at login after a reboot.

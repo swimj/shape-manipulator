@@ -88,9 +88,10 @@ project codebases ("codelines") and manages the work that flows into them:
   or moves it before another approval. The chief reads back the resulting queue.
   On his word it uses `guidance_add` after go for his exact guidance, including changes
   to the approved goal or acceptance. Use `guidance_edit` or `guidance_withdraw` on a
-  waiting entry by its original sequence. For a question, check or change on an open,
-  unjoined Codex hand-off PR, `pr_feedback` resumes the original thread with his exact
-  words. The chief relays every reply from `packet_get.pr_feedback`.
+  waiting entry by its original sequence. For an unjoined Codex hand-off PR, `pr_feedback` resumes
+  the original thread with his exact words. It can change an open PR or answer
+  and check after merge. The chief relays every reply from `packet_get.pr_feedback`.
+  For a `gap`, offer to file intake and wait for Justin's explicit agreement.
   It delegates independent inspection to its read-only investigator. The investigator
   uses `pr_read` with a packet handle to inspect the description, changed files, diff or a
   file at the PR head. The chief can also delegate focused code, web or sm questions,
@@ -98,7 +99,7 @@ project codebases ("codelines") and manages the work that flows into them:
   the background while Justin and the chief continue their conversation.
   The open chief also receives sm channel notices for new proposals at the end of
   a shaper pass, merges, blocked hand-offs, attached plans ready to join, PR feedback
-  answers, verified pushes, decisions and failures, answered research, a due sync
+  answers, gaps, verified pushes, decisions and failures, answered research, a due sync
   and managed service outcomes.
   It reads the referenced records and tells Justin in the terminal or through Remote Control.
   For an attached plan the terminal chief gives him `sm -i <project> attach <handle>`.
@@ -218,7 +219,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   Each run records the context version at start alongside its checkout commit.
   `sm runs` shows the pair when context exists. Replies and PR turns keep their
   own starting version through retries.
-  The agent gets no sm ids, wiki pages, markers or MCP access. sm finds PRs from
+  The agent gets no sm ids, wiki pages, markers or sm MCP access. sm finds PRs from
   the run's worktree and writes the completion record at merge (`completion.py`).
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
@@ -277,6 +278,7 @@ src/shape_manipulator/
   service.py             # local deploys, health checks, rollback and service history
   service_runbook.py     # versioned project commands and LaunchAgent entry point
   pr_feedback.py         # feedback requests, PR identity and worktree verification
+  merged_feedback.py     # private checkout, read-only inspection, verification and cleanup
   feedback_reply.py      # structured replies, outcome labels, history and rework queries
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
   merge_stack.py         # explicit parent-first squash merges
@@ -611,7 +613,7 @@ Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 bef
 to `auto` or in the same batch. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
-replies in reply order, then PR feedback and rebase conflicts, then eligible approvals in urgent-first queue order.
+replies in reply order, then open PR feedback and rebase conflicts, then eligible approvals in urgent-first queue order.
 The queue starts in go order. Among ordinary hand-offs, the child of a parent with a run start,
 open PR or merge comes first as soon as it is eligible. Competing chains use the parents’
 queue positions. Status, Work and `packet_prioritize` show waiting children in their expected
@@ -640,7 +642,7 @@ its turn to open or joins the active turn's queue alongside the shaper's in-brie
 An unsent steer ends with its run. Check lost acknowledgements against turn
 history without resending. The completion pass reads confirmed kickoff guidance,
 Justin's delivered steers, PR feedback and amendments. Exclude verified no-change
-answers from completion guidance and the PR feedback count in `sm routes`.
+answers and all post-merge questions from completion guidance and the PR feedback count in `sm routes`.
 
 The shaper sets `builds_on` to a parent handle or id when a packet needs that parent's code.
 Waiting children hold no lane. An open review PR supplies the child's worktree base and hand-off PR
@@ -679,6 +681,18 @@ against the new head. Keep the reply even on failure. Only `needs_decision` and
 delivery or verification failures set `feedback_question`. Work and `sm status` show
 the latest reply. Live and Inbox notices use fixed labels only, including when a fix
 and merge arrive together. The chief catches up with `status.pr_feedback_since_last_look`.
+
+After merge use the same handle and CLI for read-only questions. Pin the merge
+commit and the last turn. Dispatch independently of hand-off lanes. Hold the
+attach, thread, join and implementer locks through archiving. A separate worker
+owns Codex's input pipe so a dispatcher restart leaves the turn running. Use a private
+detached checkout with no remote even if the original worktree exists.
+Resume the original Codex thread with the restricted headless launcher and
+only `merged_files` read and search. Require read-only permissions with
+networking off on resume and repeat the profile with no environments on the turn.
+Check the saved fingerprint of the checkout and its Git data before accepting
+`answered` or `gap`. Recover by the client message ID. Save the result before
+removing the checkout and archiving the thread so cleanup can retry on its own.
 
 ## Chief and shaper sessions
 
@@ -918,7 +932,7 @@ sm -i <project> config routes.light MODEL --effort high  # use this route at the
 sm -i <project> routes --since YYYY-MM-DD --json  # hand-offs, recorded tokens, rework and outcome totals by route
 sm config --all-instances implementer.service_tier fast --until 23:59  # restore each instance's own pin at 23:59
 sm -i <project> harvest --once   # record outcomes, restack review children and check for conflicts after merges
-sm -i <project> feedback <handle> "<message>"  # ask about, check or revise the open PR
+sm -i <project> feedback <handle> "<message>"  # ask about or check a merge, or give feedback on an open PR
 sm -i <project> rebase <handle>  # bring an unjoined hand-off PR up to its current base
 sm -i <project> merge-stack <handle>  # explicitly squash-merge a review path parent first
 sm -i <project> call chief_refresh  # publish the code copy for research and report its commit
@@ -1110,8 +1124,16 @@ Codex app-server (the default implementer):
   `item/tool/requestUserInput` with sm's usual initialization and `approvalPolicy: never`,
   and its exact question appeared in `sm status`. [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server#toolrequestuserinput)
 - With `approvalPolicy: never`, current Codex refuses MCP tool calls that would need approval
-  ("MCP tool call requires approval, but approval policy is never"). This broke an implementer run
-  that had the sm MCP server attached (Nov 27, 2026); the implementer now gets no MCP servers.
+  ("MCP tool call requires approval, but approval policy is never"). Writable
+  implementer turns get no MCP servers.
+- **Read-only resume (0.179.0).** `tests/test_merged_feedback.py` drives an
+  installed app-server with a local Responses fixture. A writable thread edited,
+  committed and pushed to a bare remote. After archive and worktree removal,
+  the resumed thread read the merged file. Codex refused the writer, code mode,
+  patch, edit, commit and push calls. Earlier tool definitions can remain in
+  the transcript, so test calls to those tools as well as the active inventory.
+  Codex interrupts a turn on stdin EOF. The test kills and restarts dispatch
+  during a model request and checks for a single reply from the surviving worker.
 - The protocol has no worktree option (desktop worktree mode is client-side), so sm makes the
   worktree.
 
