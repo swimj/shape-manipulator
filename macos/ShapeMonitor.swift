@@ -69,7 +69,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     private var interval = RefreshInterval.fiveMinutes
     private var projects: Set<Connection> = []
     private var polling: Task<Void, Never>?
-    private var delivery: Task<Void, Never>?
+    private var deliveries: [Connection: Task<Void, Never>] = [:]
     private var generation = UUID()
     private var merges: [Connection: [Banner]] = [:]
     private var timers: [Connection: Task<Void, Never>] = [:]
@@ -109,7 +109,6 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         timers.removeAll()
         merges.removeAll()
         generation = UUID()
-        delivery = nil
     }
 
     @objc private func reconnect() {
@@ -169,15 +168,22 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     }
 
     private func post(_ banner: Banner) {
-        let prior = delivery
-        delivery = Task { [generation] in
+        let connection = banner.target.connection
+        let prior = deliveries[connection]
+        // Keep each chain across resets so an in-flight add can finish saving
+        // its coverage before a replacement summary is considered.
+        deliveries[connection] = Task { [generation] in
             await prior?.value
-            guard self.generation == generation, projects.contains(banner.target.connection) else { return }
+            guard self.generation == generation, projects.contains(connection), inbox.ready(banner) != nil else { return }
             let center = UNUserNotificationCenter.current()
             do {
                 guard try await center.requestAuthorization(options: [.alert]),
-                      self.generation == generation, projects.contains(banner.target.connection),
-                      banner.kind.enabled(), inbox.stillWaiting(banner) else { return }
+                      self.generation == generation, projects.contains(connection) else { return }
+                if banner.kind == .onReturn {
+                    await inbox.refresh(connection).value
+                }
+                guard self.generation == generation, projects.contains(connection),
+                      let banner = inbox.ready(banner) else { return }
                 let content = UNMutableNotificationContent()
                 content.title = banner.title
                 content.body = banner.body
@@ -185,6 +191,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
                 content.userInfo = ["target": try JSONEncoder().encode(banner.target)]
                 let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
                 try await center.add(request)
+                try await inbox.posted(banner)
             } catch {
                 NSLog("Couldn't post banner: %@", error.localizedDescription)
             }
@@ -333,6 +340,7 @@ private struct Overview: View {
     @Environment(\.openWindow) private var openWindow
     private var inbox: InboxModel { monitor.inbox }
     @ViewState private var reveal: InboxItem.ID?
+    @ViewState private var inboxCurrentOnly = false
     let chiefs: ChiefChats
     @Binding var settingsDrafts: [Connection: SettingsDraft]
     @StateObject private var wikiCache = WikiCache(store: .shared)
@@ -514,6 +522,7 @@ private struct Overview: View {
         else if view == .chief { chiefs.existing(connection)?.detach() }
         target.open(in: &workspace)
         reveal = target.packet == nil ? target.item : nil
+        if target.packet == nil && target.item == nil { inboxCurrentOnly = true }
         if let item = target.item { Task { await inbox.mark([item]) } }
         refresh(discoverProjects: false)
     }
@@ -566,7 +575,8 @@ private struct Overview: View {
         } else if view == .chief {
             ChiefView(chat: chiefs.chat(for: connection))
         } else if view == .inbox {
-            InboxView(model: inbox, reveal: $reveal, selected: connection, projects: projects, discoveryError: discoveryError) { item in
+            InboxView(model: inbox, reveal: $reveal, currentOnly: $inboxCurrentOnly,
+                      selected: connection, projects: projects, discoveryError: discoveryError) { item in
                 item.open(in: &workspace)
                 if item.connection != connection { select(item.connection.instance) }
                 // The notice can arrive ahead of the snapshot, even on the selected project.
@@ -1466,11 +1476,11 @@ struct WorkView: View {
 private struct InboxView: View {
     @ObservedObject var model: InboxModel
     @Binding var reveal: InboxItem.ID?
+    @Binding var currentOnly: Bool
     let selected: Connection
     let projects: [String]
     let discoveryError: String?
     let open: (InboxItem) -> Void
-    @ViewState private var currentOnly = false
     @ViewState private var selection: Set<InboxItem.ID> = []
     @ViewState private var expanded: Set<InboxItem.ID> = []
     @FocusState private var listFocused: Bool

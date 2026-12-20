@@ -1,11 +1,13 @@
 import Foundation
 
 enum BannerKind: String, CaseIterable {
+    case onReturn
     case question, proposal, plan, runFailure, serviceFailure, blockedMerge, feedback
     case research, firstTurn, sync, workProblem, merge, opened, revision, feedbackUpdate
 
     var label: String {
         switch self {
+        case .onReturn: "Still needs you on return"
         case .question: "Blocked questions"
         case .proposal: "Proposal decisions"
         case .plan: "Attached plans"
@@ -64,28 +66,73 @@ struct BannerTarget: Codable, Equatable {
     }
 }
 
+enum BannerID: Codable, Hashable {
+    case notice(Int)
+    case problem(packet: String, kind: String, key: String)
+}
+
 struct Banner {
     let kind: BannerKind
     let target: BannerTarget
     let reason, body: String
     var request: Int? = nil
+    var covers: Set<BannerID> = []
+    var returnSession: UUID? = nil
     var title: String { "\(target.connection.instance) · \(reason)" }
 
     static func arrivals(_ notices: [InboxNotice], waiting: Set<Int>, for connection: Connection) -> [Banner] {
         // A proposal can come back from discussion during this very poll.
-        let returned = Set(notices.compactMap(\.decision_seq))
-        var decisions = Set<Int>()
+        var revisions: [Int: Int] = [:]
+        for row in notices {
+            if let decision = row.decision_seq { revisions[decision] = row.seq }
+        }
         return notices.compactMap { row in
             guard let kind = BannerKind.forNotice(row), row.actionable != false else { return nil }
-            if row.class == .needsReply && (!waiting.contains(row.seq) || returned.contains(row.seq)) { return nil }
-            if let seq = row.decision_seq, !waiting.contains(seq) || !decisions.insert(seq).inserted { return nil }
+            if row.class == .needsReply && (!waiting.contains(row.seq) || revisions[row.seq] != nil) { return nil }
+            if let seq = row.decision_seq, !waiting.contains(seq) || revisions[seq] != row.seq { return nil }
             let target = BannerTarget(connection: connection, packet: row.packet_id, sequence: row.seq)
             let detail = [row.handle, row.title].compactMap { $0 }.joined(separator: " · ")
+            let request = row.class == .needsReply ? row.seq : row.decision_seq
+            var covers = Set<BannerID>()
+            if let request {
+                covers = [.notice(request), .notice(row.seq)]
+            } else if [.runFailure, .blockedMerge, .sync].contains(kind) {
+                covers = [.notice(row.seq)]
+            }
             return Banner(kind: kind, target: target,
                           reason: row.decision_seq == nil ? row.line : "Revised · awaiting decision",
                           body: detail.isEmpty ? "Open in Inbox" : detail,
-                          request: row.class == .needsReply ? row.seq : row.decision_seq)
+                          request: request, covers: covers)
         }
+    }
+
+    static func problem(_ problem: WorkProblem, for connection: Connection) -> Banner {
+        Banner(kind: .workProblem,
+               target: BannerTarget(connection: connection, packet: problem.packet_id, sequence: nil),
+               reason: problem.reason,
+               body: [problem.handle, problem.title].compactMap { $0 }.joined(separator: " · "),
+               covers: [.problem(packet: problem.packet_id, kind: problem.kind, key: problem.key)])
+    }
+
+    // Only the final page can say what is still active across the entire archive.
+    static func current(_ archive: NoticeArchive, attention: [WorkProblem]?, for connection: Connection) -> [Banner] {
+        let requests = archive.notices.filter { $0.class == .needsReply || $0.decision_seq != nil }
+        return arrivals(requests + (archive.actionable ?? []), waiting: archive.waiting ?? [], for: connection)
+            + (attention ?? []).map { problem($0, for: connection) }
+    }
+
+    // When an unhandled answer and its original question arrive together, show
+    // one request and remember both identities. Later trouble can alert on its own.
+    static func coalesced(_ banners: [Banner]) -> [Banner] {
+        var result = banners.filter { $0.kind != .workProblem }
+        for issue in banners where issue.kind == .workProblem {
+            if let index = result.firstIndex(where: { $0.request != nil && $0.target.packet == issue.target.packet }) {
+                result[index].covers.formUnion(issue.covers)
+            } else {
+                result.append(issue)
+            }
+        }
+        return result
     }
 
     static func merged(_ group: [Banner]) -> Banner {
@@ -102,19 +149,14 @@ struct Banner {
 struct ProblemBaseline {
     private var previous: [String: WorkProblem]?
 
-    mutating func arrivals(_ problems: [WorkProblem], for connection: Connection,
-                           covered: Set<String> = []) -> [Banner] {
+    mutating func arrivals(_ problems: [WorkProblem], for connection: Connection) -> [Banner] {
         let old = previous
         previous = Dictionary(problems.map { ($0.packet_id, $0) }, uniquingKeysWith: { _, last in last })
         guard let old else { return [] }
         return problems.compactMap { problem in
             let prior = old[problem.packet_id]
-            guard !covered.contains(problem.packet_id),
-                  prior?.kind != problem.kind || prior?.key != problem.key else { return nil }
-            return Banner(kind: .workProblem,
-                          target: BannerTarget(connection: connection, packet: problem.packet_id, sequence: nil),
-                          reason: problem.reason,
-                          body: [problem.handle, problem.title].compactMap { $0 }.joined(separator: " · "))
+            guard prior?.kind != problem.kind || prior?.key != problem.key else { return nil }
+            return Banner.problem(problem, for: connection)
         }
     }
 }
@@ -127,17 +169,42 @@ struct BannerSession {
     private var baseline = ProblemBaseline()
     private var snapshotThrough: Int?
 
+    private let id = UUID()
+    private var current: [Banner] = []
+
+    // Authorization can outlast a refresh or even a failed read. Narrow the
+    // original group without taking new live arrivals or another session's work.
+    func summary(for connection: Connection, covered: Set<BannerID>, defaults: UserDefaults,
+                 original: Banner? = nil) -> Banner? {
+        guard BannerKind.onReturn.enabled(in: defaults) else { return nil }
+        if let original, original.returnSession != id { return nil }
+        let members = Banner.coalesced(current.filter { candidate in
+            if let original, !candidate.covers.isSubset(of: original.covers) { return false }
+            return !candidate.covers.isSubset(of: covered) && candidate.kind.enabled(in: defaults)
+        })
+        guard let first = members.first else { return nil }
+        let target = BannerTarget(connection: connection, packet: nil, sequence: nil)
+        let single = members.count == 1
+        let detail = first.target.packet == nil ? first.reason : "\(first.reason) · \(first.body)"
+        return Banner(kind: .onReturn, target: single && first.target.packet != nil ? first.target : target,
+                      reason: single ? "1 thing needs you" : "\(members.count) things need you",
+                      body: single ? detail : "Open this project’s Inbox",
+                      covers: Set(members.flatMap(\.covers)), returnSession: id)
+    }
+
     mutating func committed(_ archive: NoticeArchive, after cursor: Int, attention: [WorkProblem]?,
-                            for connection: Connection) -> [Banner] {
+                            for connection: Connection, defaults: UserDefaults = .standard) -> [Banner] {
         defer { live = true }
-        let fresh = live ? archive.notices.filter { $0.seq > cursor } : []
-        var banners = Banner.arrivals(fresh, waiting: archive.waiting ?? [], for: connection)
         legacy = attention == nil
-        if let attention {
-            let covered = Set(banners.filter { $0.request != nil }.compactMap { $0.target.packet })
-            banners += baseline.arrivals(attention, for: connection, covered: covered)
+        current = Banner.current(archive, attention: attention, for: connection)
+        let problems = attention.map { baseline.arrivals($0, for: connection) } ?? []
+        guard live else {
+            let banner = summary(for: connection, covered: archive.covered ?? [], defaults: defaults)
+            return banner.map { [$0] } ?? []
         }
-        return live ? banners : []
+        let fresh = archive.notices.filter { $0.seq > cursor }
+        let banners = Banner.arrivals(fresh, waiting: archive.waiting ?? [], for: connection)
+        return Banner.coalesced(banners + problems)
     }
 
     mutating func snapshot(_ snapshot: Snapshot?, for connection: Connection) -> [Banner] {
@@ -154,7 +221,7 @@ struct BannerSession {
         let covered = Set(problems.filter {
             $0.kind == "reply" && (Int($0.key) ?? 0) > (snapshotThrough ?? 0)
         }.map(\.packet_id))
-        let arrivals = baseline.arrivals(problems, for: connection, covered: covered)
+        let arrivals = baseline.arrivals(problems, for: connection).filter { !covered.contains($0.target.packet ?? "") }
         return live ? arrivals : []
     }
 }

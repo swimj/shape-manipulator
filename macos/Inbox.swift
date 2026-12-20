@@ -39,6 +39,9 @@ struct NoticeArchive: Codable {
     // classes until the first successful read, even if it has no new rows.
     var waiting: Set<Int>?
     var seeding: Bool? = true
+    var covered: Set<BannerID>?
+    // Keep current failures, blocked merges and syncs even beyond the history limit.
+    var actionable: [InboxNotice]?
 
     func group(for notice: InboxNotice) -> NoticeClass {
         guard let waiting, notice.class == .needsReply else { return notice.class }
@@ -93,21 +96,56 @@ actor NoticeStore {
         return archive
     }
 
-    func append(_ page: NoticePage, for connection: Connection) throws -> NoticeArchive {
+    func append(_ page: NoticePage, for connection: Connection, readStart: Int? = nil) throws -> NoticeArchive {
         var archive = try load(connection)
         guard page.through_seq >= archive.through, !page.has_more || page.through_seq > archive.through,
               page.notices.allSatisfy({ $0.seq > 0 && $0.seq <= page.through_seq }) else {
             throw ConnectionError.message("Invalid Inbox sequence for \(connection.instance).")
         }
-        guard page.through_seq > archive.through || archive.waiting != page.waiting_seqs else { return archive }
+        let seeding = archive.seeding == true
+        var changed = page.through_seq > archive.through || archive.waiting != page.waiting_seqs
+            || (seeding && !page.has_more)
         // Dismissed rows stay absent on a retried/overlapping page.
         var seen = Set<Int>()
         let cursor = archive.through
-        archive.notices += page.notices.filter { $0.seq > cursor && seen.insert($0.seq).inserted }
+        let fresh = page.notices.filter { $0.seq > cursor && seen.insert($0.seq).inserted }
+        archive.notices += fresh
         archive.through = page.through_seq
         archive.waiting = page.waiting_seqs
-        archive.seeding = archive.seeding == true && page.has_more
+        archive.seeding = seeding && page.has_more
+        let updates: [InboxNotice]
+        if var active = page.actionable_seqs {
+            // Include pre-upgrade rows and anything now beyond Inbox history, once each.
+            updates = ((archive.actionable ?? []) + archive.notices).filter { active.remove($0.seq) != nil }
+        } else {
+            // Older minis attest to merges and syncs only on their own page.
+            let prior = archive.actionable ?? []
+            let start = readStart ?? cursor
+            updates = page.through_seq == start ? prior :
+                prior.filter { $0.seq > start } + fresh.filter { $0.actionable == true }
+        }
+        if archive.actionable?.map(\.seq) != updates.map(\.seq) {
+            archive.actionable = updates
+            changed = true
+        }
+        if !page.has_more {
+            let current = Banner.current(archive, attention: page.attention, for: connection)
+            let active = Set(current.flatMap(\.covers))
+            let covered = seeding ? active : active.intersection(archive.covered ?? [])
+            if archive.covered != covered {
+                archive.covered = covered
+                changed = true
+            }
+        }
+        guard changed else { return archive }
         archive.prune()
+        return try save(archive, for: connection)
+    }
+
+    func record(_ banner: Banner) throws -> NoticeArchive {
+        let connection = banner.target.connection
+        var archive = try load(connection)
+        archive.covered = (archive.covered ?? []).union(banner.covers)
         return try save(archive, for: connection)
     }
 
@@ -118,6 +156,7 @@ actor NoticeStore {
         guard !present.isEmpty else { return archive }
         if dismiss {
             archive.notices.removeAll { present.contains($0.seq) }
+            archive.actionable?.removeAll { present.contains($0.seq) }
             archive.read.subtract(present)
         } else {
             guard !present.isSubset(of: archive.read) else { return archive }
@@ -136,13 +175,15 @@ final class InboxModel: ObservableObject {
     private var sessions: [Connection: BannerSession] = [:]
     var deliver: ([Banner]) -> Void = { _ in }
     private let store: NoticeStore
+    private let defaults: UserDefaults
     private let read: (Connection, Int, Bool) async throws -> NoticePage
 
-    init(store: NoticeStore = NoticeStore(),
+    init(store: NoticeStore = NoticeStore(), defaults: UserDefaults = .standard,
          read: @escaping (Connection, Int, Bool) async throws -> NoticePage = {
              try await $0.notices(after: $1, waitingOnly: $2)
          }) {
         self.store = store
+        self.defaults = defaults
         self.read = read
     }
 
@@ -175,9 +216,20 @@ final class InboxModel: ObservableObject {
 
     func stop() { keep([]) }
 
-    func stillWaiting(_ banner: Banner) -> Bool {
-        guard let request = banner.request else { return true }
-        return archives[banner.target.connection]?.waiting?.contains(request) == true
+    func ready(_ banner: Banner) -> Banner? {
+        let connection = banner.target.connection
+        guard banner.kind.enabled(in: defaults), let archive = archives[connection] else { return nil }
+        if banner.kind == .onReturn {
+            return sessions[connection]?.summary(for: connection, covered: archive.covered ?? [],
+                                                  defaults: defaults, original: banner)
+        }
+        if let request = banner.request, archive.waiting?.contains(request) != true { return nil }
+        return banner
+    }
+
+    func posted(_ banner: Banner) async throws {
+        guard !banner.covers.isEmpty else { return }
+        archives[banner.target.connection] = try await store.record(banner)
     }
 
     func snapshot(_ snapshot: Snapshot?, for connection: Connection) {
@@ -198,14 +250,14 @@ final class InboxModel: ObservableObject {
                 while !Task.isCancelled {
                     let page = try await read(connection, archive.through, archive.seeding == true)
                     try Task.checkCancellation()
-                    archive = try await store.append(page, for: connection)
+                    archive = try await store.append(page, for: connection, readStart: cached.through)
                     try Task.checkCancellation()
                     archives[connection] = archive
                     errors[connection] = nil
                     guard !page.has_more else { continue }
                     // Use the final page’s waiting set, even for requests on an earlier page.
                     let banners = sessions[connection, default: BannerSession()]
-                        .committed(archive, after: cached.through, attention: page.attention, for: connection)
+                        .committed(archive, after: cached.through, attention: page.attention, for: connection, defaults: defaults)
                     if !banners.isEmpty { deliver(banners) }
                     break
                 }
