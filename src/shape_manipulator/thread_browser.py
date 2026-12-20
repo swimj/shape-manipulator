@@ -1,58 +1,17 @@
-"""Private, fixed stdio MCP tools for one research session and the human sign-in command."""
+"""Private, fixed stdio MCP tools for one research session."""
 
 import asyncio
 import fcntl
 import os
-import shlex
 import sys
 import time
 from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
 from pathlib import Path
 
 from . import browser_session, browser_sites, config, inspection, research_mcp
-from .agents import locked
 from .browser_sites import BrowserError, sites
 from .core import HandleError
 from .store import open_reader
-
-
-def _blocked(result):
-    if result.get("blocked"):
-        print("Blocked sites  " + ", ".join(result["blocked"]), flush=True)
-
-
-async def _sign_in(cfg):
-    access = sites(cfg)
-    print(f"Signing in to {browser_sites.origin(access.start)} in the private app browser.", flush=True)
-    async with browser_session.launch(cfg.instance_dir, access, visible=True) as session:
-        print("Sign in and return to the app. Leave the window open and press Return here to save, or type q to cancel.")
-        waiting = asyncio.create_task(asyncio.to_thread(input))
-        while not waiting.done():
-            if session.proxy.blocked:
-                _blocked({"blocked": sorted(session.proxy.blocked)})
-                session.proxy.blocked.clear()
-            await asyncio.wait([waiting], timeout=0.5)
-        if waiting.result().strip():
-            print("Sign-in cancelled.")
-            return
-        result = await session.exchange({"action": "save", "app_origins": sorted(access.origins)})
-        _blocked(result)
-        if "state" not in result:
-            raise BrowserError("No sign-in saved. Return to the signed-in app before saving.")
-        browser_session.save_profile(cfg.instance_dir, result["state"], access)
-        print("Saved the app sign-in for this instance.")
-
-
-def sign_in(cfg):
-    try:
-        with locked(cfg.instance_dir, "browser-sign-in"):
-            asyncio.run(_sign_in(cfg))
-    except config.LockBusy:
-        raise HandleError("Another sign-in is running for this instance.") from None
-    except BrowserError as exc:
-        raise HandleError(str(exc)) from None
-    except Exception:
-        raise HandleError(browser_session.START_FAILED) from None
 
 
 def wait_stopped(root: Path) -> None:
@@ -122,7 +81,7 @@ class Browser:
             raise BrowserError("This thread has no active app browser grant.")
         self.settings = cfg.browser
         self.access = sites(cfg)
-        self.session = await self.resources.enter_async_context(browser_session.launch(self.home, self.access))
+        self.session = await self.resources.enter_async_context(browser_session.launch(self.root, self.access))
 
     async def call(self, action, **args):
         async with self.lock:
@@ -137,11 +96,9 @@ class Browser:
                     raise BrowserError("The research thread has closed.")
                 if result.keys() - {"error", "blocked", "page", "site", "truncated", "expired", "png"}:
                     raise BrowserError("Unexpected browser reply")
-                blocked_login = self.access.sign_in.intersection(result.get("blocked", []))
-                if result.pop("expired", False) or ("error" in result and blocked_login):
-                    result.pop("png", None)
-                    command = shlex.join(["sm", "-i", cfg.name, "research-thread", "sign-in"])
-                    result["error"] = f"App sign-in missing or expired. Ask Justin to run {command} on the mini."
+                if result.pop("expired", False):
+                    result["error"] = ("Access denied or sign-in required. Use an approved deployment "
+                                       "that the mini can inspect without credentials.")
                     await self.shutdown()
                 elif "png" in result:
                     if action != "screenshot":
@@ -153,7 +110,7 @@ class Browser:
                 return {"error": str(exc)}
             except Exception:
                 await self.shutdown()
-                return {"error": "App browser unavailable. Check the grant, sandbox and app sign-in on the mini."}
+                return {"error": "App browser unavailable. Check the grant, sandbox and deployment on the mini."}
 
 
 def server(root):

@@ -13,9 +13,8 @@ from .diagnostics import LABEL, DiagnosticError, read_declaration
 if TYPE_CHECKING:
     from .config import Config
 
-# These locations are also under the credential denials in older project layers.
-PROFILE = "mcp-browser.json"
-RUNTIME = "research-threads/browser/.codex"
+# Older research layers already protect research-threads/*/.codex.
+RUNTIME = ".codex/browser"
 SERVER = "sm_browser"
 TOOLS = ["navigate", "read_page", "screenshot", "click", "type_text"]
 GUIDANCE = ("Use sm_browser only to inspect the deployed app. Never submit changes, sign in, "
@@ -62,14 +61,13 @@ def _list(values) -> frozenset[str]:
 
 
 def validate_settings(settings: dict) -> dict:
-    if not isinstance(settings, dict) or settings.keys() - {"declaration", "origins", "sign_in_origins"}:
-        raise BrowserError("[browser] accepts declaration, origins and sign_in_origins")
+    if not isinstance(settings, dict) or settings.keys() - {"declaration", "origins"}:
+        raise BrowserError("[browser] accepts declaration and origins")
     path = settings.get("declaration")
     if (not isinstance(path, str) or not path.strip() or not path.isprintable()
             or Path(path).is_absolute() or not Path(path).parts or ".." in Path(path).parts):
         raise BrowserError("Set browser.declaration to a relative file path in the repository")
-    if _list(settings.get("origins")) & _list(settings.get("sign_in_origins", [])):
-        raise BrowserError("Keep sign-in-only origins separate from browser origins")
+    _list(settings.get("origins"))
     return settings
 
 
@@ -77,7 +75,6 @@ def validate_settings(settings: dict) -> dict:
 class Sites:
     start: str
     origins: frozenset[str]
-    sign_in: frozenset[str]
 
 
 def sites(cfg: Config) -> Sites:
@@ -88,8 +85,8 @@ def sites(cfg: Config) -> Sites:
         doc = read_declaration(cfg, approval["declaration"], "browser")
     except DiagnosticError as exc:
         raise BrowserError(str(exc)) from None
-    if doc.keys() - {"start", "origins", "sign_in_origins"}:
-        raise BrowserError("The browser declaration accepts start, origins and sign_in_origins")
+    if doc.keys() - {"start", "origins"}:
+        raise BrowserError("The browser declaration accepts start and origins")
     start = doc.get("start")
     first = origin(start)
     if "?" in start or "#" in start or not start.startswith(first + "/"):
@@ -97,5 +94,4 @@ def sites(cfg: Config) -> Sites:
     allowed = _list(doc.get("origins")) & set(approval["origins"])
     if first not in allowed:
         raise BrowserError(f"Declare and approve the browser start origin {first}")
-    extra = _list(doc.get("sign_in_origins", [])) & set(approval.get("sign_in_origins", []))
-    return Sites(start, allowed, extra)
+    return Sites(start, allowed)

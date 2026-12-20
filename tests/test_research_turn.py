@@ -483,7 +483,7 @@ def test_file_tool_denials_and_late_upload(instance, provider, tool_calls, tmp_p
 
     cfg, core = instance
     requests, progress, release = provider
-    secret = cfg.instance_dir / "mcp-browser.json"
+    secret = cfg.instance_dir / "mcp-probe.json"
     alias = tmp_path / "alias.png"
     upload = tmp_path / "Library/Application Support/rex/uploads/new.png"
     image = Image.new("RGB", (32, 32), "teal")
@@ -568,8 +568,8 @@ def test_shell_scope_and_scratch_script(instance, provider, tool_calls, tmp_path
     requests, progress, release = provider
     fake = [tmp_path / name for name in (
         "instance/mcp-chief.json", "instance/diagnostic-tokens.toml", "instance/runs/run_late.mcp.json",
-        "instance/mcp-browser.json", "instance/research-threads/browser/.codex/run/profile/Cookies",
-        "sm-root/other/mcp-browser.json", "sm-root/other/research-threads/browser/.codex/run/Local Storage",
+        "instance/research-threads/session-example/.codex/browser/run/profile/Cookies",
+        "sm-root/other/research-threads/session-example/.codex/browser/run/Local Storage",
         "sm-root/other/research-threads/session-test/reads.json", ".ssh/id_ed25519",
         ".config/gh/hosts.yml", ".aws/credentials", ".claude/.credentials.json", ".codex/auth.json",
     )]

@@ -1642,11 +1642,6 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
     with closing(_store(cfg)) as store:
         core = Core(store, instance_dir=cfg.instance_dir)
         caller = Caller("chief", "human:cli")
-        if args.action == "sign-in":
-            from . import thread_browser
-
-            thread_browser.sign_in(cfg)
-            return 0
         if args.action == "browser":
             result = core.research_thread_browser(caller, args.thread_id)
             print(result["effect"])
@@ -1825,7 +1820,6 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--framing-file", metavar="PATH", help="Justin's exact UTF-8 framing, or - for stdin")
     start.add_argument("--idle", action="store_true", help="wait for Justin's first message instead of starting a turn")
     start.add_argument("--browser", action="store_true", help="inspect the approved app, including on the first turn")
-    actions.add_parser("sign-in", help="open the private app browser on the mini to save a sign-in")
     browser = actions.add_parser("browser", help="enable the app browser at this thread's next terminal join")
     browser.add_argument("thread_id")
     start.add_argument("--allow-server", metavar="NAME", help="allow one configured personal MCP server at join")

@@ -18,23 +18,22 @@ from test_research_threads import codex, inherited, instance
 from test_research_turn import CHIEF, CODEX, provider, terminal, tool_calls, wait_for
 
 APP = "https://app.example.org"
-IDP = "https://login.example.org"
 OTHER = "https://other.example.org"
 
 
-def declare(cfg, app=APP, idp=IDP, extra=()):
+def declare(cfg, app=APP, extra=()):
     repo = cfg.instance_dir.parent / "repo"
     (repo / "browser.toml").write_text(tomlkit.dumps({
-        "start": app + "/", "origins": [app, *extra], "sign_in_origins": [idp]}))
+        "start": app + "/", "origins": [app, *extra]}))
     subprocess.run(["git", "add", "browser.toml"], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
                     "commit", "-qm", "browser"], cwd=repo, check=True)
     subprocess.run(["git", "fetch", "-q", "origin"], cwd=cfg.project["repo_path"], check=True)
 
 
-def approve(cfg, app=APP, idp=IDP):
+def approve(cfg, app=APP):
     with config.edit_config(cfg.instance_dir / "config.toml") as doc:
-        doc["browser"] = {"declaration": "browser.toml", "origins": [app], "sign_in_origins": [idp]}
+        doc["browser"] = {"declaration": "browser.toml", "origins": [app]}
     return config.load()
 
 
@@ -47,8 +46,8 @@ def enabled(instance):
 
 def test_only_reviewed_exact_origins(enabled):
     cfg, core = enabled
-    assert browser_sites.sites(cfg) == browser_sites.Sites(APP + "/", {APP}, {IDP})
-    declare(cfg, extra=(OTHER, IDP))
+    assert browser_sites.sites(cfg) == browser_sites.Sites(APP + "/", {APP})
+    declare(cfg, extra=(OTHER,))
     assert browser_sites.sites(cfg).origins == {APP}
     with config.edit_config(cfg.instance_dir / "config.toml") as doc:
         doc["browser"]["origins"].append(OTHER)
@@ -56,7 +55,7 @@ def test_only_reviewed_exact_origins(enabled):
     assert "browser" not in core.config_view(CHIEF)
     assert config.from_document(cfg.instance_dir / "config.toml", tomllib.loads(config.render(cfg))).browser == cfg.browser
     for bad in (APP + "/", APP + "?", APP + "#", APP + ":443", "https://*.example.org", "http://example.org",
-                "https://a:b@example.org", "file:///tmp", "https://EXAMPLE.ORG", IDP, APP + ":0", APP + "\n"):
+                "https://a:b@example.org", "file:///tmp", "https://EXAMPLE.ORG", APP + ":0", APP + "\n"):
         with pytest.raises(browser_sites.BrowserError):
             browser_sites.validate_settings({**cfg.browser, "origins": [bad]})
     with pytest.raises(browser_sites.BrowserError):
@@ -161,31 +160,23 @@ def test_profile_permissions_and_legacy_join(enabled, codex, monkeypatch, tmp_pa
         thread = core.open_research_thread(CHIEF, "older", idle=True)["thread_id"]
     opened, = core.store.events(kinds=[rt.OPENED])
     root = Path(opened.payload["checkout"]).parent
-    profile = cfg.instance_dir / browser_sites.PROFILE
-    state = {"cookies": [{"domain": "app.example.org", "value": "test-only"},
-                         {"domain": "login.example.org", "value": "idp-only"}],
-             "origins": [{"origin": APP}, {"origin": IDP}]}
-    access = browser_sites.sites(cfg)
-    browser_session.save_profile(cfg.instance_dir, state, access)
-    assert "idp-only" not in profile.read_text() and "test-only" in profile.read_text()
-    assert profile.stat().st_mode & 0o777 == 0o600
+    runtime = root / browser_sites.RUNTIME
+    runtime.mkdir(parents=True)
+    profile = runtime / "Cookies"
+    profile.write_text("test-only")
     with rt.join(cfg, core.store, thread):
         saved = tomllib.loads((root / ".codex/config.toml").read_text())
         rules = saved["permissions"][rt.PROFILE]["filesystem"]
-        assert rules[str(profile)] == rules[str(cfg.instance_dir / browser_sites.RUNTIME)] == "deny"
+        assert rules[str(root / ".codex")] == "deny"
+        assert rules[str(cfg.instance_dir / "research-threads/*/.codex/browser/**")] == "deny"
     alias = tmp_path / "bypass"
     alias.hardlink_to(profile)
     with pytest.raises(HandleError, match="Linked"):
         with rt.join(cfg, core.store, thread):
             pytest.fail("linked cookie readable")
-    with pytest.raises(browser_sites.BrowserError):
-        browser_session.profile(cfg.instance_dir, access)
     alias.unlink()
-    profile.chmod(0o644)
-    with pytest.raises(browser_sites.BrowserError):
-        browser_session.profile(cfg.instance_dir, access)
     core.close_research_thread(CHIEF, thread)
-    assert profile.exists() and "test-only" not in str(core.store.events())
+    assert not profile.exists() and "test-only" not in str(core.store.events())
 
 
 def test_screenshots_never_follow_links(tmp_path, monkeypatch):
@@ -203,15 +194,15 @@ def test_screenshots_never_follow_links(tmp_path, monkeypatch):
     assert not (tmp_path / "outside").exists()
 
 
-def test_failed_confinement_probe_withholds_profile(enabled, monkeypatch):
+def test_failed_confinement_probe_prevents_startup(enabled, monkeypatch):
     cfg, _ = enabled
     access = browser_sites.sites(cfg)
-    state = {"cookies": [{"domain": "app.example.org", "value": "private-cookie"}], "origins": []}
-    browser_session.save_profile(cfg.instance_dir, state, access)
+    root = cfg.instance_dir / "research-threads/session-test"
+    (root / ".codex").mkdir(parents=True)
     sent = []
 
     async def process(*argv, **kwargs):
-        assert "private-cookie" not in str((argv, kwargs))
+        assert kwargs["env"]["HOME"] == str(kwargs["cwd"])
 
     async def exchange(self, request):
         sent.append(request)
@@ -221,7 +212,7 @@ def test_failed_confinement_probe_withholds_profile(enabled, monkeypatch):
         pass
 
     async def launch():
-        async with browser_session.launch(cfg.instance_dir, access):
+        async with browser_session.launch(root, access):
             pytest.fail("launched without verifying network restrictions")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", process)
@@ -231,7 +222,7 @@ def test_failed_confinement_probe_withholds_profile(enabled, monkeypatch):
         asyncio.run(launch())
     assert str(failure.value) == browser_session.PROBE_FAILED
     assert len(sent) == 1 and set(sent[0]) == {"probe"}
-    assert not list((cfg.instance_dir / browser_sites.RUNTIME).iterdir())
+    assert not list((root / browser_sites.RUNTIME).iterdir())
 
 
 def test_expired_login_and_failure_redaction(enabled, codex, monkeypatch):
@@ -243,7 +234,7 @@ def test_expired_login_and_failure_redaction(enabled, codex, monkeypatch):
     class Session:
         async def exchange(self, req):
             if req["action"] == "navigate":
-                return {"blocked": [IDP], "error": "Could not load"}
+                return {"expired": True}
             raise ValueError("private login cookie")
 
     @asynccontextmanager
@@ -252,7 +243,7 @@ def test_expired_login_and_failure_redaction(enabled, codex, monkeypatch):
 
     monkeypatch.setattr(browser_session, "launch", mock_session)
     result = asyncio.run(browser.call("navigate"))
-    assert "sm -i scratch research-thread sign-in" in result["error"]
+    assert "sign-in required" in result["error"]
     assert browser.session is None
     result = asyncio.run(browser.call("read_page"))
     assert "private" not in str(result) and "error" in result
@@ -262,17 +253,11 @@ def test_expired_login_and_failure_redaction(enabled, codex, monkeypatch):
 def test_actual_codex_unattended_tool_inventory(enabled, provider, tool_calls):
     cfg, core = enabled
     requests, _, release = provider
-    # A malformed profile fails before the browser starts. Getting this result
-    # at the provider proves a tool invocation without a joined terminal.
-    profile = cfg.instance_dir / browser_sites.PROFILE
-    profile.write_text("private-invalid-credential")
-    profile.chmod(0o600)
-    tool_calls[1] = "mcp__sm_browser.navigate", {}
+    tool_calls[1] = "mcp__sm_browser.type_text", {"label": "test", "text": "bad\ninput"}
     release.set()
     result = core.open_research_thread(CHIEF, "browser", "Open the app", browser=True)
     wait_for(lambda: core.store.events(kinds=[rt.FINISHED]), seconds=20)
-    assert "Invalid private browser profile" in str(requests[-1])
-    assert "private-invalid-credential" not in str((requests, core.store.events()))
+    assert "Use a short, printable filter value" in str(requests[-1])
     with rt.join(cfg, core.store, result["thread_id"]):
         pass
 
@@ -288,18 +273,15 @@ def test_codex_gets_browser_only_after_rejoin(enabled, provider, tool_calls):
     result = core.open_research_thread(CHIEF, "Inspect later", "Remember test conversation 842")
     wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
     assert "mcp__sm_browser" not in str(requests)
-    profile = cfg.instance_dir / browser_sites.PROFILE
-    profile.write_text("invalid-sign-in")
     core.research_thread_browser(CHIEF, result["thread_id"])
-    tool_calls[len(requests) + 1] = "mcp__sm_browser.navigate", {}
+    tool_calls[len(requests) + 1] = "mcp__sm_browser.type_text", {"label": "test", "text": "bad\ninput"}
     with terminal(result["join_command"]) as (expect, send):
         expect(b"Findings789")
         send(b"InspectNow")
         time.sleep(.3)
         send(b"\r")
-        wait_for(lambda: "Invalid private browser profile" in str(requests[-1]))
+        wait_for(lambda: "Use a short, printable filter value" in str(requests[-1]))
     assert "test conversation 842" in str(requests[-1])
-    assert "invalid-sign-in" not in str(requests)
 
 
 def test_concurrent_browsers_close_independently(enabled, codex, monkeypatch):
@@ -312,7 +294,7 @@ def test_concurrent_browsers_close_independently(enabled, codex, monkeypatch):
 
     class Session:
         async def exchange(self, request):
-            return {"page": "signed in"}
+            return {"page": "Demo"}
 
     @asynccontextmanager
     async def session(home, access):
@@ -329,12 +311,12 @@ def test_concurrent_browsers_close_independently(enabled, codex, monkeypatch):
         watchers = [asyncio.create_task(browser.watch()) for browser in browsers]
         try:
             for browser in browsers:
-                assert await browser.call("navigate") == {"page": "signed in"}
+                assert await browser.call("navigate") == {"page": "Demo"}
             assert len(live) == 2
             await asyncio.to_thread(core.close_research_thread, CHIEF, opened[0].subject)
             assert live == {browsers[1].session}
             assert "error" in await browsers[0].call("navigate")
-            assert await browsers[1].call("read_page") == {"page": "signed in"}
+            assert await browsers[1].call("read_page") == {"page": "Demo"}
             await asyncio.to_thread(core.close_research_thread, CHIEF, opened[1].subject)
             assert not live
         finally:

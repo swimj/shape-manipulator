@@ -10,63 +10,27 @@ import sys
 import tempfile
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from . import browser_proxy, inspection
-from .browser_sites import PROFILE, RUNTIME, BrowserError, Sites
+from .browser_sites import RUNTIME, BrowserError, Sites
 
 START_FAILED = ("Could not start the confined app browser. Check macOS sandbox access and the "
                 "Playwright Chromium installation. See docs/research-browser.md.")
-PROBE_FAILED = ("Could not verify the app browser's macOS network restrictions. "
-                "Stopped before loading the sign-in into the browser.")
+PROBE_FAILED = "Could not verify the app browser’s macOS network restrictions. Browser startup stopped."
 
 
-def private_directory(home: Path) -> Path:
-    current = home
-    for part in Path(RUNTIME).parts:
-        current /= part
-        current.mkdir(mode=0o700, exist_ok=True)
-        with inspection.open_readonly(current, directory=True) as fd:
-            info = os.fstat(fd)
-            if info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise BrowserError("Expected a private browser directory")
-    return current
-
-
-def profile(home: Path, sites: Sites) -> dict:
-    try:
-        with inspection.open_readonly(home / PROFILE) as fd, open(fd, closefd=False) as stream:
-            info = os.fstat(fd)
-            if info.st_mode & 0o077 or info.st_uid != os.getuid():
-                raise ValueError
-            return app_state(json.load(stream), sites)
-    except FileNotFoundError:
-        return {"cookies": [], "origins": []}
-    except (KeyError, TypeError, ValueError, OSError):
-        raise BrowserError("Invalid private browser profile. Check its ownership, links and mode (0600).") from None
-
-
-def app_state(state: dict, sites: Sites) -> dict:
-    """Discard the identity provider's separate cookies, local storage and IndexedDB."""
-    def matches(host, domain):
-        return host == domain.lstrip(".") or domain.startswith(".") and host.endswith(domain)
-
-    hosts = [urlsplit(site).hostname for site in sites.origins]
-    return {"cookies": [c for c in state["cookies"] if any(matches(h, c["domain"]) for h in hosts)],
-            "origins": [o for o in state["origins"] if o["origin"] in sites.origins]}
-
-
-def save_profile(home: Path, state: dict, sites: Sites) -> None:
-    # Never write into a linked file. The temporary name is covered by the
-    # same credential rules as config.toml, even during an interrupted save.
-    with tempfile.NamedTemporaryFile(dir=home, delete=False) as tmp:
+def private_directory(root: Path) -> Path:
+    directory = root / RUNTIME
+    with inspection.open_readonly(directory.parent, directory=True) as parent:
         try:
-            tmp.write(json.dumps(app_state(state, sites)).encode())
-            tmp.flush()
-            os.fsync(tmp.fileno())
-            os.replace(tmp.name, home / PROFILE)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            os.mkdir(directory.name, mode=0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
+    with inspection.open_readonly(directory, directory=True) as fd:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise BrowserError("Expected a private browser directory")
+    return directory
 
 
 def screenshot(scratch: Path, encoded: str) -> str:
@@ -143,14 +107,12 @@ class Session:
 
 
 @asynccontextmanager
-async def launch(home: Path, sites: Sites, *, visible: bool = False):
-    allowed = sites.origins | sites.sign_in if visible else sites.origins
-    state = profile(home, sites)
-    with tempfile.TemporaryDirectory(dir=private_directory(home)) as temp:
+async def launch(root: Path, sites: Sites):
+    with tempfile.TemporaryDirectory(dir=private_directory(root)) as temp:
         directory = Path(temp)
         binaries = (Path.home() / "Library/Caches/ms-playwright").resolve()
         env = {"HOME": temp, "TMPDIR": temp, "PATH": "/usr/bin:/bin", "PLAYWRIGHT_BROWSERS_PATH": str(binaries)}
-        async with browser_proxy.serve(directory, allowed) as (proxy, port):
+        async with browser_proxy.serve(directory, sites.origins) as (proxy, port):
             process = await asyncio.create_subprocess_exec(
                 *sandbox(port, directory, binaries), sys.executable, "-I", "-B", "-m", "shape_manipulator.browser_worker",
                 cwd=directory, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -158,8 +120,7 @@ async def launch(home: Path, sites: Sites, *, visible: bool = False):
             )
             session = Session(process, proxy)
             try:
-                # Test a second, known-listening port inside the worker before
-                # sending a single cookie. Connection refused is not a pass.
+                # Require permission denial on another listening port before starting Chromium.
                 with socket.socket() as probe:
                     probe.bind(("127.0.0.1", 0))
                     probe.listen()
@@ -170,8 +131,8 @@ async def launch(home: Path, sites: Sites, *, visible: bool = False):
                     if status != {"confined": True}:
                         raise BrowserError(PROBE_FAILED)
                 try:
-                    ready = await session.exchange({"port": port, "pin": proxy.pin, "visible": visible,
-                                                    "origins": sorted(allowed), "start": sites.start, "state": state})
+                    ready = await session.exchange({"port": port, "pin": proxy.pin,
+                                                    "origins": sorted(sites.origins), "start": sites.start})
                 except (ValueError, OSError, TimeoutError):
                     if proxy.blocked:
                         raise BrowserError("Browser startup failed. Blocked sites include " +

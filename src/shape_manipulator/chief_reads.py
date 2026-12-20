@@ -9,12 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-from shape_manipulator.browser_sites import PROFILE as BROWSER_PROFILE
 from shape_manipulator.diagnostics import TOKEN_FILE
 from shape_manipulator.store import open_reader
 
 REX_UPLOADS = Path("~/Library/Application Support/rex/uploads")
-PRIVATE_FILES = ("config.toml", "mcp-chief.json", "mcp-chief-host.json", TOKEN_FILE, BROWSER_PROFILE)
+PRIVATE_FILES = ("config.toml", "mcp-chief.json", "mcp-chief-host.json", TOKEN_FILE)
 
 
 def active_worktree_path(db: Path, path: Path) -> Path | None:

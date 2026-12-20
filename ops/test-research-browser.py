@@ -9,8 +9,8 @@ from pathlib import Path
 
 
 def main():
-    if sys.platform != "darwin" or not shutil.which("codex") or not sys.stdin.isatty():
-        raise SystemExit("Run in an interactive terminal on the mini with Codex installed.")
+    if sys.platform != "darwin" or not shutil.which("codex"):
+        raise SystemExit("Run on the mini with Codex installed.")
     with tempfile.TemporaryDirectory(prefix="sm-browser-", dir="/private/tmp") as folder:
         print(f"Temporary test folder  {folder}", flush=True)
         env = {k: v for k, v in os.environ.items()
@@ -21,7 +21,7 @@ def main():
         command = [sys.executable, "-I", "-m"]
         repo = Path(__file__).resolve().parents[1]
         try:
-            subprocess.run([*command, "playwright", "install", "--no-shell", "chromium"],
+            subprocess.run([*command, "playwright", "install", "--only-shell", "chromium"],
                            cwd=repo, env=env, check=True)
             subprocess.run([*command, "pytest", "-qs", "--tb=short", "-x", "-p", "no:cacheprovider",
                             "--basetemp", f"{folder}/checks", "tests/test_browser_proxy.py",
@@ -34,7 +34,7 @@ def main():
                            env={**env, "SM_TEST_APP_BROWSER": folder})
         except subprocess.CalledProcessError:
             raise SystemExit("App browser checks failed. Temporary test folder removed.") from None
-    print("Passed. Removed the browser, sign-in, screenshots, instance, Codex home and local app.")
+    print("Passed. Removed the browser, screenshots, instance, Codex home and local app.")
 
 
 if __name__ == "__main__":

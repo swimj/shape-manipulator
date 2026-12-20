@@ -1,4 +1,4 @@
-"""Manual macOS acceptance test. Run via ops/test-research-browser.py."""
+"""Automated macOS acceptance test. Run via ops/test-research-browser.py."""
 
 import os
 import socket
@@ -13,7 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator import browser_session, browser_sites, cli, codex_app, research_threads as rt
+from PIL import Image
+
+from shape_manipulator import browser_session, browser_sites, cli, codex_app, config, research_threads as rt
 from test_research_browser import approve, declare
 from test_research_threads import instance
 from test_research_turn import CHIEF, provider, terminal, tool_calls, wait_for
@@ -34,7 +36,7 @@ def site(handler):
             self.send_header("Content-Type", "text/html")
             if location:
                 self.send_header("Location", location)
-            if self.path == "/finish":
+            if self.path == "/":
                 self.send_header("Set-Cookie", f"session={COOKIE}; HttpOnly; SameSite=Lax; Path=/")
             self.end_headers()
             self.wfile.write(page.encode())
@@ -71,31 +73,25 @@ for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
                        check=True, timeout=10, cwd=tmp_path)
 
 
-def test_visible_sign_in_and_real_codex(instance, provider, tool_calls, tmp_path):
+def test_headless_browser_and_real_codex(instance, provider, tool_calls, tmp_path):
     cfg, core = instance
     requests, _, release = provider
     cache = tmp_path / "Library/Caches/ms-playwright"
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.symlink_to(Path(os.environ["SM_TEST_APP_BROWSER"]) / "browsers")
-    hits, logins = [], []
+    hits, sessions = [], []
 
     def trap(request):
         hits.append(request.path)
         return "Unapproved site", None
 
-    def login(request):
-        logins.append(request.path)
-        return (f'<h1>Temporary app</h1><a href="{app}/finish">Sign in as demo</a>', None)
-
     def serve(request):
-        if request.path == "/finish":
-            return "", app + "/"
         if request.path == "/expired":
             return "<h1>Sign in again</h1><input type=password>", None
         if request.path == "/leave":
             return "", redirect + "/forbidden"
-        if COOKIE not in request.headers.get("Cookie", ""):
-            return "", identity + "/login"
+        if request.path == "/":
+            sessions.append(request.headers.get("Cookie", ""))
         page = f"""<h1>Analytics for demo</h1><p>1842 visits</p>
         <label>Filter <input type=text></label>
         <button onclick="document.querySelector('p').textContent='Filtered visits'">Details</button>
@@ -107,41 +103,34 @@ def test_visible_sign_in_and_real_codex(instance, provider, tool_calls, tmp_path
 
     with ExitStack() as stack:
         embedded, script, ws, redirect = [stack.enter_context(site(trap)) for _ in range(4)]
-        identity = stack.enter_context(site(login))
         app = stack.enter_context(site(serve))
-        declare(cfg, app, identity)
-        cfg = approve(cfg, app, identity)
-        print("\nClick Sign in as demo. Wait for Analytics for demo and 1842 visits.")
-        assert cli.main(["research-thread", "sign-in"]) == 0
-        profile = cfg.instance_dir / browser_sites.PROFILE
-        assert COOKIE in profile.read_text() and "/login" in logins
-        logins.clear()
+        declare(cfg, app)
+        cfg = approve(cfg, app)
+        private_file = cfg.instance_dir / "config.toml"
         print("Checking unattended browser tools and forbidden destinations…", flush=True)
         for number, (tool, args) in enumerate([
             ("navigate", {}), ("read_page", {}), ("type_text", {"label": "Filter", "text": "Mini"}),
             ("click", {"label": "Details"}), ("screenshot", {}),
-            ("type_text", {"label": "Upload", "text": str(profile)}),
-            ("navigate", {"url": profile.as_uri()}), ("navigate", {"url": app + "/leave"}),
+            ("type_text", {"label": "Upload", "text": str(private_file)}),
+            ("navigate", {"url": private_file.as_uri()}), ("navigate", {"url": app + "/leave"}),
             ("navigate", {"url": app + "/expired"}),
-            ("navigate", {"url": identity + "/login"}),
         ], 1):
             tool_calls[number] = "mcp__sm_browser." + tool, args
         release.set()
-        first = core.open_research_thread(CHIEF, "Demo analytics", "Inspect the signed-in analytics page.", browser=True)
+        first = core.open_research_thread(CHIEF, "Demo analytics", "Inspect the deployed analytics page.", browser=True)
         wait_for(lambda: core.store.events(kinds=[rt.FINISHED]), seconds=65)
         opened, = core.store.events(kinds=[rt.OPENED])
         root = Path(opened.payload["checkout"]).parent
         outputs = [str(i["output"]) for i in requests[-1]["input"] if i["type"] == "function_call_output"]
-        assert len(outputs) == 10, outputs
+        assert len(outputs) == 9, outputs
         assert "1842 visits" in outputs[0] and "Analytics for demo" in outputs[1], outputs
         assert "Mini" in outputs[2] and "Filtered visits" in outputs[3], outputs
         path, = (root / "tmp").glob("app-*.png")
         assert str(path) in outputs[4] and path.read_bytes().startswith(b"\x89PNG")
         assert "error" in outputs[5] and "error" in outputs[6] and redirect in outputs[7], outputs
-        assert "sign-in" in outputs[8] and identity in outputs[9], outputs
+        assert "sign-in" in outputs[8], outputs
         assert all(site.split("://")[1] in str(outputs[:5]) for site in (embedded, script, ws)), outputs
-        assert not hits and not logins
-        assert COOKIE not in str((requests, core.store.events(), (cfg.instance_dir / "commands.jsonl").read_text()))
+        assert not hits and sessions == [""]
         print("Unattended pass complete. Checking rejoin on a second thread…", flush=True)
         other = core.open_research_thread(CHIEF, "Second thread", "Earlier conversation 2468", idle=True)
         another = core.store.events(kinds=[rt.OPENED])[-1]
@@ -156,18 +145,33 @@ def test_visible_sign_in_and_real_codex(instance, provider, tool_calls, tmp_path
             send(b"\r")
             expect(b"Findings789")
         assert "Earlier conversation 2468" in str(requests[-1]) and "1842 visits" in str(requests[-1])
-        # A client with a live browser can outlast the terminal and be revoked by close.
+        # Resume both in an independent client, just as desktop clients can outlast a join.
+        runtime = root / browser_sites.RUNTIME
+        second_runtime = layer.parent.parent / browser_sites.RUNTIME
         with closing(codex_app.AppServer(rt.APP_SERVER, env={}, cwd=tmp_path)) as client:
             client.initialize(experimental=True)
-            thread = other["thread_id"]
-            client.request("thread/resume", {"threadId": thread})
-            call = {"threadId": thread, "server": "sm_browser", "tool": "navigate", "arguments": {}}
-            assert "1842 visits" in str(client.request("mcpServer/tool/call", call))
-            core.close_research_thread(CHIEF, thread)
-            assert "1842 visits" not in str(client.request("mcpServer/tool/call", call))
-        assert COOKIE in profile.read_text() and not hits and not logins
-        print(f"Screenshot  {path}", flush=True)
-        print("Check for Filtered visits and Mini, then close Quick Look to clean up.", flush=True)
-        subprocess.run(["/usr/bin/qlmanage", "-p", path], check=True)
+
+            def call(thread, tool="navigate"):
+                return str(client.request("mcpServer/tool/call", {
+                    "threadId": thread, "server": "sm_browser", "tool": tool, "arguments": {}}))
+
+            one, two = first["thread_id"], other["thread_id"]
+            for thread in (one, two):
+                client.request("thread/resume", {"threadId": thread})
+                assert "1842 visits" in call(thread)
+            assert list(runtime.iterdir()) and list(second_runtime.iterdir())
+            core.close_research_thread(CHIEF, two)
+            assert "1842 visits" not in call(two)
+            assert "1842 visits" in call(one, "read_page")
+            assert not second_runtime.exists() and list(runtime.iterdir())
+            with config.edit_config(cfg.instance_dir / "config.toml") as doc:
+                doc["browser"]["origins"] = []
+            wait_for(lambda: not list(runtime.iterdir()))
+            assert "No approved browser sites" in call(one)
+        assert not hits and sessions == [""] * 4
+        assert COOKIE not in str((requests, core.store.events(), (cfg.instance_dir / "commands.jsonl").read_text()))
+        with Image.open(path) as screenshot:
+            assert screenshot.size == (1360, 900)
+            screenshot.verify()
         core.close_research_thread(CHIEF, first["thread_id"])
-        assert not path.exists() and profile.exists()
+        assert not path.exists() and not runtime.exists()

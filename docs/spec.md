@@ -433,9 +433,8 @@ The `sm-research` profile grants root read access to the shell and file tools.
 Ordinary files on the mini are available immediately, including paths in the framing,
 other worktrees, local sm records and uploads from Rex or Codex that arrive later.
 Keep credential exclusions together in `research_permissions.py`. They cover instance
-configs and role tokens, MCP configs and run bearers, diagnostic tokens, saved
-and temporary browser profiles, every
-thread’s private layer and read connection, SSH, GitHub, cloud, Codex and Claude
+configs and role tokens, MCP configs and run bearers, diagnostic tokens, disposable
+browser profiles, every thread’s private layer and read connection, SSH, GitHub, cloud, Codex and Claude
 credentials and other common login files. Deny directories and patterns so new
 credentials stay covered. At open and join check for linked credentials, including
 regular files with multiple names. Reject a redirected scratch directory, project
@@ -523,31 +522,28 @@ terminal join. Keep the same conversation. Wait for an owner with a different
 inventory to release the thread. Store the browser flag alongside the personal
 server map on open and each MCP change. An absent flag grants nothing.
 
-Justin alone sets `browser.declaration`, `browser.origins` and optional
-`browser.sign_in_origins` in private instance configuration. Read the
-repository-relative regular TOML blob up to 64 KiB at the last fetched
-`origin/<base_branch>`. Require `start` with a path, `origins` and optional
-`sign_in_origins`. Intersect each list independently. Require the start
-origin in the ordinary intersection. Match scheme, lowercase host and port
-exactly. Omit default ports. Use HTTPS except for HTTP on literal loopback.
-Approval covers all paths and the corresponding WS or WSS service. No
-wildcards, credentials, query or fragment in the declaration. Check access
-before open, enable and join, and on tool calls.
+Justin alone sets `browser.declaration` and `browser.origins` in private
+instance configuration. Read the repository-relative regular TOML blob up
+to 64 KiB at the last fetched `origin/<base_branch>`. Require `start` with
+a path and an `origins` list. Allow only the intersection of declared and
+approved origins. Require the start origin in that intersection. Match
+scheme, lowercase host and port exactly. Omit default ports. Use HTTPS
+except for HTTP on literal loopback. Approval covers all paths and the
+corresponding WS or WSS service. No wildcards, credentials, query or
+fragment in the declaration. Check access before open, enable and join,
+and on tool calls.
 
-`sm -i <project> research-thread sign-in` opens a visible Playwright Chromium
-window on the mini. Only that window gets the extra sign-in origins.
-After Justin returns to the app and confirms in the terminal, atomically
-replace the mode-0600 `mcp-browser.json` with app cookies, local storage and
-IndexedDB. Use one writer per instance. Each browser gets a disposable copy
-in a private directory under `research-threads/browser/.codex`. Deny both
-locations across instances to interactive shell and file tools. At join,
-add missing browser denials to verified broad-read profiles. Preserve narrow
-legacy profiles. Never put credentials in settings, arguments, events, logs
-or errors. Report sign-in failures with the command to sign in again.
+Use a fresh Chromium headless shell on the mini for each browser session.
+Require a deployment reachable without an interactive login. Stop on a
+sign-in prompt and report the limitation. Keep browser state disposable
+in the thread’s `.codex/browser` directory. Deny that location across instances
+to interactive shell and file tools. At join, add missing browser denials
+to verified broad-read profiles. Preserve narrow legacy profiles. Keep
+cookies and credentials out of settings, arguments, events, logs and errors.
 
 Start the Playwright worker, driver and Chromium helpers under one macOS
-Seatbelt policy. Require direct TCP and UDP probes to fail before sending
-profile data over stdin. Allow outbound TCP only to the per-session sm proxy.
+Seatbelt policy. Require direct TCP and UDP probes to fail before starting
+Chromium. Allow outbound TCP only to the per-session sm proxy.
 Terminate CONNECT locally with a disposable key pinned in Chromium. Check each
 origin before DNS. Check the inner Host, rebuild the HTTP request and verify
 upstream TLS for the approved host. Only a WebSocket handshake can upgrade
@@ -559,11 +555,11 @@ Reserve `sm_browser` for a fixed local stdio server. Require exact configuration
 connected tools and no resources on open and join. Allow only `navigate`,
 `read_page`, `screenshot`, `click` and `type_text`. Discovery starts no browser.
 Check the open grant at use and stop live browsers on closure, including app
-clients. Closing keeps the instance login. Never expose code execution, local
+clients. Never expose code execution, local
 file URLs, file uploads, downloads, storage or cookies. Write new PNGs only
 in scratch with generated names. Treat pages as untrusted evidence and keep
 app data out of web searches and outside requests. Instruct the agent to
-inspect only. Clicks can still change app data. Recommend a view-only account.
+inspect only. Clicks can still change app data. Prefer an isolated or read-only deployment.
 
 #### Personal MCP servers
 

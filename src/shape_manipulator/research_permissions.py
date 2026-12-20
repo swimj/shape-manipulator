@@ -13,7 +13,7 @@ from .core import HandleError
 CONNECTION = "reads.json"
 # Keep future files covered too, in particular short-lived assignment bearers,
 # atomic config replacements and sessions opened while this one is running.
-_BROWSER = (browser_sites.PROFILE, browser_sites.RUNTIME, browser_sites.RUNTIME + "/**")
+_BROWSER = (f"research-threads/*/{browser_sites.RUNTIME}/**",)
 _INSTANCE = (
     *_BROWSER,
     "config.toml", "tmp????????", diagnostics.TOKEN_FILE, "mcp-*.json", "runs/*.mcp.json",
@@ -39,25 +39,19 @@ def browser_path(path: str) -> bool:
     return any(path.endswith("/" + name) for name in _BROWSER)
 
 
-def _check_links(path: Path, *, runtime: bool = False) -> None:
+def _check_links(path: Path) -> None:
     # A second name for a protected inode defeats path-based sandbox rules.
     # Inspect metadata only, never the credential contents.
     try:
         info = path.lstat()
     except FileNotFoundError:  # Rotating credentials and short-lived run files.
         return
-    # Chrome creates process locks and socket aliases in a disposable
-    # data directory. Still inspect every regular file for extra names.
-    if runtime and stat.S_ISLNK(info.st_mode) and path.name in (
-            "SingletonCookie", "SingletonLock", "SingletonSocket", "RunningChromeVersion"):
-        return
     if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
         raise HandleError(f"Linked research credential path: {path}. Remove the link and retry.")
     if stat.S_ISDIR(info.st_mode):
-        runtime = runtime or path.as_posix().endswith("/" + browser_sites.RUNTIME)
         try:
             for child in path.iterdir():
-                _check_links(child, runtime=runtime)
+                _check_links(child)
         except FileNotFoundError:
             pass
 

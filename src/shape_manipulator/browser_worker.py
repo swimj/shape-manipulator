@@ -1,4 +1,4 @@
-"""The sandboxed Playwright process. Only the sign-in window can return storage state."""
+"""Run a single disposable headless page inside the macOS network sandbox."""
 
 import asyncio
 import base64
@@ -21,7 +21,6 @@ class Window:
     def __init__(self, settings):
         self.start = settings["start"]
         self.allowed = set(settings["origins"])
-        self.visible = settings["visible"]
         self.expired = False
         self.blocked = set()
 
@@ -59,7 +58,7 @@ class Window:
         self.browser = await chromium.launch(
             # Chromium helpers inherit sm's process-wide Seatbelt policy.
             # macOS can refuse a second Seatbelt initialization in a helper.
-            channel="chromium", chromium_sandbox=False, headless=not self.visible,
+            chromium_sandbox=False, headless=True,
             proxy={"server": f"http://127.0.0.1:{settings['port']}"},
             args=["--ignore-certificate-errors-spki-list=" + settings["pin"],
                   "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
@@ -67,21 +66,16 @@ class Window:
                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
         )
         self.context = await self.browser.new_context(
-            storage_state=settings["state"], accept_downloads=False, service_workers="block",
+            accept_downloads=False, service_workers="block",
             viewport={"width": 1360, "height": 900},
         )
         self.context.set_default_timeout(5000)
         self.page = await self.context.new_page()
         self.context.on("response", self.observe)
-        if self.visible:
-            # Leave all site refusals to the proxy so the terminal can
-            # report them while Justin is still in the window.
-            await self.goto(self.start)
-        else:
-            await self.context.route("**/*", self.route)
-            self.page.on("websocket", self.websocket)
-            self.context.on("page", lambda page: asyncio.create_task(page.close()))
-            self.page.on("filechooser", lambda chooser: asyncio.create_task(chooser.set_files([])))
+        await self.context.route("**/*", self.route)
+        self.page.on("websocket", self.websocket)
+        self.context.on("page", lambda page: asyncio.create_task(page.close()))
+        self.page.on("filechooser", lambda chooser: asyncio.create_task(chooser.set_files([])))
 
     async def goto(self, url):
         self.check(url)
@@ -103,11 +97,6 @@ class Window:
         return locator
 
     async def action(self, action, **args):
-        if self.visible:
-            if action != "save" or self.check(self.page.url) not in args["app_origins"] or await self.signed_out():
-                raise BrowserError("Return to the signed-in app before saving.")
-            return {"state": await self.context.storage_state(indexed_db=True)}
-
         if action == "navigate":
             await self.goto(args["url"] or self.start)
         else:
