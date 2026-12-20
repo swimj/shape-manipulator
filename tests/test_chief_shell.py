@@ -319,7 +319,118 @@ def test_main_agent_shell_and_file_hooks(instance):
     assert hook(launch, "Grep", {"path": "memory", "pattern": "chief"}).returncode == 2
 
 
-def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monkeypatch, capsys):
+def test_installed_sm_read_paths(instance, tmp_path, monkeypatch):
+    home, cfg = instance
+    uv = tmp_path / "uv"
+    tool = uv / "tools/shape-manipulator"
+    base = uv / "python/cpython-3.12.16"
+    alias = base.with_name("cpython-3.12")
+    intermediate = base.with_name("current")
+    for folder in (tool, base, uv / "tools/other", uv / "python/cpython-3.13"):
+        (folder / "bin").mkdir(parents=True)
+    (base / "bin/python3.12").touch()
+    intermediate.symlink_to(base.name)
+    alias.symlink_to(intermediate.name)
+    python = tool / "bin/python"
+    python.symlink_to("../../../python/cpython-3.12/bin/python3.12")
+    sm = tool / "bin/sm"
+    sm.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(sm.parent))
+    monkeypatch.setattr(sys, "prefix", str(tool))
+    monkeypatch.setattr(sys, "base_prefix", str(base))
+    monkeypatch.setattr(sys, "executable", str(python))
+
+    def reads(hosted):
+        launch = cli.chief_launch_config(cfg, home, hosted=hosted)
+        paths = list(map(Path, launch.settings["sandbox"]["filesystem"]["allowRead"]))
+        assert not any(path in uv.parents for path in paths)
+        return paths
+
+    paths = reads(False)
+    assert paths == reads(True)
+    assert {path for path in paths if path.is_relative_to(uv)} == {tool, base, alias, intermediate, sm}
+    assert len(paths) == len(set(paths))
+    # A subsequent launch can have a direct interpreter and no aliases.
+    python.unlink()
+    python.symlink_to(base / "bin/python3.12")
+    alias.unlink()
+    intermediate.unlink()
+    assert reads(False) == [path for path in paths if path not in (alias, intermediate)]
+
+
+@pytest.fixture
+def installed_sm(tmp_path, monkeypatch):
+    """A uv-style console script and venv using the test runner's packages."""
+    tool = tmp_path / "tools/shape-manipulator"
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    alias = tmp_path / "python" / f"cpython-{version}"
+    alias.parent.mkdir()
+    alias.symlink_to(Path(sys.base_prefix).resolve())
+    python = tool / "bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(alias / Path(sys.executable).resolve().relative_to(alias.resolve()))
+    (tool / "pyvenv.cfg").write_text(f"home = {alias}/bin\ninclude-system-site-packages = false\n")
+    packages = Path(f"lib/python{version}/site-packages")
+    (tool / packages).parent.mkdir(parents=True)
+    (tool / packages).symlink_to(Path(sys.prefix) / packages)
+    sm = tool / "bin/sm"
+    sm.write_text(f"#!{python}\nfrom shape_manipulator.cli import main\nraise SystemExit(main())\n")
+    sm.chmod(0o755)
+    entry = tmp_path / "bin/sm"
+    entry.parent.mkdir()
+    entry.symlink_to(sm)
+    monkeypatch.setenv("PATH", str(entry.parent) + os.pathsep + os.environ["PATH"])
+    return python, alias
+
+
+def test_installed_sm_in_macos_sandbox(instance, tmp_path, monkeypatch, installed_sm):
+    if sys.platform != "darwin":
+        pytest.skip("requires macOS sandbox-exec")
+
+    home, cfg = instance
+    python, alias = installed_sm
+    with chief_config.listen(home) as endpoint:
+        with monkeypatch.context() as installed:
+            installed.setattr(sys, "executable", str(python))
+            installed.setattr(sys, "prefix", str(python.parent.parent))
+            launch = cli.chief_launch_config(cfg, home, read_socket=endpoint)
+        # Match Claude's Seatbelt read rules for a denied home with literal exceptions.
+        # Keep the test runner's packages and the system runtime outside that home.
+        sandbox = launch.settings["sandbox"]
+        reads = sandbox["filesystem"]["allowRead"]
+        socket, = sandbox["network"]["allowUnixSockets"]
+        profile = [
+            "(version 1)", "(allow default)", "(deny file-write*)", "(deny network*)",
+            "(allow system-socket (socket-domain AF_UNIX))",
+            f"(allow network-outbound (remote unix-socket (subpath {json.dumps(socket)})))",
+            f"(deny file-read* (subpath {json.dumps(str(tmp_path))}))",
+            "(allow file-read-metadata (vnode-type DIRECTORY))",
+        ]
+        # Never fall through to a different sm on PATH if this one cannot start.
+        env = {**os.environ, **launch.settings["env"], "PATH": str(tmp_path / "bin")}
+
+        def run(paths, *command):
+            grants = [f"(allow file-read* (subpath {json.dumps(path)}))" for path in paths if "*" not in path]
+            return subprocess.run(["/usr/bin/sandbox-exec", "-p", "\n".join(profile + grants), *command],
+                                  env=env, cwd=launch.cwd, capture_output=True, text=True, timeout=15)
+
+        probe = run(reads, "/usr/bin/true")
+        if "sandbox_apply: Operation not permitted" in probe.stderr:
+            pytest.skip("macOS refused a nested sandbox-exec. Run this test outside the agent sandbox.")
+        assert probe.returncode == 0, probe.stderr
+
+        # The same entry point must fail when only the alias grant is removed.
+        assert run([p for p in reads if p != str(alias)], "/bin/sh", "-c", "sm --version").returncode != 0
+        for command, expected in [
+            ("sm --version", "sm "), ("sm status", "demo: 0 ideas"),
+            ("sm chief-tokens --days 7 --json", '"summary"'),
+        ]:
+            result = run(reads, "/bin/sh", "-c", command)
+            assert result.returncode == 0, result.stderr
+            assert expected in result.stdout
+
+
+def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monkeypatch, capsys, installed_sm):
     home, cfg = instance
     config.init(home.parent / "delta/config.toml", project_name="delta")
     monkeypatch.chdir(tmp_path)
@@ -336,8 +447,7 @@ def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monk
         (work / "output").touch()
 
         def sm(*args, code=0):
-            result = subprocess.run([sys.executable, "-I", "-m", "shape_manipulator.cli", *args],
-                                    text=True, env=env, capture_output=True, timeout=15)
+            result = subprocess.run(["sm", *args], text=True, env=env, capture_output=True, timeout=15)
             assert result.returncode == code, result.stderr
             assert not any(token in result.stdout + result.stderr for token in cfg.tokens.values())
             return result.stderr if code else result.stdout
