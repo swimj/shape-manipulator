@@ -1624,6 +1624,10 @@ def test_compact_reads_over_mcp(tmp_path):
         assert row["handle"] == packet["handle"]
         assert read("packet_get", id=row["handle"])["items"][0]["truncated"] == ["text"]
         assert read("packet_get", id=row["id"], full=True)["items"][0]["text"] == text
+        current = read("packet_get", id=row["handle"], view="current")
+        assert current["id"] == row["id"] and "items" not in current
+        invalid = call(cfg, "chief", "packet_get", {"id": row["id"], "view": "unknown"})
+        assert invalid.is_error and "full or current" in invalid.content[0].text
         point = read("status")["through_seq"]
         core.packet_decide(Caller("chief", "human:app"), row["id"], "go", text)
         assert read("status", since_seq=point)["app_actions_since_last_look"]

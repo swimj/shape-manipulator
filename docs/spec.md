@@ -180,7 +180,7 @@ by ID, handle and title, with its state, partial flag and creation and retiremen
 sequences. The item’s `packet_id` names its newest live link, falling back to its
 newest link. `item_get.packet` summarizes that packet. `linked_items` includes items
 on live packets even when a blocked hand-off's full brief is outside the pass.
-`packet_get` and the shaper's active packets list their `partial_item_ids`.
+The default `packet_get` view and the shaper's active packets list their `partial_item_ids`.
 
 ### Intake labels
 
@@ -1368,6 +1368,22 @@ decision or re-hold. This lookup skips observation and cursor updates. Only the
 chief can retrieve app and hold notices. A peek at an unrecorded release uses the
 original hold sequence. A full digest has the same cursor rules as a compact one.
 
+Skip packet lookup when catch-up, `status` or the result of a write already answers
+the question. For progress use `packet_get(id, view="current")`. It returns identity,
+title, state, execution and route settings, parent ID, PR link and state, relevant
+worktree and any active stop or failure. A blocked packet includes its question,
+stop sequence and `reply_queued` using the same rule as `status.awaiting_resume`.
+Show the answer's label or delivery issue when present. Mark shortened prose
+with an ellipsis and `truncated`. The `more` hint names omissions and the full read.
+Skip source items and histories. For a merged packet, read its `packet_merged`
+event and include the recorded `completion` fields `summary`, `changes`, `decisions`,
+`follow_ups` and `attention_reason` when present. Keep the outcome intact even
+when it takes the result over the usual 2 KiB.
+
+All roles default to `view="full"`. Use it to review a brief, read a PR feedback
+reply or check a guidance receipt. The separate `full=true` flag expands source
+items in this view only. Reject other view names with both choices.
+
 `item_list` and `packet_list` return `items` or `packets` in ascending creation
 sequence, `total` across all matching pages and `next_after`. Keep the filters and
 pass `next_after` as `after` until null. The default limit is 20 and the maximum
@@ -1451,7 +1467,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
 | `item_list(state?, label?, after?, limit?, full?)` / `item_get(id, after?)` | chief, shaper, research | List intake previews with state, labels and hold dates. Full reads include text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
 | `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
-| `packet_get(id, full?, after?)` | all MCP roles | Read a packet by full id or handle, including its full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
+| `packet_get(id, full?, after?, view?)` | all MCP roles | Read by full id or handle. Use `view="current"` for progress and merge outcomes. The default includes the full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
 | `packet_list(state?, after?, limit?, full?)` | chief, shaper, compactor, research | Page through unfinished packets or a single state. Use `full=true` for detailed summaries including decision notes |
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred hand-off before go. |
