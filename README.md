@@ -520,6 +520,10 @@ Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For
 
 ## On the laptop
 
+The [shared browser proposal](docs/shared-browser-design.md) explores how to
+point out a problem in a MacBook tab to a research thread running on the mini.
+This is a design for future work.
+
 Download the Mac app ZIP from the most recent GitHub Release that includes it, unzip it on the laptop, and move **Shape Manipulator.app** to Applications. The app and server can have different release numbers. The app supports Intel and Apple silicon on macOS 14 or later. This personal build is ad-hoc signed. A downloaded copy that macOS asks you to approve can be opened through Privacy & Security after the first launch attempt. For development builds, run `macos/build.sh` on a Mac with the Xcode Command Line Tools.
 
 Development and release builds copy the full icon from `macos/Tangram.icns`. To change the icon, edit `macos/Tangram.swift`, run `macos/make_icon.py` on a Mac and commit both files.
