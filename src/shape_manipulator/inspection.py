@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
@@ -150,6 +151,29 @@ def event_page(store: Store, kinds: list[str], subject: str | None, after: int, 
     if paged:
         result["total"] = store.query_one("SELECT count(*) FROM events WHERE 1" + filters, params)[0]
     return result
+
+
+def interpreter_links() -> list[Path]:
+    """Collect the link names Seatbelt checks on the way to sm's Python."""
+    executable = Path(sys.executable)
+    if not executable.is_absolute() or not executable.is_file():
+        return []
+    # A link target can itself contain a directory link (uv's minor-version
+    # alias). Expand components in order, including .. relative to each link.
+    pending = list(reversed(executable.parts))
+    path = Path()
+    links = []
+    while pending:
+        part = pending.pop()
+        path = path.parent if part == ".." else path / part
+        if path.is_symlink():
+            # Bound the walk even if an upgrade changes the links mid-launch.
+            if len(links) >= 40:
+                return []
+            links.append(path)
+            pending.extend(reversed(path.readlink().parts))
+            path = path.parent
+    return links
 
 
 @contextmanager

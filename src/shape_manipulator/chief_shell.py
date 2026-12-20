@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from . import chief_config, chief_copy, chief_reads, command_log, handin_files
+from . import chief_config, chief_copy, chief_reads, command_log, handin_files, inspection
 from .config import Config
 from .dispatch import run_cmd
 
@@ -20,29 +20,6 @@ if TYPE_CHECKING:
     from .chief_reads import ReadScope
 
 ALLOWED_DOMAINS = ("pypi.org", "files.pythonhosted.org")
-
-
-def _interpreter_links() -> list[Path]:
-    """Collect the link names Seatbelt checks on the way to sm's Python."""
-    executable = Path(sys.executable)
-    if not executable.is_absolute() or not executable.is_file():
-        return []
-    # A link target can itself contain a directory link (uv's minor-version
-    # alias). Expand components in order, including .. relative to each link.
-    pending = list(reversed(executable.parts))
-    path = Path()
-    links = []
-    while pending:
-        part = pending.pop()
-        path = path.parent if part == ".." else path / part
-        if path.is_symlink():
-            # Bound the walk even if an upgrade changes the links mid-launch.
-            if len(links) >= 40:
-                return []
-            links.append(path)
-            pending.extend(reversed(path.readlink().parts))
-            path = path.parent
-    return links
 
 
 def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
@@ -91,7 +68,7 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     ]
     prefixes = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
     readable = [str(prefix) for prefix in prefixes]
-    for link in _interpreter_links():
+    for link in inspection.interpreter_links():
         if not any(link.is_relative_to(root) for root in prefixes) and not any(c in str(link) for c in "*?["):
             readable.append(str(link))
     readable.extend([str(Path(__file__).resolve().parent), str(home / "runs/*.log"), str(home / "runs/*.activity.jsonl")])

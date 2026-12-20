@@ -8,11 +8,15 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "certifi>=2025.1.31",
     "claude-agent-sdk>=0.2.194",
+    "cryptography>=46",
+    "h11>=0.16.0",
     "httpx2>=2.16.2",
     "jsonschema>=4.26.0",
     "mcp[cli]>=2.3.0",
     "pillow>=13.0.0",
+    "playwright>=1.66.1,<1.67",
     "tomlkit>=0.15.3",
     "websockets>=15",
 ]

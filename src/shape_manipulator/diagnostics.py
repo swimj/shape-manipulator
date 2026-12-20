@@ -70,12 +70,12 @@ def validate_settings(settings: dict) -> dict:
     return settings
 
 
-def _declaration(cfg: Config) -> dict:
+def read_declaration(cfg: Config, declaration: str, kind: str) -> dict:
     """Read a bounded regular blob by object ID, never the checkout or a symlink."""
     repo = cfg.project.get("repo_path")
     if not repo:
-        raise DiagnosticError("Set project.repo_path to read the diagnostic declaration")
-    path = str(Path(cfg.diagnostics["declaration"]))
+        raise DiagnosticError(f"Set project.repo_path to read the {kind} declaration")
+    path = str(Path(declaration))
 
     def git(*args):
         return subprocess.run(
@@ -85,16 +85,16 @@ def _declaration(cfg: Config) -> dict:
 
     try:
         entry = git("ls-tree", "-lz", "--full-tree", f"refs/remotes/origin/{cfg.base_branch}", "--", path)
-        mode, kind, oid, size = entry.split(b"\t", 1)[0].split()
-        if mode not in (b"100644", b"100755") or kind != b"blob" or int(size) > MAX_FILE:
+        mode, object_type, oid, size = entry.split(b"\t", 1)[0].split()
+        if mode not in (b"100644", b"100755") or object_type != b"blob" or int(size) > MAX_FILE:
             raise ValueError
         data = git("cat-file", "blob", oid.decode("ascii"))
     except (OSError, ValueError, subprocess.SubprocessError):
-        raise DiagnosticError("Expected a regular diagnostic declaration up to 64 KiB on the fetched origin base") from None
+        raise DiagnosticError(f"Expected a regular {kind} declaration up to 64 KiB on the fetched origin base") from None
     try:
         return tomllib.loads(data.decode())
     except (ValueError, RecursionError):
-        raise DiagnosticError("Invalid TOML in the diagnostic declaration") from None
+        raise DiagnosticError(f"Invalid TOML in the {kind} declaration") from None
 
 
 def _text(value) -> bool:
@@ -104,7 +104,7 @@ def _text(value) -> bool:
 def _endpoints(cfg: Config) -> dict:
     if not cfg.diagnostics:
         raise DiagnosticError("No diagnostics declared for this instance")
-    endpoints = _declaration(cfg)
+    endpoints = read_declaration(cfg, cfg.diagnostics["declaration"], "diagnostic")
     if not endpoints:
         raise DiagnosticError("The diagnostic declaration is empty")
     for name, spec in endpoints.items():
