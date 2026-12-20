@@ -105,7 +105,7 @@ def expires(at: datetime, reading: dict) -> datetime:
     return deadline
 
 
-def classify(reading: dict) -> tuple[str, bool]:
+def classify(reading: dict) -> tuple[str, bool | None]:
     """Return the subscription state and whether there is an early warning."""
     windows = reading["windows"]
     evidence = [row for name, row in windows.items() if name != "overage"]
@@ -115,12 +115,12 @@ def classify(reading: dict) -> tuple[str, bool]:
             r.get("status") == "rejected" or _band(r) == "full" for r in evidence):
         return "at_limit", False
     near = any(r.get("status") == "allowed_warning" or _band(r) == "near" for r in evidence)
-    if reading.get("status") == "unknown" or reading.get("rate_limit_type") == "unknown":
-        return "unknown", near
-    if (reading.get("status") in ("allowed", "allowed_warning") and reading.get("rate_limit_type") != "overage"
-            or all("used_percentage" in windows.get(name, {}) for name in WINDOWS)):
+    unfamiliar = reading.get("rate_limit_type") == "unknown" or any(r.get("status") == "unknown" for r in evidence)
+    allowed = reading.get("status") in ("allowed", "allowed_warning") and reading.get("rate_limit_type") != "overage"
+    measured = all("used_percentage" in windows.get(name, {}) for name in WINDOWS)
+    if not unfamiliar and (allowed or measured):
         return "not_at_limit", near
-    return "unknown", near
+    return "unknown", True if near else None
 
 
 def _changed(db, client: str, reading: dict, at: datetime) -> bool:

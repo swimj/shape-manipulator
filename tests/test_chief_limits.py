@@ -89,12 +89,26 @@ def test_bad_limit_values_are_not_copied_or_counted_as_below():
         overage_status={"SECRET": 1}, overage_resets_at=-1,
         raw={"isUsingOverage": "SECRET", "unifiedWindows": {"seven_day": {}, "five_hour": "SECRET"}}))
     assert reading == dict(status="unknown", rate_limit_type="unknown", overage_status="unknown", windows={})
-    assert chief_limits.classify(reading) == ("unknown", False)
+    assert chief_limits.classify(reading) == ("unknown", None)
     for bad in (None, False, "100", -1, 101, float("inf"), float("nan")):
         partial = chief_limits.terminal({"rate_limits": {
             "five_hour": {"used_percentage": bad}, "seven_day": {"used_percentage": 45}}})
         assert partial == {"windows": {"seven_day": {"used_percentage": 45}}}
-        assert chief_limits.classify(partial) == ("unknown", False)
+        assert chief_limits.classify(partial) == ("unknown", None)
+
+
+@pytest.mark.parametrize("info, state, near", [
+    (RateLimitInfo("allowed", overage_status="rejected"), "not_at_limit", False),
+    (RateLimitInfo("allowed_warning", overage_status="allowed"), "not_at_limit", True),
+    (RateLimitInfo("allowed", raw={"isUsingOverage": True}), "at_limit", False),
+    (RateLimitInfo("rejected", overage_status="allowed"), "at_limit", False),
+    (RateLimitInfo("allowed", rate_limit_type="overage"), "unknown", None),
+    (RateLimitInfo("allowed", raw={"unifiedWindows": {"five_hour": {"status": "unfamiliar"}}}), "unknown", None),
+])
+def test_overage_availability_is_distinct_from_usage(info, state, near):
+    reading = chief_limits.hosted(info)
+    assert chief_limits.classify(reading) == (state, near)
+    assert reading.get("is_using_overage") is info.raw.get("isUsingOverage")
 
 
 def test_host_never_waits_for_or_relays_recorder_failure(tmp_path, monkeypatch):

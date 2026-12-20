@@ -2,13 +2,14 @@ import json
 import os
 import re
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from claude_agent_sdk import RateLimitInfo
 
-from shape_manipulator import chief_attach, chief_tokens, chief_usage, cli, config, overview
+from shape_manipulator import chief_attach, chief_limits, chief_tokens, chief_usage, cli, config, overview
 from shape_manipulator.core import Caller, Core
 from shape_manipulator.store import Store
 
@@ -520,8 +521,92 @@ def test_large_rewrite_costs_by_day_and_gap(instance):
     check(rewrites["range"], 1.000995, 1, (2, 60_000, .30), (2, 80_000, .49))
     text = chief_tokens.render(report)
     assert "20,000 tokens" in text and "1 smaller left out" in text
+    assert "Claude usage limit unknown throughout this range" in text
+    assert rewrites["range"]["by_limit"] == dict(at_limit=0, not_at_limit=0, unknown=4)
+    assert all(row["limit_state"] == "unknown" for row in report["timeline"])
     assert text.count("likely expiry after") == 5
     assert "$0.790000" in text and "78.9%" in text
+
+
+def test_limit_timeline_across_clients_and_replay(instance, capsys):
+    store, home, projects = instance
+    cwd, db = home / "chief-code", Path(store.path)
+
+    def stamp(time):
+        return "2026-11-27T" + time + "Z"
+
+    def observe(time, percent):
+        reading = chief_limits.terminal({"rate_limits": {
+            "five_hour": {"used_percentage": percent}, "seven_day": {"used_percentage": 50}}})
+        chief_limits.record(db, "terminal", reading, datetime.fromisoformat(stamp(time)))
+
+    observe("11:55:01", 88)
+    hosted = chief_limits.hosted(RateLimitInfo("rejected", rate_limit_type="seven_day", overage_status="allowed",
+                                               raw={"isUsingOverage": True}))
+    chief_limits.record(db, "hosted", hosted, datetime.fromisoformat(stamp("12:01:00")))
+    observe("12:06:00", 100)
+    append(transcript(projects, cwd),
+           cache_call(cwd, "start", stamp("11:50:00"), short=25_000),
+           cache_call(cwd, "prior", stamp("11:55:00"), short=25_000),
+           cache_call(cwd, "near", stamp("12:05:00"), short=25_000),
+           cache_call(cwd, "switch", stamp("12:10:00"), hour=25_000))
+    append(transcript(projects, cwd, "host"),
+           {"type": "agent-setting", "agentSetting": "chief"},
+           dict(cache_call(cwd, "other", stamp("11:56:00"), short=25_000), entrypoint="sdk-py"),
+           dict(cache_call(cwd, "full", stamp("12:01:00"), short=25_000), entrypoint="sdk-py"))
+    chief_usage.record(store, home)
+    report = chief_tokens.report(db, 1, date(2026, 11, 27))
+    timeline = report["timeline"]
+    assert [row.get("id", row["kind"]) for row in timeline] == [
+        "start", "prior", "limit", "other", "limit", "full", "near", "limit", "switch"]
+    assert [row["limit_state"] for row in timeline] == [
+        "unknown", "unknown", "not_at_limit", "unknown", "at_limit", "at_limit",
+        "not_at_limit", "at_limit", "at_limit"]
+    assert timeline[6]["near_limit"] and timeline[6]["client"] == "terminal"
+    assert timeline[4]["is_using_overage"] and timeline[5]["client"] == "hosted"
+    assert timeline[-1]["lifetime_switch"]["from"] == "5m" and timeline[-1]["expiry_gap_s"] == 300
+    counts = dict(at_limit=2, not_at_limit=1, unknown=1)
+    assert report["rewrites"]["range"]["by_limit"] == counts
+    assert report["rewrites"]["daily"]["2026-11-27"]["by_limit"] == counts
+    text = chief_tokens.render(report)
+    assert text.index("likely expiry after 300s  prior") < text.index("5h 88%") < text.index("overage allowed")
+    assert text.index("usage credits in use (reported)") < text.index("5h 100%") < text.index("cache lifetime 5m → 1h")
+    assert "near limit" in text and "usage credits unknown" in text
+    assert "Not at limit" in text and "Unknown" in text
+    store.rebuild_index()
+    assert store.verify() == []
+    assert cli.main(["chief-tokens", "--days", "100000", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["timeline"] == timeline
+
+
+def test_limit_reading_across_midnight_reset_and_silence(instance):
+    store, home, projects = instance
+    cwd, db = home / "chief-code", Path(store.path)
+    reset = int(datetime.fromisoformat("2026-11-28T00:05:00Z").timestamp())
+    for stamp, percent, deadline in [("2026-11-27T23:57:00Z", 100, reset),
+                                     ("2026-11-28T00:06:00Z", 10, reset + 5 * 3600)]:
+        reading = chief_limits.terminal({"rate_limits": {
+            "five_hour": {"used_percentage": percent, "resets_at": deadline},
+            "seven_day": {"used_percentage": 10}}})
+        chief_limits.record(db, "terminal", reading, datetime.fromisoformat(stamp))
+    append(transcript(projects, cwd),
+           cache_call(cwd, "prior", "2026-11-27T23:55:00Z", short=25_000),
+           cache_call(cwd, "midnight", "2026-11-28T00:00:00Z", short=25_000),
+           cache_call(cwd, "reset", "2026-11-28T00:05:00Z", short=25_000),
+           cache_call(cwd, "fresh", "2026-11-28T00:10:00Z", short=25_000),
+           cache_call(cwd, "silent", "2026-11-28T01:06:00Z", short=25_000))
+    chief_usage.record(store, home)
+    report = chief_tokens.report(db, 1, date(2026, 11, 28))
+    initial = report["limits"]["initial"]
+    assert initial["terminal"]["valid_until"] == "2026-11-28T00:05:00.000000Z"
+    assert initial["hosted"]["limit_state"] == "unknown"
+    assert [r["limit_state"] for r in report["timeline"]] == [
+        "at_limit", "unknown", "not_at_limit", "not_at_limit", "unknown"]
+    assert report["rewrites"]["range"]["by_limit"] == dict(at_limit=1, not_at_limit=1, unknown=2)
+    assert "5h 100% resets 2026-11-28 00:05:00Z" in chief_tokens.render(report)
+    old = chief_tokens.report(db, 1, date(2026, 11, 26))
+    assert not old["timeline"] and "Claude usage limit unknown" in chief_tokens.render(old)
+    assert all(v["limit_state"] == "unknown" for v in old["limits"]["initial"].values())
 
 
 def test_switches_and_rapid_second_writes_across_window(instance):

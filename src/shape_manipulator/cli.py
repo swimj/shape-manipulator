@@ -2039,8 +2039,8 @@ def build_parser() -> argparse.ArgumentParser:
     command("record-chief", "one instance", "record chief usage and backfill transcript measurements"
             ).set_defaults(func=cmd_record_chief)
 
-    p = command("chief-tokens", "one instance", "chief tool bytes, input tokens, cache reuse and estimated cost",
-                description="Read main chief measurements collected hourly by record-chief. Show largest results, "
+    p = command("chief-tokens", "one instance", "chief tokens, Claude limits, cache reuse and estimated cost",
+                description="Compare live Claude usage limit changes with hourly record-chief measurements. Show largest results, "
                 "median and p90 input, session starts, compactions, rapid refill, likely cache expiry, "
                 "large rewrite costs and cache lifetime switches.")
     p.add_argument("--days", type=int, default=30, metavar="N", help="UTC calendar days including today (default 30)")
