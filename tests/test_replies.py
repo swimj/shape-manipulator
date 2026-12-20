@@ -41,6 +41,7 @@ def check(work, seq, *, label=None, issue=None):
     assert packet.get("reply_label") == label and packet.get("reply_issue") == issue
     assert (heartbeat(cfg)["needs_you"] == empty) == bool(label)
     page = chief_events.notice_page(cfg, 0, 100, waiting_only=True)
+    assert [row["kind"] for row in page["attention"]] == (["reply"] if issue else [])
     assert page["waiting_seqs"] == [n["seq"] for n in page["notices"]] == ([] if label else [seq])
     for full in (True, False):
         digest = core.status(CHIEF, peek=True, full=full)

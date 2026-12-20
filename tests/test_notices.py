@@ -93,7 +93,7 @@ def test_read_only_pages_cross_silent_events(store, capsys, tmp_path):
         second = page(first["through_seq"])
         assert second["through_seq"] == 53 and not second["has_more"]
         assert [n["seq"] for n in second["notices"]] == [52]
-        assert page(52) == {"through_seq": 53, "has_more": False, "notices": [], "waiting_seqs": []}
+        assert page(52) == {"through_seq": 53, "has_more": False, "notices": [], "waiting_seqs": [], "attention": []}
     assert store.max_seq() == 54 and store.get_cursor("chief") == 1
     assert not (tmp_path / "commands.jsonl").exists()
     assert cli.main(["notices", "--after", "-1"]) == 2
@@ -188,3 +188,40 @@ def test_waiting_requests_match_exact_stop_plan_and_feedback_turn(store):
     waiting(plan.seq)
     store.append("run_joined", subject="pkt_bb", actor="test")
     waiting()
+
+
+def test_banner_metadata_is_current_and_inbox_only(store):
+    def add(kind, packet="pkt_aa", **payload):
+        return store.append(kind, subject=packet, actor="test", payload=payload).seq
+
+    def page(after=0):
+        return chief_events.notice_page(config.load(), after, 100)
+
+    proposal = add("packet_proposed", handle="aa")
+    add("packet_discuss")
+    add("packet_revised")
+    add("packet_revised")
+    assert page()["notices"][1]["decision_seq"] == proposal
+    assert "decision_seq" not in page()["notices"][2]
+    add("packet_go")
+    add("packet_proposed", "pkt_bb", handle="bb", builds_on="pkt_aa", execution="attached")
+    add("packet_go", "pkt_bb")
+    last = add("run_failed", reason="private")
+    issue, = page(last)["attention"]
+    assert issue["packet_id"] == "pkt_bb" and issue["kind"] == "parent"
+    stop = add("run_blocked", "pkt_bb", stop_reason="parent_closed")
+    issue, = page(stop)["attention"]
+    assert issue["kind"] == "stop" and issue["key"] == str(stop)
+    add("run_blocked", "pkt_bb", stop_reason="plan_ready")
+    assert page(stop)["attention"] == [] and page(stop)["notices"][0]["execution"] == "attached"
+    add("pr_opened", "pkt_bb")
+    add("pr_restack_pending", "pkt_bb", attention=True, note="private")
+    assert page()["attention"][0]["kind"] == "restack"
+    add("pr_merge_blocked", "pkt_bb")
+    add("sync_scheduled", "", next_at="now")
+    add("sync_due", "", next_at="now")
+    assert all(n["actionable"] for n in page()["notices"][-2:])
+    add("packet_merged", "pkt_bb")
+    add("sync_held", "", next_at="later")
+    assert not any(n["actionable"] for n in page()["notices"][-3:-1])
+    assert "private" not in json.dumps(page())
