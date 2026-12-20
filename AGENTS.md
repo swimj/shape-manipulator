@@ -462,6 +462,7 @@ src/shape_manipulator/
   investigator_files.py  # investigator worktree reads and searches, paged service log
   chief_usage.py         # periodic chief transcript deltas, model pricing and code-read counts
   chief_measurements.py  # content-free transcript measurements and backfill
+  chief_limits.py        # live Claude usage windows and status changes for both chiefs
   chief_tokens.py        # read-only chief context and cost report
   completion.py          # completion records written by sm at merge
   prompts/               # role prompts, shipped in the package
@@ -1046,6 +1047,14 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   likely expiry on the timeline. Summarize writes of at least 20,000 tokens by
   gap, UTC day and range. Compare adjacent calls before filtering dates. Mark
   exclusive lifetime switches and likely repeated large writes within ten seconds.
+- **Claude usage limits.** Only the terminal chief gets the silent status line
+  in its launch settings. The host handles SDK limit events off the chat path.
+  Keep only known windows, percentages, resets, statuses and the explicit credit
+  flag. Append `chief_limit_changed` per client on changes, including crossings
+  at 80% and 100%, or renewed evidence after an hour. Never poll or backfill.
+  Match calls to their own client's latest observation through the earlier of
+  reset or one hour. Keep gaps unknown and count large rewrites by limit state.
+  See [Claude usage limits](docs/spec.md#claude-usage-limits).
 - **Chief CLI reads.** On each launch include sm's Python environment, resolved
   base installation and the interpreter's symlink chain in `allowRead`. Keep
   uv's minor-version alias and its target separate. Never grant the parent

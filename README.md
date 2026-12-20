@@ -288,11 +288,23 @@ how much context each measured shaper run received.
 
 Use `sm -i <project> chief-tokens --days 30` to see the main chief’s largest tool
 results in bytes, input tokens per call, estimated cost and compactions. The report
-groups large likely cache rewrites by UTC day and gap length. The timeline shows
-every likely expiry, cache lifetime switches and rapid second writes.
-Add `--calls` for the full timeline or `--json` for all measurements.
-The hourly recorder backfills surviving transcripts. Run `sm -i <project> record-chief`
-to refresh now. See [Chief context and cost](docs/spec.md#chief-context-and-cost).
+groups large likely cache rewrites by UTC day and gap length and counts how many
+occurred at the Claude usage limit, below it or with unknown status. The timeline
+puts limit changes beside likely expiries, cache lifetime switches and rapid
+second writes. Timing alone can't explain a rewrite. Add `--calls` for every call
+or `--json` for all measurements.
+
+The terminal chief uses a silent, session-only status line to read five-hour and
+seven-day usage after a subscription response. The Mac chief host uses Claude
+Agent SDK limit events. Only an explicit SDK flag confirms usage credits are in
+use. sm records changes in available windows, resets, status, overage and usage
+bands (below 80%, near from 80%, full at 100%). An SDK warning also counts as near.
+
+Each reading applies to that client until the next change, the first reset or
+one hour, whichever comes first. A fresh observation can then renew it. Gaps and
+past days without readings stay unknown. sm never polls for limits. The hourly
+recorder can backfill calls from surviving transcripts. Run `sm -i <project> record-chief`
+to refresh those now. See [Chief context and cost](docs/spec.md#chief-context-and-cost).
 
 Use `sm -i <project> config routes` to list hand-off models and efforts, with `default` first.
 Set any route with `sm -i <project> config routes.default MODEL --effort high`, replacing
