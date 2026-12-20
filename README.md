@@ -287,8 +287,10 @@ compares spend with wiki and backlog sizes, groups packet-linked costs by S/M/L,
 how much context each measured shaper run received.
 
 Use `sm -i <project> chief-tokens --days 30` to see the main chief’s largest tool
-results in bytes, input tokens per call, estimated cost, compactions and likely
-cache rewrites. Add `--calls` for the full timeline or `--json` for all measurements.
+results in bytes, input tokens per call, estimated cost and compactions. The report
+groups large likely cache rewrites by UTC day and gap length. The timeline shows
+every likely expiry, cache lifetime switches and rapid second writes.
+Add `--calls` for the full timeline or `--json` for all measurements.
 The hourly recorder backfills surviving transcripts. Run `sm -i <project> record-chief`
 to refresh now. See [Chief context and cost](docs/spec.md#chief-context-and-cost).
 

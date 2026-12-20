@@ -2036,7 +2036,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("chief-tokens", "one instance", "chief tool bytes, input tokens, cache reuse and estimated cost",
                 description="Read main chief measurements collected hourly by record-chief. Show largest results, "
-                "median and p90 input, session starts, compactions, rapid refill and likely cache expiry.")
+                "median and p90 input, session starts, compactions, rapid refill, likely cache expiry, "
+                "large rewrite costs and cache lifetime switches.")
     p.add_argument("--days", type=int, default=30, metavar="N", help="UTC calendar days including today (default 30)")
     p.add_argument("--calls", action="store_true", help="include each call's model, token counts and estimated cost")
     p.add_argument("--json", action="store_true", help="include every result and call as JSON (null means unknown)")

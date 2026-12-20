@@ -2302,6 +2302,25 @@ outside `chief-tokens`.
   portion covers the loss. Report the gap, estimated cost of all writes and estimated
   call cost. The transcript cannot prove the cause of a miss or isolate the cost of
   rewriting old content from the cost of adding new content.
+- Summarize likely expiries with **at least 20,000 tokens written** for each UTC
+  day with calls and the whole range. This cutoff separates small partial writes
+  from large rewrites in the recorded measurements. Count smaller expiries separately
+  and keep every expiry in the timeline. Show totals together and by gap, from five
+  minutes up to but excluding one hour, and one hour or more. For each group give
+  the call count, all tokens written, their estimated cost and its share of the
+  estimated cost of all main chief calls in that period. Count unpriced calls and
+  writes. A missing estimate makes the affected sum and share unknown. A zero
+  denominator also gives an unknown share.
+- Show a **cache lifetime switch** when consecutive calls in one session on the
+  same model and side of a compaction write exclusively at opposite lifetimes.
+  Mixed, absent or unknown writes establish no switch. Flag a likely second write
+  when the calls are at most ten seconds apart and their written portions overlap
+  by at least 20,000 tokens, treating each write as starting after the tokens read.
+  Show the second call’s write tokens and estimated write cost. A rapid second
+  write does not count as an expiry. The transcript cannot explain a switch.
+  Compare calls before filtering by date and attribute each event to the later call.
+  JSON includes `rewrites.range`, `rewrites.daily`, the thresholds and each call’s
+  `cache_lifetime` and `lifetime_switch`, including any `second_write`.
 
 On first collection read each surviving main transcript from byte zero, including
 the part before its usage cursor. Only the suffix past that cursor can add usage

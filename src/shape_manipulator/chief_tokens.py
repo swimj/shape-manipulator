@@ -6,13 +6,16 @@ import json
 from collections import defaultdict
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
-from math import ceil
+from math import ceil, fsum
 from pathlib import Path
 from statistics import mean, median
 
 from .chief_usage import estimate_cost
 from .spend import table
 from .store import open_reader
+
+LARGE_WRITE = 20_000
+REPEAT_SECONDS = 10
 
 
 def _price(call: dict) -> None:
@@ -41,6 +44,35 @@ def _price(call: dict) -> None:
             call["estimated_usd"] = estimate_cost(call["model"], dict(
                 **counts, input_tokens=tokens["uncached"], output_tokens=tokens["output"],
                 cache_read_tokens=tokens["reads"]))
+
+
+def _lifetime(call: dict) -> str | None:
+    short, hour = call["writes_5m"], call["writes_1h"]
+    if None in (short, hour) or not call["writes"]:
+        return None
+    if short and hour:
+        return "mixed"
+    return "5m" if short else "1h"
+
+
+def _switch(previous: dict | None, call: dict) -> dict | None:
+    if not previous or not call["model"] or call["model"] != previous["model"]:
+        return None
+    before, after = previous["cache_lifetime"], call["cache_lifetime"]
+    if {before, after} != {"5m", "1h"}:
+        return None
+    gap = None
+    if previous["ts"] and call["ts"]:
+        gap = (datetime.fromisoformat(call["ts"]) - datetime.fromisoformat(previous["ts"])).total_seconds()
+    # Treat reads as a cached prefix and writes as the interval following it.
+    repeat = None
+    if (gap is not None and 0 <= gap <= REPEAT_SECONDS
+            and previous["reads"] is not None and call["reads"] is not None):
+        start = max(previous["reads"], call["reads"])
+        end = min(previous["reads"] + previous["writes"], call["reads"] + call["writes"])
+        if end - start >= LARGE_WRITE:
+            repeat = dict(tokens=call["writes"], estimated_write_usd=call["estimated_write_usd"])
+    return {"from": before, "to": after, "gap_s": gap, "second_write": repeat}
 
 
 def _expiry(previous: dict | None, call: dict) -> int | None:
@@ -76,6 +108,8 @@ def _session(rows: list[dict]) -> None:
             previous, boundary, pending, compact = None, row, [], None
         elif kind == "call":
             _price(row)
+            row["cache_lifetime"] = _lifetime(row)
+            row["lifetime_switch"] = _switch(previous, row)
             row["expiry_gap_s"] = _expiry(previous, row)
             row["result_ids"] = [r["id"] for r in pending]
             for result in pending:
@@ -111,6 +145,32 @@ def _summary(calls: list[dict]) -> dict:
                 p90_input=sizes[ceil(.9 * len(sizes)) - 1] if sizes else None,
                 cache_hit_share=sum(c["reads"] for c in measured) / total if total else None,
                 estimated_usd_per_call=mean(costs) if costs else None)
+
+
+def _rewrite_period(calls: list[dict]) -> dict:
+    unpriced = sum(c["estimated_usd"] is None for c in calls)
+    cost = None if unpriced or not calls else fsum(c["estimated_usd"] for c in calls)
+    expiries = [c for c in calls if c["expiry_gap_s"] is not None]
+    large = [c for c in expiries if c["writes"] >= LARGE_WRITE]
+
+    def totals(group: list[dict]) -> dict:
+        missing = sum(c["estimated_write_usd"] is None for c in group)
+        write_cost = None if missing else fsum(c["estimated_write_usd"] for c in group)
+        return dict(count=len(group), tokens=sum(c["writes"] for c in group),
+                    unpriced=missing, estimated_write_usd=write_cost,
+                    cost_share=write_cost / cost if cost and write_cost is not None else None)
+
+    return dict(estimated_chief_usd=cost, unpriced_calls=unpriced, smaller=len(expiries) - len(large),
+                total=totals(large), gap_5m_to_1h=totals([c for c in large if c["expiry_gap_s"] < 3600]),
+                gap_1h_plus=totals([c for c in large if c["expiry_gap_s"] >= 3600]))
+
+
+def _rewrites(calls: list[dict]) -> dict:
+    days = defaultdict(list)
+    for call in calls:
+        days[call["ts"][:10]].append(call)
+    return dict(min_tokens=LARGE_WRITE, repeat_window_s=REPEAT_SECONDS, range=_rewrite_period(calls),
+                daily={day: _rewrite_period(group) for day, group in days.items()})
 
 
 def report(path: Path, days: int, today: date | None = None) -> dict:
@@ -156,7 +216,7 @@ def report(path: Path, days: int, today: date | None = None) -> dict:
             tool["unknown_sizes"] += 1
         else:
             tool["bytes"] += r["bytes"]
-    return dict(start=since, through=through, summary=_summary(calls),
+    return dict(start=since, through=through, summary=_summary(calls), rewrites=_rewrites(calls),
                 undated=undated, tools=sorted(tools.values(), key=lambda t: -t["bytes"]),
                 results=sorted(results, key=lambda r: (r["bytes"] is None, -(r["bytes"] or 0))),
                 timeline=[r for r in window if r["kind"] != "result"])
@@ -168,6 +228,30 @@ def _show(n) -> str:
 
 def _usd(n) -> str:
     return "unknown" if n is None else f"${n:.6f}"
+
+
+def _rewrite_lines(rewrites: dict) -> list[str]:
+    period = rewrites["range"]
+    lines = ["", f"Large likely cache rewrites · at least {rewrites['min_tokens']:,} tokens · "
+             f"{period['smaller']} smaller left out",
+             "Share is estimated write cost divided by total estimated chief cost. Causes are unknown."]
+    if period["unpriced_calls"]:
+        lines.append(f"{period['unpriced_calls']} unpriced calls. Affected totals and shares are unknown.")
+    if not period["total"]["count"]:
+        lines.append("No large likely cache rewrites in range.")
+        return lines
+    rows = []
+    for label, data in [("Range", period), *rewrites["daily"].items()]:
+        for key, gap in (("total", "All"), ("gap_5m_to_1h", "5m–<1h"), ("gap_1h_plus", "≥1h")):
+            group = data[key]
+            if key != "total" and not group["count"] and label != "Range":
+                continue
+            share = group["cost_share"]
+            prefix = (label, _usd(data["estimated_chief_usd"]), data["smaller"]) if key == "total" else ("", "", "")
+            rows.append((*prefix, gap, group["count"], f"{group['tokens']:,}",
+                         _usd(group["estimated_write_usd"]), "unknown" if share is None else f"{share:.1%}"))
+    lines.append(table(("UTC", "Chief USD", "Smaller", "Gap", "Count", "Tokens", "Write USD", "Share"), rows))
+    return lines
 
 
 def render(report: dict, calls: bool = False) -> str:
@@ -183,6 +267,7 @@ def render(report: dict, calls: bool = False) -> str:
     ]
     if report["undated"]:
         lines.append(f"Time unknown for {report['undated']} records outside the date filter.")
+    lines += _rewrite_lines(report["rewrites"])
     if not report["timeline"] and not report["results"]:
         return "\n".join(lines + ["No measurements in range. The hourly record-chief job collects them."])
     if report["results"]:
@@ -192,12 +277,12 @@ def render(report: dict, calls: bool = False) -> str:
              for r in report["results"][:10]]), "", "Tools by measured volume", table(
             ("Tool", "Results", "Known bytes", "Unknown sizes"),
             [(_show(t["name"]), t["results"], t["bytes"], t["unknown_sizes"]) for t in report["tools"][:10]])]
-    lines += ["", "Timeline · session starts, compactions and likely cache expiry (estimated USD)"]
+    lines += ["", "Timeline · session starts, compactions, lifetime switches and likely cache expiry (estimated USD)"]
     if not calls:
         lines.append("Use --calls for every model call or --json for all measurements.")
-    if not calls and not any(r["kind"] == "compact" or r["first"] or r["expiry_gap_s"]
+    if not calls and not any(r["kind"] == "compact" or r["first"] or r["expiry_gap_s"] or r["lifetime_switch"]
                              for r in report["timeline"]):
-        lines.append("No starts, compactions or likely rewrites in range.")
+        lines.append("No starts, compactions, switches or likely rewrites in range.")
     for r in report["timeline"]:
         when = f"{_show(r['ts'])}  {_show(r['session'])}"
         if r["kind"] == "compact":
@@ -210,6 +295,12 @@ def render(report: dict, calls: bool = False) -> str:
             continue
         if r["first"]:
             lines.append(f"{when}  session start  pre-lookup input {_show(r['start_input'])}")
+        if switch := r["lifetime_switch"]:
+            line = f"{when}  cache lifetime {switch['from']} → {switch['to']}  {r['id']}"
+            if second := switch["second_write"]:
+                line += (f"  likely second write after {switch['gap_s']:g}s  "
+                         f"{second['tokens']} tokens {_usd(second['estimated_write_usd'])}")
+            lines.append(line)
         if r["expiry_gap_s"]:
             lines.append(f"{when}  likely expiry after {r['expiry_gap_s']}s  {r['id']}  "
                          f"writes {_show(r['writes'])} tokens {_usd(r['estimated_write_usd'])}  "
