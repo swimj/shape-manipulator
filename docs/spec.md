@@ -1964,11 +1964,27 @@ navigation, focus, Chief and drafts alone.
 **Local banners** use the committed Inbox feed for every project on the current host.
 Allow one auto-refresh interval plus read time. The app has to be running. Closing
 the workspace leaves polling active and retains Chief and Settings drafts in memory.
-The first complete read after launch, upgrade, discovery of a new project, wake,
-a network change or a failed feed read establishes a silent baseline per host and
-instance. This includes all pages even with an existing archive. A selection change
-keeps that baseline. Subsequent reads consider only new sequences after saving the
-pages. Use the final waiting set to exclude resolved or superseded requests.
+The first complete read of a new project silently covers existing requests and
+problems. For a saved project, the first complete read after launch, wake, network
+change or a failed feed read can post one **Still needs you on return** banner.
+A selection change keeps the session live. Save each page before considering
+banners. Use the final waiting set, current updates and Work problems across all
+pages. Subsequent reads announce new arrivals normally.
+
+- Count outstanding questions, attached plans, proposals, PR feedback requests,
+  blocked merges, due syncs, still-failed runs and other current Work problems.
+  Exclude news and disabled kinds. Name the project and count. For one thing,
+  name it too. A click opens its packet if available, otherwise the project's
+  Inbox filtered to Current project. Groups also open that filtered Inbox.
+- Save coverage per host and instance in the Inbox archive after macOS accepts
+  an ordinary or return banner. Track notice sequences, including a decision
+  and its return from discussion, and Work problems by packet, kind and key.
+  Forget cleared identities on complete reads. Older archives without coverage
+  can produce one summary of outstanding work on upgrade.
+- The return switch defaults on. Before posting a summary, refresh that project
+  after authorization and recheck the original members against current coverage,
+  preferences and outstanding work. Recount or skip it. Queue deliveries independently
+  per project. New arrivals during this check follow normal live delivery.
 
 - Default banners cover blocked questions, proposals awaiting a decision (including
   flags, returns from discussion and reproposals after go), attached plans, run and
@@ -1979,11 +1995,15 @@ pages. Use the final waiting set to exclude resolved or superseded requests.
   default to Inbox only.
 - Preferences (⌘,) saves each kind locally on Apply. Ask for macOS alert permission
   on first use. Show a denial in Preferences. Banner delivery never controls the
-  Inbox cursor or retries a notice.
+  Inbox cursor. A failed delivery leaves the work eligible on a later return.
 
 The Inbox read can include `execution` for a blocked run, `actionable` for the
 current blocked merge or due sync and `decision_seq` for a revision returning from
-discussion. The original request and its return count once per read. The page's
+discussion. The original request and its return count once per read. Optional
+`actionable_seqs` lists the current failure, blocked merge and due sync event
+sequences across the project on every page. Keep those rows for banner checks
+even when the history limit removes them from Inbox. Without that list use
+explicit per-row actionability and skip unconfirmed failures. The page's
 `attention` list identifies other current Work problems by packet, kind and stop or
 parent key. Compare it even on empty pages for newly unhandled answers, stopped
 parents, restack problems and stops without a question or plan. Keep these problems
@@ -1994,7 +2014,7 @@ The feed additions leave the live chief channel unchanged.
 
 Clicking a banner raises or reopens the workspace and waits for any open sheet.
 A packet target selects the project and opens Work by ID with its usual missing-packet
-fallback. Other targets select and reveal their Inbox row, using the latest merge
+fallback. Other ordinary banners select and reveal their Inbox row, using the latest merge
 for a group. Mark the opened row read. Never change SSH hosts from a notification.
 
 **Project Settings** reads `sm -i <instance> config --json` on opening, on project

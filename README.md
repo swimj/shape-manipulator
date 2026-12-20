@@ -621,9 +621,15 @@ can update sooner. Quit with ⌘Q to stop polling.
 - Change these choices in **Preferences** (⌘,) and click **Apply**. The first banner
   requests macOS permission. Preferences indicates if permission is denied.
   The app saves Inbox entries even if notifications fail or are off.
-- Catch-up on launch, upgrade, adding a project, reconnect or wake is silent.
-  Check Inbox for missed arrivals. Answered requests stay quiet. An older mini can
-  supply additional Work problems through snapshots only while the window is open.
+- A new project starts quietly. On launch, wake or reconnect, each project can
+  send one **Still needs you on return** banner. It counts outstanding requests,
+  blocked merges, due syncs, runs that are still failed and other Work problems.
+  It skips kinds you turned off, things already announced and news such as merges
+  and research answers. The first launch after an upgrade can include outstanding
+  work from before the app started tracking banners.
+- Click the return banner to open a single packet or, for several things or a
+  due sync, that project’s Inbox. An older mini may lack current failure details
+  and supply extra Work problems only while the window is open.
 
 Click a banner to open the packet in its project's Work view, or the corresponding
 Inbox entry for other events. A merge group opens the latest entry. An open editing
