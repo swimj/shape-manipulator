@@ -59,11 +59,136 @@ private enum RefreshInterval: Int, CaseIterable {
     var label: String { self == .fifteenSeconds ? "15 s" : "\(rawValue / 60) min" }
 }
 
-private final class NotificationDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    func applicationWillTerminate(_ notification: Notification) { ReadStore.shared.flush() }
+@MainActor
+private final class NotificationDelegate: NSObject, NSApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
+    let inbox = InboxModel()
+    @Published var pending: BannerTarget?
+    var openOverview: (() -> Void)?
+    var windowOpen = false
+    private var host = ""
+    private var interval = RefreshInterval.fiveMinutes
+    private var projects: Set<Connection> = []
+    private var polling: Task<Void, Never>?
+    private var delivery: Task<Void, Never>?
+    private var generation = UUID()
+    private var merges: [Connection: [Banner]] = [:]
+    private var timers: [Connection: Task<Void, Never>] = [:]
+    private let network = NWPathMonitor()
+    private var path: NWPath?
+    @Published private(set) var networkChange = 0
+
+    func applicationWillTerminate(_ notification: Notification) {
+        network.cancel()
+        reset()
+        ReadStore.shared.flush()
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
+        inbox.deliver = { [weak self] banners in self?.enqueue(banners) }
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(reset), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(reconnect), name: NSWorkspace.didWakeNotification, object: nil)
+        network.pathUpdateHandler = { [weak self] next in
+            Task { @MainActor in
+                guard let self else { return }
+                if let path = self.path, path != next {
+                    self.reconnect()
+                    if !self.host.isEmpty { self.networkChange += 1 }
+                }
+                self.path = next
+            }
+        }
+        network.start(queue: DispatchQueue(label: "sm.network-path"))
+    }
+
+    @objc private func reset() {
+        polling?.cancel()
+        inbox.stop()
+        for timer in timers.values { timer.cancel() }
+        timers.removeAll()
+        merges.removeAll()
+        generation = UUID()
+        delivery = nil
+    }
+
+    @objc private func reconnect() {
+        reset()
+        poll()
+    }
+
+    func configure(host: String, interval: RefreshInterval) {
+        if self.host != host {
+            reset()
+            projects.removeAll()
+            self.host = host
+        }
+        self.interval = interval
+        poll()
+    }
+
+    func discovered(_ names: [String], on host: String) {
+        guard host == self.host else { return }
+        let current = Set(names.map { Connection(host: host, instance: $0) })
+        inbox.keep(current)
+        for connection in current.subtracting(projects) { inbox.refresh(connection) }
+        projects = current
+    }
+
+    // A slow project never gates the next one's notices. With the window open
+    // Overview supplies discovery and extra selected reads on heartbeat changes.
+    private func poll() {
+        polling?.cancel()
+        guard !host.isEmpty else { return }
+        polling = Task {
+            while !Task.isCancelled {
+                for project in projects { inbox.refresh(project) }
+                if !windowOpen {
+                    let root = Connection(host: host, instance: "")
+                    if let names = try? await root.instances(), !Task.isCancelled {
+                        discovered(names, on: root.host)
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(interval.rawValue)) } catch { return }
+            }
+        }
+    }
+
+    private func enqueue(_ banners: [Banner]) {
+        for banner in banners where banner.kind.enabled() {
+            guard banner.kind == .merge else { post(banner); continue }
+            let connection = banner.target.connection
+            merges[connection, default: []].append(banner)
+            guard timers[connection] == nil else { continue }
+            timers[connection] = Task {
+                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                timers[connection] = nil
+                if let group = merges.removeValue(forKey: connection) { post(.merged(group)) }
+            }
+        }
+    }
+
+    private func post(_ banner: Banner) {
+        let prior = delivery
+        delivery = Task { [generation] in
+            await prior?.value
+            guard self.generation == generation, projects.contains(banner.target.connection) else { return }
+            let center = UNUserNotificationCenter.current()
+            do {
+                guard try await center.requestAuthorization(options: [.alert]),
+                      self.generation == generation, projects.contains(banner.target.connection),
+                      banner.kind.enabled(), inbox.stillWaiting(banner) else { return }
+                let content = UNMutableNotificationContent()
+                content.title = banner.title
+                content.body = banner.body
+                content.sound = nil
+                content.userInfo = ["target": try JSONEncoder().encode(banner.target)]
+                let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+                try await center.add(request)
+            } catch {
+                NSLog("Couldn't post banner: %@", error.localizedDescription)
+            }
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -74,9 +199,13 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, UNUse
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let data = response.notification.request.content.userInfo["target"] as? Data
         await MainActor.run {
+            if let data { pending = try? JSONDecoder().decode(BannerTarget.self, from: data) }
             NSApp.activate()
-            if let window = NSApp.windows.first(where: \.canBecomeMain) {
+            openOverview?()
+            if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "overview" })
+                ?? NSApp.windows.first(where: { $0.canBecomeMain && $0.isMiniaturized }) {
                 if window.isMiniaturized { window.deminiaturize(nil) }
                 window.makeKeyAndOrderFront(nil)
             }
@@ -151,20 +280,28 @@ private struct ProjectCommands: Commands {
 struct ShapeMonitor: App {
     @NSApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
     @StateObject private var refreshes = SnapshotRefresh()
+    @ViewState private var chiefs = ChiefChats(store: .shared)
+    @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
     #if SM_UPDATES
     @StateObject private var updates = AppUpdates()
     #endif
 
     var body: some Scene {
-        Window("Shape Manipulator", id: "overview") {
-            Overview(refreshes: refreshes)
+        // A primary Window quits on close. Give the group one stable value so
+        // notification clicks reuse the same workspace, including when minimized.
+        WindowGroup("Shape Manipulator", id: "overview", for: String.self) { _ in
+            Overview(refreshes: refreshes, monitor: notificationDelegate,
+                     chiefs: chiefs, settingsDrafts: $settingsDrafts)
                 #if SM_UPDATES
                 .environmentObject(updates)
                 #endif
-        }
+        } defaultValue: { "overview" }
         .defaultSize(width: 740, height: 580)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Show Shape Manipulator") { notificationDelegate.openOverview?() }.keyboardShortcut("n")
+            }
             ProjectCommands()
             #if SM_UPDATES
             CommandGroup(after: .appInfo) {
@@ -192,17 +329,17 @@ private struct Overview: View {
     @ViewState private var discoveryError: String?
     @ViewState private var heartbeatError: String?
     @ViewState private var snapshots = LiveSnapshotCache(store: .shared)
-    @ViewState private var inbox = InboxModel()
-    @ViewState private var chiefs = ChiefChats(store: .shared)
-    @ViewState private var settingsDrafts: [Connection: SettingsDraft] = [:]
+    @ObservedObject var monitor: NotificationDelegate
+    @Environment(\.openWindow) private var openWindow
+    private var inbox: InboxModel { monitor.inbox }
+    @ViewState private var reveal: InboxItem.ID?
+    let chiefs: ChiefChats
+    @Binding var settingsDrafts: [Connection: SettingsDraft]
     @StateObject private var wikiCache = WikiCache(store: .shared)
-    @ViewState private var arrivalBaseline: Snapshot?
     @ViewState private var error: String?
     @ViewState private var confirmation: PacketDecision?
     @ViewState private var settings = false
     @ViewState private var workspace = Workspace()
-    @ViewState private var selectionID = UUID()
-    @ViewState private var notificationDelivery: Task<Void, Never>?
     private var connection: Connection { Connection(host: host, instance: instance) }
     private var snapshot: Snapshot? { snapshots[connection]?.value }
 
@@ -298,7 +435,6 @@ private struct Overview: View {
             PreferencesForm(host: host, interval: refreshInterval) { newHost, interval in
                 refreshInterval = interval
                 if host != newHost {
-                    inbox.stop()
                     discovered = nil
                     discoveryError = nil
                     select("")
@@ -306,10 +442,14 @@ private struct Overview: View {
                     restoreProjects()
                 }
                 settings = false
+                monitor.configure(host: newHost, interval: interval)
                 refresh()
             }
         }
         .onAppear {
+            monitor.windowOpen = true
+            monitor.openOverview = { [openWindow] in openWindow(id: "overview", value: "overview") }
+            monitor.configure(host: host, interval: refreshInterval)
             monitorProjectShortcuts()
             if !host.isEmpty {
                 restoreProjects()
@@ -319,7 +459,7 @@ private struct Overview: View {
             }
         }
         .onDisappear {
-            inbox.stop()
+            monitor.windowOpen = false
             chiefs.existing(connection)?.detach()
             if let projectKeyMonitor { NSEvent.removeMonitor(projectKeyMonitor) }
             projectKeyMonitor = nil
@@ -350,7 +490,11 @@ private struct Overview: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
             connectionChanged()
         }
-        .task { await watchNetwork() }
+        .onChange(of: monitor.networkChange) { connectionChanged() }
+        .onChange(of: monitor.pending, initial: true) { openBanner() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
+            DispatchQueue.main.async { openBanner() }
+        }
     }
 
     private func connectionChanged() {
@@ -360,19 +504,18 @@ private struct Overview: View {
         if !host.isEmpty { refresh() }
     }
 
-    private func watchNetwork() async {
-        let monitor = NWPathMonitor()
-        let (paths, updates) = AsyncStream<NWPath>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        monitor.pathUpdateHandler = { updates.yield($0) }
-        monitor.start(queue: DispatchQueue(label: "sm.network-path"))
-        defer { monitor.cancel() }
-        var previous: NWPath?
-        for await path in paths {
-            if let previous, path != previous, !host.isEmpty {
-                connectionChanged()
-            }
-            previous = path
-        }
+    private func openBanner() {
+        // Leave an in-progress settings edit or decision note in its sheet.
+        guard let target = monitor.pending, !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else { return }
+        monitor.pending = nil
+        // A notification left over from another host must never redirect SSH.
+        guard target.connection.host == host else { return }
+        if connection != target.connection { select(target.connection.instance) }
+        else if view == .chief { chiefs.existing(connection)?.detach() }
+        target.open(in: &workspace)
+        reveal = target.packet == nil ? target.item : nil
+        if let item = target.item { Task { await inbox.mark([item]) } }
+        refresh(discoverProjects: false)
     }
 
     private func failure(_ kind: String, _ error: Error) -> String {
@@ -404,11 +547,11 @@ private struct Overview: View {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
         }
         guard !Task.isCancelled, request == nextBackground else { return }
-        inbox.refresh(request.connection)
         let next = try? await refreshes.snapshot(for: request.connection, background: true)
         guard !Task.isCancelled, request == nextBackground else { return }
         // A failed attempt keeps the cached snapshot and uses the regular interval.
-        snapshots.record(next, for: request.connection, background: true)
+        let saved = snapshots.record(next, for: request.connection, background: true)
+        inbox.snapshot(saved ? next : nil, for: request.connection)
     }
 
     @ViewBuilder
@@ -423,7 +566,7 @@ private struct Overview: View {
         } else if view == .chief {
             ChiefView(chat: chiefs.chat(for: connection))
         } else if view == .inbox {
-            InboxView(model: inbox, selected: connection, projects: projects, discoveryError: discoveryError) { item in
+            InboxView(model: inbox, reveal: $reveal, selected: connection, projects: projects, discoveryError: discoveryError) { item in
                 item.open(in: &workspace)
                 if item.connection != connection { select(item.connection.instance) }
                 // The notice can arrive ahead of the snapshot, even on the selected project.
@@ -592,8 +735,6 @@ private struct Overview: View {
 
     private func select(_ project: String) {
         chiefs.existing(connection)?.detach()
-        selectionID = UUID()
-        arrivalBaseline = nil
         error = nil
         heartbeatError = nil
         instance = project
@@ -611,6 +752,7 @@ private struct Overview: View {
                     guard !Task.isCancelled else { return }
                     discoveryError = nil
                     discovered = names
+                    monitor.discovered(names, on: discoveryHost.host)
                     ReadStore.shared.save(SavedRead(names), as: .projects,
                                           for: Connection(host: discoveryHost.host, instance: ""))
                     snapshots.keepProjects(names, on: discoveryHost.host)
@@ -623,66 +765,22 @@ private struct Overview: View {
             guard !instance.isEmpty else { return }
             let selected = connection
             inbox.refresh(selected)
-            let cursor = UserDefaults.standard.object(forKey: selected.revisionCursorKey) as? Int
             do {
-                let next = try await refreshes.snapshot(for: selected, revisionsAfter: cursor)
+                let next = try await refreshes.snapshot(for: selected)
                 guard !Task.isCancelled, selected == connection else { return }
                 guard snapshots.record(next, for: selected) else {
                     throw ConnectionError.message("The mini returned an older or incomplete snapshot.")
                 }
-                if let cursor, cursor <= next.through_seq {
-                    let notices = next.packetNotices(since: arrivalBaseline, revisionsAfter: cursor)
-                    notify(notices, connection: selected, through: next.through_seq)
-                } else {
-                    // First connection, or the instance's event log has been replaced.
-                    selectionID = UUID()
-                    UserDefaults.standard.set(next.through_seq, forKey: selected.revisionCursorKey)
-                }
+                inbox.snapshot(next, for: selected)
                 error = nil
                 heartbeatError = nil
-                arrivalBaseline = next
             } catch {
                 if !Task.isCancelled, selected == connection {
                     if self.error == nil { connectionChange += 1 }
                     snapshots.record(nil, for: selected)
+                    inbox.snapshot(nil, for: selected)
                     self.error = failure("Snapshot", error)
                 }
-            }
-        }
-    }
-
-    @MainActor
-    private func notify(_ notices: [PacketNotice], connection: Connection, through seq: Int) {
-        // Serialize overlapping deliveries while the first permission prompt leaves SSH polling free.
-        let previous = notificationDelivery
-        notificationDelivery = Task { @MainActor [selectionID] in
-            await previous?.value
-            guard selectionID == self.selectionID else { return }
-            let key = connection.revisionCursorKey
-            let defaults = UserDefaults.standard
-            let cursor = defaults.integer(forKey: key)
-            let pending = notices.filter { $0.revisionSeq.map { $0 > cursor } ?? true }
-            let center = UNUserNotificationCenter.current()
-            do {
-                if !pending.isEmpty, try await center.requestAuthorization(options: [.alert]) {
-                    for notice in pending {
-                        guard selectionID == self.selectionID else { return }
-                        let content = UNMutableNotificationContent()
-                        content.title = "\(connection.instance) · \(notice.reason)"
-                        content.body = notice.body
-                        let id = notice.revisionSeq.map { "\(key)/\($0)" } ?? UUID().uuidString
-                        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
-                        if let revision = notice.revisionSeq {
-                            try await center.add(request)
-                            defaults.set(revision, forKey: key)
-                        } else {
-                            try? await center.add(request)
-                        }
-                    }
-                }
-                if selectionID == self.selectionID { defaults.set(max(cursor, seq), forKey: key) }
-            } catch {
-                NSLog("Couldn't post packet notification: %@", error.localizedDescription)
             }
         }
     }
@@ -761,6 +859,8 @@ private struct DecisionConfirmation: View {
 private struct PreferencesForm: View {
     @ViewState var host: String
     @ViewState var interval: RefreshInterval
+    @ViewState private var enabled = Set(BannerKind.allCases.filter { $0.enabled() })
+    @ViewState private var denied = false
     let save: (String, RefreshInterval) -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
@@ -772,13 +872,44 @@ private struct PreferencesForm: View {
                     ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
             }
+            Divider()
+            Text("Banners for all projects").font(.headline)
+            Text("Only while the app is running, even with the window closed. Allow one refresh interval (\(interval.label)) plus read time. Merges wait 20 seconds for grouping. Older minis need an open window for extra Work problems.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if denied {
+                Label("Notifications denied. Allow Shape Manipulator in System Settings → Notifications.",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                      alignment: .leading, spacing: 8) {
+                ForEach(BannerKind.allCases, id: \.self) { kind in
+                    Toggle(kind.label, isOn: Binding(get: { enabled.contains(kind) }, set: { value in
+                        if value { enabled.insert(kind) } else { enabled.remove(kind) }
+                    }))
+                }
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Apply") { save(host.trimmingCharacters(in: .whitespaces), interval) }
+                Button("Apply") {
+                    for kind in BannerKind.allCases {
+                        UserDefaults.standard.set(enabled.contains(kind), forKey: kind.preferenceKey)
+                    }
+                    save(host.trimmingCharacters(in: .whitespaces), interval)
+                }
                     .keyboardShortcut(.defaultAction).disabled(host.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-        }.padding(24).frame(width: 390)
+        }.padding(24).frame(width: 525)
+            .task { await checkAuthorization() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await checkAuthorization() }
+            }
+    }
+
+    private func checkAuthorization() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings()
+        denied = status.authorizationStatus == .denied
     }
 }
 
@@ -1334,6 +1465,7 @@ struct WorkView: View {
 
 private struct InboxView: View {
     @ObservedObject var model: InboxModel
+    @Binding var reveal: InboxItem.ID?
     let selected: Connection
     let projects: [String]
     let discoveryError: String?
@@ -1353,53 +1485,65 @@ private struct InboxView: View {
                 Text("All projects").tag(false)
                 Text("Current project").tag(true)
             }.pickerStyle(.segmented).labelsHidden().fixedSize().padding(.horizontal)
-            List(selection: $selection) {
-                if let discoveryError {
-                    Text(discoveryError).foregroundStyle(.secondary).selectionDisabled()
-                }
-                ForEach(connections, id: \.self) { connection in
-                    if let error = model.errors[connection] {
-                        HStack {
-                            Text(verbatim: connection.instance + " · " + error)
-                                .foregroundStyle(.secondary).textSelection(.enabled)
-                            Spacer()
-                            Button("Retry") { model.refresh(connection) }.buttonStyle(.borderless)
-                        }.selectionDisabled()
+            ScrollViewReader { proxy in
+                List(selection: $selection) {
+                    if let discoveryError {
+                        Text(discoveryError).foregroundStyle(.secondary).selectionDisabled()
                     }
-                }
-                if items.isEmpty {
-                    Text("No notices yet.").foregroundStyle(.secondary).selectionDisabled()
-                }
-                ForEach(NoticeClass.allCases, id: \.self) { group in
-                    let rows = items.filter { $0.group == group }
-                    if !rows.isEmpty {
-                        Section(group.heading) {
-                            ForEach(rows) { item in row(item).tag(item.id) }
+                    ForEach(connections, id: \.self) { connection in
+                        if let error = model.errors[connection] {
+                            HStack {
+                                Text(verbatim: connection.instance + " · " + error)
+                                    .foregroundStyle(.secondary).textSelection(.enabled)
+                                Spacer()
+                                Button("Retry") { model.refresh(connection) }.buttonStyle(.borderless)
+                            }.selectionDisabled()
+                        }
+                    }
+                    if items.isEmpty {
+                        Text("No notices yet.").foregroundStyle(.secondary).selectionDisabled()
+                    }
+                    ForEach(NoticeClass.allCases, id: \.self) { group in
+                        let rows = items.filter { $0.group == group }
+                        if !rows.isEmpty {
+                            Section(group.heading) {
+                                ForEach(rows) { item in row(item).tag(item.id).id(item.id) }
+                            }
                         }
                     }
                 }
+                .listStyle(.inset)
+                .focused($listFocused)
+                .onAppear { listFocused = true }
+                .onChange(of: currentOnly) { listFocused = true }
+                .onChange(of: visible) {
+                    selection.formIntersection(visible)
+                    expanded.formIntersection(visible)
+                }
+                .contextMenu(forSelectionType: InboxItem.ID.self) { ids in
+                    if !ids.isEmpty { actions(for: ids, in: items) }
+                } primaryAction: { ids in
+                    activate(ids, in: items)
+                }
+                .onKeyPress(keys: [.return, .delete, .deleteForward], phases: .down) { press in
+                    guard !targets.isEmpty, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
+                    else { return .ignored }
+                    if press.key == .return { activate(targets, in: items) }
+                    else { dismiss(targets) }
+                    return .handled
+                }
+                .onDeleteCommand { dismiss(targets) }
+                .onChange(of: reveal, initial: true) {
+                    if let reveal, reveal.connection != selected { currentOnly = false }
+                }
+                .task(id: reveal.flatMap { visible.contains($0) ? $0 : nil }) {
+                    guard let id = reveal, visible.contains(id) else { return }
+                    selection = [id]
+                    expanded.insert(id)
+                    proxy.scrollTo(id, anchor: .center)
+                    reveal = nil
+                }
             }
-            .listStyle(.inset)
-            .focused($listFocused)
-            .onAppear { listFocused = true }
-            .onChange(of: currentOnly) { listFocused = true }
-            .onChange(of: visible) {
-                selection.formIntersection(visible)
-                expanded.formIntersection(visible)
-            }
-            .contextMenu(forSelectionType: InboxItem.ID.self) { ids in
-                if !ids.isEmpty { actions(for: ids, in: items) }
-            } primaryAction: { ids in
-                activate(ids, in: items)
-            }
-            .onKeyPress(keys: [.return, .delete, .deleteForward], phases: .down) { press in
-                guard !targets.isEmpty, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
-                else { return .ignored }
-                if press.key == .return { activate(targets, in: items) }
-                else { dismiss(targets) }
-                return .handled
-            }
-            .onDeleteCommand { dismiss(targets) }
         }
         .padding(.top, 12)
         .toolbar {

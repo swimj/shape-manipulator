@@ -2,7 +2,7 @@ import Carbon.HIToolbox
 import Combine
 import SwiftUI
 
-// Only the visible chat view owns a relay. Keep its model in the window across view changes.
+// Only the visible chat view owns a relay. The app keeps drafts across view and window changes.
 @MainActor
 final class ChiefChats {
     private var chats: [Connection: ChiefChat] = [:]

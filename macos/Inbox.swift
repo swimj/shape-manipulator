@@ -127,13 +127,14 @@ actor NoticeStore {
     }
 }
 
-// Only the Inbox view observes this object. Snapshot alerts never insert rows,
-// and catching up never delivers alerts or interacts with a Chief session.
+// Only Inbox observes the archive. Navigation is a separate notification-click action.
 @MainActor
 final class InboxModel: ObservableObject {
     @Published private var archives: [Connection: NoticeArchive] = [:]
     @Published private(set) var errors: [Connection: String] = [:]
     private var fetching: [Connection: Task<Void, Never>] = [:]
+    private var sessions: [Connection: BannerSession] = [:]
+    var deliver: ([Banner]) -> Void = { _ in }
     private let store: NoticeStore
     private let read: (Connection, Int, Bool) async throws -> NoticePage
 
@@ -164,9 +165,24 @@ final class InboxModel: ObservableObject {
         }
     }
 
-    func stop() {
-        for task in fetching.values { task.cancel() }
-        fetching.removeAll()
+    func keep(_ connections: Set<Connection>) {
+        for (connection, task) in fetching where !connections.contains(connection) {
+            task.cancel()
+            fetching[connection] = nil
+        }
+        sessions = sessions.filter { connections.contains($0.key) }
+    }
+
+    func stop() { keep([]) }
+
+    func stillWaiting(_ banner: Banner) -> Bool {
+        guard let request = banner.request else { return true }
+        return archives[banner.target.connection]?.waiting?.contains(request) == true
+    }
+
+    func snapshot(_ snapshot: Snapshot?, for connection: Connection) {
+        let banners = sessions[connection, default: BannerSession()].snapshot(snapshot, for: connection)
+        if !banners.isEmpty { deliver(banners) }
     }
 
     @discardableResult
@@ -177,18 +193,27 @@ final class InboxModel: ObservableObject {
             do {
                 let cached = try await store.load(connection)
                 try Task.checkCancellation()
-                if archives[connection] == nil { archives[connection] = cached }
+                archives[connection] = cached
                 var archive = cached
                 while !Task.isCancelled {
                     let page = try await read(connection, archive.through, archive.seeding == true)
                     try Task.checkCancellation()
                     archive = try await store.append(page, for: connection)
+                    try Task.checkCancellation()
                     archives[connection] = archive
                     errors[connection] = nil
-                    if !page.has_more { break }
+                    guard !page.has_more else { continue }
+                    // Use the final page’s waiting set, even for requests on an earlier page.
+                    let banners = sessions[connection, default: BannerSession()]
+                        .committed(archive, after: cached.through, attention: page.attention, for: connection)
+                    if !banners.isEmpty { deliver(banners) }
+                    break
                 }
             } catch {
-                if !Task.isCancelled { errors[connection] = error.localizedDescription }
+                if !Task.isCancelled {
+                    sessions[connection] = nil
+                    errors[connection] = error.localizedDescription
+                }
             }
         }
         fetching[connection] = task

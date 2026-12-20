@@ -58,9 +58,9 @@ func waitFor(_ description: String, _ condition: () -> Bool) async throws {
 var finishBackground: CheckedContinuation<Void, Never>?
 var stopping = false
 var started: [Connection] = []
-let refreshes = SnapshotRefresh { connection, cursor in
+let refreshes = SnapshotRefresh { connection in
     started.append(connection)
-    if connection == b && cursor == nil {
+    if connection == b && started.count == 1 {
         await withTaskCancellationHandler {
             await withCheckedContinuation { finishBackground = $0 }
         } onCancel: { Task { @MainActor in stopping = true } }
@@ -71,10 +71,10 @@ let background = Task { try await refreshes.snapshot(for: b, background: true) }
 try await waitFor("background read never started") { finishBackground != nil }
 precondition(!refreshes.loading && refreshes.heartbeatStarted == nil)
 let queued = Task { try await refreshes.snapshot(for: c, background: true) }
-_ = try await refreshes.snapshot(for: a, revisionsAfter: 2)
+_ = try await refreshes.snapshot(for: a)
 precondition(started == [b, a])
 
-let switched = Task { try await refreshes.snapshot(for: b, revisionsAfter: 4) }
+let switched = Task { try await refreshes.snapshot(for: b) }
 try await waitFor("selection did not supersede its background read") { stopping }
 precondition(started == [b, a])
 finishBackground!.resume()

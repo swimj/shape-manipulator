@@ -163,14 +163,13 @@ final class SnapshotRefresh: ObservableObject {
     private var heartbeat: Task<Void, Never>?
     private var snapshotReads: [Connection: Task<Snapshot, Error>] = [:]
     private var backgroundRead: Task<Snapshot, Error>?
-    private let read: @MainActor (Connection, Int?) async throws -> Snapshot
+    private let read: @MainActor (Connection) async throws -> Snapshot
 
-    init(read: @escaping @MainActor (Connection, Int?) async throws -> Snapshot = { try await $0.read(revisionsAfter: $1) }) {
+    init(read: @escaping @MainActor (Connection) async throws -> Snapshot = { try await $0.read() }) {
         self.read = read
     }
 
-    func snapshot(for connection: Connection, revisionsAfter cursor: Int? = nil,
-                  background: Bool = false) async throws -> Snapshot {
+    func snapshot(for connection: Connection, background: Bool = false) async throws -> Snapshot {
         try Task.checkCancellation()
         // A changed schedule can start a new view task while the old SSH read is stopping.
         while background, let draining = backgroundRead {
@@ -184,7 +183,7 @@ final class SnapshotRefresh: ObservableObject {
             // A replacement may launch as soon as this project's previous SSH process exits.
             _ = await previous?.result
             try Task.checkCancellation()
-            return try await read(connection, cursor)
+            return try await read(connection)
         }
         snapshotReads[connection] = task
         if background { backgroundRead = task }
