@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import feedback_reply, replies
+from .dependencies import PACKETS_WITH_PARENT
 from .ids import is_handle
 
 if TYPE_CHECKING:
@@ -208,6 +209,66 @@ def _waiting_seqs(db: sqlite3.Connection) -> list[int]:
     return [seq for (seq,) in rows if seq is not None]
 
 
+def _attention(db: sqlite3.Connection) -> list[dict]:
+    """Current Work problems without a new notice of their own. Never send free-form reasons."""
+    rows = db.execute(f"""
+        SELECT p.id, handle, title, state, execution, question, stop_reason, blocked_seq,
+               dependency_issue, builds_on, {replies.stage_sql(db)} AS reply_stage
+        FROM {PACKETS_WITH_PARENT} p
+        WHERE dependency_issue IS NOT NULL
+           OR (state='blocked' AND joined=0)
+           OR (state='pr_open' AND restack_attention=1 AND feedback_question IS NULL
+               AND json_extract(restack_job,'$.kind') IS NOT 'feedback')""")
+    issues = []
+    for row in rows:
+        if row["dependency_issue"]:
+            kind, key = "parent", row["builds_on"]
+        elif row["state"] == "pr_open":
+            kind, key = "restack", None
+        elif row["reply_stage"] in replies.LABELS:
+            continue
+        elif row["reply_stage"]:
+            kind, key = "reply", row["blocked_seq"]
+        elif (row["execution"] == "handoff" and (row["question"] or "").strip()
+              or row["execution"] == "attached" and row["stop_reason"] == "plan_ready"):
+            continue  # The stop itself has a notice.
+        else:
+            kind, key = "stop", row["blocked_seq"]
+        issues.append({"packet_id": row["id"], "handle": row["handle"], "title": row["title"],
+                       "kind": kind, "key": str(key or "")})
+    return issues
+
+
+def _banner_fields(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    kind = row["kind"]
+    if kind == "run_blocked":
+        return {"execution": row["execution"]}
+    if kind == "pr_merge_blocked":
+        current = db.execute("""
+            SELECT 1 FROM packets WHERE id=? AND state='merge_blocked'
+              AND ?=(SELECT max(seq) FROM events WHERE subject=? AND kind='pr_merge_blocked')
+        """, (row["subject"], row["seq"], row["subject"])).fetchone()
+        return {"actionable": bool(current)}
+    if kind == "sync_due":
+        current = db.execute("""
+            SELECT 1 FROM chief_sync WHERE due=1 AND ?=(SELECT max(seq) FROM events WHERE kind='sync_due')
+        """, (row["seq"],)).fetchone()
+        return {"actionable": bool(current)}
+    if kind == "packet_revised":
+        # A discussion can start and finish between two reads. The original
+        # decision request keeps its Inbox identity throughout.
+        previous = db.execute("""
+            SELECT kind FROM events WHERE subject=? AND seq<?
+              AND kind IN ('packet_discuss','packet_revised','packet_flagged','packet_reproposed_after_go')
+            ORDER BY seq DESC LIMIT 1
+        """, (row["subject"], row["seq"])).fetchone()
+        if previous and previous[0] == "packet_discuss":
+            decision = db.execute("SELECT max(seq) FROM events WHERE subject=? AND seq<? AND kind IN (?,?,?)",
+                                  (row["subject"], row["seq"], *DECISION_EVENTS)).fetchone()[0]
+            return {"decision_seq": decision}
+    return {}
+
+
 def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = False) -> dict:
     from .store import open_reader
 
@@ -247,8 +308,10 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 "packet_id": row["subject"] if row["handle"] else None,
                 "handle": row["handle"], "title": row["title"], "line": label,
                 "class": "needs_reply" if reply else "update",
+                **_banner_fields(db, row),
             })
-        return {"through_seq": through, "has_more": has_more, "notices": items, "waiting_seqs": waiting}
+        return {"through_seq": through, "has_more": has_more, "notices": items,
+                "waiting_seqs": waiting, "attention": _attention(db)}
 
 
 def notices(store: Store, after: int, through: int) -> list[str]:

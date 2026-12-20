@@ -1842,7 +1842,10 @@ last event. No role cursor changes. The feed shares selection and labels with th
 channel. Catch-up keeps individual event identities even when the live channel combines
 several proposals. A verified fix and its merge each have a notice.
 
-Selected and background refreshes start independent SSH reads. A project without an archive
+The running app polls all discovered projects independently of the snapshot queue,
+including with the window closed or minimized. The window supplies discovery while open
+and the app polls for projects itself while closed. Each selected refresh also checks
+that project. Concurrent reads for one project share one task. A project without an archive
 starts at zero with `--waiting` until its first complete fetch. Subsequent reads start at
 the saved sequence and include all arrivals. The app follows `has_more` immediately.
 It groups `needs_reply` rows by membership in the last successful `waiting_seqs`, including
@@ -1851,7 +1854,7 @@ The app atomically replaces one JSON file per host and instance under Applicatio
 Support/Shape Manipulator/Inbox with the rows, their read state, waiting set, first-fetch
 progress and cursor before using that cursor. Overlapping reads ignore sequences already
 covered, including dismissed notices. Each project retains its last successful page on error.
-Inbox shows that project's error and a retry button. The app catches up when reopened.
+Inbox shows that project's error and a retry button.
 
 One list supports selection across groups and projects. Click selects, Command-click
 toggles, Shift-click extends a range and ⌘A selects all visible notices. Filtering,
@@ -1864,8 +1867,43 @@ The toolbar and context menu offer Mark read and Dismiss for the selection. A co
 menu on an unselected row targets only that notice. Delete and Forward Delete dismiss
 the selection. Each action atomically replaces each changed local archive once, even
 offline. It leaves packet state, waiting sequences and feed cursors alone. Arrivals leave
-navigation, focus, Chief and drafts alone. Snapshot alerts keep their own baselines and
-revision cursor. They never add Inbox rows and Inbox never sends a system notification.
+navigation, focus, Chief and drafts alone.
+
+**Local banners** use the committed Inbox feed for every project on the current host.
+Allow one auto-refresh interval plus read time. The app has to be running. Closing
+the workspace leaves polling active and retains Chief and Settings drafts in memory.
+The first complete read after launch, upgrade, discovery of a new project, wake,
+a network change or a failed feed read establishes a silent baseline per host and
+instance. This includes all pages even with an existing archive. A selection change
+keeps that baseline. Subsequent reads consider only new sequences after saving the
+pages. Use the final waiting set to exclude resolved or superseded requests.
+
+- Default banners cover blocked questions, proposals awaiting a decision (including
+  flags, returns from discussion and reproposals after go), attached plans, run and
+  service failures, blocked merges, PR feedback decisions and failures, research
+  answers, both first-turn results and due syncs.
+- Collect merges for 20 seconds per project and post one quiet banner. Banners use
+  no sound or elevated urgency. PR openings, ordinary revisions and routine feedback
+  default to Inbox only.
+- Preferences (⌘,) saves each kind locally on Apply. Ask for macOS alert permission
+  on first use. Show a denial in Preferences. Banner delivery never controls the
+  Inbox cursor or retries a notice.
+
+The Inbox read can include `execution` for a blocked run, `actionable` for the
+current blocked merge or due sync and `decision_seq` for a revision returning from
+discussion. The original request and its return count once per read. The page's
+`attention` list identifies other current Work problems by packet, kind and stop or
+parent key. Compare it even on empty pages for newly unhandled answers, stopped
+parents, restack problems and stops without a question or plan. Keep these problems
+out of Inbox history and suppress duplicate arrivals for the same request.
+With a mini lacking these fields, use the fixed plan label and compare just the
+extra Work problems on live selected and background snapshots while the window is open.
+The feed additions leave the live chief channel unchanged.
+
+Clicking a banner raises or reopens the workspace and waits for any open sheet.
+A packet target selects the project and opens Work by ID with its usual missing-packet
+fallback. Other targets select and reveal their Inbox row, using the latest merge
+for a group. Mark the opened row read. Never change SSH hosts from a notification.
 
 **Project Settings** reads `sm -i <instance> config --json` on opening, on project
 switch and on Reload settings. This separate SSH read uses the same public view as
@@ -2083,11 +2121,10 @@ When Justin sends a packet back with `discuss`, Work shows it under Queued with 
 
 Dismissed packets leave the snapshot’s work list and the “Needs you” group. Recent activity shows the dismissal event.
 
-Displaying a cached snapshot is silent. The first successful selected fetch after launch or a host or project switch sets the baseline for Work's “Needs you” group. Each later refresh compares packet IDs with the previous snapshot. A fresh stop or a new problem passing on an answer counts as an arrival even if both snapshots show the packet in Needs you. Each arrival generates one local macOS notification with the selected instance, reason, packet handle and title. This covers proposals awaiting Justin's go, fast-lane flags awaiting his input, failed runs, blocked runs, attached plans ready to join, PR feedback decisions and failures, open auto PRs needing a merge and children of failed, rejected, abandoned or dismissed packets.
-
-The app also notifies once per brief revision. The alert names the handle and title, distinguishes revisions before and after go, and calls for a fresh decision when the revision withdrew go. A revision that brings the packet into Needs you supplies the arrival alert. Clicking any alert brings the window forward. The app asks for permission on the first alert and continues refreshing if permission is denied.
-
-On the first successful selected read for a host and instance, the app saves the snapshot's event sequence as its revision baseline. It keeps that cursor across launches and project switches. Supplying `SM_SNAPSHOT_REVISIONS_AFTER` to `sm snapshot` adds an optional `packet_revisions` array to version 1. It carries every later revision through the snapshot sequence in event order, including revisions to packets that have since left Work. With an older mini, the app uses recent events and the latest revision visible on each packet. A revision outside that event window can lack its before- or after-go detail.
+Displaying a cached snapshot is silent. For clients requesting revision history,
+`SM_SNAPSHOT_REVISIONS_AFTER` adds an optional `packet_revisions` array to snapshot
+version 1. It carries later revisions in event order through the snapshot sequence,
+including packets that have left Work.
 
 ## Operations
 

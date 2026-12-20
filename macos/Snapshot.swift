@@ -12,6 +12,9 @@ struct InboxNotice: Codable {
     let ts, kind, project, line: String
     let packet_id, handle, title: String?
     let `class`: NoticeClass
+    var execution: String? = nil
+    var actionable: Bool? = nil
+    var decision_seq: Int? = nil
 }
 
 struct NoticePage: Decodable {
@@ -19,6 +22,7 @@ struct NoticePage: Decodable {
     let has_more: Bool
     let notices: [InboxNotice]
     let waiting_seqs: Set<Int>
+    var attention: [WorkProblem]? = nil
 }
 
 struct Packet: Codable, Identifiable {
@@ -254,19 +258,6 @@ struct Event: Codable, Identifiable {
         return kind.hasPrefix("run_steer_") ? steerAuthor(actor) + " · " + label : label
     }
 
-    var revisionReason: String? {
-        switch kind {
-        case "packet_revised": return "Revised before go"
-        case "packet_revised_after_go": return "Revised after go"
-        case "packet_reproposed_after_go": return "Revised after go · needs a fresh decision"
-        default: return nil
-        }
-    }
-}
-struct PacketNotice {
-    var reason: String
-    let body: String
-    var revisionSeq: Int? = nil
 }
 struct Run: Codable, Identifiable {
     let run_id, role: String
@@ -309,7 +300,6 @@ struct Snapshot: Codable {
     let backlog: [BacklogItem]?
     let tensions: [Tension]
     let events: [Event]
-    let packet_revisions: [Event]?
     let recent_steers: [Steer]?
     let runs: [Run]
     let wiki_seq: Int?
@@ -363,50 +353,42 @@ struct Snapshot: Codable {
         return units
     }
 
-    func packetNotices(since previous: Snapshot?, revisionsAfter cursor: Int) -> [PacketNotice] {
-        let current = Dictionary(uniqueKeysWithValues: packets.map { ($0.id, $0) })
-        let prior = Dictionary(uniqueKeysWithValues: (previous?.packets ?? []).map { ($0.id, $0) })
-        var revisions: [Int: PacketNotice] = [:]
-        for event in packet_revisions ?? events where event.seq > cursor {
-            guard let reason = event.revisionReason else { continue }
-            let packet = current[event.subject] ?? prior[event.subject]
-            guard let title = event.title ?? packet?.title else { continue }
-            let handle = event.handle ?? packet?.handle ?? event.subject
-            revisions[event.seq] = PacketNotice(reason: reason, body: "\(handle)  \(title)", revisionSeq: event.seq)
+    // Minis without notice-page attention still expose these through Work.
+    var workProblems: [WorkProblem] {
+        packets.compactMap { packet in
+            guard packet.group == "Needs you" else { return nil }
+            let kind: String
+            var key = ""
+            if packet.dependency_issue != nil {
+                kind = "parent"
+                key = packet.builds_on ?? ""
+            } else if packet.state == "pr_open", packet.restack_attention == 1, packet.feedback_question == nil {
+                kind = "restack"
+            } else if packet.state == "blocked" {
+                if packet.reply_issue != nil { kind = "reply" }
+                else if packet.execution == "attached" && packet.stop_reason == "plan_ready"
+                    || packet.execution == "handoff" && !(packet.question ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return nil
+                } else { kind = "stop" }
+                key = packet.blocked_seq.map(String.init) ?? ""
+            } else { return nil }
+            return WorkProblem(packet_id: packet.id, handle: packet.handle, title: packet.title, kind: kind, key: key)
         }
-        if packet_revisions == nil {
-            // Older minis expose only the latest revision once it leaves Recent activity.
-            for packet in packets {
-                guard let seq = packet.revised_seq, seq > cursor, revisions[seq] == nil else { continue }
-                let reason: String
-                if packet.revision_kept_go == 1 { reason = "Revised after go" }
-                else if packet.state == "proposed" { reason = "Revised proposal · needs your decision" }
-                else { reason = "Revised brief" }
-                revisions[seq] = PacketNotice(reason: reason, body: "\(packet.handle ?? packet.id)  \(packet.title)",
-                                              revisionSeq: seq)
-            }
-        }
+    }
+}
 
-        var arrivals: [PacketNotice] = []
-        if let previous {
-            for packet in packets where packet.group == "Needs you" {
-                // A reply and resume can both happen between selected refreshes.
-                let old = prior[packet.id]
-                let newStop = packet.state == "blocked" && (packet.blocked_seq ?? 0) > previous.through_seq
-                let newIssue = packet.reply_issue != nil && old?.reply_issue == nil
-                guard old?.group != "Needs you" || newStop || newIssue else { continue }
-                // A revision can return a proposal for decision or select a stopped parent.
-                // A later stop on the same packet still deserves its own arrival alert.
-                let changedParent = packet.dependency_issue != nil && packet.builds_on != prior[packet.id]?.builds_on
-                if packet.state == "proposed" || changedParent,
-                   let seq = packet.revised_seq, seq > previous.through_seq, revisions[seq] != nil {
-                    if let dependency = packet.dependencyNote { revisions[seq]?.reason += " · " + dependency }
-                    continue
-                }
-                arrivals.append(PacketNotice(reason: packet.attentionReason, body: "\(packet.handle ?? packet.id)  \(packet.title)"))
-            }
+struct WorkProblem: Decodable {
+    let packet_id: String
+    let handle, title: String?
+    let kind, key: String
+
+    var reason: String {
+        switch kind {
+        case "reply": return "Couldn’t pass on your answer"
+        case "parent": return "Parent packet closed"
+        case "restack": return "PR restack needs you"
+        default: return "Run blocked"
         }
-        return arrivals + revisions.sorted { $0.key < $1.key }.map(\.value)
     }
 }
 
@@ -784,16 +766,14 @@ struct ModelSelection {
     }
 }
 
-struct Connection: Hashable {
+struct Connection: Hashable, Codable {
     let host: String
     let instance: String
 
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
-    var revisionCursorKey: String { "packetRevisions/\(host)/\(instance)" }
     var chiefSessionKey: String { "chiefSession/\(host)/\(instance)" }
 
-    func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil,
-                    revisionsAfter: Int? = nil) throws -> Process {
+    func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil) throws -> Process {
         guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
               !host.contains(where: { $0.isWhitespace }) else {
             throw ConnectionError.message("Enter an SSH host.")
@@ -813,10 +793,9 @@ struct Connection: Hashable {
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         let options = sshConfig.map { ["-F", $0.path] } ?? []
         // The environment lets a mini running an older sm accept the same snapshot command.
-        let cursor = revisionsAfter.map { "SM_SNAPSHOT_REVISIONS_AFTER=\($0) " } ?? ""
         let slim = kind == "snapshot" && arguments.isEmpty ? "SM_SNAPSHOT_SLIM=1 " : ""
         let caller = kind == "config" ? "_SM_CALLER=app " : ""
-        let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + cursor + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
+        let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
                          "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "--", host, remote]
@@ -824,9 +803,9 @@ struct Connection: Hashable {
     }
 
     private func command<T>(_ kind: String, arguments: [String] = [], sshConfig: URL?,
-                            revisionsAfter: Int? = nil, timeout: TimeInterval? = 30,
+                            timeout: TimeInterval? = 30,
                             decode: (Data) throws -> T) async throws -> T {
-        let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig, revisionsAfter: revisionsAfter)
+        let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig)
         let logKind = kind == "snapshot" ? ([kind] + arguments + ["-i", instance]).joined(separator: " ") : kind
         return try await SSHRead(kind: logKind).run(ssh, timeout: timeout, decode: decode)
     }
@@ -874,8 +853,8 @@ struct Connection: Hashable {
         return try await command("heartbeat", sshConfig: sshConfig) { try JSONDecoder().decode(Heartbeat.self, from: $0).seq }
     }
 
-    func read(sshConfig: URL? = nil, revisionsAfter: Int? = nil) async throws -> Snapshot {
-        try await command("snapshot", sshConfig: sshConfig, revisionsAfter: revisionsAfter, decode: Snapshot.decode)
+    func read(sshConfig: URL? = nil) async throws -> Snapshot {
+        try await command("snapshot", sshConfig: sshConfig, decode: Snapshot.decode)
     }
 
     func readWiki(sshConfig: URL? = nil) async throws -> WikiSnapshot {
