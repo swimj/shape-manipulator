@@ -1001,7 +1001,11 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   counts and sizes. Measure delivered tool content in bytes. The read-only
   `chief-tokens` report uses response usage for tokens and the chief price table
   for estimates. Exclude investigator calls and label inferred expiry.
-- **Chief CLI reads.** The launcher's private Unix socket accepts `sm status`, `work`,
+- **Chief CLI reads.** On each launch include sm's Python environment, resolved
+  base installation and the interpreter's symlink chain in `allowRead`. Keep
+  uv's minor-version alias and its target separate. Never grant the parent
+  directory of all Python versions or tools.
+  The launcher's private Unix socket accepts `sm status`, `work`,
   `events`, `runs`, `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat` and `config [KEY]` for
   this instance. Shell status preserves cursors. Help and `sm --version` run locally.
   Use the chief's MCP tools for decisions. No shell command can request a state change

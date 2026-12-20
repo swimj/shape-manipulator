@@ -22,6 +22,29 @@ if TYPE_CHECKING:
 ALLOWED_DOMAINS = ("pypi.org", "files.pythonhosted.org")
 
 
+def _interpreter_links() -> list[Path]:
+    """Collect the link names Seatbelt checks on the way to sm's Python."""
+    executable = Path(sys.executable)
+    if not executable.is_absolute() or not executable.is_file():
+        return []
+    # A link target can itself contain a directory link (uv's minor-version
+    # alias). Expand components in order, including .. relative to each link.
+    pending = list(reversed(executable.parts))
+    path = Path()
+    links = []
+    while pending:
+        part = pending.pop()
+        path = path.parent if part == ".." else path / part
+        if path.is_symlink():
+            # Bound the walk even if an upgrade changes the links mid-launch.
+            if len(links) >= 40:
+                return []
+            links.append(path)
+            pending.extend(reversed(path.readlink().parts))
+            path = path.parent
+    return links
+
+
 def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
     # No Bash(*) rule that could also approve an unsandboxed call.
     permissions = settings["permissions"]
@@ -66,8 +89,12 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
         str(home / "shaper-code"), str(worktrees),
         "~/.claude/uploads", str(chief_reads.REX_UPLOADS), str(handin_files.root(home)),
     ]
-    readable = [str(Path(sys.prefix).resolve()), str(Path(sys.base_prefix).resolve()),
-                str(Path(__file__).resolve().parent), str(home / "runs/*.log"), str(home / "runs/*.activity.jsonl")]
+    prefixes = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
+    readable = [str(prefix) for prefix in prefixes]
+    for link in _interpreter_links():
+        if not any(link.is_relative_to(root) for root in prefixes) and not any(c in str(link) for c in "*?["):
+            readable.append(str(link))
+    readable.extend([str(Path(__file__).resolve().parent), str(home / "runs/*.log"), str(home / "runs/*.activity.jsonl")])
     for tool in ("sm", "uv"):
         if executable := shutil.which(tool):
             readable.extend([executable, str(Path(executable).resolve())])
@@ -104,7 +131,7 @@ def configure(settings: dict, cfg: Config, home: Path, guard: str) -> None:
             "deniedDomains": ["github.com", "*.github.com"],
         },
         "filesystem": {
-            "allowRead": readable, "allowWrite": memory_writes,
+            "allowRead": list(dict.fromkeys(readable)), "allowWrite": memory_writes,
             "denyWrite": protected, "denyRead": [*private, *state],
         },
     }

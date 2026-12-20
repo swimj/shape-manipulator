@@ -2737,6 +2737,11 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   The classifier can deny the command. Its approval still leaves the decision
   to Justin in Terminal or the Mac app. The grant lasts for that command only.
   No production access is configured.
+- At each terminal or hosted launch the sandbox grants reads of sm's Python
+  environment and resolved base installation. Follow the launcher interpreter
+  one link at a time and grant the link names outside those directories,
+  including uv's minor-version alias. Keep neighboring versions and other
+  tools outside the grant.
 - A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
   `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config` and `config KEY`.
   The launcher validates every request, including those sent directly by
