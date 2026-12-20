@@ -68,7 +68,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
     "intervention": frozenset({"premature_delegation", "lesson_edited", "lesson_integrated", "lesson_dropped",
                                "lesson_proposed", "lesson_proposal_decided", "lesson_issue_failed"}),
     "request": frozenset({"shape_requested", "compact_requested", "hold_review_requested"}),
-    "run": frozenset({"run_recorded", "shaper_input_measured", "chief_context_measured"}),
+    "run": frozenset({"run_recorded", "shaper_input_measured", "chief_context_measured", "chief_limit_changed"}),
 }
 
 KIND_TO_LEDGER: dict[str, str] = {k: led for led, kinds in LEDGER_KINDS.items() for k in kinds}
@@ -201,22 +201,25 @@ def dumps(value: Any) -> str:
 
 
 class Store:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, initialize: bool = True, timeout: float = 5):
         self.path = str(path)
-        if self.path != ":memory:":
+        if initialize and self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        # Short-lived chief callbacks must never create, migrate or rebuild a store.
+        target = self.path if initialize else Path(path).as_uri() + "?mode=rw"
+        self.conn = sqlite3.connect(target, uri=not initialize, timeout=timeout,
+                                    isolation_level=None, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._depth = 0
         self._wake_chief = False
         self.chief_wake_pipe = None if self.path == ":memory:" else Path(self.path + ".chief-wake")
-        if self.path != ":memory:":
+        if initialize and self.path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.execute("PRAGMA busy_timeout=5000")
-        self.conn.executescript(EVENTS_SCHEMA)
-        self._ensure_index()
+        if initialize:
+            self.conn.executescript(EVENTS_SCHEMA)
+            self._ensure_index()
 
     def close(self) -> None:
         self.conn.close()

@@ -480,6 +480,7 @@ class ChiefLaunch:
     cwd: Path
     session: Session
     mcp_path: Path
+    db_path: Path
     settings: dict
     tools: list[str]
     allowed: list[str]
@@ -616,6 +617,10 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         "matcher": "^(mcp__sm__status|mcp__sm__packet_get|mcp__sm__service_status|ScheduleWakeup)$",
         "hooks": [catchup],
     }]
+    if not hosted:
+        settings["statusLine"] = {
+            "type": "command", "command": shlex.join([sys.executable, "-I", "-m", "shape_manipulator.chief_limits", db]),
+        }
     if not hosted and cfg.policy["chief_live_notices"]:
         flags["dangerously-load-development-channels"] = "server:sm"
         facts.append("Live sm notices are enabled for this terminal launch.")
@@ -639,8 +644,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         start_hooks.insert(0, {"type": "command", "command": shlex.join(["printf", "%s\\n", *facts])})
     if allow_bash:
         chief_shell.bind_resources(settings, read_socket, scratch)
-    return ChiefLaunch(chief_copy.launch_dir(instance_dir, allow_bash), session, mcp_path, settings, ["Agent", *tools],
-                       allowed, guidance.prompt, flags, fingerprint, role, permission_mode)
+    return ChiefLaunch(chief_copy.launch_dir(instance_dir, allow_bash), session, mcp_path, Path(db), settings,
+                       ["Agent", *tools], allowed, guidance.prompt, flags, fingerprint, role, permission_mode)
 
 
 def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:

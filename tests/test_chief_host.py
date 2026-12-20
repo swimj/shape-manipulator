@@ -28,6 +28,7 @@ from shape_manipulator import (
     implementer, launchd, server_restart, upgrade,
 )
 from shape_manipulator.core import Caller
+from shape_manipulator.store import Store
 
 
 @pytest.fixture
@@ -182,6 +183,18 @@ for line in sys.stdin:
                 time.sleep(.01)
         if text == "exit":
             sys.exit()
+        if text == "fixture":
+            send(type="rate_limit_event", session_id=sid, uuid="malformed", rate_limit_info={})
+            send(type="rate_limit_event", session_id="wrong", uuid="other", rate_limit_info={"status":"allowed"})
+            send(type="rate_limit_event", session_id=sid, uuid="rate", rate_limit_info={
+                "status":"rejected", "rateLimitType":"five_hour", "resetsAt":2000000000,
+                "overageStatus":"allowed", "overageResetsAt":2000000500, "isUsingOverage":True,
+                "overageDisabledReason":"private", "account":"private@example.org",
+                "unifiedWindows":{
+                    "five_hour":{"status":"rejected", "utilization":1, "resetsAt":2000000000},
+                    "seven_day":{"status":"allowed", "utilization":.3, "resetsAt":2000001000},
+                    "private":{"utilization":.5}
+                }})
         if text.startswith("overflow"):
             for _ in range(2050):
                 send(type="stream_event", uuid="event", session_id=sid,
@@ -265,6 +278,15 @@ def test_sdk_child_environment_and_conversation(instance, binary):
             log = proc.stderr.read()
             assert b"Removed ANTHROPIC_API_KEY" in log and b"synthetic-secret" not in log
             assert not binary.with_name("leaked").exists()
+            store = Store(cfg.db_path)
+            change, = store.events(kinds=["chief_limit_changed"])
+            store.close()
+            assert change.subject == "hosted"
+            assert change.payload == dict(
+                status="rejected", rate_limit_type="five_hour", resets_at=2000000000,
+                overage_status="allowed", overage_resets_at=2000000500, is_using_overage=True,
+                windows=dict(five_hour=dict(status="rejected", used_percentage=100, resets_at=2000000000),
+                             seven_day=dict(status="allowed", used_percentage=30, resets_at=2000001000)))
         finally:
             if proc.poll() is None:
                 proc.kill()

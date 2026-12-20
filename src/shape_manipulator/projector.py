@@ -1328,7 +1328,7 @@ for _kind in ("research_thread_opened", "research_thread_closed", "research_thre
               "service_deploy_started", "service_deploy_target", "service_restart_started", "service_rollback_started",
               "service_deploy_succeeded", "service_deploy_failed",
               "service_rolled_back", "service_rollback_failed", "service_restarted", "service_restart_failed",
-              "shape_requested", "compact_requested", "shaper_input_measured"):
+              "shape_requested", "compact_requested", "shaper_input_measured", "chief_limit_changed"):
     _HANDLERS[_kind] = lambda conn, e: None
 
 

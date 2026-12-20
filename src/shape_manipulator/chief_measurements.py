@@ -139,6 +139,7 @@ class Measurements:
             key = self.identifier(msg.get("id")) or self.identifier(row.get("requestId")) or entry
             usage = msg.get("usage")
             self.add("call", key, session=session, ts=ts, model=self.identifier(msg.get("model")),
+                     client="hosted" if source == "sdk-py" else "terminal",
                      first=not self.saw_call, tokens=_tokens(usage if isinstance(usage, dict) else {}))
             self.saw_call = True
         elif row.get("isCompactSummary"):
