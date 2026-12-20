@@ -362,7 +362,9 @@ def test_tool_bytes_calls_and_cost(instance, capsys):
     text = capsys.readouterr().out
     assert "Known bytes" in text and "p90 400" in text and "write 5m 50  1h 50" in text
     assert cli.main(["chief-tokens", "--days", "100000", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["timeline"] == calls
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["timeline"] == calls
+    assert payload["rewrites"] == report["rewrites"]
     assert store.max_seq() == seq
 
 
@@ -477,3 +479,110 @@ def test_undated_result_crosses_window_and_poll(instance):
     item, = report["results"]
     assert item["bytes"] == 4 and item["ts"] is None and item["next_call"] == "b"
     assert "YWJjZA==" not in json.dumps([e.payload for e in store.events()])
+
+
+def cache_call(cwd, name, stamp, **usage):
+    return dict(measured(name, 0, cwd, uncached=0, output=0, **usage), timestamp=stamp)
+
+
+def test_large_rewrite_costs_by_day_and_gap(instance):
+    store, home, projects = instance
+    cwd = home / "chief-code"
+    append(transcript(projects, cwd),
+           cache_call(cwd, "prior", "2026-11-26T23:55:00Z", short=19_999),
+           cache_call(cwd, "small", "2026-11-27T00:00:00Z", short=19_999),
+           cache_call(cwd, "under", "2026-11-27T00:59:59Z", short=20_000),
+           cache_call(cwd, "hour", "2026-11-27T01:59:59Z", hour=30_000),
+           cache_call(cwd, "hit", "2026-11-27T23:55:00Z", reads=30_000, short=1_000),
+           cache_call(cwd, "midnight", "2026-11-28T00:00:00Z", short=40_000),
+           dict(measured("last", 0, cwd, short=50_000, uncached=0, output=5_000),
+                timestamp="2026-11-28T01:00:00Z"))
+    chief_usage.record(store, home)
+    report = chief_tokens.report(Path(store.path), 2, date(2026, 11, 28))
+    rewrites = report["rewrites"]
+    assert rewrites["min_tokens"] == 20_000
+    assert [c["expiry_gap_s"] for c in report["timeline"]] == [300, 3599, 3600, None, 300, 3600]
+
+    # $5/M short, $8/M hour. Day one includes $0.099995 small + $0.011 hit.
+    # Day two includes $0.10 of output on the last call.
+    def check(period, chief, smaller, short, long):
+        assert period["estimated_chief_usd"] == pytest.approx(chief)
+        assert period["smaller"] == smaller
+        for key, (count, tokens, cost) in (
+            ("gap_5m_to_1h", short), ("gap_1h_plus", long),
+            ("total", tuple(a + b for a, b in zip(short, long, strict=True))),
+        ):
+            assert period[key] == pytest.approx(dict(count=count, tokens=tokens, unpriced=0,
+                                                      estimated_write_usd=cost, cost_share=cost / chief))
+
+    check(rewrites["daily"]["2026-11-27"], .450995, 1, (1, 20_000, .10), (1, 30_000, .24))
+    check(rewrites["daily"]["2026-11-28"], .55, 0, (1, 40_000, .20), (1, 50_000, .25))
+    check(rewrites["range"], 1.000995, 1, (2, 60_000, .30), (2, 80_000, .49))
+    text = chief_tokens.render(report)
+    assert "20,000 tokens" in text and "1 smaller left out" in text
+    assert text.count("likely expiry after") == 5
+    assert "$0.790000" in text and "78.9%" in text
+
+
+def test_switches_and_rapid_second_writes_across_window(instance):
+    store, home, projects = instance
+    cwd = home / "chief-code"
+    append(transcript(projects, cwd),
+           cache_call(cwd, "prior", "2026-11-27T23:59:55Z", short=25_000),
+           cache_call(cwd, "again", "2026-11-28T00:00:05Z", hour=26_000),
+           cache_call(cwd, "added", "2026-11-28T00:00:08Z", reads=26_000, short=21_000),
+           cache_call(cwd, "later", "2026-11-28T00:00:19Z", hour=48_000),
+           cache_call(cwd, "mixed", "2026-11-28T00:00:20Z", hour=500, short=200),
+           cache_call(cwd, "short", "2026-11-28T00:00:21Z", short=800),
+           cache_call(cwd, "none", "2026-11-28T00:00:22Z"),
+           cache_call(cwd, "long", "2026-11-28T00:00:23Z", hour=100))
+    chief_usage.record(store, home)
+    report = chief_tokens.report(Path(store.path), 1, date(2026, 11, 28))
+    calls = report["timeline"]
+    assert all(c["expiry_gap_s"] is None for c in calls)
+    assert [c["cache_lifetime"] for c in calls] == ["1h", "5m", "1h", "mixed", "5m", None, "1h"]
+    switches = [c["lifetime_switch"] for c in calls if c["lifetime_switch"]]
+    assert [(s["from"], s["to"]) for s in switches] == [("5m", "1h"), ("1h", "5m"), ("5m", "1h")]
+    assert [s["second_write"] for s in switches] == [dict(tokens=26_000, estimated_write_usd=.208), None, None]
+    text = chief_tokens.render(report)
+    assert "cache lifetime 5m → 1h" in text and "cache lifetime 1h → 5m" in text
+    assert "likely second write after 10s  26000 tokens $0.208000" in text
+    assert "No large likely cache rewrites in range" in text
+
+
+def test_rewrite_unknown_lifetime_and_prices(instance):
+    store, home, projects = instance
+    cwd = home / "chief-code"
+    missing = cache_call(cwd, "missing", "2026-11-27T12:10:00Z", short=30_000)
+    del missing["message"]["usage"]["cache_creation"]
+    unknown = [cache_call(cwd, "start", "2026-11-27T12:11:00Z", short=40_000),
+               cache_call(cwd, "unpriced", "2026-11-27T13:11:00Z", short=41_000),
+               cache_call(cwd, "second", "2026-11-27T13:11:02Z", hour=42_000)]
+    for row in unknown:
+        row["message"]["model"] = "unknown-model"
+    append(transcript(projects, cwd), measured("a", 0, cwd, short=20_000), missing, *unknown)
+    chief_usage.record(store, home)
+    report = chief_tokens.report(Path(store.path), 1, date(2026, 11, 27))
+    period = report["rewrites"]["range"]
+    assert period["unpriced_calls"] == 4 and period["estimated_chief_usd"] is None
+    assert period["total"] == dict(count=2, tokens=71_000, unpriced=2, estimated_write_usd=None, cost_share=None)
+    assert report["timeline"][1]["cache_lifetime"] is None
+    assert report["timeline"][-1]["lifetime_switch"]["second_write"]["estimated_write_usd"] is None
+    assert "42000 tokens unknown" in chief_tokens.render(report)
+
+
+def test_small_expiry_stays_visible_and_switches_stop_at_boundaries(instance):
+    store, home, projects = instance
+    cwd = home / "chief-code"
+    append(transcript(projects, cwd),
+           measured("a", 1, cwd, short=25_000), boundary(),
+           measured("b", 6, cwd, hour=25_000),
+           cache_call(cwd, "partial", "2026-11-27T13:00:06Z", reads=20_000, hour=6_000))
+    append(transcript(projects, cwd, "another"), measured("c", 7, cwd, short=25_000))
+    chief_usage.record(store, home)
+    report = chief_tokens.report(Path(store.path), 1, date(2026, 11, 27))
+    assert not any(row.get("lifetime_switch") for row in report["timeline"])
+    assert report["rewrites"]["range"]["smaller"] == 1
+    text = chief_tokens.render(report)
+    assert "No large likely cache rewrites in range" in text
+    assert "likely expiry after 3600s  partial" in text

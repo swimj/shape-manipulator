@@ -1042,7 +1042,10 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   `chief_context_measured` events. Keep only identifiers, names, times, triggers,
   counts and sizes. Measure delivered tool content in bytes. The read-only
   `chief-tokens` report uses response usage for tokens and the chief price table
-  for estimates. Exclude investigator calls and label inferred expiry.
+  for estimates. Exclude investigator calls and label inferred expiry. Keep every
+  likely expiry on the timeline. Summarize writes of at least 20,000 tokens by
+  gap, UTC day and range. Compare adjacent calls before filtering dates. Mark
+  exclusive lifetime switches and likely repeated large writes within ten seconds.
 - **Chief CLI reads.** On each launch include sm's Python environment, resolved
   base installation and the interpreter's symlink chain in `allowRead`. Keep
   uv's minor-version alias and its target separate. Never grant the parent
