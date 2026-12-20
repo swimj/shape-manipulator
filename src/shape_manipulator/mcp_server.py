@@ -529,12 +529,13 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def packet_get(ctx: Context, id: str, full: bool = False,
-                         after: int | str = 0) -> dict[str, Any]:
-        """Read a packet by id or handle, including full brief, question, worktree, partial_item_ids,
-        amendments, guidance, steers and pr_feedback history. Chief and research see item previews.
-        Use item_get for one or full=true for all item text, refs and packet_links.
+                         after: int | str = 0, view: str = "full") -> dict[str, Any]:
+        """Read by id or handle. Use view="current" for progress, reply_queued and merge outcome.
+        The default view="full" includes the brief, question, worktree, partial_item_ids, amendments,
+        guidance, steers and pr_feedback history. Chief and research see item previews in this view.
+        Use item_get for one or full=true in the default view for all item text, refs and packet_links.
         Chiefs pass next_after as after for the rest of a large result. [all roles]"""
-        return await call(ctx, "packet_get", after=after, id=id, full=full)
+        return await call(ctx, "packet_get", after=after, id=id, full=full, view=view)
 
     @registry.add_tool
     async def packet_list(ctx: Context, state: str | None = None, after: int | str = 0, limit: int = DEFAULT_ROWS,

@@ -66,6 +66,10 @@ LESSONS_BY_STATE = """
 JSON_COLUMNS = {"evidence", "referenced_by", "restack_job", "implementer", "refs", "labels", "item_ids",
                 "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
+CURRENT_PACKET_FIELDS = (
+    "id", "handle", "title", "state", "execution", "joined", "merge_policy", "route", "implementer",
+    "model", "reasoning_effort", "service_tier", "builds_on", "pr_url", "pr_state",
+)
 
 
 class RoleError(PermissionError):
@@ -494,10 +498,15 @@ class Core:
 
     # -- lookups ---------------------------------------------------------------
 
-    def _packet(self, ref: str, *, seen_through: int | None = None) -> dict[str, Any]:
+    def _packet(self, ref: str, *, seen_through: int | None = None, current: bool = False) -> dict[str, Any]:
         """A packet by its full id or its handle. Exact match only: no prefixes, titles or guesses."""
         _require(isinstance(ref, str), "packet must be a full id (pkt_...) or a handle")
-        p = _row(self.store.query_one("SELECT * FROM packets WHERE id = ? OR handle = ?", (ref, ref.lower())))
+        fields = "*"
+        if current:
+            fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting,
+                worktree, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
+                {replies.stage_sql()} AS reply_stage"""
+        p = _row(self.store.query_one(f"SELECT {fields} FROM packets p WHERE id = ? OR handle = ?", (ref, ref.lower())))
         if p is None:
             raise HandleError(f"no packet with id or handle {ref!r}")
         if seen_through is not None:
@@ -1403,10 +1412,45 @@ class Core:
             result["project_context"] = context
         return result
 
+    def _current_packet(self, p: dict) -> dict:
+        state = p["state"]
+        entry = {key: p[key] for key in CURRENT_PACKET_FIELDS}
+        if state in ("running", "blocked", "failed", "pr_open", "merge_blocked") and p["worktree"]:
+            entry["worktree"] = p["worktree"]
+        if state in ("pr_open", "merge_blocked"):
+            entry["pr_conflicting"] = p["pr_conflicting"]
+        if state in ("failed", "merge_blocked"):
+            entry["failure"] = p["failure"]
+        # The projected PR state reflects discovery, even after harvest records closure.
+        if state in ("failed", "dismissed") and (p["failure"] or "").startswith("all PRs closed without merging"):
+            entry["pr_state"] = "CLOSED"
+        if state == "blocked":
+            entry.update(question=p["question"], stop_reason=p["stop_reason"], blocked_seq=p["blocked_seq"],
+                         reply_queued=p["reply_stage"] in replies.LABELS)
+            if label := replies.LABELS.get(p["reply_stage"]):
+                entry["reply_label"] = label
+            if issue := replies.issue(p):
+                entry["reply_issue"] = issue
+        if state == "merged":
+            # The merge event outlives pending wiki deltas and later PR feedback.
+            entry["pr_state"] = "MERGED"
+            row = self.store.query_one(
+                "SELECT payload FROM events WHERE subject=? AND kind='packet_merged' ORDER BY seq DESC LIMIT 1",
+                (p["id"],))
+            record = json.loads(row[0]).get("completion") if row else None
+            fields = ("summary", "changes", "decisions", "follow_ups", "attention_reason")
+            entry["completion"] = {k: v for k, v in record.items() if k in fields} if isinstance(record, dict) else {}
+        entry["more"] = ("Use packet_get(id, full=true) for unshortened text, brief, rationale, source items, "
+                         "notes, amendments, guidance, steers and PR feedback.")
+        return _preview(entry, "title", "question", "failure", "reply_issue")
+
     @handle(*ALL_ROLES)
-    def packet_get(self, caller: Caller, id: str, full: bool = False) -> dict[str, Any]:
-        p = self._packet(id)
+    def packet_get(self, caller: Caller, id: str, full: bool = False, view: str = "full") -> dict[str, Any]:
+        _require(view in ("full", "current"), "view must be full or current")
+        p = self._packet(id, current=view == "current")
         p["route"] = self._route(p)
+        if view == "current":
+            return self._current_packet(p)
         p["amendments"] = packet_amendments(self.store, p["id"])
         p["pr_feedback"] = _rows(self.store.query(FEEDBACK_HISTORY + " AND f.subject=? ORDER BY f.seq", (p["id"],)))
         p["steers"] = packet_steers(self.store, p["id"])

@@ -87,7 +87,10 @@ project codebases ("codelines") and manages the work that flows into them:
   Use `status(notice_seq=...)` for shortened historical text when supplied. This lookup
   leaves cursors alone. Keep `sm status --json` on a full peek. Use `item_get` before
   judging an overlap. Page `item_list` and `packet_list` in creation order with
-  `next_after`. Filter by state for finished packets. Use `packet_get(full=true)` for
+  `next_after`. Filter by state for finished packets. Skip packet lookup when
+  catch-up, status or a write result suffices. Use `packet_get(view="current")`
+  for progress and merge outcomes. Use the default view for the brief, PR feedback
+  replies and guidance receipts. Use `packet_get(full=true)` for
   all source items, including in research opening snapshots. Justin can ask for a sync anytime. He and
   the chief agree on the first time. When due the chief nudges him once at the next catch-up. Each sync
   starts with all open context candidates. Then they review due holds together,

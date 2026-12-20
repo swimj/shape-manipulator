@@ -145,6 +145,69 @@ def test_detail_and_shaping_inputs():
         assert packet_view["items"] == [{**entry, "state": "in_packet"}]
 
 
+def test_current_packet_size_and_queries():
+    core = Core(Store(":memory:"))
+    pid = packet(core, "Export reports")
+    worktree = f"/Users/justin/.shape-manipulator/demo/worktrees/{pid}/reporting"
+    url = "https://github.com/example/reporting/pull/123"
+    for kind, state, fields in [
+        ("run_started", "running", {"worktree": worktree, "model": "gpt-6.3-astra", "merge_policy": "review"}),
+        ("run_blocked", "blocked", {"question": LONG}),
+        ("run_failed", "failed", {"reason": LONG}),
+        ("pr_opened", "pr_open", {"pr_url": url, "pr_state": "OPEN"}),
+    ]:
+        core.store.append(kind, actor="dispatcher", subject=pid, payload=fields)
+        detail = core.packet_get(CHIEF, pid)
+        assert core.packet_get(CHIEF, pid, view="full") == detail
+        queries = []
+        core.store.conn.set_trace_callback(queries.append)
+        try:
+            current = core.packet_get(CHIEF, detail["handle"], view="current")
+        finally:
+            core.store.conn.set_trace_callback(None)
+        sql = " ".join(queries).lower()
+        assert "from packets" in sql
+        for omitted in ("kickoff_guidance", "run_steers", "pr_feedback", "from events", "from items", "body_md"):
+            assert omitted not in sql
+        assert len(json.dumps(current, indent=2)) <= 2048
+        assert current["state"] == state and current["worktree"] == worktree
+        assert current["id"] == pid and current["route"] == "default" and current["execution"] == "handoff"
+        assert "packet_get" in current["more"]
+        assert not {"body_md", "items", "rationale", "guidance", "steers", "amendments", "pr_feedback"} & current.keys()
+        if state in ("blocked", "failed"):
+            field = "question" if state == "blocked" else "failure"
+            assert current["truncated"] == [field] and current[field].endswith("…")
+            assert detail[field] == LONG
+        if state == "pr_open":
+            assert current["pr_url"] == url and current["pr_state"] == "OPEN"
+            assert "question" not in current and "failure" not in current
+
+    core.store.append("run_failed", actor="harvester", subject=pid,
+                      payload={"reason": f"all PRs closed without merging: {url}"})
+    assert core.packet_get(CHIEF, pid, view="current")["pr_state"] == "CLOSED"
+
+
+@pytest.mark.parametrize("outcome", [
+    {"summary": "Exported reports."},
+    {"summary": "Exported reports.", "changes": [LONG * 3], "decisions": ["CSV"],
+     "follow_ups": ["Add PDF"], "attention_reason": "PDF is missing."},
+])
+def test_current_packet_keeps_recorded_outcome_after_compaction(outcome):
+    core = Core(Store(":memory:"))
+    pid = packet(core, "Export")
+    core.store.append("pr_opened", actor="dispatcher", subject=pid, payload={"pr_state": "OPEN"})
+    merge = core.store.append("packet_merged", actor="harvester", subject=pid,
+                              payload={"pr_url": "url", "completion": {**outcome, "prs": ["url"]}})
+    core.store.append("deltas_ingested", actor="compactor", subject="", payload={"seqs": [merge.seq]})
+    core.store.append("pr_feedback_finished", actor="dispatcher", subject=pid,
+                      payload={"merged": True, "outcome": "answered", "reply": LONG})
+    current = core.packet_get(CHIEF, pid, view="current")
+    assert current["completion"] == outcome
+    assert current["pr_url"] == "url" and current["pr_state"] == "MERGED"
+    assert "pr_feedback" not in current and "feedback_reply" not in current
+    assert core.packet_get(CHIEF, pid)["pr_feedback"][0]["reply"] == LONG
+
+
 def test_shortened_notices_are_recoverable_after_another_decision():
     now = datetime(2026, 12, 19, tzinfo=UTC)
     core = Core(Store(":memory:"), clock=lambda: now)

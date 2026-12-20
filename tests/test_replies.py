@@ -39,6 +39,10 @@ def check(work, seq, *, label=None, issue=None):
     assert packet["state"] == "blocked" and packet["blocked_seq"] == seq
     assert packet["reply_queued"] == int(bool(label))
     assert packet.get("reply_label") == label and packet.get("reply_issue") == issue
+    current = core.packet_get(CHIEF, PID, view="current")
+    assert current["question"] == "Continue?" and current["blocked_seq"] == seq
+    assert current["reply_queued"] is bool(label)
+    assert current.get("reply_label") == label and current.get("reply_issue") == issue
     assert (heartbeat(cfg)["needs_you"] == empty) == bool(label)
     page = chief_events.notice_page(cfg, 0, 100, waiting_only=True)
     assert [row["kind"] for row in page["attention"]] == (["reply"] if issue else [])
