@@ -22,6 +22,14 @@ if TYPE_CHECKING:
     from .store import Store
 
 
+APP_ACTION_BY_EVENT = {
+    "packet_go": "go",
+    "packet_no_go": "no-go",
+    "packet_deferred": "defer",
+    "packet_undeferred": "undefer",
+    "packet_dismissed": "dismiss",
+    "pr_rebase_requested": "rebase",
+}
 PACKET_NOTICE_LABELS = {
     "packet_merged": "Packet merged",
     "run_blocked": "Hand-off blocked on a question",
@@ -72,7 +80,7 @@ def pulse(path: Path) -> None:
             os.close(fd)
 
 
-def _service_outcome(kind: str, payload: dict) -> str:
+def service_outcome(kind: str, payload: dict) -> str:
     target = payload.get("commit") or payload.get("release")
     sha = ""
     if isinstance(target, str) and re.fullmatch(r"[0-9a-fA-F]{4,64}(?:-[0-9]+)?", target):
@@ -93,17 +101,19 @@ def _service_outcome(kind: str, payload: dict) -> str:
     return f"{label}: {sha}, healthy" if sha else f"{label}, healthy"
 
 
-def _service_notices(store: Store, after: int, through: int) -> list[str]:
+def _service_notices(store: Store, after: int, through: int, sent: set[int]) -> list[str]:
     events = deque(store.events(after=after, through=through, kinds=list(SERVICE_OUTCOMES)))
     messages = []
     while events:
         event = events.popleft()
-        message = f"sm event. Service {_service_outcome(event.kind, event.payload)}."
+        sent.add(event.seq)
+        message = f"sm event. Service {service_outcome(event.kind, event.payload)}."
         if event.kind.endswith("_failed"):
             # Service._failed commits the failure and its recovery in consecutive rows.
             if events and events[0].seq == event.seq + 1 and events[0].payload.get("automatic"):
                 recovery = events.popleft()
-                message += f" {_service_outcome(recovery.kind, recovery.payload).capitalize()}."
+                sent.add(recovery.seq)
+                message += f" {service_outcome(recovery.kind, recovery.payload).capitalize()}."
             message += " See service_status."
         messages.append(message)
     return messages
@@ -158,18 +168,18 @@ def _selection(after: int, through: int, *, inbox: bool) -> tuple[str, tuple]:
     return sql, params
 
 
-def _label(row: sqlite3.Row) -> str | None:
+def notice_label(row: sqlite3.Row) -> str | None:
     kind = row["kind"]
     if kind == "sync_due":
         return "Sync due"
     if kind == "research_thread_finished":
         if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["subject"]):
             return None
-        from .research_turn import FAILURE_REASONS
-
         payload = json.loads(row["detail"])
         if payload.get("state") == "finished":
             return "Research thread first turn finished"
+        from .research_turn import FAILURE_REASONS
+
         reason = payload.get("reason")
         return "Research thread first turn failed" + (f" · {reason}" if reason in FAILURE_REASONS else "")
     if kind == "research_finished":
@@ -177,7 +187,7 @@ def _label(row: sqlite3.Row) -> str | None:
             return "Research answered"
         return None
     if kind in SERVICE_FAILURES:
-        return "Service " + _service_outcome(kind, json.loads(row["detail"]))
+        return "Service " + service_outcome(kind, json.loads(row["detail"]))
     if not row["handle"] or not is_handle(row["handle"]):
         return None
     if kind == "pr_feedback_finished":
@@ -287,7 +297,7 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
             sql = f"SELECT * FROM ({sql}) WHERE seq IN (SELECT value FROM json_each(?)) ORDER BY seq"
             params += (json.dumps(waiting),)
         for row in db.execute(sql, params):
-            label = _label(row)
+            label = notice_label(row)
             kind = row["kind"]
             if not label or row["fast"]:
                 continue
@@ -314,20 +324,29 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 "waiting_seqs": waiting, "attention": _attention(db)}
 
 
-def notices(store: Store, after: int, through: int) -> list[str]:
+def notices(store: Store, after: int, through: int, sent: set[int] | None = None, *,
+            connected_at: int = 0) -> list[str]:
+    if sent is None:
+        sent = set()
     rows = store.query(*_selection(after, through, inbox=False))
     groups = defaultdict(list)
-    messages = _service_notices(store, after, through)
+    messages = _service_notices(store, after, through, sent)
     for row in rows:
         kind = row["kind"]
         if kind == "run_recorded":
+            # A pass can span batches or a switch from prompt delivery. Only
+            # announce decisions made while this channel was connected.
             pending = store.query("""
-                SELECT DISTINCT p.handle FROM packets p JOIN events e ON e.subject=p.id
+                SELECT p.handle, e.seq FROM packets p JOIN events e ON e.subject=p.id
                 WHERE p.state IN ('proposed','discuss') AND e.actor=?
-                AND e.kind IN (?,?,?)
-                ORDER BY p.created_seq""", (row["actor"], *DECISION_EVENTS))
-            groups["Awaiting decision"].extend(p[0] for p in pending if is_handle(p[0]))
-        elif label := _label(row):
+                AND e.seq>? AND e.seq<=? AND e.kind IN (?,?,?)
+                ORDER BY p.created_seq""", (row["actor"], connected_at, through, *DECISION_EVENTS))
+            for handle, seq in pending:
+                if is_handle(handle):
+                    groups["Awaiting decision"].append(handle)
+                    sent.add(seq)
+        elif label := notice_label(row):
+            sent.add(row["seq"])
             if kind == "sync_due":
                 messages.append(f"sm event. {label}.")
             elif kind == "research_thread_finished":
@@ -344,6 +363,14 @@ def notices(store: Store, after: int, through: int) -> list[str]:
             extra = f" and {len(handles) - 8} more (see status)" if len(handles) > 8 else ""
             messages.append(f"sm event. {label}: {', '.join(handles[:8])}{extra}.")
     return messages
+
+
+def remember(db: sqlite3.Connection, session: str, seqs: set[int]) -> None:
+    """A narrow read can cover one result without consuming the rest of the gap."""
+    db.executemany("""INSERT OR IGNORE INTO chief_notice_receipts(session_id, seq)
+                      SELECT ?, ? WHERE ? > coalesce((
+                          SELECT through_seq FROM chief_catchups WHERE session_id=?), 0)""",
+                   ((session, seq, seq, session) for seq in seqs if type(seq) is int and seq > 0))
 
 
 class ChiefEvents:
@@ -386,9 +413,13 @@ class ChiefEvents:
         for waiter in self.waiters:
             waiter.set()
 
-    async def stream(self):
+    def _remember(self, session: str, sent: set[int]) -> None:
+        with self.store.transaction() as db:
+            remember(db, session, sent)
+
+    async def stream(self, session: str | None = None):
         with self.listening() as changed:
-            after = await asyncio.to_thread(self.store.max_seq)
+            after = connected_at = await asyncio.to_thread(self.store.max_seq)
             # Flush headers and establish the live boundary, even on an idle instance.
             yield {"comment": "sm chief connected"}
             while True:
@@ -396,9 +427,15 @@ class ChiefEvents:
                 await asyncio.sleep(0.25)  # collect nearby commits into the same read
                 changed.clear()
                 through = await asyncio.to_thread(self.store.max_seq)
-                for message in await asyncio.to_thread(notices, self.store, after, through):
+                sent = set()
+                messages = await asyncio.to_thread(notices, self.store, after, through, sent, connected_at=connected_at)
+                for message in messages:
                     yield {"event": "message", "data": json.dumps({
                         "jsonrpc": "2.0", "method": "notifications/claude/channel",
                         "params": {"content": message},
                     })}
+                # Only a completed batch can suppress notices if this UUID
+                # resumes in the app or switches back to prompt delivery.
+                if session and sent:
+                    await asyncio.to_thread(self._remember, session, sent)
                 after = through

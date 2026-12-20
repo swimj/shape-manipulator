@@ -102,6 +102,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS shaper_intake_pending ON shaper_intake_reads(a
     WHERE completed = 0;
 CREATE INDEX IF NOT EXISTS shaper_intake_completed ON shaper_intake_reads(through_seq, created_cutoff)
     WHERE completed = 1;
+-- Operational read positions, independent of plain status and replay.
+CREATE TABLE IF NOT EXISTS chief_catchups (
+    session_id   TEXT PRIMARY KEY,
+    through_seq  INTEGER NOT NULL DEFAULT 0,
+    pending_seq  INTEGER,
+    byte_offset  INTEGER,
+    context_hash TEXT,
+    status_after TEXT,
+    timer_hash   TEXT
+);
+-- Individual results already seen in a targeted check or live stream.
+-- Keep unrelated events eligible until the next complete checkpoint.
+CREATE TABLE IF NOT EXISTS chief_notice_receipts (
+    session_id TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    PRIMARY KEY (session_id, seq)
+);
 CREATE TABLE IF NOT EXISTS chief_transcript_cursors (
     path        TEXT PRIMARY KEY,
     launch_cwd  TEXT,
