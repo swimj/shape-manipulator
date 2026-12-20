@@ -104,7 +104,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | wiki | page_written, page_deleted, gap_reported, deltas_ingested, compaction_started, wiki_compacted, rebuild_diffed | wiki compactor, chief for direction and its index link, chief and shaper for gaps |
 | intervention | premature_delegation, lesson_edited, lesson_proposed, lesson_proposal_decided, lesson_issue_failed, lesson_integrated, lesson_dropped | reviewer for proposals, chief for interventions, edits and decisions, sm for filing results and harvester for merged project integrations |
 | request | shape_requested, compact_requested, hold_review_requested | chief on explicit request, `system:upgrade` for the one-time hold review |
-| run | run_recorded, shaper_input_measured, chief_context_measured | headless runners at exit, the hourly chief usage recorder, and the server on a shaper run's context and wiki reads |
+| run | run_recorded, shaper_input_measured, chief_context_measured, chief_limit_changed | headless runners at exit, the hourly chief usage recorder, interactive chief clients observing Claude limits, and the server on a shaper run's context and wiki reads |
 
 ### The derived index
 
@@ -2264,10 +2264,10 @@ run's cost. Runs predating measurement still contribute to the other views.
 `sm -i <project> chief-tokens --days 30` reads the main chief’s recorded measurements
 for UTC calendar days through today. The chief can run it in the shell. The default
 is 30 days. Add `--calls` for the complete call timeline or `--json` for all results,
-tools, calls and boundaries. The command opens the database read-only. The hourly
-`sm record-chief` pass collects the data. Run that command in Terminal to refresh
-immediately. Investigator runs contribute to `spend` and `runs` separately and stay
-outside `chief-tokens`.
+tools, calls, boundaries and limit changes. The command opens the database read-only.
+The hourly `sm record-chief` pass collects transcript measurements. Run it in Terminal
+to refresh those immediately. Only live chief clients supply limit readings.
+Investigator runs contribute to `spend` and `runs` separately and stay outside `chief-tokens`.
 
 - Use the transcript timestamp of the first response block and the reported model.
   Count one call per response ID. Keep the maximum observed value for each usage
@@ -2330,6 +2330,50 @@ tool use, result and boundary IDs preserves the first position of a corrected
 response. Copied history contributes no duplicate observations. Recording the
 events and advancing both cursors is atomic per file. Measurements survive Claude
 Code pruning and index rebuilds.
+
+#### Claude usage limits
+
+Only a running interactive chief can supply a reading. The terminal launch sets a
+silent [status line command](https://code.claude.com/docs/en/statusline) in its own
+`--settings`. After a subscription response, `rate_limits` can supply five-hour and
+seven-day percentages and Unix reset times. The hosted chief consumes
+[Python SDK RateLimitEvent](https://code.claude.com/docs/en/agent-sdk/python#ratelimitevent)
+for the authenticated session. Keep the representative window, status, utilization
+as a percentage, reset, overage status and overage reset when available. Also accept
+known windows from `unifiedWindows` and a Boolean `isUsingOverage` when Claude Code
+supplies them. Only this explicit flag establishes whether usage credits are in use.
+Overage availability alone leaves credit use unknown.
+
+Append `chief_limit_changed` to the run ledger with UTC observation time and
+`terminal` or `hosted` as subject. Keep the first reading from each client and
+changes to supplied windows, statuses, resets, credit use or percentage bands
+(below 80%, 80% to below 100%, full). Keep actual percentages at those observations.
+After one hour, another observation can establish the same state again if its
+resets are still in the future. No polling or historical collection. Keep only the
+named fields and recognized values. Never consult credentials, account details
+or message content for limits. Discard malformed input and tolerate missing fields.
+Check for repeats with an indexed read and again inside the append transaction.
+Limit SQLite lock waits to 50 ms, serialize hosted writes off the message loop
+and skip failed recordings silently. Read these events directly from the log.
+
+Match a call to the latest reading at or before its transcript time from the same
+client in this instance (`cli` or `sdk-py`). Stop at the next change, the earliest
+reported reset or one hour after observation, whichever comes first. Use fresh
+evidence across midnight. Missing client information, gaps and earlier history
+are unknown. A reading arriving after a call cannot classify that call.
+
+- Count a full or rejected subscription window, a rejected subscription status
+  or reported credit use as **at limit**. An SDK allowance or warning, or both
+  subscription windows below 100%, establishes **not at limit** in the absence
+  of stronger evidence. Mark 80% or more below full and `allowed_warning` as near.
+  Treat unfamiliar statuses and insufficient evidence as **unknown**.
+- Interleave readings with calls by UTC time. Include the client, validity end,
+  window details and reported overage information. Show the matched limit state
+  on lifetime switches and likely expiries. Count large rewrites by state for
+  each day and the range. Coincidence does not establish a cause.
+- JSON includes the rules and any reading carried into the range in `limits`,
+  `kind="limit"` timeline rows with `valid_until`, call and reading `limit_state`
+  and `near_limit`, and `by_limit` counts in `rewrites.range` and each daily summary.
 
 ### Comparing hand-off routes
 
