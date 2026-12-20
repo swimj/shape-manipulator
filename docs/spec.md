@@ -93,7 +93,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges |
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | outside:handoff on submission, chief on Justin's word for review and pin changes |
-| research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
+| research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
@@ -386,7 +386,7 @@ Justin’s decision to act becomes intake through the usual chief flow, in his w
 
 Justin can drive an investigation himself in Codex. Use the chief’s investigator for a
 question in the open chief session, or `research_ask` for a report kept in the instance store.
-The chief calls `open_research_thread(title, framing, refs?, idle?, allow_server?, unattended?)`. Give the thread
+The chief calls `open_research_thread(title, framing, refs?, idle?, allow_server?, unattended?, browser?)`. Give the thread
 a short title (one printable line of up to 100 characters) and copy Justin's framing
 in his exact words. The title names the Codex conversation, the list entry and
 the hand-in source. The equivalent CLI is
@@ -433,8 +433,8 @@ The `sm-research` profile grants root read access to the shell and file tools.
 Ordinary files on the mini are available immediately, including paths in the framing,
 other worktrees, local sm records and uploads from Rex or Codex that arrive later.
 Keep credential exclusions together in `research_permissions.py`. They cover instance
-configs and role tokens, MCP configs and run bearers, diagnostic tokens, every
-thread’s private layer and read connection, SSH, GitHub, cloud, Codex and Claude
+configs and role tokens, MCP configs and run bearers, diagnostic tokens, disposable
+browser profiles, every thread’s private layer and read connection, SSH, GitHub, cloud, Codex and Claude
 credentials and other common login files. Deny directories and patterns so new
 credentials stay covered. At open and join check for linked credentials, including
 regular files with multiple names. Reject a redirected scratch directory, project
@@ -452,7 +452,7 @@ The seed encourages scripts, analysis, pictures and HTML in scratch with the
 mini’s installed tools. Give Justin the absolute path of every result he can
 open. Git metadata and project files
 remain read-only and the shell starts offline. Keep Codex web search available.
-Leave plugins, browser and hooks disabled. Personal MCP servers default to off.
+Leave plugins, the built-in browser and hooks disabled. Personal MCP servers default to off.
 
 Use Codex’s `on-request` policy with `approvals_reviewer = "user"` from the start.
 The running turn keeps the policy it started with. Until a verified terminal
@@ -510,6 +510,57 @@ definition, failed connection, unapproved server or incomplete inventory stops
 the operation. Threads without a recorded read key omit `sm_research` and
 keep their hand-in and close commands.
 
+#### Deployed app browser
+
+Only interactive research threads can get the sm-managed browser. See the
+[setup guide](research-browser.md). When Justin's framing asks to inspect the
+deployed app, the chief sets `browser=true` at open. The CLI uses `--browser`.
+This grants all five tools immediately, including the unattended turn, without
+a second approval. On his word `research_thread_browser(id)` or
+`sm -i <project> research-thread browser <id>` enables them on the next
+terminal join. Keep the same conversation. Wait for an owner with a different
+inventory to release the thread. Store the browser flag alongside the personal
+server map on open and each MCP change. An absent flag grants nothing.
+
+Justin alone sets `browser.declaration` and `browser.origins` in private
+instance configuration. Read the repository-relative regular TOML blob up
+to 64 KiB at the last fetched `origin/<base_branch>`. Require `start` with
+a path and an `origins` list. Allow only the intersection of declared and
+approved origins. Require the start origin in that intersection. Match
+scheme, lowercase host and port exactly. Omit default ports. Use HTTPS
+except for HTTP on literal loopback. Approval covers all paths and the
+corresponding WS or WSS service. No wildcards, credentials, query or
+fragment in the declaration. Check access before open, enable and join,
+and on tool calls.
+
+Use a fresh Chromium headless shell on the mini for each browser session.
+Require a deployment reachable without an interactive login. Stop on a
+sign-in prompt and report the limitation. Keep browser state disposable
+in the thread’s `.codex/browser` directory. Deny that location across instances
+to interactive shell and file tools. At join, add missing browser denials
+to verified broad-read profiles. Preserve narrow legacy profiles. Keep
+cookies and credentials out of settings, arguments, events, logs and errors.
+
+Start the Playwright worker, driver and Chromium helpers under one macOS
+Seatbelt policy. Require direct TCP and UDP probes to fail before starting
+Chromium. Allow outbound TCP only to the per-session sm proxy.
+Terminate CONNECT locally with a disposable key pinned in Chromium. Check each
+origin before DNS. Check the inner Host, rebuild the HTTP request and verify
+upstream TLS for the approved host. Only a WebSocket handshake can upgrade
+that connection. Apply the policy to redirects, scripts, embedded resources
+and background traffic. Return blocked origins without paths or query strings.
+Refuse startup when the sandbox is unavailable. Never use personal Chrome.
+
+Reserve `sm_browser` for a fixed local stdio server. Require exact configuration,
+connected tools and no resources on open and join. Allow only `navigate`,
+`read_page`, `screenshot`, `click` and `type_text`. Discovery starts no browser.
+Check the open grant at use and stop live browsers on closure, including app
+clients. Never expose code execution, local
+file URLs, file uploads, downloads, storage or cookies. Write new PNGs only
+in scratch with generated names. Treat pages as untrusted evidence and keep
+app data out of web searches and outside requests. Instruct the agent to
+inspect only. Clicks can still change app data. Prefer an isolated or read-only deployment.
+
 #### Personal MCP servers
 
 Use `research_thread_servers(id?)` or `sm -i <project> research-thread servers [<id>]`
@@ -525,7 +576,7 @@ Justin can run `sm -i <project> research-thread allow <id> <name> [--unattended]
 or `sm -i <project> research-thread remove <id> <name>`. At open, use
 `allow_server` or `--allow-server <name>`. Each allow sets that server’s scope.
 Unattended use requires a separate explicit request with `unattended=true` or
-`--unattended`. Never accept a wildcard, an unknown name or `sm_research`.
+`--unattended`. Never accept a wildcard, an unknown name, `sm_research` or `sm_browser`.
 Show available names for an unknown server. Permit removal of an existing grant
 even if the server has disappeared. Neither the research bearer nor the
 thread’s hand-in CLI can change grants.
@@ -578,9 +629,9 @@ under the store write lock before appending. No recovery path starts a turn.
 Each join verifies the saved project layer against its latest digest and checks
 the read credential before starting Codex. Ask Codex for inherited server names
 outside the checkout so the project layer cannot hide a collision with the
-reserved name `sm_research`. Refuse that collision even for a disabled server.
+reserved names `sm_research` and `sm_browser`. Refuse either collision even for a disabled server.
 In the private layer only, disable every unapproved name and remove obsolete
-entries. Enable each approved name and set `default_tools_approval_mode` and
+entries. Enable each approved personal server and set `default_tools_approval_mode` and
 any per-tool approval overrides to `prompt`. Compare the full effective
 definition to the inherited one with just those changes, preserving tool filters.
 Only these personal servers can expose changing tools, resources and templates.
@@ -634,7 +685,7 @@ phone UI are unverified. If the thread is missing on another device, Justin can 
 one message in it on the mini first.
 
 `research-thread list` shows the title, open or closed state, first turn
-(`idle`, `running`, `finished` or `failed`), any failure reason, personal grants and the join command
+(`idle`, `running`, `finished` or `failed`), any failure reason, personal grants and any browser grant, plus the join command
 or closed ID. An opening with only a topic uses it as the title and defaults to
 idle. The chief's `status.research_threads` includes open threads and unseen outcomes
 even if closed. Mark arrivals using the `chief:research` cursor. Each outcome
@@ -1316,8 +1367,9 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `service_deploy(commit?)` | chief | On Justin's explicit word, start deploying the fetched base tip or the requested reachable SHA. |
 | `service_restart()` | chief | On Justin's explicit word, start a restart and health check of the current release. |
 | `service_rollback()` | chief | On Justin's explicit word, start restoring the previous release or recover an interrupted switch. |
-| `open_research_thread(title, framing, refs?, idle?, allow_server?, unattended?)` | chief | Investigate Justin's framing in a new interactive Codex thread or seed it idle. Return the state, ID and terminal join command |
+| `open_research_thread(title, framing, refs?, idle?, allow_server?, unattended?, browser?)` | chief | Investigate Justin's framing in a new interactive Codex thread or seed it idle. Return the state, ID and terminal join command |
 | `research_thread_servers(id?, after?)` | chief | List available personal MCP server names and optionally one thread's allowed and unattended names |
+| `research_thread_browser(id)` | chief | Enable the deployed app browser for the next terminal join on Justin's request |
 | `research_thread_allow(id, server, unattended?)` | chief | On Justin's explicit word, allow a named server for one thread, with separate consent for unattended use |
 | `research_thread_remove(id, server)` | chief | On Justin's explicit word, remove a named server from one thread |
 | `close_research_thread(id)` | chief | Stop and close an unjoined interactive thread, revoke its reads and hand-in key and remove its checkout and scratch space |
@@ -2206,6 +2258,7 @@ the chief checks which value was saved and reports the failure separately.
 
 - `[server]`: host `127.0.0.1`, port, database path
 - Optional `[service]` declares one [managed project service](#managed-project-service) with `runbook = "ops/service.toml"`. The path is relative to the project root.
+- Optional `[browser]` holds the declaration path and approved origins for the [deployed app browser](#deployed-app-browser). Only Justin edits these on the mini.
 - Optional `[diagnostics]` holds the declaration path and origin approvals for [app diagnostics](#app-diagnostics). Only Justin edits these private settings on the mini.
 - `[roles]`: long-lived bearer tokens for chief, shaper, reviewer and compactor, generated by `sm init <project>`, which also picks a free port
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.

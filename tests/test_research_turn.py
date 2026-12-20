@@ -568,6 +568,8 @@ def test_shell_scope_and_scratch_script(instance, provider, tool_calls, tmp_path
     requests, progress, release = provider
     fake = [tmp_path / name for name in (
         "instance/mcp-chief.json", "instance/diagnostic-tokens.toml", "instance/runs/run_late.mcp.json",
+        "instance/research-threads/session-example/.codex/browser/run/profile/Cookies",
+        "sm-root/other/research-threads/session-example/.codex/browser/run/Local Storage",
         "sm-root/other/research-threads/session-test/reads.json", ".ssh/id_ed25519",
         ".config/gh/hosts.yml", ".aws/credentials", ".claude/.credentials.json", ".codex/auth.json",
     )]

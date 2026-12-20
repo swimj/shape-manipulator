@@ -55,7 +55,7 @@ def _failure(turn: dict) -> str | None:
 
 
 def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context: list[dict], framing: str,
-           servers: dict[str, bool]) -> dict:
+           servers: dict[str, bool], browser: bool = False) -> dict:
     """Only the opening receipt crosses stdout. The worker owns both Codex pipes."""
     proc = subprocess.Popen(
         [sys.executable, "-I", "-m", __name__, str(cfg.instance_dir)],
@@ -66,7 +66,7 @@ def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context:
     with proc.stdout:
         with proc.stdin:
             proc.stdin.write(json.dumps({"actor": actor, "title": title, "refs": refs,
-                                         "context": context, "framing": framing, "servers": servers}).encode())
+                                         "context": context, "framing": framing, "servers": servers, "browser": browser}).encode())
         line = proc.stdout.readline()
     if not line:
         raise HandleError("Research worker exited before confirming the open")

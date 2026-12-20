@@ -126,6 +126,12 @@ The checkout stays at its opening commit. Codex can look up current sm records,
 including ones you didn't name, while `sm serve` is running. It can read hand-in
 text and attachment metadata. To send a brief to the chief's inbox, ask for a hand-in.
 
+To inspect a rendered page, [set up the app browser](docs/research-browser.md)
+and ask the chief to look at the deployed app in an interactive thread. Use
+`--browser` at open or `research-thread browser <id>` before a terminal rejoin.
+The headless browser starts fresh on the mini and can reach only approved
+sites. Use a deployment that needs no interactive login.
+
 You can name an ordinary file on the mini in the framing or upload it later.
 Research threads can read most local files. Common credential paths are blocked.
 Codex can write and run scripts in its scratch folder and give you the full path

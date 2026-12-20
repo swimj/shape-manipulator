@@ -7,13 +7,15 @@ import stat
 import sys
 from pathlib import Path
 
-from . import diagnostics
+from . import browser_sites, diagnostics
 from .core import HandleError
 
 CONNECTION = "reads.json"
 # Keep future files covered too, in particular short-lived assignment bearers,
 # atomic config replacements and sessions opened while this one is running.
+_BROWSER = (f"research-threads/*/{browser_sites.RUNTIME}/**",)
 _INSTANCE = (
+    *_BROWSER,
     "config.toml", "tmp????????", diagnostics.TOKEN_FILE, "mcp-*.json", "runs/*.mcp.json",
     f"research-threads/*/{CONNECTION}", "research-threads/*/.codex",
 )
@@ -31,6 +33,10 @@ _OVERRIDES = (
     "GH_CONFIG_DIR", "CLOUDSDK_CONFIG", "AZURE_CONFIG_DIR", "AWS_SHARED_CREDENTIALS_FILE",
     "AWS_CONFIG_FILE", "GOOGLE_APPLICATION_CREDENTIALS", "GIT_CONFIG_GLOBAL",
 )
+
+
+def browser_path(path: str) -> bool:
+    return any(path.endswith("/" + name) for name in _BROWSER)
 
 
 def _check_links(path: Path) -> None:
@@ -62,7 +68,7 @@ def filesystem(home: Path, root: Path) -> dict[str, str]:
     rules = {":root": "read", str(scratch): "write"}
     if sys.platform == "darwin":
         # Seatbelt compiles these basename denials without walking the disk.
-        rules.update({f"/**/{name}": "deny" for name in _PROJECT})
+        rules.update({f"/**/{name}": "deny" for name in (*_PROJECT, *_BROWSER)})
     user = Path.home().resolve()
 
     def protect(base: Path, names: tuple[str, ...], *, check: bool = True) -> None:
@@ -73,7 +79,7 @@ def filesystem(home: Path, root: Path) -> dict[str, str]:
             if scratch.is_relative_to(path):
                 raise HandleError("Research scratch overlaps a protected directory")
             rules[str(path)] = "deny"
-            if check:
+            if check and not name.endswith("/**"):
                 for match in base.glob(name):
                     if match.parent.resolve() != match.parent:
                         raise HandleError(f"Linked research credential directory: {match.parent}")
