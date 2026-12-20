@@ -249,21 +249,26 @@ def _attention(db: sqlite3.Connection) -> list[dict]:
     return issues
 
 
-def _banner_fields(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
+def _actionable_seqs(db: sqlite3.Connection) -> list[int]:
+    """Current updates across all pages, including those already in the Mac archive."""
+    rows = db.execute("""
+        SELECT (SELECT max(seq) FROM events WHERE subject=p.id AND kind='run_failed') AS seq
+        FROM packets p WHERE state='failed'
+        UNION ALL
+        SELECT (SELECT max(seq) FROM events WHERE subject=p.id AND kind='pr_merge_blocked')
+        FROM packets p WHERE state='merge_blocked'
+        UNION ALL
+        SELECT (SELECT max(seq) FROM events WHERE kind='sync_due') FROM chief_sync WHERE due=1
+        ORDER BY seq""")
+    return [seq for (seq,) in rows if seq is not None]
+
+
+def _banner_fields(db: sqlite3.Connection, row: sqlite3.Row, actionable: set[int]) -> dict:
     kind = row["kind"]
     if kind == "run_blocked":
         return {"execution": row["execution"]}
-    if kind == "pr_merge_blocked":
-        current = db.execute("""
-            SELECT 1 FROM packets WHERE id=? AND state='merge_blocked'
-              AND ?=(SELECT max(seq) FROM events WHERE subject=? AND kind='pr_merge_blocked')
-        """, (row["subject"], row["seq"], row["subject"])).fetchone()
-        return {"actionable": bool(current)}
-    if kind == "sync_due":
-        current = db.execute("""
-            SELECT 1 FROM chief_sync WHERE due=1 AND ?=(SELECT max(seq) FROM events WHERE kind='sync_due')
-        """, (row["seq"],)).fetchone()
-        return {"actionable": bool(current)}
+    if kind in ("pr_merge_blocked", "sync_due"):
+        return {"actionable": row["seq"] in actionable}
     if kind == "packet_revised":
         # A discussion can start and finish between two reads. The original
         # decision request keeps its Inbox identity throughout.
@@ -291,6 +296,7 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
         items = []
         has_more = False
         waiting = _waiting_seqs(db)
+        actionable = set(_actionable_seqs(db))
         sql, params = _selection(after, through, inbox=True)
         if waiting_only:
             # Seek directly to pending requests on first sync, however old.
@@ -318,10 +324,10 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 "packet_id": row["subject"] if row["handle"] else None,
                 "handle": row["handle"], "title": row["title"], "line": label,
                 "class": "needs_reply" if reply else "update",
-                **_banner_fields(db, row),
+                **_banner_fields(db, row, actionable),
             })
         return {"through_seq": through, "has_more": has_more, "notices": items,
-                "waiting_seqs": waiting, "attention": _attention(db)}
+                "waiting_seqs": waiting, "actionable_seqs": sorted(actionable), "attention": _attention(db)}
 
 
 def notices(store: Store, after: int, through: int, sent: set[int] | None = None, *,

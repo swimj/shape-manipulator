@@ -93,7 +93,8 @@ def test_read_only_pages_cross_silent_events(store, capsys, tmp_path):
         second = page(first["through_seq"])
         assert second["through_seq"] == 53 and not second["has_more"]
         assert [n["seq"] for n in second["notices"]] == [52]
-        assert page(52) == {"through_seq": 53, "has_more": False, "notices": [], "waiting_seqs": [], "attention": []}
+        assert page(52) == {"through_seq": 53, "has_more": False, "notices": [],
+                            "waiting_seqs": [], "actionable_seqs": [], "attention": []}
     assert store.max_seq() == 54 and store.get_cursor("chief") == 1
     assert not (tmp_path / "commands.jsonl").exists()
     assert cli.main(["notices", "--after", "-1"]) == 2
@@ -217,11 +218,18 @@ def test_banner_metadata_is_current_and_inbox_only(store):
     add("pr_opened", "pkt_bb")
     add("pr_restack_pending", "pkt_bb", attention=True, note="private")
     assert page()["attention"][0]["kind"] == "restack"
-    add("pr_merge_blocked", "pkt_bb")
+    merge = add("pr_merge_blocked", "pkt_bb")
     add("sync_scheduled", "", next_at="now")
-    add("sync_due", "", next_at="now")
+    due = add("sync_due", "", next_at="now")
+    assert page(due)["actionable_seqs"] == [last, merge, due]
+    assert chief_events.notice_page(config.load(), 0, 1)["actionable_seqs"] == [last, merge, due]
     assert all(n["actionable"] for n in page()["notices"][-2:])
     add("packet_merged", "pkt_bb")
     add("sync_held", "", next_at="later")
     assert not any(n["actionable"] for n in page()["notices"][-3:-1])
+    assert page()["actionable_seqs"] == [last]
+    add("run_started")
+    assert page()["actionable_seqs"] == []
+    again = add("run_failed")
+    assert page()["actionable_seqs"] == [again]
     assert "private" not in json.dumps(page())

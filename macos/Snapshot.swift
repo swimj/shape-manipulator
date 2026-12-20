@@ -23,6 +23,7 @@ struct NoticePage: Decodable {
     let notices: [InboxNotice]
     let waiting_seqs: Set<Int>
     var attention: [WorkProblem]? = nil
+    var actionable_seqs: Set<Int>? = nil
 }
 
 struct Packet: Codable, Identifiable {

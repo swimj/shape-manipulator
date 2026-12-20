@@ -130,11 +130,18 @@ let file = try FileManager.default.contentsOfDirectory(at: legacyDir, includingP
 let legacy: [String: Any] = ["through": 10, "read": [1, 2],
                              "notices": try JSONSerialization.jsonObject(with: JSONEncoder().encode(requests))]
 try JSONSerialization.data(withJSONObject: legacy).write(to: file)
-let upgraded = InboxModel(store: NoticeStore(directory: legacyDir)) { _, cursor, waitingOnly in
+let upgraded = InboxModel(store: NoticeStore(directory: legacyDir), defaults: defaults) { _, cursor, waitingOnly in
     precondition(cursor == 10 && !waitingOnly)
     return NoticePage(through_seq: 10, has_more: false, notices: [], waiting_seqs: [1, 4])
 }
+var upgradeBanners: [Banner] = []
+upgraded.deliver = { upgradeBanners += $0 }
 await upgraded.refresh(a).value
+precondition(upgradeBanners.map(\.title) == ["a · 2 things need you"])
+try await upgraded.posted(upgradeBanners[0])
+upgraded.stop()
+await upgraded.refresh(a).value
+precondition(upgradeBanners.count == 1)
 let reconciled = upgraded.items(for: current)
 precondition(reconciled.filter { $0.group == .needsReply }.map(\.notice.seq) == [4, 1])
 precondition(reconciled.filter { $0.group == .update }.map(\.notice.seq) == [5, 3, 2])

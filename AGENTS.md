@@ -636,9 +636,12 @@ Keep this optional snapshot field read-only in the app.
 
 Use `macos/Banners.swift` for kinds and destinations. Poll notices independently
 per project while the app runs, even with the window closed. Allow one refresh interval
-plus read time. Save all pages before considering banners. Start silently per connection
-on launch, upgrade, new discovery, wake, reconnect and failed reads. Check the final
-waiting set. Compare `attention` for additional Work problems, using live snapshots
+plus read time. Save all pages before considering banners. Seed new projects silently.
+On launch, wake, reconnect or feed failure recovery, summarize uncovered outstanding
+work once per project. Use the final `waiting_seqs`, `actionable_seqs` and `attention`.
+Recheck before posting. Save coverage after successful delivery in the Inbox archive
+and forget cleared problems. Respect the return and individual kind switches.
+Compare `attention` for additional Work problems, using live snapshots
 only for minis without it. Keep routine feedback, PR openings and ordinary revisions
 off by default. Group merges per project for 20 seconds. Apply local choices and show
 denied permission in Preferences. A click opens the packet by ID or reveals the Inbox
