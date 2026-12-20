@@ -550,7 +550,7 @@ Use the toolbar or View menu for Chief (**⌘1**), Work (**⌘2**) and Inbox (**
 The **More views** menu (•••) opens Backlog (⌘4), Wiki, Recent activity and
 Project Settings. Press Esc or click the back arrow to return to the primary view.
 The app remembers the last view for each host and project across launches.
-New projects open in Work. The window keeps Chief drafts and the place you were reading.
+New projects open in Work. The running app keeps Chief and Settings drafts and the place you were reading.
 Chief, Inbox and Project Settings work independently of the snapshot, even if it fails.
 
 **Inbox** collects arrivals from **All projects** on this host. Choose **Current project**
@@ -568,11 +568,35 @@ Use **Mark read** or **Dismiss** in the toolbar or context menu for the selectio
 Right-clicking an unselected notice targets just that notice. Delete and Forward Delete
 dismiss the selection. Both actions are local to this Mac and leave packet decisions alone.
 
-The app catches up from the event log on each project's refresh, including after a relaunch
+The app catches up from each project's event log, including after a relaunch
 or lost connection. Each project starts with outstanding requests only. The Mac keeps
 those requests and the latest 200 updates per project. Offline, it uses the last
-successful read. Inbox adds no system alerts and leaves Chief alone. A failed read
+successful read. A failed read
 shows **Retry** beside that project's error.
+
+**Banners** arrive only while Shape Manipulator is running, even with its window closed
+or minimized. Every project on the current host gets checked independently. Allow one
+**Auto-refresh** interval (5 minutes by default) plus SSH read time. The selected project
+can update sooner. Quit with ⌘Q to stop polling.
+
+- By default, banners name the project for blocked questions, proposal decisions
+  (including flags and fresh decisions after go), attached plans, run or service failures,
+  blocked merges, PR feedback needing you, research answers, finished or failed first
+  turns and due syncs. Work problems such as a closed parent or an answer that couldn’t
+  be passed on also get banners.
+- Merges from one project within 20 seconds of the first arrival share a quiet banner.
+  PR openings, routine feedback and revisions that keep the decision unchanged stay in Inbox.
+- Change these choices in **Preferences** (⌘,) and click **Apply**. The first banner
+  requests macOS permission. Preferences indicates if permission is denied.
+  The app saves Inbox entries even if notifications fail or are off.
+- Catch-up on launch, upgrade, adding a project, reconnect or wake is silent.
+  Check Inbox for missed arrivals. Answered requests stay quiet. An older mini can
+  supply additional Work problems through snapshots only while the window is open.
+
+Click a banner to open the packet in its project's Work view, or the corresponding
+Inbox entry for other events. A merge group opens the latest entry. An open editing
+sheet waits for you to finish. Arrivals leave your view, drafts and Chief alone.
+
 To inspect a page on the mini, run `sm -i <project> notices --after 0 --json`.
 Add `--waiting` to see only outstanding requests.
 Pass the returned `through_seq` as the next `--after` while `has_more` is true.
@@ -615,7 +639,7 @@ To diagnose a stall, run this on the laptop. Each SSH command has a request ID l
 /usr/bin/log show --last 1h --predicate 'subsystem == "local.shape-manipulator.monitor" AND category == "ssh"'
 ```
 
-The app also checks the selected instance's event sequence every 15 seconds and refreshes when it changes. It asks for notification permission the first time a packet enters Work's “Needs you” group or its brief is revised. A revision alert names the packet, says whether the change came before or after go, and calls for a fresh decision if the shaper withdrew go. The app remembers which revisions it has seen for each project and catches up when you reopen it or switch back. Click a notification to bring the app forward.
+The app also checks the selected instance's event sequence every 15 seconds and refreshes when it changes.
 
 Click any packet in **Work** to open its page. The page shows the brief, status,
 dependencies, decision note, current activity and pull request details. Recently

@@ -482,11 +482,11 @@ the shaper defers or a pass covering the answer ends without acting. Alert on
 a new stop even if a refresh missed the resume. Keep attached plans with Justin.
 Only a recorded amendment queues a reply for dispatch.
 
-`macos/Inbox.swift` catches up on each selected and background refresh via
+`macos/Inbox.swift` catches up for every discovered project via
 `sm -i <project> notices --after SEQ --json`. Add `--waiting` throughout a fresh
 archive's first fetch. Page by `through_seq` while `has_more` is true. Keep the
 event selection in `chief_events.py` shared with the live channel.
-Only the feed supplies Inbox rows. Preserve the selected project's alert baselines.
+Only the feed supplies Inbox rows. Keep polling independent of the snapshot queue.
 The feed skips CLI history and leaves all role cursors alone. Save notices, read
 state, cursor, first-fetch progress and `waiting_seqs` atomically per SSH host and
 instance in Application Support. Reconcile even on empty pages. Keep requests
@@ -495,8 +495,8 @@ resolved requests. Use the saved waiting set offline.
 Filter All projects or Current project and group by Needs a reply and Updates.
 Use one native selection across groups and projects, keyed by connection and sequence.
 Drop hidden and missing notices from selection. Double-click or Return opens one notice.
-Only opening a packet notice switches to its project's Work detail. Arrivals never
-navigate, deliver alerts or touch Chief. Mark read and Dismiss in the toolbar and
+Opening a packet notice switches to its project's Work detail. Arrivals never
+navigate, change focus or touch Chief. Mark read and Dismiss in the toolbar and
 context menu act locally on the selection or just the unselected row under the menu.
 Delete and Forward Delete dismiss the selection. Write each affected archive once per action.
 
@@ -512,8 +512,7 @@ read matching the draft revision. Only retry reads.
 While the window is open, the app refreshes the other discovered projects on the current
 host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
-A switch shows the cached snapshot immediately and starts a fresh read. The first successful
-selected read sets the “Needs you” alert baseline and processes the project's revision cursor.
+A switch shows the cached snapshot immediately and starts a fresh read.
 Refresh and ⌘R replace an in-flight live refresh immediately. The app also refreshes on wake
 and network path changes. Heartbeats can run during a slow snapshot. Reads have a
 30-second wall-clock timeout. The app timestamps errors for the selected project.
@@ -623,8 +622,16 @@ Run records show the role, agent, model, effort and duration when available in R
 The Hand-off steers group and `sm status` show the 20 most recently updated steers on open packets, including failed packets.
 Work packet pages show all `guidance` entries with their text, author, state and any reason.
 Keep this optional snapshot field read-only in the app.
-The app posts local notifications for arrivals in Needs you and for each brief revision.
-It keeps a revision cursor per SSH host and instance so it can catch up after a relaunch.
+
+Use `macos/Banners.swift` for kinds and destinations. Poll notices independently
+per project while the app runs, even with the window closed. Allow one refresh interval
+plus read time. Save all pages before considering banners. Start silently per connection
+on launch, upgrade, new discovery, wake, reconnect and failed reads. Check the final
+waiting set. Compare `attention` for additional Work problems, using live snapshots
+only for minis without it. Keep routine feedback, PR openings and ordinary revisions
+off by default. Group merges per project for 20 seconds. Apply local choices and show
+denied permission in Preferences. A click opens the packet by ID or reveals the Inbox
+entry, preserving drafts and the configured SSH host.
 
 Release builds probe the signed Sparkle feed at launch and every four hours. The
 **Update available** button and **Check for Updates…** menu item open the standard
