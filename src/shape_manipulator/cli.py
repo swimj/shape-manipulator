@@ -1222,13 +1222,14 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
             raise ValueError(f"{key} must be a positive whole number")
         doc.setdefault("policy", {})[name] = int(value)
         return old, str(int(value))
-    if key == "policy.chief_shell":
-        old = str(config.load(path).policy["chief_shell"]).lower()
+    if key in ("policy.chief_shell", "policy.chief_live_notices"):
+        name = key.removeprefix("policy.")
+        old = str(config.load(path).policy[name]).lower()
         if doc is None:
             return old, old
         if value not in ("true", "false"):
-            raise ValueError("policy.chief_shell must be true or false")
-        doc.setdefault("policy", {})["chief_shell"] = value == "true"
+            raise ValueError(f"{key} must be true or false")
+        doc.setdefault("policy", {})[name] = value == "true"
         return old, value
     merge_policy = key in ("project.merge_policy", "merge_policy")
     if key.startswith("implementer."):
@@ -1474,6 +1475,7 @@ def cmd_config(args: argparse.Namespace) -> int:
             print(f"project.merge_policy = {cfg.merge_policy}")
             print(f"policy.chief_permission_mode = {cfg.policy['chief_permission_mode']}")
             print(f"policy.chief_shell = {str(cfg.policy['chief_shell']).lower()}")
+            print(f"policy.chief_live_notices = {str(cfg.policy['chief_live_notices']).lower()}")
             print(f"policy.chief_idle_seconds = {cfg.policy['chief_idle_seconds']}")
             for role in config.ROLE_DEFAULTS:
                 if cfg.custom(role):
@@ -1878,7 +1880,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
                    help="project.merge_policy, policy.handoff_lanes, policy.chief_permission_mode (auto or manual), "
-                        "policy.chief_shell (true or false), "
+                        "policy.chief_shell and policy.chief_live_notices (true or false), "
                         "policy.chief_idle_seconds, policy.research_thread_timeout_seconds, policy.ROLE_agent/model/effort, project.context_path, "
                         "service.runbook, implementer.KEY, routes or routes.NAME")
     p.add_argument("value", nargs="?")
