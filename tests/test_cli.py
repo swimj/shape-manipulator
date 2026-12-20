@@ -678,7 +678,7 @@ def test_chief_dry_run_research_tools(sm_home, tmp_path, capsys):
     assert out.splitlines()[0] == f"cd {copy}/.shell"
     argv = shlex.split(out.splitlines()[1])
     assert "--strict-mcp-config" in argv and "--add-dir" not in argv
-    assert argv[argv.index("--dangerously-load-development-channels") + 1] == "server:sm"
+    assert "--dangerously-load-development-channels" not in argv
     builtins = {
         "Agent", "Read", "Grep", "Glob", "Edit", "Write", "AskUserQuestion", "WebSearch", "WebFetch",
         "TaskStop", "ScheduleWakeup", "Bash", "Monitor",
@@ -948,16 +948,18 @@ def test_chief_permission_mode_existing_instance_and_invalid_settings(sm_home, c
     assert code and not out and f"{key} must be auto or manual" in err
 
 
-def test_chief_shell_per_instance_and_bulk_config(monkeypatch, capsys):
+@pytest.mark.parametrize(("key", "default", "changed"), [
+    ("policy.chief_shell", "true", "false"), ("policy.chief_live_notices", "false", "true"),
+])
+def test_chief_boolean_per_instance_and_bulk_config(monkeypatch, capsys, key, default, changed):
     monkeypatch.delenv("SM_HOME")
     for name in ("first", "second"):
         assert run(capsys, "init", name)[0] == 0
-    key = "policy.chief_shell"
-    assert run(capsys, "-i", "first", "config", key, "false")[0] == 0
+    assert run(capsys, "-i", "first", "config", key, changed)[0] == 0
     assert run(capsys, "config", "--all-instances", key) == (
-        0, f"first: {key} = false\nsecond: {key} = true\n", "")
-    assert run(capsys, "config", "--all-instances", key, "true")[0] == 0
-    assert run(capsys, "-i", "first", "config", key) == (0, f"{key} = true\n", "")
+        0, f"first: {key} = {changed}\nsecond: {key} = {default}\n", "")
+    assert run(capsys, "config", "--all-instances", key, default)[0] == 0
+    assert run(capsys, "-i", "first", "config", key) == (0, f"{key} = {default}\n", "")
 
 
 def test_chief_shell_existing_instance_and_invalid_settings(sm_home, capsys):

@@ -4,6 +4,9 @@ If a tool version stamp is missing, sm reports stale tools, a new Rex uploads
 folder needs a grant or the connection stays down after the server recovers,
 ask Justin to exit and run `sm -i {project} chief --continue`. Changes to
 `policy.chief_shell` and `policy.chief_permission_mode` apply at the next launch or resume.
+Only when this boot enables live notices, `<channel source="sm">` can start a
+turn. Apply the same relevance and verification rules to those events. Check
+status for gaps on reconnect or resume in live mode.
 Repeated “unrecognized agent” read refusals mean this session lost its chief
 launch arguments. Give Justin the hook's recovery commands.
 

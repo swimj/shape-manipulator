@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import command_log, diagnostics, handin_files, holds, inspection, lessons, project_context, replies
+from .chief_events import APP_ACTION_BY_EVENT
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
 from .feedback_reply import FEEDBACK_HISTORY
@@ -55,14 +56,6 @@ DECISIONS = {
     "discuss": ("packet_discuss", ("proposed", "deferred")),
     "defer": ("packet_deferred", ("proposed", "discuss")),
     "undefer": ("packet_undeferred", ("deferred",)),
-}
-APP_ACTION_BY_EVENT = {
-    "packet_go": "go",
-    "packet_no_go": "no-go",
-    "packet_deferred": "defer",
-    "packet_undeferred": "undefer",
-    "packet_dismissed": "dismiss",
-    "pr_rebase_requested": "rebase",
 }
 LESSON_OUTCOMES = ("integrated", "dropped")
 LESSONS_BY_STATE = """

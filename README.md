@@ -26,6 +26,23 @@ If both contain files, sm keeps the active memory index and prints the path to t
 tree beneath `memory/`. `chief --continue` also finds conversations
 started from `chief-memory/`.
 
+Project events leave an idle chief alone by default. When you next write in
+Terminal or Mac Chief, even with an attachment, sm gives Claude a private
+[catch-up](docs/spec.md#chief-catch-up) if anything changed. It takes no
+separate model turn. Each conversation keeps its place through resume and
+compaction. The catch-up lists what needs you first, includes one-line merge
+summaries and counts anything left out of its 4 KiB or 20 entries. Ask for
+status whenever you want more. The chief keeps routine news quiet, checks
+whether questions still need you and can schedule a check for a PR reply
+or deployment you're waiting for.
+
+To let project events start turns in the terminal, choose **Project Settings →
+Chief → Live notices in the terminal** or run
+`sm -i <project> config policy.chief_live_notices true`. Relaunch or resume
+the terminal chief and accept Claude Code's channel prompt. Set it to `false`
+to restore catch-ups. Mac Chief always uses catch-ups. Mac banners and Inbox
+work independently.
+
 Both chiefs start in Claude Code's auto mode on every launch and resume.
 Choose **Project Settings → Chief → Starting permission mode** or run
 `sm -i <project> config policy.chief_permission_mode manual` to start in manual.
@@ -65,8 +82,9 @@ To inspect the most recent attempt from a terminal, including a failed code publ
 run `sm -i <project> call chief_launch`. Use `chief_refresh` for the current base commit.
 
 Ask the chief for a sync whenever you want one, or agree on a first time and how often
-to meet. The default interval is seven days. The open chief nudges you once when a sync
-comes due. You can sync then, skip it, or pick another time. `sm status` shows the next
+to meet. The default interval is seven days. When a sync comes due, the chief
+nudges you once at the next catch-up. You can sync then, skip it, or pick
+another time. `sm status` shows the next
 appointment. Each sync starts with possible changes to project context and
 `direction.md` gathered across your terminal and Mac app conversations.
 You can adopt, reword, keep for next time or drop each one. The chief only writes
@@ -388,12 +406,12 @@ The server reads the setting on next use. Reopen Chief after the host stops when
 idle to load the new tools. For a terminal chief, exit and run `sm -i demo chief --continue`.
 Once the old launcher is retired and the job is loaded, tell the chief
 “ship it” to deploy the latest merged code, or give it a specific commit.
-After a merge the chief offers to ship and waits for your answer. Only your
+When you discuss a merge, the chief offers to ship and waits for your answer. Only your
 explicit request authorizes `service_deploy`, `service_restart` or
 `service_rollback`. The chief names the commit and short subject as it deploys,
-then reports the result. You can keep talking during the build. The terminal
-chief gets a live notice when a deploy, restart or rollback finishes, including
-any automatic recovery, even if you started the action from the command line.
+then reports the result. You can keep talking during the build. Catch-ups
+include deploy, restart and rollback outcomes, including automatic recovery,
+even when you start the action from the command line.
 
 Ask whether the app is running or what failed. The chief can use
 `service_status` and `service_logs` freely. Its investigator and background
@@ -654,7 +672,7 @@ An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-bloc
 
 For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button when the first approval in the queue is ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
 
-The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next status check and flags any conflict with your conversation.
+The app runs `sm -i <project> decide <handle-or-id> <action>` on the mini. For example, `sm -i csa decide k7 defer --note "After the release"` records the decision as `human:app`. The chief sees app actions on its next catch-up or status check and flags any conflict with your conversation.
 
 To put one approval immediately ahead of another, ask the chief to “run hx before yg” or use `sm -i csa decide hx before yg`. The moved packet takes the target’s urgency. Use `sm -i csa decide hx urgent` or `sm -i csa decide hx not-urgent` to change just urgency.
 
@@ -721,7 +739,7 @@ and `sm` on the mini.
 To continue in a terminal, press **Stop**. On the mini, find the stopped chat's
 `session` in `sm -i <project> chief-host --status`, then run
 `sm -i <project> chief --resume <id>` with that value.
-Exit the terminal chief before resuming in the app. Use the terminal for live channel notices.
+Exit the terminal chief before resuming in the app.
 
 Run `sm -i <project> chief-host --status` to check the chief host's sm version,
 conversation ID, attachment, pending requests and detached idle time.

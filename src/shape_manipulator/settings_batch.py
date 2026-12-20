@@ -129,9 +129,9 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
             implementer.set_override(doc, name, value, until)
             pin_defaults |= value is not None
         else:
-            if name == "chief_shell":
+            if name in ("chief_shell", "chief_live_notices"):
                 if value not in ("true", "false"):
-                    raise ValueError("policy.chief_shell must be true or false")
+                    raise ValueError(f"{key} must be true or false")
                 value = value == "true"
             elif name in ("chief_idle_seconds", "handoff_lanes", "research_thread_timeout_seconds"):
                 if not value.isdecimal():

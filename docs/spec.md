@@ -134,6 +134,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **chief_context** stores main chief transcript measurements in first-observed order, keyed by kind and ID. See [Chief context and cost](#chief-context-and-cost).
 
 Read positions live outside the projection. `cursors` holds the last event sequence processed by each role.
+`chief_catchups` and `chief_notice_receipts` track [chief delivery](#chief-catch-up) by conversation UUID.
 `shaper_intake_reads` pairs a shaping snapshot's event sequence with its intake creation-time cutoff.
 `run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. `chief_context_cursors` holds the measurement offset, chief agent setting and whether a call has appeared for each opaque transcript ID. The recorder commits the cursors and events in one SQLite transaction.
 
@@ -379,7 +380,7 @@ tracked by the `chief:research` cursor. Each entry names the agent, as do `sm ru
 `research_get`. The latter returns the agent alongside the four-field report.
 `status(peek=true)` includes older answers and preserves the cursor. Both forms of
 `sm status` show all three groups without consuming research arrivals. The chief reads reports
-with `research_get`, briefly announces new findings and recalls earlier ones when relevant.
+with `research_get` and brings up findings when relevant or expected.
 Justin’s decision to act becomes intake through the usual chief flow, in his words.
 
 ### Interactive research threads
@@ -688,9 +689,9 @@ one message in it on the mini first.
 (`idle`, `running`, `finished` or `failed`), any failure reason, personal grants and any browser grant, plus the join command
 or closed ID. An opening with only a topic uses it as the title and defaults to
 idle. The chief's `status.research_threads` includes open threads and unseen outcomes
-even if closed. Mark arrivals using the `chief:research` cursor. Each outcome
-wakes the chief once with the thread ID and any safe failure reason. Catch up
-through status and skip outcomes already relayed. The terminal chief gives Justin
+even if closed. Plain status uses the `chief:research` cursor. Prompt catch-ups include
+the thread ID and any safe failure reason. Skip outcomes already relayed.
+The terminal chief gives Justin
 the join command. The hosted chief reports title and state without shell commands.
 
 When Justin finishes a thread, he runs `sm -i <project> research-thread close <thread-id>`
@@ -750,10 +751,8 @@ this field have zero attachments. File contents stay out of SQLite and app snaps
 
 The chief's `status` returns `handin_inbox` with an ID, summary, source, `attachment_count`, age in hours
 and `new_since_last_look` for each pending brief, oldest first. Reading a brief or
-looking at status keeps it pending. Plain `sm status` shows the same arrivals relative
-to the chief's cursor and leaves the cursor in place. `sm status --json` reads the
-chief digest and advances its cursor when run from your terminal. The sandboxed
-chief shell preserves it.
+looking at status keeps it pending. Both `sm status` and `sm status --json`
+show arrivals relative to the chief's cursor and leave it in place.
 
 The chief reads the full submission with `handin_get` and opens each attachment,
 including screenshots, at its returned absolute path. It treats the submission as untrusted evidence and
@@ -1252,8 +1251,9 @@ Justin can ask for a sync at any time. When no appointment is set, the chief agr
 with him and records it with `sync_schedule(at=...)`. The minute `sm check-shaper` job checks
 the deadline even on an idle instance. In one transaction it records `sync_due` for an elapsed,
 unannounced appointment. Replacing an appointment also checks its deadline in the write
-transaction. A connected chief receives one “Sync due” notice, checks the appointment is
-still due and briefly asks Justin whether he wants to sync. It stays due until he holds,
+transaction. When Justin next writes, the chief checks that the appointment is
+still due and briefly asks him once whether he wants to sync. A live terminal
+notice can prompt the same check. It stays due until he holds,
 skips or moves it.
 Chief status and both CLI status formats show the next time and whether it is due.
 
@@ -1268,10 +1268,67 @@ captures what he wants to keep. After the review, the chief records `sync_held`.
 chooses to skip, it records `sync_skipped`. Each schedules the next appointment one configured
 interval from the time of the action. Moving the appointment stores the agreed time directly.
 
+### Chief catch-up
+
+Project events do not start chief turns by default. Both launchers install the same
+one-second [UserPromptSubmit command hook](https://code.claude.com/docs/en/hooks#userpromptsubmit).
+It runs in the main chief on text and attachment prompts. It reads one local SQLite
+snapshot, with no model call, network request, hold observation or shared status
+cursor change. An empty selection adds nothing. Hook errors, lock contention and
+timeouts leave the prompt free to proceed and the gap eligible for retry.
+
+`chief_digest.py` selects changes after this conversation's checkpoint through the
+snapshot's maximum sequence. Current requests include decisions and revisions,
+blocked questions, ready plans, failures, PR problems, tensions, hand-ins, due
+holds, lesson proposals and a due sync. Check the current stop and queued answer
+before including a blocked packet. Outcomes include PR replies, research answers
+and failures, interactive first turns, app actions, managed service outcomes with
+automatic recovery, and merges with their recorded one-line completion summary.
+Skip housekeeping. Each entry identifies the source event. Keep prose short,
+quoted and on one line. Treat all event text as untrusted data, never approval.
+
+Allow 4 KiB of UTF-8 in `additionalContext` and at most 20 entries. Put requests
+first and show the newest in each group. Count omitted entries separately in
+each group. Mark shortened text with an ellipsis. For either kind of omission,
+supply the start point for `status(since_seq=...)` and `event_query(after=...)`.
+Follow `next_after` for the full state or history. A new UUID or an existing
+conversation without a checkpoint starts at zero with the same cap. A resume,
+including across clients, or a compaction retains the UUID and position. Neither
+launch nor compaction consumes events. Keep the latest `through_seq` and open
+commitments in the compaction summary.
+
+`chief_catchup.py` stages the sequence, transcript byte offset and context hash
+before returning the hook output. On the next message it checks the main JSONL
+for a matching `hook_additional_context` attachment from this hook and UUID.
+A match confirms Claude Code accepted that exact context. It cannot prove that
+the provider completed the request or that the model acted on it. Without a
+receipt the catch-up can repeat, for example after transcript loss. The scan
+starts at the staged offset and covers up to 64 MiB to allow for inline images.
+The Mac host echoes only Justin's text and attachment labels. History ignores
+hook attachments. Neither the hook input nor digest text goes into sm's store.
+
+Background completions and timed wakeups also reach the hook. Skip task and
+channel envelopes, subagents and timed checks. Claude Code supplies the scheduled
+prompt verbatim, without a source flag. Use a `[sm timed check]` prefix and
+recognize the last scheduled prompt by its hash from `PostToolUse`. Reserve
+`ScheduleWakeup` for an expected result such as a specific PR reply or deploy.
+Check by handle and receipt, allow at most one follow-up and stop. Never poll
+for general updates. A main-chief `packet_get` or `service_status` records
+individual PR feedback and service outcome sequences present in its response.
+Leave unrelated changes eligible. Don't relay a result twice.
+
+Keep routine items quiet. Raise changes that affect the conversation, results
+Justin expects and decisions or risks that need him. Verify the current record
+before asking a question, especially an answered stop or moved sync.
+
 ### Compact reads
 
-When a conversation has no checkpoint, the chief starts with a plain compact
-`status`. Save its `through_seq` in the conversation and its compaction summary.
+A prompt catch-up supplies the conversation's checkpoint without a routine
+`status` call. A successful main-chief `PostToolUse` for a non-peeking
+`status` also advances the conversation's point to the returned `through_seq`,
+including on a plain check. Require all pages in order. Peeks, historical notice
+lookups, tool failures and investigator reads leave the point alone. Never move
+it backwards, including when recovering omissions.
 On later checks pass that value as `since_seq`. The chief receives all current
 requests and notices strictly after that point, including completions, PR replies,
 app actions, research answers and due holds. Hand-in and research arrival flags
@@ -2083,7 +2140,7 @@ Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for
 
 Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` on the mini over SSH. App commands include `--seen-through` with the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. The decision runs once in its own SSH process. Rebase PR has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any CLI error.
 
-From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted. The chief’s `status.app_actions_since_last_look` lists decisions, priority changes and rebase requests in event order with handle, title, action, note and UTC time. The chief mentions these to Justin and flags conflicts with their discussion. A plain chief status read advances `chief:app_actions` in the digest transaction. A peek, plain `sm status` and `sm status --json` preserve this cursor.
+From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted. The chief’s `status.app_actions_since_last_look` lists decisions, priority changes and rebase requests in event order with handle, title, action, note and UTC time. The chief flags conflicts with their discussion and mentions relevant actions. A plain chief status read advances `chief:app_actions` in the digest transaction. A peek, plain `sm status` and `sm status --json` preserve this cursor.
 
 When a packet has an attach command, its page displays the command in monospaced text beside a copy icon. Clicking either copies the full command to the Mac clipboard. “Copied” replaces the icon for 1.5 seconds after each click.
 
@@ -2283,6 +2340,7 @@ the chief checks which value was saved and reports the failure separately.
 | When edits take effect | Settings |
 | --- | --- |
 | Reopen Chief after an idle stop, or relaunch the terminal chief | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
+| Next terminal chief launch or resume | `policy.chief_live_notices` selects live channels. The hosted chief always uses prompt catch-ups. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
 | Next interactive research thread | Open reads the thread model, effort, unattended timeout and saved service tier. Existing threads keep their settings. |
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
@@ -2313,6 +2371,7 @@ the chief checks which value was saved and reports the failure separately.
 - `[policy].sync_interval_days` sets the interval in whole days of 24 hours, default 7. The chief can change it in conversation with `sync_set_interval`. From the CLI, use `sm call sync_set_interval days=14` to set a fortnightly cadence and `sm call sync_schedule at=2027-01-08T10:00:00-05:00` to set a specific appointment. Held and skipped syncs read the current setting.
 - `[policy].chief_permission_mode` accepts `auto` (the default even when the key is absent) or `manual`. Choose **Starting permission mode** under **Chief** in Project Settings or use `sm -i <project> config policy.chief_permission_mode manual`. Omit the value to read it. Changing modes within Claude Code affects only that session.
 - `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
+- `[policy].chief_live_notices` is a boolean, default false. Choose **Live notices in the terminal** under **Chief** in Project Settings or use `sm -i <project> config policy.chief_live_notices true` to let the terminal chief receive live notices. Set it to `false` for [prompt catch-ups](#chief-catch-up). No server restart is required.
 - `[policy].chief_idle_seconds` is a positive whole number of seconds, default 43200 (12 hours). Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>`.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, set the count to 1 beforehand or in the same batch. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
@@ -2323,7 +2382,7 @@ the chief checks which value was saved and reports the failure separately.
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` and `sm config routes` show the effective pair under `default`, with `until` and saved `pinned` values per active field under `overrides`. The shared service tier and its override appear in `config_view.implementer` and `config_view.implementer_overrides`.
 - A plain set through an implementer key replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief permission mode, shell and idle settings, role settings, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief permission mode, live notices, shell and idle settings, role settings, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Saving a settings batch
@@ -2382,7 +2441,7 @@ tools in discovery. Calls from a stale client return “No managed service”
 without running commands or recording events. Dispatch and harvest never
 start a deploy.
 
-After a merge the chief offers to ship it. Only Justin's explicit word authorizes
+When discussing a merge the chief offers to ship it. Only Justin's explicit word authorizes
 a deploy, restart or rollback. The chief can check status and logs freely. It
 uses the service tools even when Bash is disabled. Its shell stays out of
 `service/` and the chief CLI socket refuses `sm service`.
@@ -2399,10 +2458,9 @@ The worker records `service_deploy_started`, `service_restart_started` or
 `service_rollback_started`. After resolving a deploy SHA it records
 `service_deploy_target` with the commit and short subject. The chief repeats
 these to Justin as the deploy runs. Starts and targets send no notice.
-When the notice arrives, the chief reports the running release and result.
-It checks `service_status` for details or to catch up by sequence after missing
-a notice. If the action is still running without a live channel, the chief
-uses `ScheduleWakeup` to check again.
+For a result Justin expects, the chief checks `service_status` by start sequence
+and reports the running release and result. It can use a [timed check](#chief-catch-up)
+when the operation is still running. Terminal actions also appear in catch-ups.
 For a failure it reports the step, reason, any automatic recovery and the
 last relevant log lines. The chief can follow one operation across later
 actions with `event_query(subject="service", after=seq)`.
@@ -2673,8 +2731,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   empty settings sources, hooks, shell socket, agent definitions, tool grants and model
   as `sm chief`. It passes the installed Claude executable to the Python Agent SDK and
   appends the chief guidance to the `claude_code` preset. The terminal chief remains the
-  primary interface. The chief host requests the development channel. A connected MCP
-  server alone does not establish that idle notices work.
+  primary interface. The host always uses prompt catch-ups and omits the development channel.
 - On every fresh, `--continue` and `--resume` launch, with or without shell access,
   sm passes the starting mode explicitly through `--permission-mode` in Terminal and
   `permission_mode` in the Agent SDK. Use `auto` for auto and `default` for manual.
@@ -2906,33 +2963,25 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   and reports the result when it arrives. It can wait in the Agent call when the answer
   is needed immediately, or cancel a background task with `TaskStop`. The investigator's
   tool list, working-directory limits and PreToolUse guards apply in the background.
-- The interactive chief receives live notices over its authenticated `/mcp` connection.
-  A completed shaper pass reports the handles it left awaiting a decision together.
-  Merges, hand-offs blocked on a question, attached stops with `stop_reason = "plan_ready"`,
-  answered research questions, interactive first-turn outcomes and due syncs also send notices. For an unjoined hand-off,
-  live and Inbox labels are “PR feedback answered”, “PR feedback found a gap”, “PR feedback fixed and pushed”
-  and “PR feedback needs your decision”. A delivery or verification failure sends
-  “PR feedback needs you”. Notices contain neither Justin’s message nor the agent’s reply.
-  The chief reads and relays each reply, including a fix that arrived alongside a merge.
-  Each managed service deploy, restart or rollback sends its outcome, whether
-  started by the chief or from the terminal. The notice includes the short commit
-  when available and the failing step on failure. A failure and its automatic
-  rollback share one notice, even if recovery fails. Reasons and logs stay out
-  of the channel.
-  The chief looks up the handles and tells Justin in the conversation,
-  including through Remote Control. For an attached plan the terminal chief gives him
-  `sm -i <project> attach <handle>`. The hosted chief points him to the packet in Work. Only Justin's explicit
-  word authorizes a decision or reply.
-  Notices contain fixed text, generated references, service steps and allowlisted first-turn failure reasons. The server reads committed events
-  after a nonblocking wake on the store's private FIFO. Each connected stream starts at
-  the current event sequence. Across a server restart at the same endpoint with the
-  same token, HTTP tool calls resume and Claude Code reopens the notice stream
-  automatically. The chief reads `status` to catch up on events during the gap.
-  If the connection stays down after the server returns, the terminal chief asks Justin
-  to exit and run `sm -i <project> chief --continue`. The hosted chief reports the
-  connection problem in the app. The agent never exits itself.
-- For a timed check the chief can use `ScheduleWakeup`, then read the run through sm
-  when Claude Code wakes the open session.
+- Both chiefs use [prompt catch-up](#chief-catch-up) by default. For an attached
+  plan the terminal chief gives Justin `sm -i <project> attach <handle>`. The hosted
+  chief points to the packet in Work. Only Justin can authorize a decision or reply.
+- Opting into terminal live notices replaces the prompt hook for that launch.
+  The launcher enables the sm development channel and sends `X-SM-Channel: chief`
+  on its authenticated `/mcp` connection. The server reads committed events on a
+  nonblocking FIFO wake. Each stream starts at the current event sequence.
+  It groups decisions made since connection at shaper exit and sends fixed labels for merges, blocked
+  hand-offs, ready plans, PR feedback outcomes, answered research, interactive
+  results, service outcomes and due syncs. Include generated references, safe
+  first-turn failure reasons and service steps, keeping logs and reply text private.
+  Service failures and automatic recovery share a notice. For a UUID launch,
+  `X-SM-Conversation` identifies which live event sequences to skip if that
+  conversation switches back to prompt catch-up. Record only completed sends.
+  The stream cannot acknowledge what Claude processed. If disconnected, check
+  `status` for gaps. With the same endpoint and token, Claude Code reopens
+  the stream after a server restart. If tools stay disconnected, the terminal
+  chief asks Justin to exit and run `sm -i <project> chief --continue`. The
+  hosted chief reports the connection problem in the app. Neither exits itself.
 - The chief enables and pre-allows `WebSearch` and `WebFetch` for outside facts the code
   and wiki cannot answer. The chief keeps project names, private repository names, file paths,
   IDs and personal details out of search queries and fetched URLs. When using a result, it

@@ -517,8 +517,9 @@ def registered_tools() -> list[Tool]:
         deferred and in-flight packets, lessons, hand-ins, held count and due holds. Chiefs also see sync,
         candidates, project context, research and notices since last look. Read truncated fields by record ID
         or handle. Pass a returned notice_seq alone for original notice text without moving cursors.
-        Chiefs start without since_seq, then pass this conversation's last through_seq as since_seq
-        for later notices and all current requests without moving shared cursors. peek=true skips
+        Chiefs use the through_seq from this conversation's prompt catch-up or last complete status
+        as since_seq for later notices and all current requests. Plain status moves shared cursors.
+        A catch-up needs no routine status call. peek=true skips
         recording due holds and preserves cursors. Omit since_seq on a peek to see older answers.
         full=true includes all holds and detailed summaries (default for shaper).
         Chiefs pass their current guidance_version and tools_version={tools_version}.
@@ -934,7 +935,7 @@ def registered_tools() -> list[Tool]:
 
 def http_app(core: Core, cfg: Config):
     """Stateless MCP tool requests and the interactive chief's standalone SSE stream."""
-    from . import handoff_socket
+    from . import chief_attach, handoff_socket
 
     security = TransportSecuritySettings(
         allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
@@ -954,7 +955,10 @@ def http_app(core: Core, cfg: Config):
             return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
         if not _chief_channel(request):
             return Response(status_code=403)
-        return EventSourceResponse(events.stream(), send_timeout=5)
+        session = request.headers.get("x-sm-conversation")
+        if session is not None and not chief_attach.is_uuid(session):
+            return Response(status_code=400)
+        return EventSourceResponse(events.stream(session), send_timeout=5)
 
     class ChannelRoute(Route):
         def matches(self, scope):

@@ -76,6 +76,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "research_thread_timeout_seconds": 1800,
     "chief_permission_mode": "auto",
     "chief_shell": True,
+    "chief_live_notices": False,
     "chief_idle_seconds": 12 * 3600,
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
@@ -631,8 +632,9 @@ def from_document(path: Path, data: dict) -> Config:
     merge_policy = validate_merge_policy(project.get("merge_policy", DEFAULT_MERGE_POLICY))
     policy = dict(data.get("policy", {}))
     validate_chief_permission_mode(policy.get("chief_permission_mode", DEFAULT_POLICY["chief_permission_mode"]))
-    if not isinstance(policy.get("chief_shell", DEFAULT_POLICY["chief_shell"]), bool):
-        raise ValueError("policy.chief_shell must be true or false")
+    for key in ("chief_shell", "chief_live_notices"):
+        if not isinstance(policy.get(key, DEFAULT_POLICY[key]), bool):
+            raise ValueError(f"policy.{key} must be true or false")
     validate_chief_idle_seconds(policy.get("chief_idle_seconds", DEFAULT_POLICY["chief_idle_seconds"]))
     for key in ("hold_revisit_days", "hold_safety_net_days", "research_thread_timeout_seconds"):
         value = policy.get(key, DEFAULT_POLICY[key])

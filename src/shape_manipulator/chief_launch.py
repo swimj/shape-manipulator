@@ -191,7 +191,7 @@ def _code_copy(home: Path, publication: dict[str, str] | None) -> dict:
 
 def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
           publication: dict[str, str] | None, publish_error: Exception | None,
-          check: SessionCheck = SessionCheck("not_checked")) -> dict:
+          check: SessionCheck = SessionCheck("not_checked"), *, hosted: bool = False) -> dict:
     cwd = chief_copy.launch_dir(home, allow_bash)
     launched_at = now_iso()
 
@@ -243,7 +243,7 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
                "package": public(str(Path(__file__).resolve().parent))},
         "claude": {"executable": public(claude) if claude else None, "version": match[1] if match else "unknown"},
         "instance": public(cfg.name), "instance_dir": public(str(home)), "working_directory": public(str(cwd)),
-        "allow_bash": allow_bash, "channel_notices": True,
+        "allow_bash": allow_bash, "channel_notices": not hosted and cfg.policy["chief_live_notices"],
         "publish": {"status": "failed" if publish_error else "succeeded" if publication else "not_attempted",
                     "error": _publish_error(publish_error) if publish_error else None},
         "code_copy_at_launch": copy, "environment": env, "parent_processes": [public(name) for name in _parents()],
@@ -252,9 +252,9 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
 
 def record(cfg: Config, home: Path, session: Session, allow_bash: bool,
            publication: dict[str, str] | None, publish_error: Exception | None,
-           check: SessionCheck) -> int | None:
+           check: SessionCheck, *, hosted: bool = False) -> int | None:
     try:
-        data = build(cfg, home, session, allow_bash, publication, publish_error, check)
+        data = build(cfg, home, session, allow_bash, publication, publish_error, check, hosted=hosted)
         with closing(Store(cfg.db_path)) as store, store.transaction() as conn:
             return conn.execute("INSERT INTO chief_launches(session_id, record) VALUES (?, ?)",
                                 (data["session_id"], dumps(data))).lastrowid
