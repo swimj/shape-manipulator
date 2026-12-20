@@ -251,7 +251,8 @@ def test_harvest_on_codex(world, codex, mode):
     pr["state"] = "MERGED"
     core.store.append("pr_opened", actor="dispatcher:test", subject=pid, payload={"branch": "feature", "pr_url": pr["url"]})
     codex.mode = mode
-    codex.output = {"malformed": "bad json", "incomplete": '{"summary":"missing fields"}',
+    expected = {**COMPLETION, "attention_reason": "The required export check failed."}
+    codex.output = {"ok": json.dumps(expected), "malformed": "bad json", "incomplete": '{"summary":"missing fields"}',
                     "surrogate": json.dumps({**COMPLETION, "summary": "\ud800"}),
                     "wrong-type": json.dumps({**COMPLETION, "wiki_delta": 1})}.get(mode, codex.output)
     harvest_once(cfg, core.store, home, cmd=gh)
@@ -261,10 +262,11 @@ def test_harvest_on_codex(world, codex, mode):
     assert run.payload["agent"] == "codex" and (run.payload["exit_code"] == 0) == (mode == "ok")
     record = merge.payload["completion"]
     if mode == "ok":
-        assert {**{key: record[key] for key in COMPLETION if key != "wiki_delta"},
-                "wiki_delta": merge.payload["wiki_delta"]} == COMPLETION
+        assert {**{key: record[key] for key in expected if key != "wiki_delta"},
+                "wiki_delta": merge.payload["wiki_delta"]} == expected
     else:
         assert record["summary"].startswith(pr["title"]) and not record["follow_ups"] and not merge.payload["wiki_delta"]
+        assert "completion run" in record["summary"] and "attention_reason" not in record
     if mode == "signed-out":
         assert not codex.turns
     else:

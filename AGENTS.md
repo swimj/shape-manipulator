@@ -250,7 +250,12 @@ project codebases ("codelines") and manages the work that flows into them:
   removing the private checkout and scratch directory. Closed threads appear in the
   list and cannot be joined again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
-  back as completion records.
+  back as completion records. Set `attention_reason` to one short sentence for a missing
+  requirement under Justin's latest guidance, a reported acceptance failure or a
+  consequential choice. Keep missing work in `follow_ups` too. Use an empty string
+  for routine merges and omit the field on writer failure. Put flagged merges first
+  in status and under Needs Justin in catch-up. The chief briefly raises each with
+  its reason and leaves routine merges quiet unless relevant.
 - **Managed service**: an instance can opt into one local project server on the mini.
   When discussing a merge the chief offers to ship it. On Justin's explicit word it calls
   `service_deploy`, `service_restart` or `service_rollback` and reports the outcome.

@@ -23,19 +23,22 @@ class Notice:
     ref: str = ""
     text: str = ""
     needs_justin: bool = False
+    attention_reason: str = ""
 
     def line(self) -> str:
-        # Keep even multiline agent text inside one quoted field. In particular,
+        # Keep each piece of multiline agent text inside a quoted field. In particular,
         # it mustn't close Claude's system-reminder tag or add another event.
         line = f"#{self.seq} {self.label}"
         if self.ref and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.ref):
             line += f" {self.ref}"
-        if self.text:
-            value = " ".join(self.text[:180].split())
-            if len(self.text) > 180:
+        for prefix, text in ((" ", self.text), (" Attention ", self.attention_reason)):
+            if not text:
+                continue
+            value = " ".join(text[:180].split())
+            if len(text) > 180:
                 value += "…"
             quoted = json.dumps(value, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
-            line += " " + quoted
+            line += prefix + quoted
         return line
 
 
@@ -81,6 +84,8 @@ def _outcomes(db: sqlite3.Connection, after: int):
         SELECT e.seq, e.kind, e.subject, e.actor, p.handle, p.title, p.execution,
                CASE WHEN e.kind='packet_merged' THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
                     WHEN e.kind='research_finished' THEN json_extract(e.payload,'$.state') END AS summary,
+               CASE WHEN e.kind='packet_merged'
+                    THEN substr(json_extract(e.payload,'$.completion.attention_reason'),1,181) END AS attention_reason,
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
                     THEN e.payload END AS detail,
                CASE WHEN e.kind='pr_feedback_finished' AND p.feedback_question IS NOT NULL AND p.joined=0
@@ -97,7 +102,9 @@ def _outcomes(db: sqlite3.Connection, after: int):
         seq, kind, subject = row["seq"], row["kind"], row["subject"]
         handle, title = row["handle"], row["title"]
         if kind == "packet_merged":
-            yield Notice(seq, "Merged", handle, row["summary"] or title)
+            reason = row["attention_reason"] or ""
+            yield Notice(seq, "Merged", handle, row["summary"] or title, needs_justin=bool(reason),
+                         attention_reason=reason)
         elif kind == "item_revisit_due":
             yield Notice(seq, "Hold came due", subject, needs_justin=bool(row["pending"]))
         elif kind == "lesson_issue_failed":

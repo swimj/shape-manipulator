@@ -233,6 +233,16 @@ def _preview(row: dict, *fields: str) -> dict:
     return row
 
 
+def _completion_notice(event: Event) -> dict:
+    completion = event.payload.get("completion")
+    if not isinstance(completion, dict):
+        completion = {}
+    notice = {"packet_id": event.subject, "summary": completion.get("summary")}
+    if reason := completion.get("attention_reason"):
+        notice["attention_reason"] = reason
+    return notice
+
+
 def _item_preview(item: dict) -> dict:
     return _preview({key: item[key] for key in ("id", "text", "state", "labels")}, "text")
 
@@ -1208,9 +1218,7 @@ class Core:
         if events:
             event, = events
             if event.kind == "packet_merged":
-                completion = event.payload.get("completion")
-                return {"packet_id": event.subject,
-                        "summary": completion.get("summary") if isinstance(completion, dict) else None}
+                return _completion_notice(event)
             if caller.role == "chief":
                 if event.kind in ("item_held", "item_revisit_due"):
                     item = self._item(event.subject)
@@ -1292,16 +1300,9 @@ class Core:
             if acknowledge:
                 self.store.set_cursor(cursor_role, through)
         completions = [
-            {
-                "seq": e.seq,
-                "packet_id": e.subject,
-                "pr_url": e.payload.get("pr_url"),
-                "summary": (e.payload.get("completion") or {}).get("summary")
-                if isinstance(e.payload.get("completion"), dict)
-                else None,
-            }
-            for e in merges
+            {"seq": e.seq, "pr_url": e.payload.get("pr_url"), **_completion_notice(e)} for e in merges
         ]
+        completions.sort(key=lambda entry: "attention_reason" not in entry)
 
         def count(state: str) -> int:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
@@ -1363,7 +1364,7 @@ class Core:
         }
         if compact:
             for entry in completions:
-                if "truncated" in _preview(entry, "summary"):
+                if "truncated" in _preview(entry, "summary", "attention_reason"):
                     entry["notice_seq"] = entry["seq"]
             for entry in result["open_tensions"] + dependencies:
                 _preview(entry, "title")

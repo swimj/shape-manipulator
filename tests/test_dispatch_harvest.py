@@ -21,7 +21,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, completion, config, dispatch, launchd, upgrade, upgrade_pending
+from shape_manipulator import agents, chief_digest, cli, completion, config, dispatch, launchd, upgrade, upgrade_pending
 from shape_manipulator.config import Config
 from shape_manipulator.core import Caller, Core, HandleError
 from shape_manipulator.dispatch import CommandError, Project, dispatch_once, next_packet, prepare_worktree, run_cmd
@@ -36,6 +36,7 @@ REVIEW_INSTRUCTION = "Open your PR against `main` and leave it for a human to re
 
 COMPLETION = {
     "summary": "Finished readings show a done mark.",
+    "attention_reason": "",
     "changes": ["scrapbook: done mark"],
     "decisions": ["Finished means the last paragraph."],
     "follow_ups": ["Consider an explicit mark-as-read action"],
@@ -220,6 +221,7 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
     banked, = core.followup_list(CHIEF)
     assert banked["packet"] == pid and banked["handle"] and banked["prs"] == ["https://gh/pr/1"]
     assert banked["follow_ups"] == ["Consider an explicit mark-as-read action"]
+    assert "attention_reason" not in core.status(CHIEF)["completions_since_last_look"][0]
     delta = core.wiki_pending(Caller.for_role("compactor", "c"))["deltas"][0]
     assert delta["wiki_delta"] == [{"page": "roadmap.md", "change": "Finished readings are marked done."}]
     assert core.store.verify() == []
@@ -1243,24 +1245,38 @@ def test_completion_task_and_cleaning():
     assert c["follow_ups"] == ["Later"] and c["wiki_delta"] == []
     with pytest.raises(ValueError):
         completion.clean({"changes": []})
+    with pytest.raises(ValueError, match="attention_reason"):
+        completion.clean({**COMPLETION, "attention_reason": True})
     assert completion.fallback(prs, "run failed")["summary"] == "Add the Library (run failed)"
 
 
 def test_completion_writer_runs_claude_with_schema(world, monkeypatch):
     cfg, core, instance, _ = world
+    gh = FakeGh()
+    pid = approve(core)
+    pr = gh.open("feature", "Show done marks")
+    pr["state"] = "MERGED"
+    core.store.append("pr_opened", actor="dispatcher:test", subject=pid,
+                      payload={"branch": "feature", "pr_url": pr["url"]})
     runs = []
+    record = {**COMPLETION, "attention_reason": "  The required manual\nmark-as-read action is missing. ",
+              "follow_ups": ["Add a manual mark-as-read action."]}
 
     def fake_execute(c, run, timeout):
         runs.append(run)
-        text, usage = agents.parse_claude_json(json.dumps({"result": "", "structured_output": COMPLETION}))
+        text, usage = agents.parse_claude_json(json.dumps({"result": "", "structured_output": record}))
         return agents.RunResult(run.run_id, 0, text, 1.0, usage)
 
     monkeypatch.setattr(agents, "execute", fake_execute)
-    write = completion.writer(cfg, core.store, instance, lambda pr: "+x\n")
-    out = write({"id": "pkt_1", "title": "T", "body_md": "b"}, [{"url": "u", "title": "t", "body": ""}])
-    assert out["follow_ups"] == COMPLETION["follow_ups"]
+    harvest_once(cfg, core.store, instance, cmd=gh)
+    status = core.status(CHIEF)
+    entry, = status["completions_since_last_look"]
+    assert entry["attention_reason"] == "The required manual mark-as-read action is missing."
+    assert entry["attention_reason"] in chief_digest.digest(core.store.conn, 0, status["through_seq"], "test")
+    assert core.followup_list(CHIEF)[0]["follow_ups"] == record["follow_ups"]
+    assert json.loads(runs[0].argv[runs[0].argv.index("--json-schema") + 1]) == completion.SCHEMA
     assert "--json-schema" in runs[0].argv and runs[0].use_mcp is False and runs[0].role == "completion"
-    assert core.status(CHIEF)["runs"]["recent"][0]["role"] == "completion"
+    assert status["runs"]["recent"][0]["role"] == "completion"
 
 
 # -- app-server threads (the default) ------------------------------------------------
