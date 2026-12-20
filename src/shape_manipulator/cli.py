@@ -431,7 +431,7 @@ def cmd_events(args: argparse.Namespace) -> int:
 
 def mcp_client_config(
     cfg: config.Config, role: str, run_id: str | None = None, name: str = "sm", *,
-    chief_channel: bool = False, hosted: bool = False,
+    chief_channel: bool = False, hosted: bool = False, conversation: UUID | None = None,
 ) -> dict[str, Any]:
     """MCP config for `claude --mcp-config` (also the shape `.mcp.json` uses).
 
@@ -439,10 +439,13 @@ def mcp_client_config(
     Interactive sessions that see several instances need a distinct name per instance.
     """
     headers = {"Authorization": f"Bearer {cfg.tokens[role]}"}
-    if chief_channel and role == "chief":
-        headers["X-SM-Channel"] = "chief"
+    if role == "chief":
         if hosted:
             headers["X-SM-Surface"] = "hosted"
+        elif chief_channel:
+            headers["X-SM-Channel"] = "chief"
+            if conversation:
+                headers["X-SM-Conversation"] = str(conversation)
     if run_id:
         headers["X-SM-Run"] = run_id
     return {"mcpServers": {name: {"type": "http", "url": cfg.mcp_url, "headers": headers}}}
@@ -606,8 +609,18 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
         }}]
         settings["permissions"]["ask"] = [chief_config.CHANGE_TOOL]
     # Use the CLI definitions on both paths to preserve investigator-only MCP servers and omitClaudeMd.
-    flags = {"dangerously-load-development-channels": "server:sm", "agents": json.dumps(definitions),
-             "agent": "chief"}
+    flags = {"agents": json.dumps(definitions), "agent": "chief"}
+    catchup = {"type": "command", "timeout": 1,
+               "command": shlex.join([sys.executable, "-I", "-m", "shape_manipulator.chief_catchup", db])}
+    settings["hooks"]["PostToolUse"] = [{
+        "matcher": "^(mcp__sm__status|mcp__sm__packet_get|mcp__sm__service_status|ScheduleWakeup)$",
+        "hooks": [catchup],
+    }]
+    if not hosted and cfg.policy["chief_live_notices"]:
+        flags["dangerously-load-development-channels"] = "server:sm"
+        facts.append("Live sm notices are enabled for this terminal launch.")
+    else:
+        settings["hooks"]["UserPromptSubmit"] = [{"hooks": [catchup]}]
     allowed = ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS]
     guidance = chief_guidance.build(cfg.project, cfg, hosted=hosted)
     # Hash the actual grants, hooks, sandbox and agent definitions before binding
@@ -691,7 +704,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
             cwd = workspace if workspace.is_dir() and not workspace.is_symlink() else instance_dir
             check = chief_launch.session_check(session.id, cwd, session.resume_arg)
             if check.status == "running":
-                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check)
+                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check, hosted=hosted)
                 if hosted:
                     return _failure(args, 1, "Chief conversation is already running")
                 where = "in another terminal" if check.interactive else "in the background"
@@ -712,7 +725,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
                 stack.enter_context(agents.locked(instance_dir, f"chief-{uid}"))
             except config.LockBusy:
                 check = chief_launch.SessionCheck("running", "sm")
-                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check)
+                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check, hosted=hosted)
                 return _failure(args, 1, "Chief conversation is already running")
         publishing = False
         preparation_error = None
@@ -729,7 +742,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
         except (CommandError, OSError, ValueError) as exc:
             preparation_error = exc
         launch_id = chief_launch.record(cfg, instance_dir, session, allow_bash, snapshot,
-                                       preparation_error if publishing else None, check)
+                                       preparation_error if publishing else None, check, hosted=hosted)
         if preparation_error:
             return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
         if snapshot and args.command == "chief":
@@ -761,7 +774,9 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
                 return _failure(args, 1, "The chief MCP config must be a private regular file without links.")
             os.fchmod(fd, 0o600)
             f.truncate(0)
-            f.write(json.dumps(mcp_client_config(cfg, "chief", chief_channel=True, hosted=hosted), indent=2))
+            client = mcp_client_config(cfg, "chief", chief_channel=cfg.policy["chief_live_notices"],
+                                       hosted=hosted, conversation=uid)
+            f.write(json.dumps(client, indent=2))
     except OSError as exc:
         return _failure(args, 1, exc, "Could not prepare chief MCP config: ")
     return launch, cfg
@@ -775,7 +790,7 @@ def cmd_check_shaper(args: argparse.Namespace) -> int:
     with closing(_store(cfg)) as store:
         now = datetime.now(UTC)
         observe_due_sync(store, now)
-        list_threads(store, cfg.name)  # Recover lost first-turn owners and wake the chief.
+        list_threads(store, cfg.name)  # Recover lost first-turn owners.
         agents.wake_shaper(store, cfg, config.home())
         try:
             handin_files.cleanup(store, cfg.instance_dir or config.home(), now)

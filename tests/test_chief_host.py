@@ -62,7 +62,8 @@ def test_shared_launch(instance, shell, mode, expected):
     assert sdk.model == flag("model") and sdk.effort == flag("effort")
     assert sdk.permission_mode == flag("permission-mode") == expected
     assert "permission-mode" not in sdk.extra_args
-    for name in ("agent", "agents", "dangerously-load-development-channels"):
+    assert "dangerously-load-development-channels" not in sdk.extra_args
+    for name in ("agent", "agents"):
         assert sdk.extra_args[name] == flag(name)
     assert sdk.tools == flag("tools").split(",")
     assert sdk.allowed_tools == argv[argv.index("--allowedTools") + 1:argv.index("--model")]
@@ -92,6 +93,11 @@ def test_fingerprint_tracks_the_effective_launch(instance, monkeypatch):
                   snapshot={"ref": "main", "commit": "abc", "checked_at": "yesterday"})
     session = chief_launch.Session.select(home, resume=session.id)
     cfg.policy["handoff_lanes"] = 3
+    cfg.policy["chief_live_notices"] = True
+    assert "UserPromptSubmit" in launch().settings["hooks"]
+    assert "dangerously-load-development-channels" not in launch().flags
+    headers = cli.mcp_client_config(cfg, "chief", chief_channel=True, hosted=True)["mcpServers"]["sm"]["headers"]
+    assert headers["X-SM-Surface"] == "hosted" and "X-SM-Channel" not in headers
     resumed = launch(launch_id=18, read_socket="/tmp/next", scratch=home / ".chief-next")
     assert boot.settings != resumed.settings and boot.fingerprint == resumed.fingerprint == launch().fingerprint
     with monkeypatch.context() as change:

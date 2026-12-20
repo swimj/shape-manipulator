@@ -2,6 +2,8 @@
 
 import json
 import re
+import shlex
+import subprocess
 import time
 from pathlib import Path
 from uuid import uuid4
@@ -9,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from shape_manipulator import (
-    chief_catchup, chief_digest, chief_history, chief_launch, cli, config,
+    chief_catchup, chief_digest, chief_history, chief_host, chief_launch, cli, config,
 )
 from shape_manipulator.core import Caller, Core
 from shape_manipulator.store import Store
@@ -100,6 +102,41 @@ def test_independent_conversations_status_and_resume(instance, tmp_path):
         assert "q-2" in text and "q-1" not in text and "bb" not in text
         receipt(event, text)
         assert not submit(db, event)
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+@pytest.mark.parametrize("shell", [False, True])
+def test_generated_settings_work_on_attachment_only_message(instance, tmp_path, monkeypatch, hosted, shell):
+    cfg = config.load()
+    launch = cli.chief_launch_config(cfg, cfg.instance_dir, shell, hosted=hosted)
+    argv = launch.argv()
+    monkeypatch.setattr(chief_host.shutil, "which", lambda name: "/bin/claude")
+    raw = (chief_host.options(launch, None).settings if hosted else argv[argv.index("--settings") + 1])
+    hooks = json.loads(raw)["hooks"]
+    hook, = hooks["UserPromptSubmit"][0]["hooks"]
+    assert hook["timeout"] == 1 and "onFailure" not in hook
+    assert hook == hooks["PostToolUse"][0]["hooks"][0]
+    assert "dangerously-load-development-channels" not in launch.flags
+    event = prompt(tmp_path, prompt="", attachments=[{"type": "image", "media_type": "image/png"}])
+
+    def run():
+        result = subprocess.run(shlex.split(hook["command"]), input=json.dumps(event),
+                                text=True, capture_output=True, timeout=2, check=True)
+        assert not result.stderr
+        return result.stdout
+
+    changes(instance)
+    with instance.transaction():
+        # The committed change cannot yet get its receipt staged.
+        assert run() == ""
+    output = json.loads(run())
+    assert set(output) == {"hookSpecificOutput"}
+    extra = output["hookSpecificOutput"]
+    assert extra["hookEventName"] == "UserPromptSubmit" and "Merged" in extra["additionalContext"]
+    receipt(event, extra["additionalContext"])
+    assert run() == ""
+    event["session_id"] = "malformed"
+    assert run() == ""
 
 
 def test_only_real_receipts_count_and_automated_prompts_leave_the_gap(instance, tmp_path):

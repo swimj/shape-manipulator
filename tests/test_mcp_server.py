@@ -10,7 +10,7 @@ import socket
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -207,7 +207,7 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         sid = first["session_id"]
         assert sid == commands[-1][commands[-1].index("--session-id") + 1]
         assert first["launch_kind"] == "fresh" and first["publish"]["status"] == "not_attempted"
-        assert first["channel_notices"] and first["allow_bash"] and not first["resume_selected"]
+        assert not first["channel_notices"] and first["allow_bash"] and not first["resume_selected"]
         assert first["requested_permission_mode"] == "auto"
         assert first["previous_session_launch_id"] is None
         assert first["code_copy_at_launch"]["exists"] is False
@@ -222,11 +222,19 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         assert second["launch_kind"] == "continue" and second["resume_selected"] and second["session_id"] == sid
         assert second["previous_session_launch_id"] == first["launch_id"]
         assert str(transcript) == commands[-1][commands[-1].index("--resume") + 1]
+        assert "X-SM-Channel" not in (home / "mcp-chief.json").read_text()
+        assert cli.main(["config", "policy.chief_live_notices", "true"]) == 0
         assert cli.main(["config", "policy.chief_shell", "false"]) == 0
         assert cli.main(["config", "policy.chief_permission_mode", "manual"]) == 0
         policy = payload(call(cfg, "chief", "config_view"))["policy"]
         assert policy["chief_shell"] is False and policy["chief_permission_mode"] == "manual"
+        assert policy["chief_live_notices"] is True
         other = launch()
+        assert other["channel_notices"] and "--dangerously-load-development-channels" in commands[-1]
+        client = json.loads((home / "mcp-chief.json").read_text())
+        headers = client["mcpServers"]["sm"]["headers"]
+        assert headers["X-SM-Channel"] == "chief" and headers["X-SM-Conversation"] == other["session_id"]
+        assert "UserPromptSubmit" not in json.loads(commands[-1][commands[-1].index("--settings") + 1])["hooks"]
         assert other["allow_bash"] is False
         assert other["previous_session_launch_id"] is None and other["session_id"] != sid
         third = launch("--resume", sid, "--allow-bash")
@@ -260,13 +268,59 @@ def test_only_the_interactive_chief_negotiates_a_channel(server):
 
 
 @contextmanager
-def connected_chief(cfg):
+def connected_chief(cfg, session=None):
     headers = cli.mcp_client_config(cfg, "chief", chief_channel=True)["mcpServers"]["sm"]["headers"]
+    if session:
+        headers["X-SM-Conversation"] = session
     with httpx.stream("GET", cfg.mcp_url, headers=headers, timeout=3) as stream:
         stream.raise_for_status()
         lines = stream.iter_lines()
         assert next(lines) == ": sm chief connected"
         yield (json.loads(line[6:]) for line in lines if line.startswith("data: "))
+
+
+def test_switching_from_live_to_digest_skips_only_sent_notices(tmp_path):
+    from uuid import uuid4
+    from shape_manipulator.chief_catchup import hook
+
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+    store = core.store
+    sid = str(uuid4())
+    store.append("research_finished", actor="test", subject="q-1", payload={"state": "answered"})
+    with serving(cfg, core), connected_chief(cfg, sid) as messages:
+        with store.transaction():
+            store.append("research_finished", actor="test", subject="q-2", payload={"state": "answered"})
+            store.append("tension_opened", actor="test", subject="ten_1")
+        assert next(messages)["params"]["content"] == "sm event. Research answered: q-2."
+        for _ in range(100):
+            if store.query("SELECT * FROM chief_notice_receipts"):
+                break
+            time.sleep(.01)
+    store.append("research_finished", actor="test", subject="q-3", payload={"state": "answered"})
+
+    def catchup(session):
+        return hook(cfg.db_path, {"session_id": session, "agent_type": "chief", "hook_event_name": "UserPromptSubmit",
+                                  "transcript_path": str(tmp_path / f"{session}.jsonl"), "prompt": "hello"})
+
+    text = catchup(sid)
+    assert "q-1" in text and "q-2" not in text and "q-3" in text and "ten_1" in text
+    assert "q-2" in catchup(str(uuid4()))
+    assert not store.query("SELECT * FROM cursors")
+    store.close()
+
+
+def test_shaper_pass_spanning_switch_to_live(tmp_path):
+    with closing(Store(tmp_path / "state.db")) as store:
+        actor = "shaper:run_1"
+        connected = store.append("packet_proposed", actor=actor, subject="pkt_aa", payload={"handle": "aa"})
+        fresh = store.append("packet_proposed", actor=actor, subject="pkt_bb", payload={"handle": "bb"})
+        done = store.append("run_recorded", actor=actor, subject="", payload={"role": "shaper", "run_id": "run_1"})
+        sent = set()
+        # Another wake between proposal and shaper exit mustn't hide bb.
+        messages = chief_events.notices(store, fresh.seq, done.seq, sent, connected_at=connected.seq)
+        assert messages == ["sm event. Awaiting decision: bb."]
+        assert sent == {fresh.seq}
 
 
 def test_live_chief_receives_only_committed_events_since_connect(tmp_path):
