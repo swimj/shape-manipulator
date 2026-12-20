@@ -7,13 +7,15 @@ import stat
 import sys
 from pathlib import Path
 
-from . import diagnostics
+from . import browser_sites, diagnostics
 from .core import HandleError
 
 CONNECTION = "reads.json"
 # Keep future files covered too, in particular short-lived assignment bearers,
 # atomic config replacements and sessions opened while this one is running.
+_BROWSER = (browser_sites.PROFILE, browser_sites.RUNTIME, browser_sites.RUNTIME + "/**")
 _INSTANCE = (
+    *_BROWSER,
     "config.toml", "tmp????????", diagnostics.TOKEN_FILE, "mcp-*.json", "runs/*.mcp.json",
     f"research-threads/*/{CONNECTION}", "research-threads/*/.codex",
 )
@@ -33,19 +35,29 @@ _OVERRIDES = (
 )
 
 
-def _check_links(path: Path) -> None:
+def browser_path(path: str) -> bool:
+    return any(path.endswith("/" + name) for name in _BROWSER)
+
+
+def _check_links(path: Path, *, runtime: bool = False) -> None:
     # A second name for a protected inode defeats path-based sandbox rules.
     # Inspect metadata only, never the credential contents.
     try:
         info = path.lstat()
     except FileNotFoundError:  # Rotating credentials and short-lived run files.
         return
+    # Chrome creates process locks and socket aliases in a disposable
+    # data directory. Still inspect every regular file for extra names.
+    if runtime and stat.S_ISLNK(info.st_mode) and path.name in (
+            "SingletonCookie", "SingletonLock", "SingletonSocket", "RunningChromeVersion"):
+        return
     if stat.S_ISLNK(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
         raise HandleError(f"Linked research credential path: {path}. Remove the link and retry.")
     if stat.S_ISDIR(info.st_mode):
+        runtime = runtime or path.as_posix().endswith("/" + browser_sites.RUNTIME)
         try:
             for child in path.iterdir():
-                _check_links(child)
+                _check_links(child, runtime=runtime)
         except FileNotFoundError:
             pass
 
@@ -62,7 +74,7 @@ def filesystem(home: Path, root: Path) -> dict[str, str]:
     rules = {":root": "read", str(scratch): "write"}
     if sys.platform == "darwin":
         # Seatbelt compiles these basename denials without walking the disk.
-        rules.update({f"/**/{name}": "deny" for name in _PROJECT})
+        rules.update({f"/**/{name}": "deny" for name in (*_PROJECT, *_BROWSER)})
     user = Path.home().resolve()
 
     def protect(base: Path, names: tuple[str, ...], *, check: bool = True) -> None:
@@ -73,7 +85,7 @@ def filesystem(home: Path, root: Path) -> dict[str, str]:
             if scratch.is_relative_to(path):
                 raise HandleError("Research scratch overlaps a protected directory")
             rules[str(path)] = "deny"
-            if check:
+            if check and not name.endswith("/**"):
                 for match in base.glob(name):
                     if match.parent.resolve() != match.parent:
                         raise HandleError(f"Linked research credential directory: {match.parent}")

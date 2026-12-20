@@ -1,4 +1,4 @@
-"""Per-thread personal MCP grants. Persist names and scope, never inherited definitions."""
+"""Per-thread MCP grants. Persist names and scope, never inherited definitions."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 from contextlib import closing
 from pathlib import Path
 
-from . import codex_app, codex_permissions
+from . import browser_sites, codex_app, codex_permissions, config
 from .core import Caller, HandleError
 from .store import Store
 
@@ -33,8 +33,9 @@ def inherited(server: codex_app.AppServer, outside: Path) -> dict:
     # Never let the checkout supply the definition behind a trusted name.
     config = server.request("config/read", {"cwd": str(outside)})["config"]
     servers = config.get("mcp_servers") or {}
-    if READ_SERVER in servers:
-        raise HandleError(f"Rename the inherited MCP server {READ_SERVER!r} in Codex. That name is reserved by sm.")
+    for name in (READ_SERVER, browser_sites.SERVER):
+        if name in servers:
+            raise HandleError(f"Rename the inherited MCP server {name!r} in Codex. That name is reserved by sm.")
     return servers
 
 
@@ -49,16 +50,17 @@ def available(home: Path) -> list[str]:
 
 
 def require_known(name: str, names: list[str]) -> None:
-    if name == READ_SERVER:
-        raise HandleError(f"{READ_SERVER} is reserved by sm and cannot be changed.")
+    if name in (READ_SERVER, browser_sites.SERVER):
+        raise HandleError(f"{name} is reserved by sm and cannot be changed.")
     if name == "*" or name not in names:
         raise HandleError(f"Unknown MCP server. Available names: {', '.join(names) or '(none)'}.")
 
 
-def grants(store: Store, thread_id: str) -> dict[str, bool]:
+def grants(store: Store, thread_id: str) -> tuple[dict[str, bool], bool]:
     """The opening and each edit store the complete map of name to unattended consent."""
     row = store.query_one("""
-        SELECT kind, json_extract(payload, '$.mcp_servers') AS servers FROM events
+        SELECT kind, json_extract(payload, '$.mcp_servers') AS servers, json_extract(payload, '$.browser') AS browser
+        FROM events
         WHERE subject=? AND kind IN ('research_thread_opened', ?, 'research_thread_closed')
         ORDER BY seq DESC LIMIT 1
     """, (thread_id, CHANGED))
@@ -66,34 +68,57 @@ def grants(store: Store, thread_id: str) -> dict[str, bool]:
         raise HandleError(f"no research thread {thread_id!r}")
     if row["kind"] == "research_thread_closed":
         raise HandleError(f"research thread {thread_id} is closed")
-    return json.loads(row["servers"] or "{}")
+    return json.loads(row["servers"] or "{}"), bool(row["browser"])
 
 
 def unattended_names(servers: dict[str, bool]) -> set[str]:
     return {name for name, include in servers.items() if include is True}
 
 
-def summary(servers: dict[str, bool]) -> dict:
-    return {"allowed_servers": sorted(servers), "unattended_servers": sorted(unattended_names(servers))}
+def grant_payload(servers: dict[str, bool], browser: bool) -> dict:
+    return {"mcp_servers": servers, **({"browser": True} if browser else {})}
+
+
+def summary(servers: dict[str, bool], browser: bool = False) -> dict:
+    result = {"allowed_servers": sorted(servers), "unattended_servers": sorted(unattended_names(servers))}
+    if browser:
+        result["browser"] = True
+    return result
 
 
 def change(store: Store, home: Path, caller: Caller, thread_id: str, name: str, *, remove: bool,
            unattended: bool = False) -> dict:
-    current = grants(store, thread_id)
+    current, _ = grants(store, thread_id)
     # Removal must work even if a server disappeared or Codex won't start.
     if not remove or name not in current:
         require_known(name, available(home))
     with store.transaction():
-        servers = grants(store, thread_id)
+        servers, browser = grants(store, thread_id)
         if remove:
             if name not in servers:
                 raise HandleError(f"MCP server {name!r} is not allowed on this thread.")
             del servers[name]
         else:
             servers[name] = unattended
-        event = store.append(CHANGED, actor=caller.actor, subject=thread_id, payload={"mcp_servers": servers})
-    return {"thread_id": thread_id, "seq": event.seq, **summary(servers),
+        event = store.append(CHANGED, actor=caller.actor, subject=thread_id, payload=grant_payload(servers, browser))
+    return {"thread_id": thread_id, "seq": event.seq, **summary(servers, browser),
             **({"effect": EFFECT} if remove else notice())}
+
+
+def require_browser(cfg: config.Config) -> None:
+    try:
+        browser_sites.sites(cfg)
+    except browser_sites.BrowserError as exc:
+        raise HandleError(str(exc)) from None
+
+
+def enable_browser(store: Store, home: Path, caller: Caller, thread_id: str) -> dict:
+    grants(store, thread_id)
+    require_browser(config.load(home / "config.toml"))
+    with store.transaction():
+        servers, _ = grants(store, thread_id)
+        event = store.append(CHANGED, actor=caller.actor, subject=thread_id, payload=grant_payload(servers, True))
+    return {"thread_id": thread_id, "seq": event.seq, **summary(servers, True), "effect": EFFECT}
 
 
 def prompt_rule(spec: dict) -> dict:

@@ -1642,6 +1642,15 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
     with closing(_store(cfg)) as store:
         core = Core(store, instance_dir=cfg.instance_dir)
         caller = Caller("chief", "human:cli")
+        if args.action == "sign-in":
+            from . import thread_browser
+
+            thread_browser.sign_in(cfg)
+            return 0
+        if args.action == "browser":
+            result = core.research_thread_browser(caller, args.thread_id)
+            print(result["effect"])
+            return 0
         if args.action == "servers":
             result = core.research_thread_servers(caller, args.thread_id)
             print("Available:", ", ".join(result["available_servers"]) or "(none)")
@@ -1669,7 +1678,7 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
             elif not args.idle:
                 raise HandleError("Supply --framing-file PATH (or - for stdin), or use --idle")
             result = core.open_research_thread(caller, args.title, framing, args.ref, args.idle,
-                                               args.allow_server, args.unattended)
+                                               args.allow_server, args.unattended, args.browser)
             if "warning" in result:
                 print(result["warning"], result["effect"], file=sys.stderr)
             if result["reason"]:
@@ -1687,6 +1696,8 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
                 reason = f" ({thread['reason']})" if thread["reason"] else ""
                 print(f"{thread['state']}  {thread['first_turn']}{reason}  {thread['title']}  "
                       f"{thread['join_command'] or thread['thread_id']}")
+                if thread.get("browser"):
+                    print("  App browser enabled")
                 if thread["allowed_servers"]:
                     print("  MCP:", ", ".join(name + (" (unattended)" if name in thread["unattended_servers"] else "")
                                               for name in thread["allowed_servers"]))
@@ -1813,6 +1824,10 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("title", help="short name for lists, Codex and hand-ins")
     start.add_argument("--framing-file", metavar="PATH", help="Justin's exact UTF-8 framing, or - for stdin")
     start.add_argument("--idle", action="store_true", help="wait for Justin's first message instead of starting a turn")
+    start.add_argument("--browser", action="store_true", help="inspect the approved app, including on the first turn")
+    actions.add_parser("sign-in", help="open the private app browser on the mini to save a sign-in")
+    browser = actions.add_parser("browser", help="enable the app browser at this thread's next terminal join")
+    browser.add_argument("thread_id")
     start.add_argument("--allow-server", metavar="NAME", help="allow one configured personal MCP server at join")
     unattended = "also allow this server and its tools without prompting in the unattended first turn"
     start.add_argument("--unattended", action="store_true", help=unattended)

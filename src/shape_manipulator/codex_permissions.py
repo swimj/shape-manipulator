@@ -76,7 +76,7 @@ def check_tools(status: dict, allowed: dict, disabled: dict, *, personal: set[st
                 raise _unavailable(name)
             pending.remove(name)
             continue
-        if not connected or resources or expected.pop(name, None) != set(tools):
+        if not connected or resources or entry.get("pluginId") or expected.pop(name, None) != set(tools):
             raise HandleError("Codex exposed unexpected or unavailable tools")
     if pending:
         raise _unavailable(min(pending))
