@@ -284,6 +284,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 "prs": [pr["url"] for pr in merged],
                 "closed_unmerged": [pr["url"] for pr, st in zip(prs, states) if st == "CLOSED"],
             }
+            if "attention_reason" in c:
+                record["attention_reason"] = c["attention_reason"]
             kind = "packet_merged"
             payload = {"pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"]}
             note = f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups banked)"

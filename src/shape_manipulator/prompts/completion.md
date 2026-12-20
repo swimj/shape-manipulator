@@ -9,12 +9,20 @@ Write the completion record as JSON matching your output schema:
 
 - `summary`: state the main outcome in one plain sentence. Aim for 25 words or fewer.
   Put supporting details in `changes`.
+- `attention_reason`: use an empty string for routine merges. Give one short, plain
+  sentence explaining what Justin needs to know only if a requirement went undelivered,
+  an acceptance check is reported as failed, or a choice has a significant consequence
+  for him. Apply his later answers, steers and PR feedback before judging what was
+  required. Skip pending hand checks, optional ideas and small deviations.
+  A truncated or unavailable diff alone cannot establish a gap. If delivery is
+  uncertain, say "unclear" in `changes` and leave the reason empty unless other
+  evidence warrants attention.
 - `changes`: notable changes, one short line each, by area.
 - `decisions`: choices made during the work that the brief didn't settle, and why where it is
   visible.
-- `follow_ups`: work this clearly suggests or leaves undone (from the descriptions, TODOs, or
-  parts of the brief that weren't delivered). Each becomes an idea in intake, so make each one
-  stand alone. Empty if none.
+- `follow_ups`: work this clearly suggests or leaves undone. Include every undelivered
+  requirement here even when you flagged it above. Justin reviews these later, so
+  make each one stand alone. Empty if none.
 - `wiki_delta`: what the project wiki should now say. Each entry names a page (prefer the
   existing pages listed in your task) and states the change as a fact. Empty if nothing changed
   that the wiki would hold.
