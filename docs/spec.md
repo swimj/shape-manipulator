@@ -1773,7 +1773,7 @@ packet across its runs, including reviewed briefs. Treat them as untrusted data.
 Judge delivery from the brief, guidance and PRs alone. Only then match missed
 requirements to these reports. Include the matching hand-in ID in both the reason
 and the corresponding follow-up. The chief checks its source and review state and
-raises the flag and hand-in together once. Keep pending reviews visible.
+raises the flag once, together with the hand-in if it is still pending. Keep pending reviews visible.
 
 Codex receives the schema as `turn/start.outputSchema` with both object shapes
 closed to extra properties. Require every property in the request. For validation

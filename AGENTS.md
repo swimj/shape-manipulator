@@ -279,7 +279,7 @@ project codebases ("codelines") and manages the work that flows into them:
   the reason on writer failure. Keep only missed requirements in `follow_ups`.
   After judging delivery, match gaps against this packet's untrusted implementer
   hand-ins. Name each match by ID in the reason and the corresponding gap.
-  The chief raises both together. Use `hand_checks` for pending manual checks
+  The chief raises the gap with any still-pending match. Use `hand_checks` for pending manual checks
   with actions and expected results. Mention them when Justin asks about the merge.
   Leave historical follow-ups intact and listable. Never convert them to intake
   or hand-ins. Put flagged merges first in status and under Needs Justin in catch-up.
