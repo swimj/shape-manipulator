@@ -26,7 +26,7 @@ import tomlkit
 
 from . import chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context, upgrade_pending
 from .core import (
-    APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, available_handles,
+    APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, HandinReviewed, RoleError, available_handles,
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
@@ -242,7 +242,7 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("Mac app actions since the chief's last look")
         for action in actions:
             note = f" · {action['note']}" if action["note"] else ""
-            out.append(f"  {action['ts']}  {action['handle']}  {action['title']}  · {action['action']}{note}")
+            out.append(f"  {action['ts']}  {action.get('handle') or action['handin_id']}  {action['title']}  · {action['action']}{note}")
         out.append("")
     inbox = pending_handins(store, store.get_cursor("chief:status"), datetime.now(UTC))
     if inbox:
@@ -917,6 +917,44 @@ def cmd_harvest(args: argparse.Namespace) -> int:
 
 def cmd_feedback(args: argparse.Namespace) -> int:
     return _invoke(args, config.load(), "chief", "pr_feedback", {"id": args.packet, "message": args.message})
+
+
+def cmd_handin(args: argparse.Namespace) -> int:
+    from .agents import call_and_wake
+
+    cfg = config.load()
+    caller = Caller("chief", "human:app")
+    kwargs = {"id": args.id}
+    if args.action != "show":
+        # Require a complete JSON string. Truncated input must never become a default decision.
+        value = json.load(sys.stdin)
+        if not isinstance(value, str):
+            raise ValueError("expected a JSON string")
+        if args.action == "accept":
+            if value:
+                kwargs["text"] = value
+        else:
+            kwargs["reason"] = value if value.strip() else ""
+    core = _core(cfg)
+    with closing(core.store):
+        if args.action == "show":
+            brief = core.handin_get(caller, args.id)
+            detail = {key: brief[key] for key in ("id", "state", "summary", "source", "body", "refs", "labels")}
+            if packet := brief.get("source_packet"):
+                # Finished packets can outlive Work's ten most recent merges.
+                extra = core.store.query_one(
+                    "SELECT state, execution, size, body_md, go_on_clear FROM packets WHERE id=?", (packet["id"],))
+                detail["source_packet"] = {**packet, **dict(extra)}
+            detail["attachments"] = [{k: f[k] for k in ("name", "type", "size")} for f in brief["attachments"]]
+            _print(detail)
+        else:
+            try:
+                call_and_wake(core, cfg, caller, "handin_" + args.action, kwargs)
+            except HandinReviewed as exc:
+                _print({"state": exc.state, "applied": False})
+            else:
+                _print({"state": "accepted" if args.action == "accept" else "dismissed", "applied": True})
+    return 0
 
 
 def cmd_decide(args: argparse.Namespace) -> int:
@@ -2023,6 +2061,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("packet", help="packet handle or full id")
     p.add_argument("message", help="Justin's exact question or feedback, quoted as one argument")
     p.set_defaults(func=cmd_feedback)
+
+    p = command("handin", "one instance", "read or review one Inbox hand-in from the Mac app")
+    p.add_argument("id")
+    p.add_argument("action", choices=("show", "accept", "dismiss"),
+                   help="accept and dismiss read a JSON string from stdin (empty for default wording or no reason)")
+    p.set_defaults(func=cmd_handin)
 
     p = command("decide", "one instance", "Record a confirmed Mac app packet action as human:app.")
     p.add_argument("packet", help="packet handle or full id")

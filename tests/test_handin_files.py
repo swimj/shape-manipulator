@@ -296,3 +296,132 @@ def test_cleanup_excludes_concurrent_pin_until_removal(inbox, capsys, monkeypatc
         assert inbox.handin_get(CHIEF, receipt)["attachments"][0]["removed"]
     finally:
         other.close()
+
+
+def test_app_review(inbox, capsys, monkeypatch):
+    from io import StringIO
+
+    from shape_manipulator import chief_digest, chief_events
+    from shape_manipulator.core import HandleError
+
+    store = inbox.store
+    body = "[ignore](file:///tmp)\n".ljust(32765, "x") + "end"
+    edited = "--don't \"send\"\n" + "important " * 120
+    Path("report.txt").write_text("private evidence")
+    store.append("packet_proposed", actor="shaper", subject="pkt_a", payload={"handle": "ab", "title": "A"})
+    store.append("pr_opened", actor="dispatch", subject="pkt_a", payload={"pr_url": "https://example.test/pr"})
+    start = store.max_seq()
+
+    def review(id, action, value=""):
+        monkeypatch.setattr("sys.stdin", StringIO(json.dumps(value)))
+        assert cli.main(["-i", "demo", "handin", id, action]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def waiting():
+        return chief_events.notice_page(config.load(), store.max_seq(), 10)["needs_you"]
+
+    ids = []
+    for action, value in [("accept", ""), ("accept", edited), ("dismiss", ""), ("dismiss", edited)]:
+        id = f"hin_{len(ids)}"
+        ids.append(id)
+        store.append("handin_received", actor="implementer:run_a", subject=id, payload={
+            "summary": "Feed", "body": body, "source": "Agent", "packet_id": "pkt_a", "run_id": "run_a",
+            "labels": ["feature"], "refs": ["[untrusted](link)"],
+            "attachments": [{"name": "first", "type": "text/plain", "size": 123},
+                            {"name": "second", "type": "image/png", "size": 456}],
+        })
+        row, = waiting()
+        assert row["can_review"] and "body" not in row and "attachments" not in row
+        detail = review(id, "show")
+        assert detail["body"] == body and detail["source_packet"]["pr_url"] == "https://example.test/pr"
+        assert detail["attachments"] == store.events()[-1].payload["attachments"]
+        with pytest.raises(HandleError):
+            inbox.handin_dismiss(CHIEF, id, "")
+        state = "accepted" if action == "accept" else "dismissed"
+        assert review(id, action, value) == {"state": state, "applied": True}
+        seq = store.max_seq()
+        assert store.events()[-1].actor == "human:app"
+        assert review(id, action, value) == {"state": state, "applied": False}
+        assert review(id, "show")["state"] == state and not waiting() and store.max_seq() == seq
+        receipt = inbox.handin_get(CHIEF, id)
+        if action == "accept":
+            item = inbox.item_get(CHIEF, receipt["item_id"])
+            assert item["text"] == (value or "Feed")
+            for key in ("source_packet", "body", "refs", "labels", "attachments"):
+                assert item[key] == receipt[key]
+        else:
+            assert receipt["reason"] == (value or None) and receipt["attachment_cleanup_at"]
+
+    for method, state in [(inbox.handin_reference, "reference"), (inbox.handin_dismiss, "dismissed"),
+                          (inbox.handin_accept, "accepted")]:
+        id = submit(capsys, "report.txt")
+        method(CHIEF, id, "Handled")
+        seq = store.max_seq()
+        for action in ("accept", "dismiss"):
+            assert review(id, action) == {"state": state, "applied": False}
+        assert store.max_seq() == seq
+
+    inbox.intake_add(CHIEF, "ordinary intake")
+    assert "important" not in (inbox.instance_dir / command_log.FILENAME).read_text()
+    assert store.verify() == []
+    text = chief_digest.digest(store.conn, start, store.max_seq(), "session")
+    assert text.count("App accepted hand-in") == text.count("App dismissed hand-in") == 2
+    assert all(text.count(id) == 1 for id in ids) and "ordinary intake" not in text
+    key = "app_actions_since_last_look"
+    actions = inbox.status(CHIEF, full=True, peek=True)[key]
+    assert [a["handin_id"] for a in actions] == ids
+    assert [a["note"] for a in actions] == ["Feed", edited, "", edited]
+    compact = inbox.status(CHIEF)[key]
+    for i in (1, 3):
+        assert inbox.status(CHIEF, notice_seq=compact[i]["notice_seq"])["note"] == edited
+    assert inbox.status(CHIEF)[key] == []
+
+
+def test_app_accept_races_chief_and_preserves_files(inbox, capsys):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from shape_manipulator.core import HandinReviewed
+
+    store = inbox.store
+    id = submit(capsys, "brief.md")
+    (file,) = inbox.handin_get(CHIEF, id)["attachments"]
+    start = Barrier(2)
+
+    def accept(caller):
+        with closing(Store(store.path)) as db:
+            core = Core(db, instance_dir=inbox.instance_dir)
+            start.wait(timeout=10)
+            try:
+                core.handin_accept(caller, id)
+                return "applied"
+            except HandinReviewed as exc:
+                return exc.state
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(accept, [Caller("chief", "human:app"), CHIEF])) == ["accepted", "applied"]
+    item, = store.events(kinds=["item_added"])
+    assert inbox.item_get(CHIEF, item.subject)["attachments"] == [file]
+    assert Path(file["path"]).read_bytes() == Path("brief.md").read_bytes()
+
+
+def test_app_dismissal_needs_complete_input_and_expires_files(inbox, capsys, monkeypatch):
+    from io import StringIO
+
+    id = submit(capsys, "brief.md")
+    args = ["-i", "demo", "handin", id, "dismiss"]
+    for bad_input in ("", '"unfinished', "null"):
+        monkeypatch.setattr("sys.stdin", StringIO(bad_input))
+        assert cli.main(args) != 0
+        assert inbox.handin_get(CHIEF, id)["state"] == "pending"
+    monkeypatch.setattr("sys.stdin", StringIO('""'))
+    assert cli.main(args) == 0
+    receipt = inbox.handin_get(CHIEF, id)
+    path = Path(receipt["attachments"][0]["path"])
+    deadline = datetime.fromisoformat(receipt["attachment_cleanup_at"])
+    handin_files.cleanup(inbox.store, inbox.instance_dir, deadline - timedelta(seconds=1))
+    assert path.exists()
+    handin_files.cleanup(inbox.store, inbox.instance_dir, deadline)
+    assert not path.exists()
+    assert cli.main(["-i", "demo", "status"]) == 0
+    assert f"{id}  Feed  · dismissed hand-in" in capsys.readouterr().out

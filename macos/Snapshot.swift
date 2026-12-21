@@ -20,6 +20,30 @@ struct InboxNotice: Codable, Equatable {
     var decision_seq: Int? = nil
     var detail, reference: String?
     var source_packet: SourcePacket?
+    var can_review: Bool?
+}
+
+enum HandinState: String, Decodable {
+    case pending, accepted, dismissed, reference
+}
+
+struct HandinDetail: Decodable {
+    struct Attachment: Decodable {
+        let name, type: String
+        let size: Int
+    }
+    let id, summary, source, body: String
+    let state: HandinState
+    let source_packet: Packet?
+    let refs, labels: [String]
+    let attachments: [Attachment]
+}
+
+enum HandinAction: String { case accept, dismiss }
+
+struct HandinResult: Decodable {
+    let state: HandinState
+    let applied: Bool
 }
 
 struct NoticePage: Decodable {
@@ -832,7 +856,7 @@ struct Connection: Hashable, Codable {
         let options = sshConfig.map { ["-F", $0.path] } ?? []
         // The environment lets a mini running an older sm accept the same snapshot command.
         let slim = kind == "snapshot" && arguments.isEmpty ? "SM_SNAPSHOT_SLIM=1 " : ""
-        let caller = kind == "config" ? "_SM_CALLER=app " : ""
+        let caller = kind == "config" || kind == "handin" ? "_SM_CALLER=app " : ""
         let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                          "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
@@ -846,6 +870,23 @@ struct Connection: Hashable, Codable {
         let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig)
         let logKind = kind == "snapshot" ? ([kind] + arguments + ["-i", instance]).joined(separator: " ") : kind
         return try await SSHRead(kind: logKind).run(ssh, timeout: timeout, decode: decode)
+    }
+
+    func handin(_ id: String) async throws -> HandinDetail {
+        try await command("handin", arguments: [id, "show"], sshConfig: nil) {
+            let detail = try JSONDecoder().decode(HandinDetail.self, from: $0)
+            guard detail.id == id else { throw ConnectionError.message("Unexpected hand-in ID.") }
+            return detail
+        }
+    }
+
+    func reviewHandin(_ id: String, action: HandinAction, value: String) async throws -> HandinResult {
+        let ssh = try sshProcess("handin", arguments: [id, action.rawValue])
+        return try await SSHRead(kind: "handin").run(ssh, timeout: 30, input: JSONEncoder().encode(value)) {
+            let result = try JSONDecoder().decode(HandinResult.self, from: $0)
+            guard result.state != .pending else { throw ConnectionError.message("Missing review outcome.") }
+            return result
+        }
     }
 
     func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, sshConfig: URL? = nil) async throws {
@@ -974,7 +1015,7 @@ struct SSHRead {
         }
     }
 
-    func run<T>(_ process: Process, timeout: TimeInterval?, decode: (Data) throws -> T) async throws -> T {
+    func run<T>(_ process: Process, timeout: TimeInterval?, input: Data? = nil, decode: (Data) throws -> T) async throws -> T {
         log("start")
         var phase = "awaiting remote shell"
         var stderr = ""
@@ -982,7 +1023,15 @@ struct SSHRead {
             try Task.checkCancellation()
             let output = try SSHOutput()
             let errors = try SSHOutput()
-            process.standardInput = FileHandle.nullDevice
+            if let input {
+                // Stage private JSON in an unlinked file. No command arguments or blocking pipe writes.
+                let file = try SSHOutput()
+                try file.writer.write(contentsOf: input)
+                try file.writer.seek(toOffset: 0)
+                process.standardInput = file.writer
+            } else {
+                process.standardInput = FileHandle.nullDevice
+            }
             process.standardOutput = output.writer
             process.standardError = errors.writer
             let (events, signal) = AsyncStream<Stop>.makeStream()

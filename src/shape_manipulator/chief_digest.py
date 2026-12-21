@@ -13,7 +13,7 @@ from . import chief_events, handins, replies
 
 MAX_BYTES = 4096
 MAX_ROWS = 20
-APP_ACTIONS = {**chief_events.APP_ACTION_BY_EVENT, "packet_reprioritized": "priority changed"}
+APP_ACTIONS = {**chief_events.APP_ACTION_BY_EVENT, **handins.APP_ACTIONS, "packet_reprioritized": "priority changed"}
 
 
 @dataclass(frozen=True)
@@ -83,7 +83,8 @@ def _outcomes(db: sqlite3.Connection, after: int):
     kinds = ("packet_merged", "pr_feedback_finished", "research_finished", "research_thread_finished",
              "item_revisit_due", "lesson_issue_failed", *chief_events.SERVICE_OUTCOMES, *APP_ACTIONS)
     rows = db.execute(f"""
-        SELECT e.seq, e.kind, e.subject, e.actor, p.handle, p.title, p.execution,
+        SELECT e.seq, e.kind, e.subject, e.actor, coalesce(h.id, p.handle) AS handle,
+               coalesce(h.summary, p.title) AS title, p.execution,
                CASE WHEN e.kind='packet_merged' THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
                     WHEN e.kind='research_finished' THEN json_extract(e.payload,'$.state') END AS summary,
                CASE WHEN e.kind='packet_merged'
@@ -97,7 +98,9 @@ def _outcomes(db: sqlite3.Connection, after: int):
                          SELECT 1 FROM items WHERE id=e.subject AND revisit_due_seq=e.seq AND state='held')
                     END AS pending
         FROM events e LEFT JOIN packets p ON p.id=e.subject
-        WHERE e.seq>? AND e.kind IN ({','.join('?' for _ in kinds)}) ORDER BY e.seq DESC""", (after, *kinds))
+        {handins.APP_REVIEW_JOIN}
+        WHERE e.seq>? AND (e.kind!='item_added' OR (e.actor='human:app' AND h.id IS NOT NULL))
+              AND e.kind IN ({','.join('?' for _ in kinds)}) ORDER BY e.seq DESC""", (after, *kinds))
     recovery = None
     latest_service = True
     for row in rows:

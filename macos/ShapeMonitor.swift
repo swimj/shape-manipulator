@@ -577,7 +577,7 @@ private struct Overview: View {
     }
 
     private var missingPacket: String? {
-        guard view == .work, let id = workspace[connection].packetID,
+        guard view == .work, let id = workspace[connection].packetID, workspace[connection].archivedSource == nil,
               snapshot?.packets.contains(where: { $0.id == id }) != true else { return nil }
         return id
     }
@@ -607,11 +607,20 @@ private struct Overview: View {
         } else if view == .inbox {
             InboxView(model: inbox, reveal: $reveal, currentOnly: $inboxCurrentOnly,
                       selected: connection, projects: projects, discovered: discovered != nil,
-                      discoveryError: discoveryError) { item in
-                item.open(in: &workspace)
-                if item.connection != connection { select(item.connection.instance) }
+                      discoveryError: discoveryError) { target, id, source in
+                workspace[target].openPacket(id, source: source)
+                if target != connection { select(target.instance) }
                 // The notice can arrive ahead of the snapshot, even on the selected project.
                 refresh(discoverProjects: false)
+            } discuss: { target, id in
+                if target != connection { select(target.instance) }
+                let chat = chiefs.chat(for: target)
+                let question = "Let’s discuss hand-in " + id + "."
+                if !chat.draft.contains(question) {
+                    chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + question
+                }
+                workspace[target].show(.chief)
+                chat.reattach()
             }
         } else if view == .wiki, snapshot?.includedWiki == nil {
             WikiTab(connection: connection, sequence: snapshot?.wiki_seq, live: snapshotLive,
@@ -1731,7 +1740,9 @@ private struct InboxView: View {
     let projects: [String]
     let discovered: Bool
     let discoveryError: String?
-    let open: (InboxItem) -> Void
+    let open: (Connection, String, Packet?) -> Void
+    let discuss: (Connection, String) -> Void
+    @ViewState private var reviewing: HandinReview?
     @ViewState private var selection: Set<InboxItem.ID> = []
     @ViewState private var expanded: Set<InboxItem.ID> = []
     @FocusState private var listFocused: Bool
@@ -1825,6 +1836,10 @@ private struct InboxView: View {
         .toolbar {
             ToolbarItemGroup { actions(for: targets, in: items) }
         }
+        .sheet(item: $reviewing, onDismiss: { listFocused = true }) { review in
+            HandinSheet(review: review, inbox: model, discovered: discovered && discoveryError == nil,
+                        open: open, discuss: discuss)
+        }
     }
 
     @ViewBuilder
@@ -1868,7 +1883,8 @@ private struct InboxView: View {
     private func activate(_ ids: Set<InboxItem.ID>, in items: [InboxItem]) {
         guard ids.count == 1, let item = items.first(where: { ids.contains($0.id) }) else { return }
         Task { await model.mark(ids) }
-        if item.notice.packet_id != nil { open(item) }
+        if let packet = item.notice.packet_id { open(item.connection, packet, nil) }
+        else if let review = model.review(for: item) { reviewing = review }
         else if !expanded.insert(item.id).inserted { expanded.remove(item.id) }
     }
 
@@ -1912,11 +1928,152 @@ private struct InboxView: View {
     private func hint(_ notice: InboxNotice) -> String {
         switch notice.kind {
         case "tension_opened": "Answer this question in Chief."
-        case "handin_received": "Review this hand-in with Chief."
+        case "handin_received": "Review this hand-in with Chief. Upgrade sm on the mini to accept or dismiss it here."
         case "sync_due": "Start the sync in Chief."
         case "research_finished", "research_thread_finished": "Ask Chief about this research."
         default: "Ask Chief for the service status."
         }
+    }
+}
+
+private struct HandinSheet: View {
+    @ObservedObject var review: HandinReview
+    @ObservedObject var inbox: InboxModel
+    let discovered: Bool
+    let open: (Connection, String, Packet?) -> Void
+    let discuss: (Connection, String) -> Void
+    @Environment(\.dismiss) private var close
+    @ViewState private var dismissing = false
+
+    private var online: Bool { discovered && inbox.verified([review.connection]) }
+    private var enabled: Bool {
+        online && review.canSubmit && inbox.canReview(review.connection, id: review.id)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Hand-in").font(.title2.bold())
+                Text(verbatim: review.connection.instance).foregroundStyle(.secondary)
+                Spacer()
+                Text(verbatim: review.id).font(.caption.monospaced()).textSelection(.enabled)
+            }
+            Divider()
+            ScrollView {
+                if let brief = review.detail { content(brief) }
+            }
+            Divider()
+            if let result = review.outcome {
+                Label(message(result), systemImage: "checkmark.circle")
+            } else {
+                if review.uncertain {
+                    Text("Result uncertain. The mini didn’t confirm the action. It won’t be sent again automatically.")
+                        .foregroundStyle(.orange)
+                } else if review.stillPending {
+                    Text("No confirmation received. The last read shows this hand-in is still pending.")
+                }
+                if review.loading || review.sending {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(review.sending ? "Saving decision…" : "Checking hand-in…")
+                    }
+                } else if !online || review.readFailed {
+                    HStack {
+                        Text(online ? "Couldn’t read the hand-in." : "Offline. Reconnect to review this hand-in.")
+                        Button("Retry read") {
+                            Task {
+                                await inbox.refresh(review.connection).value
+                                await review.load()
+                            }
+                        }
+                    }
+                }
+                if review.detail != nil {
+                    if dismissing {
+                        TextField("Reason for dismissing (optional)", text: $review.reason, axis: .vertical)
+                            .lineLimit(2...5).disabled(!enabled)
+                    } else {
+                        Text("Intake wording").font(.headline)
+                        TextField("Intake wording", text: $review.wording, axis: .vertical)
+                            .lineLimit(2...5).disabled(!enabled)
+                    }
+                }
+            }
+            HStack {
+                Button("Discuss with Chief") {
+                    close()
+                    discuss(review.connection, review.id)
+                }
+                .help("Add the hand-in ID to a Chief draft without sending it")
+                Spacer()
+                Button("Close") { close() }.keyboardShortcut(.cancelAction)
+                if review.outcome == nil {
+                    if dismissing {
+                        Button("Cancel dismissal") { dismissing = false }
+                        Button("Dismiss hand-in", role: .destructive) {
+                            Task { await review.submit(.dismiss, in: inbox) }
+                        }.disabled(!enabled)
+                    } else {
+                        Button("Dismiss…") { dismissing = true }.disabled(!enabled)
+                        Button("Accept into intake") {
+                            Task { await review.submit(.accept, in: inbox) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!enabled || review.wording.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .disabled(review.sending)
+        }
+        .padding(20)
+        .frame(width: 640, height: 600)
+        .interactiveDismissDisabled(review.sending)
+        .onAppear { review.presented = true }
+        .onDisappear { review.presented = false }
+        .task(id: online) {
+            if online { await review.load() }
+        }
+    }
+
+    private func message(_ result: HandinResult) -> String {
+        switch result.state {
+        case .accepted: result.applied ? "Accepted into intake." : "Already accepted into intake."
+        case .dismissed: result.applied ? "Dismissed." : "Already dismissed."
+        case .reference: "Already filed as a private reference."
+        case .pending: "Awaiting review."
+        }
+    }
+
+    private func content(_ brief: HandinDetail) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: brief.summary).font(.title3.bold())
+            Text(verbatim: "From " + brief.source).foregroundStyle(.secondary)
+            if let packet = brief.source_packet {
+                Button {
+                    close()
+                    open(review.connection, packet.id, packet)
+                } label: {
+                    Text(verbatim: (packet.handle ?? packet.id) + " · " + packet.title)
+                }.buttonStyle(.link).disabled(review.sending)
+                if let pr = packet.pr_url { Text(verbatim: pr) }
+            }
+            if !brief.labels.isEmpty { Text(verbatim: brief.labels.joined(separator: " · ")).font(.callout) }
+            Text(verbatim: brief.body)
+            if !brief.refs.isEmpty {
+                Text("References").font(.headline)
+                Text(verbatim: brief.refs.joined(separator: "\n"))
+            }
+            if !brief.attachments.isEmpty {
+                Text("Attachments").font(.headline)
+                ForEach(brief.attachments.indices, id: \.self) { index in
+                    let file = brief.attachments[index]
+                    Text(verbatim: "\(file.name) · \(file.type) · \(file.size) bytes")
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

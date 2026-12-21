@@ -329,6 +329,7 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
             "packet_id": None, "handle": None, "title": row["title"], "class": "needs_reply",
             "line": "Shaper question" if question else "Hand-in",
             "detail": row["detail"], "reference": row["id"],
+            **({} if question else {"can_review": True}),
             **({"source_packet": json.loads(row["source_packet"])} if row["source_packet"] else {}),
         })
     return items
