@@ -880,8 +880,16 @@ target. An auto parent must merge first. Once the parent merges, the child uses 
 base. A failed, rejected, abandoned or dismissed parent surfaces the child under Needs you. Work and `sm status`
 group open PR stacks in parent-first order. For stacked review hand-offs, dispatch creates the
 child branch on origin. Harvest rebases from the recorded parent commit when the parent moves
-or squash-merges. Use `Restack.landing` for restacks, stack merges and feedback. GitHub can
-keep the parent branch name on a merged PR. Check that its merge commit is on the fetched
+or squash-merges. Before refusing a moved stacked head, use `Restack.recognize_rebase`
+in harvest, rebase requests, merge-stack preflight and new feedback requests. Verify the
+PRs, branch ownership, clean worktree and live heads. Require the current parent head
+in the child and exclude all replaced parent commits. Record `pr_restacked` with method
+`external`, the verified head as both lease and result and no comment. When the parent
+lands, replay from its verified final head even if its branch is gone. Check children
+before restacking their parents. Refuse moved heads on ordinary PRs and
+preserve the leases of active jobs. Use `Restack.landing` for restacks, stack merges
+and feedback. GitHub can keep the parent branch name on a merged PR.
+Check that its merge commit is on the fetched
 project base. Retry missing evidence. Restack open siblings even when GitHub has already
 retargeted them or an earlier attempt needs attention. Push with a lease pinned to the
 observed child head. Joined packets and managed stack branches without an ownership record

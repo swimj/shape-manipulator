@@ -67,7 +67,7 @@ def request(cfg: Config, store: Store, home: Path, ref: str, message: str, actor
         if pr.get("isCrossRepository") is not False or not re.fullmatch(r"[0-9a-f]{40,64}", head or ""):
             raise CommandError("PR feedback requires a same-repository PR with a known head")
         if p["pr_head"] and head != p["pr_head"]:
-            raise CommandError("PR head moved since sm last observed it")
+            stack.recognize_rebase(p, pr)
         if p["branch"] in (pr["baseRefName"], stack.project.base):
             raise CommandError("PR head branch must differ from the base branch")
         job = {"kind": "feedback", "stage": "queued", "run_id": new_id("run"), "agent_push": True,
@@ -269,7 +269,7 @@ def verify(stack: Restack, p: dict, job: dict) -> str:
         if stack.is_ancestor(merge, head):
             # The project may have advanced since the turn rebased.
             boundary = stack.git(stack.project.repo, "merge-base", tip, head)
-            if inherited and not stack.is_ancestor(p["base_commit"], boundary):
+            if stack.contains_replaced_commits(p["base_commit"], boundary, head):
                 return finish(stack, p, job, reason="The result still contains the old parent's commits")
         elif not inherited:
             return finish(stack, p, job, reason="Feedback push contains neither the inherited parent nor its merge")

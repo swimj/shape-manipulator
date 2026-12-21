@@ -257,6 +257,11 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             if feedback and stage == "queued" and first["url"] == packet["pr_url"]:
                 continue  # Keep its original head until the queued turn validates it.
             same_pr = first["url"] == packet["pr_url"] and first["headRefName"] == packet["branch"]
+            if (not same_pr and packet["state"] == "pr_open" and packet["pr_url"] and not packet["joined"]
+                    and packet["execution"] == "handoff" and packet["merge_policy"] == "review" and stacks.stacked(packet)):
+                # A branch listing must not replace the identity or head that
+                # the stack pass below verifies against the recorded PR.
+                continue
             conflicting = _pr_conflicts(first)
             if packet["state"] == "merge_blocked" or (
                     packet["state"] == "pr_open" and packet["merge_policy"] != "auto"
@@ -321,12 +326,21 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             except CommandError as exc:
                 notes.append(f"{p['handle']}: could not check closed parent: {exc}")
     jobs = store.query(
-        "SELECT id FROM packets WHERE state IN ('pr_open','merge_blocked') AND execution='handoff'"
+        "SELECT id,builds_on FROM packets WHERE state IN ('pr_open','merge_blocked') AND execution='handoff'"
         " AND coalesce(json_extract(restack_job,'$.kind'),'') != 'feedback'"
         " AND (joined=1 OR coalesce(json_extract(restack_job,'$.stage'),'') != 'verify')"
         " AND (restack_job IS NOT NULL OR (merge_policy='review' AND builds_on IS NOT NULL"
         " AND base_commit IS NOT NULL AND base_branch != ?)) ORDER BY created_seq", (proj.base,))
+    # Check children before a restack can change their parent's head.
+    scheduled = {row["id"] for row in jobs}
+    deferred = set()
     for row in jobs:
+        if row["builds_on"] in scheduled and (note := stacks.sync(row["id"], observe_only=True)):
+            notes.append(f"{row['id']}: {note}")
+            deferred.add(row["id"])
+    for row in jobs:
+        if row["id"] in deferred:
+            continue
         note = stacks.sync(row["id"])
         if note:
             notes.append(f"{row['id']}: {note}")

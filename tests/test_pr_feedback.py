@@ -17,7 +17,7 @@ from shape_manipulator.overview import heartbeat, snapshot
 from shape_manipulator.store import Store
 
 from test_dispatch_harvest import CHIEF, Writer, approve, git, propose, world
-from test_restack import commit_file, handoffs, open_handoff, stack, tick
+from test_restack import commit_file, handoffs, open_handoff, outside_rebase, stack, tick
 
 
 @pytest.fixture(autouse=True)
@@ -348,6 +348,30 @@ def test_head_moves_while_waiting_for_lane(handoffs, monkeypatch, archive_codex)
     assert "Revise it." not in completion.task_text(core.packet_get(CHIEF, pid), [], {}, [])
     assert server.archive.exists() and "turn/start" not in server.methods
     assert not core.store.events(kinds=["pr_feedback_delivered"])
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_feedback_pins_an_outside_rebase_before_harvest(stack, monkeypatch, archive_codex, merged):
+    cfg, core, home, gh, root, child = stack
+    monkeypatch.setattr(pr_feedback, "request", partial(pr_feedback.request, cmd=gh))
+    tip, head = outside_rebase(stack, rewrite=True)
+    parent, pr = gh.prs
+    if merged:
+        gh.squash(parent)
+        pr["baseRefName"] = "main"
+    core.pr_feedback(CHIEF, child, "Check the child.")
+    p = core._packet(child)
+    assert p["pr_head"] == p["restack_job"]["lease"] == head and p["base_commit"] == tip
+    assert not pr["comments"] and not any("rebase" in call or "push" in call for call in gh.calls)
+    server = FeedbackServer(p, archive_codex, lambda _: None, report("answered", "Checked."), None)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server.server)
+    dispatch_once(cfg, core.store, home, cmd=gh)
+    tick(stack)
+    after = core._packet(child)
+    assert after["feedback_outcome"] == "answered" and not after["restack_job"]
+    assert after["base_commit"] == (gh.head("main") if merged else tip)
+    assert git("rev-parse", "HEAD^", cwd=p["worktree"]).strip() == after["base_commit"]
+    assert len(pr["comments"]) == int(merged) and core.store.verify() == []
 
 
 def test_feedback_push_on_review_parent_uses_existing_child_sync(stack, monkeypatch, archive_codex):
