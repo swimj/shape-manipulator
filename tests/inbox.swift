@@ -367,3 +367,68 @@ precondition(rowsFromPacket.count == 2 && rowsFromPacket.allSatisfy { $0.notice.
 precondition(rowsFromPacket.allSatisfy { $0.notice.source_packet?.pr_url == "https://github.com/demo/example/pull/1" })
 precondition(rowsFromPacket.last?.id == initialRow.id)
 precondition(rowsFromPacket.last?.notice.title == "[plain](file:///tmp)")
+
+// Opening a single capable row fetches the full text. A lost reply never retries a write.
+var pendingBrief = submissions[0]
+pendingBrief.can_review = true
+var reviewOffline = false
+var reviewed = false
+var reviewWrites = 0
+var reviewReads = 0
+let reviewModel = InboxModel(store: handinStore) { _, _, _ in
+    if reviewOffline { throw ConnectionError.message("Disconnected") }
+    return NoticePage(through_seq: reviewed ? 84 : 83, has_more: false, notices: [], waiting_seqs: [],
+                      needs_you: reviewed ? [] : [pendingBrief])
+}
+precondition(reviewModel.review(for: initialRow) == nil)
+await reviewModel.refresh(a).value
+let pendingRow = reviewModel.items(for: current)[0]
+await reviewModel.mark([pendingRow.id], dismiss: true)
+precondition(reviewModel.items(for: current).count == 1)
+let longBrief = String(repeating: "x", count: 32760) + "\n**end**"
+let privateNote = "--don't \"run\"\n$(echo test)"
+let review = reviewModel.review(for: pendingRow, read: { connection, id in
+    precondition(connection == a && id == "hin_a")
+    reviewReads += 1
+    let data: [String: Any] = [
+        "id": id, "state": reviewed ? "accepted" : "pending", "summary": "<plain>", "source": "Agent",
+        "body": longBrief, "refs": ["[link](file:///tmp)"], "labels": ["mobile"],
+        "source_packet": ["id": "pkt_a", "handle": "abc", "title": "Feed", "body_md": "Packet",
+                          "state": "merged", "execution": "handoff", "go_on_clear": 0],
+        "attachments": [["name": "a", "type": "text/plain", "size": 1], ["name": "b", "type": "image/png", "size": 2]]
+    ]
+    return try JSONDecoder().decode(HandinDetail.self, from: JSONSerialization.data(withJSONObject: data))
+}, write: { connection, id, action, value in
+    precondition(connection == a && id == "hin_a" && action == .accept && value == privateNote)
+    reviewWrites += 1
+    await Task.yield()
+    reviewed = true
+    reviewOffline = true
+    throw ConnectionError.message("Lost reply")
+})!
+precondition(reviewReads == 0 && !review.canSubmit)
+await review.load()
+precondition(review.wording == "<plain>" && review.detail?.body == longBrief && review.detail?.attachments.count == 2)
+workspace[a].openPacket("pkt_a", source: review.detail?.source_packet)
+precondition(workspace[a].archivedSource?.body_md == "Packet")
+review.wording = privateNote
+await reviewModel.refresh(a).value
+precondition(reviewReads == 1 && reviewModel.review(for: pendingRow) === review)
+let sendReview = Task { await review.submit(.accept, in: reviewModel) }
+await review.submit(.accept, in: reviewModel)
+await sendReview.value
+precondition(reviewWrites == 1 && review.uncertain && !review.canSubmit && review.detail?.body == longBrief)
+precondition(!reviewModel.canReview(a, id: review.id))
+reviewOffline = false
+await reviewModel.refresh(a).value
+for _ in 0..<100 where review.outcome == nil { await Task.yield() }
+precondition(review.outcome?.state == .accepted && !review.uncertain && reviewWrites == 1)
+precondition(reviewModel.items(for: current).isEmpty)
+
+// The SSH process receives a complete JSON string on stdin, including shell syntax.
+let echoInput = Process()
+echoInput.executableURL = URL(fileURLWithPath: "/bin/cat")
+let echoed = try await SSHRead(kind: "handin").run(echoInput, timeout: 5, input: JSONEncoder().encode(privateNote)) {
+    try JSONDecoder().decode(String.self, from: $0)
+}
+precondition(echoed == privateNote)

@@ -940,7 +940,11 @@ def cmd_handin(args: argparse.Namespace) -> int:
         if args.action == "show":
             brief = core.handin_get(caller, args.id)
             detail = {key: brief[key] for key in ("id", "state", "summary", "source", "body", "refs", "labels")}
-            detail["source_packet"] = brief.get("source_packet")
+            if packet := brief.get("source_packet"):
+                # Finished packets can outlive Work's ten most recent merges.
+                extra = core.store.query_one(
+                    "SELECT state, execution, size, body_md, go_on_clear FROM packets WHERE id=?", (packet["id"],))
+                detail["source_packet"] = {**packet, **dict(extra)}
             detail["attachments"] = [{k: f[k] for k in ("name", "type", "size")} for f in brief["attachments"]]
             _print(detail)
         else:

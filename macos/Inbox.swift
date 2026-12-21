@@ -249,6 +249,7 @@ final class InboxModel: ObservableObject {
     @Published private(set) var errors: [Connection: String] = [:]
     @Published private var complete: Set<Connection> = []
     private var fetching: [Connection: Task<Void, Never>] = [:]
+    private var reviews: [InboxItem.ID: HandinReview] = [:]
     private var sessions: [Connection: BannerSession] = [:]
     var deliver: ([Banner]) -> Void = { _ in }
     private let store: NoticeStore
@@ -276,6 +277,36 @@ final class InboxModel: ObservableObject {
             if $0.notice.seq != $1.notice.seq { return $0.notice.seq > $1.notice.seq }
             return $0.connection.instance < $1.connection.instance
         }
+    }
+
+    func review(for item: InboxItem,
+                read: @escaping (Connection, String) async throws -> HandinDetail = { try await $0.handin($1) },
+                write: @escaping (Connection, String, HandinAction, String) async throws -> HandinResult = {
+                    try await $0.reviewHandin($1, action: $2, value: $3)
+                }) -> HandinReview? {
+        guard item.notice.kind == "handin_received", item.notice.can_review == true,
+              let id = item.notice.reference else { return nil }
+        if let review = reviews[item.id], review.id == id { return review }
+        let connection = item.connection
+        let review = HandinReview(connection: connection, id: id, read: {
+            try await read(connection, id)
+        }, write: {
+            try await write(connection, id, $0, $1)
+        })
+        reviews[item.id] = review
+        return review
+    }
+
+    func canReview(_ connection: Connection, id: String) -> Bool {
+        verified([connection]) && archives[connection]?.needsYou?.contains {
+            $0.reference == id && $0.can_review == true
+        } == true
+    }
+
+    func refreshAfterReview(_ connection: Connection) async {
+        // A poll already in flight may have read the state before the decision.
+        await fetching[connection]?.value
+        await refresh(connection).value
     }
 
     func verified(_ connections: [Connection]) -> Bool {
@@ -372,6 +403,13 @@ final class InboxModel: ObservableObject {
                     }
                     errors[connection] = nil
                     complete.insert(connection)
+                    for (key, review) in reviews where key.connection == connection && !review.sending {
+                        let pending = canReview(connection, id: review.id)
+                        if !pending { reviews[key] = nil }
+                        if review.uncertain || (!pending && review.presented) {
+                            Task { await review.load() }
+                        }
+                    }
                     // Use the final page’s waiting set, even for requests on an earlier page.
                     let banners = sessions[connection, default: BannerSession()]
                         .committed(archive, after: cached.through, attention: page.attention,
@@ -398,5 +436,78 @@ final class InboxModel: ObservableObject {
                 errors[connection] = error.localizedDescription
             }
         }
+    }
+}
+
+// Keep a brief and its drafts in memory across openings. The list archive contains only notices.
+@MainActor
+final class HandinReview: ObservableObject, Identifiable {
+    let connection: Connection
+    let id: String
+    @Published private(set) var detail: HandinDetail?
+    var presented = false
+    private var readAgain = false
+    @Published private(set) var loading = false
+    @Published private(set) var sending = false
+    @Published private(set) var uncertain = false
+    @Published private(set) var stillPending = false
+    @Published private(set) var readFailed = false
+    @Published private(set) var outcome: HandinResult?
+    @Published var wording = ""
+    @Published var reason = ""
+    private let read: () async throws -> HandinDetail
+    private let write: (HandinAction, String) async throws -> HandinResult
+
+    init(connection: Connection, id: String,
+         read: @escaping () async throws -> HandinDetail,
+         write: @escaping (HandinAction, String) async throws -> HandinResult) {
+        self.connection = connection
+        self.id = id
+        self.read = read
+        self.write = write
+    }
+
+    var canSubmit: Bool {
+        detail != nil && outcome == nil && !loading && !sending && !uncertain && !readFailed
+    }
+
+    func load() async {
+        guard !sending, outcome == nil else { return }
+        // A poll may see a decision while a read of the pending brief is in flight.
+        if loading {
+            readAgain = true
+            return
+        }
+        loading = true
+        defer { loading = false }
+        do {
+            let brief = try await read()
+            if detail == nil { wording = brief.summary }
+            detail = brief
+            if brief.state != .pending { outcome = HandinResult(state: brief.state, applied: false) }
+            if uncertain { stillPending = brief.state == .pending }
+            uncertain = false
+            readFailed = false
+        } catch {
+            readFailed = true
+        }
+        if readAgain {
+            readAgain = false
+            Task { await load() }
+        }
+    }
+
+    func submit(_ action: HandinAction, in inbox: InboxModel) async {
+        guard canSubmit, inbox.canReview(connection, id: id) else { return }
+        sending = true
+        stillPending = false
+        do {
+            let value = action == .accept ? (wording == detail?.summary ? "" : wording) : reason
+            outcome = try await write(action, value)
+        } catch {
+            uncertain = true
+        }
+        sending = false
+        await inbox.refreshAfterReview(connection)
     }
 }

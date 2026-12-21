@@ -16,19 +16,26 @@ struct ProjectViewState {
     var workScroll: CGFloat = 0
     private(set) var packetID: String?
 
-    mutating func openPacket(_ id: String) {
+    // A hand-in may refer to a finished packet outside the snapshot. It carries no actions.
+    private(set) var archivedSource: Packet?
+
+    mutating func openPacket(_ id: String, source: Packet? = nil) {
+        archivedSource = source.flatMap {
+            $0.id == id && ["merged", "dismissed", "abandoned", "rejected"].contains($0.state) ? $0 : nil
+        }
         show(.work)
         packetID = id
     }
 
     mutating func backToList() {
         packetID = nil
+        archivedSource = nil
     }
 
     // Keep the address even if this snapshot no longer includes the packet.
     func selectedPacket(in snapshot: Snapshot) -> Packet? {
         guard let packetID else { return nil }
-        return snapshot.packets.first { $0.id == packetID }
+        return snapshot.packets.first { $0.id == packetID } ?? archivedSource
     }
 
     static func scrollFraction(viewport: CGRect?, height: CGFloat) -> CGFloat {
