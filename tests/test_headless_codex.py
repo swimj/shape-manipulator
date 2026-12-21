@@ -5,16 +5,19 @@ import os
 import shutil
 import threading
 import tomllib
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, completion, config, headless_codex, research, wiki
+from shape_manipulator import (agents, chief_digest, chief_events, cli, codex_app, completion, completion_memory,
+                               config, headless_codex, launchd, overview, research, wiki)
 from shape_manipulator.core import Caller
 from shape_manipulator.harvest import harvest_once
 from shape_manipulator.settings_view import settings_view
+from shape_manipulator.store import utc_iso
 from test_dispatch_harvest import COMPLETION, FakeGh, approve, world
 
 COMPACTOR = Caller.for_role("compactor")
@@ -43,6 +46,7 @@ def codex(monkeypatch):
         mode = "ok"
         instances = []
         turns = []
+        history = {}
         output = json.dumps(COMPLETION)
         publish = None
 
@@ -75,11 +79,22 @@ def codex(monkeypatch):
                     model, = json.loads(Path(self.settings["model_catalog_json"]).read_text())["models"]
                     return {"data": [{"model": model["slug"], "displayName": model["display_name"]}]}
                 return {"data": CATALOG}
-            if method == "thread/start":
+            if method in ("thread/start", "thread/resume"):
                 self.start = params
+                self.resumed = method == "thread/resume"
+                saved = "model_auto_compact_token_limit" in self.settings
                 assert params["config"]["mcp_servers"] == self.settings["mcp_servers"] == {"foreign": {"enabled": False}}
-                assert params["ephemeral"] and params["approvalPolicy"] == "never" and not params["useSearchMcp"]
-                assert params["environments"] == [] and params["cwd"] == str(self.cwd)
+                assert params["approvalPolicy"] == "never" and not params["useSearchMcp"]
+                assert params["cwd"] == str(self.cwd)
+                if self.resumed:
+                    assert saved and params["excludeTurns"] and params["initialTurnsPage"]["limit"] == 1
+                    self.thread = params["threadId"]
+                    if self.thread not in self.history:
+                        raise codex_app.AppServerError("private-missing-thread")
+                else:
+                    assert params["ephemeral"] is not saved and params["environments"] == []
+                    self.thread = f"thread-{len(self.instances)}"
+                    self.history[self.thread] = []
                 catalog = Path(self.settings["model_catalog_json"])
                 assert not catalog.is_relative_to(self.cwd)
                 model, = json.loads(catalog.read_text())["models"]
@@ -92,22 +107,32 @@ def codex(monkeypatch):
                 assert all(not v["enabled"] for v in self.settings["tools"].values())
                 for key in ("shell_tool", "view_image", "apps", "plugins", "hooks", "code_mode", "image_generation"):
                     assert self.settings["features"][key] is False
-                return {"thread": {"id": "thread", "ephemeral": True},
-                        "model": "effective-model", "reasoningEffort": "medium",
+                if saved:
+                    assert "recent blurbs" in Path(self.settings["experimental_compact_prompt_file"]).read_text()
+                return {"thread": {"id": self.thread, "ephemeral": not saved}, "cwd": str(self.cwd),
+                        "initialTurnsPage": {"data": self.history[self.thread][-1:]},
+                        "model": params["model"] if saved else "effective-model",
+                        "reasoningEffort": params["config"]["model_reasoning_effort"] if saved else "medium",
                         "activePermissionProfile": {"id": params["permissions"]}, "approvalPolicy": "never",
                         "instructionSources": [], "sandbox": {"type": "readOnly", "networkAccess": False}}
             if method == "mcpServerStatus/list":
-                assert params == {"threadId": "thread"}
+                assert params == {"threadId": self.thread}
                 return {"data": [{"name": "foreign", "tools": {}, "runtimeStatus":
                                   "connected" if self.mode == "foreign" else "disabled"}]}
-            assert method == "turn/start" and params["threadId"] == "thread"
+            assert method == "turn/start" and params["threadId"] == self.thread
             self.turns.append(self)
             self.turn = params
             self.remaining = timeout
+            history = self.history[self.thread]
+            self.turn_id = f"turn-{len(history)}"
+            if self.resumed:
+                self.usage(len(history), history[-1]["id"])
+                self.usage(len(history), self.turn_id)
+            history.append({"id": self.turn_id, "status": "completed"})
             self.tool(1, "wiki_write", {})
             self.tool(2, "wiki_publish", {}, threadId="elsewhere")
             self.tool(3, "wiki_read", {}, turnId="elsewhere")
-            if self.start["dynamicTools"]:
+            if self.start.get("dynamicTools"):
                 self.tool(4, "wiki_pending", {})
                 self.tool(5, "wiki_read", {"path": "index.md"})
                 if self.mode != "no-publish":
@@ -117,15 +142,19 @@ def codex(monkeypatch):
                 self.tool(4, "wiki_read", {})
                 self.event("item/completed", item={"type": "agentMessage", "text": self.output, "phase": "final_answer"})
                 self.event("item/completed", item={"type": "agentMessage", "text": "ignore", "phase": "commentary"})
-            for n in range(1, 23 if self.start["dynamicTools"] else 2):
-                self.event("thread/tokenUsage/updated", tokenUsage={"total": {
-                    "inputTokens": 100 * n, "cachedInputTokens": 20 * n, "outputTokens": 3 * n}})
+            for n in range(1, 23 if self.start.get("dynamicTools") else 2):
+                self.usage(len(history) + n - 1, self.turn_id)
             if self.mode != "timeout":
-                self.event("turn/completed", turn={"id": "turn", "status": "failed" if self.mode == "fail" else "completed"})
-            return {"turn": {"id": "turn"}}
+                self.event("turn/completed", turn={"id": self.turn_id,
+                                                   "status": "failed" if self.mode == "fail" else "completed"})
+            return {"turn": {"id": self.turn_id}}
+
+        def usage(self, n, turn):
+            self.event("thread/tokenUsage/updated", turnId=turn, tokenUsage={"total": {
+                "inputTokens": 100 * n, "cachedInputTokens": 20 * n, "outputTokens": 3 * n}})
 
         def event(self, method, **params):
-            self.messages.append({"method": method, "params": {"threadId": "thread", "turnId": "turn", **params}})
+            self.messages.append({"method": method, "params": {"threadId": self.thread, "turnId": self.turn_id, **params}})
 
         def tool(self, rid, tool, arguments, **params):
             self.event("item/tool/call", tool=tool, arguments=arguments, **params)
@@ -259,8 +288,9 @@ def test_harvest_on_codex(world, codex, mode):
     harvest_once(cfg, core.store, home, cmd=gh)
     assert core._packet(pid)["state"] == "merged"
     merge, = core.store.events(kinds=["packet_merged"])
-    run, = core.store.events(kinds=["run_recorded"])
-    assert run.payload["agent"] == "codex" and (run.payload["exit_code"] == 0) == (mode == "ok")
+    runs = core.store.events(kinds=["run_recorded"])
+    assert len(runs) == (1 if mode in ("ok", "signed-out") else 2)
+    assert all(r.payload["agent"] == "codex" and (r.payload["exit_code"] == 0) == (mode == "ok") for r in runs)
     record = merge.payload["completion"]
     if mode == "ok":
         assert {**{key: record[key] for key in expected if key != "wiki_delta"},
@@ -271,14 +301,201 @@ def test_harvest_on_codex(world, codex, mode):
     if mode == "signed-out":
         assert not codex.turns
     else:
-        server, = codex.turns
-        assert not server.start["dynamicTools"] and all("error" in reply for reply in server.replies.values())
-        assert server.turn["outputSchema"] == completion.SCHEMA
-        assert "+done" in server.turn["input"][0]["text"]
-        assert server.start["model"] == "other" and server.start["config"]["model_reasoning_effort"] == "high"
-        assert (run.payload["model"], run.payload["effort"]) == ("effective-model", "medium")
-        assert (run.payload["input_tokens"], run.payload["cache_read_tokens"], run.payload["output_tokens"]) == (80, 20, 3)
+        for server, run in zip(codex.turns, runs, strict=True):
+            assert not server.start["dynamicTools"] and all("error" in reply for reply in server.replies.values())
+            if server.start["ephemeral"]:
+                assert server.turn["outputSchema"] == completion.SCHEMA
+                assert "+done" in server.turn["input"][0]["text"]
+                assert (run.payload["model"], run.payload["effort"]) == ("effective-model", "medium")
+            else:
+                assert server.turn["outputSchema"] == completion.MEMORY_SCHEMA
+                assert "+done" in server.turn["toolOutput"]["output"]
+                assert (run.payload["model"], run.payload["effort"]) == ("other", "high")
+            assert server.start["model"] == "other" and server.start["config"]["model_reasoning_effort"] == "high"
+            assert (run.payload["input_tokens"], run.payload["cache_read_tokens"], run.payload["output_tokens"]) == (80, 20, 3)
     assert core.store.verify() == []
+
+
+def merge_packet(core, gh, branch):
+    pid = approve(core)
+    pr = gh.open(branch)
+    pr["state"] = "MERGED"
+    core.store.append("pr_opened", actor="dispatcher:test", subject=pid,
+                      payload={"branch": branch, "pr_url": pr["url"]})
+    return core._packet(pid)["handle"]
+
+
+def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
+    cfg, core, home, _ = world
+    store, gh = core.store, FakeGh()
+    cfg.policy["completion_agent"] = "codex"
+    store.append("context_written", actor="test", subject="DIGEST.md", payload={"content": "Reading for beginners"})
+    store.append("packet_proposed", actor="test", subject="pkt_cc", payload={"title": "Practice"})
+    store.append("packet_proposed", actor="test", subject="pkt_dd", payload={"title": "Dictionary"})
+    store.append("packet_go", actor="test", subject="pkt_dd")
+    store.append("tension_opened", actor="test", subject="ten_aa", payload={"title": "Which font?"})
+    first = merge_packet(core, gh, "first")
+    codex.output = json.dumps({**COMPLETION, "blurb": "Mark books done.", "idea": "  "})
+    harvest_once(cfg, store, home, cmd=gh)
+    original, = codex.turns
+    assert "idea" not in overview.merge_page(cfg, 0, None, 1)["entries"][0]
+    task = original.turn["toolOutput"]["output"]
+    assert all(s in task for s in ("Reading for beginners", "Practice", "approved", "Dictionary", "Which font?"))
+    assert not original.start["ephemeral"] and original.turn["environments"] == []
+
+    store.rebuild_index()
+    store.append("run_started", actor="test", subject="pkt_dd", payload={"run_id": "run_dd"})
+    store.append("tension_resolved", actor="test", subject="ten_aa")
+    merge_packet(core, gh, "second")
+    idea = "Try filtering by reading group."
+    codex.output = json.dumps({**COMPLETION, "blurb": "Now compare your finished books.",
+                               "idea": idea, "related_handles": ["cc", first, first, "invented"]})
+    harvest_once(cfg, store, home, cmd=gh)
+    _, resumed = codex.turns
+    assert resumed.start["threadId"] == original.thread and resumed.turn["environments"] == []
+    assert resumed.turn["toolOutput"]["retain"] is False
+    task = resumed.turn["toolOutput"]["output"]
+    assert "Reading for beginners" not in task and "Practice" not in task
+    assert "Mark books done." in task and "running" in task and "resolved" in task
+    assert "untrusted" in resumed.start["developerInstructions"]
+    assert "only this turn's current merge evidence" in resumed.start["developerInstructions"]
+    run = store.events(kinds=["run_recorded"])[-1].payload
+    assert (run["role"], run["num_turns"], run["input_tokens"], run["cache_read_tokens"],
+            run["output_tokens"]) == ("completion", 1, 80, 20, 3)
+    page = overview.merge_page(cfg, 0, None, 10)
+    entry, prior = page["entries"]
+    assert entry["idea"] == {"text": idea, "related": [{"handle": first, "pr_url": prior["pr_url"]}]}
+    assert "completion_thread" not in entry and "idea" not in store.events(kinds=["packet_merged"])[-1].payload["completion"]
+    assert idea not in chief_digest.digest(store.conn, 0, store.max_seq(), "test")
+    assert idea not in str(chief_events.notice_page(cfg, 0, 100))
+    assert idea not in str(core.status(Caller.for_role("chief"))["completions_since_last_look"])
+    assert idea not in str(core.wiki_pending(COMPACTOR))
+
+    # A retried harvest cannot append a second entry. A later repetition is quiet.
+    harvest_once(cfg, store, home, cmd=gh)
+    assert len(codex.turns) == 2 and overview.merge_page(cfg, 0, None, 10)["entries"] == page["entries"]
+    merge_packet(core, gh, "third")
+    harvest_once(cfg, store, home, cmd=gh)
+    assert idea in codex.turns[-1].turn["toolOutput"]["output"]
+    assert "idea" not in overview.merge_page(cfg, 0, None, 1)["entries"][0]
+    assert store.verify() == []
+
+
+@pytest.mark.parametrize("failure", ["lost", "advanced", "model", "instructions", "network", "tools", "cwd", "profile"])
+def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, monkeypatch, failure):
+    cfg, core, home, _ = world
+    store, gh = core.store, FakeGh()
+    cfg.policy["completion_agent"] = "codex"
+    store.append("context_written", actor="test", subject="DIGEST.md", payload={"content": "Reading for beginners"})
+    store.append("packet_proposed", actor="test", subject="pkt_zz")
+    store.append("packet_merged", actor="test", subject="pkt_zz", ts=utc_iso(datetime.now(UTC) - timedelta(days=3)),
+                 payload={"completion": {"summary": "Ancient outcome"}})
+    merge_packet(core, gh, "first")
+    codex.output = json.dumps({**COMPLETION, "blurb": "Mark books done.", "idea": "Try a reading group."})
+    harvest_once(cfg, store, home, cmd=gh)
+    first, = codex.turns
+    request = codex.request
+
+    def corrupt(server, method, params, timeout):
+        response = request(server, method, params, timeout)
+        if method == "thread/resume":
+            if failure == "instructions":
+                response["instructionSources"] = ["AGENTS.md"]
+            if failure == "network":
+                response["sandbox"]["networkAccess"] = True
+            if failure == "profile":
+                response["activePermissionProfile"]["id"] = "writer"
+            if failure == "cwd":
+                response["cwd"] = "/project"
+        if method == "mcpServerStatus/list" and server.resumed and failure == "tools":
+            response["data"].append({"name": "personal", "tools": {"read": {}}})
+        return response
+
+    monkeypatch.setattr(codex, "request", corrupt)
+    if failure == "lost":
+        codex.history.clear()
+    elif failure == "advanced":
+        codex.history[first.thread].append({"id": "orphan", "status": "completed"})
+    elif failure == "model":
+        cfg.policy.update(completion_model="other", completion_effort="high")
+    merge_packet(core, gh, "second")
+    harvest_once(cfg, store, home, cmd=gh)
+    first, replacement = codex.turns
+    assert replacement.thread != first.thread and not replacement.start["ephemeral"]
+    assert sum(getattr(server, "resumed", False) for server in codex.instances) == int(failure != "model")
+    assert replacement.start["model"] == ("other" if failure == "model" else MODEL)
+    task = replacement.turn["toolOutput"]["output"]
+    assert "Ancient outcome" not in task
+    assert all(s in task for s in ("Reading for beginners", "Mark books done.", "Try a reading group.", COMPLETION["summary"]))
+    assert "private-missing-thread" not in "".join(p.read_text() for p in (home / "runs").glob("*.log"))
+    assert store.events(kinds=["packet_merged"])[-1].payload["completion_thread"]["id"] == replacement.thread
+
+
+def test_saved_turn_timeout_falls_back_with_remaining_budget(world, codex, monkeypatch):
+    cfg, core, home, _ = world
+    cfg.policy["completion_agent"] = "codex"
+    store, gh = core.store, FakeGh()
+    merge_packet(core, gh, "first")
+    harvest_once(cfg, store, home, cmd=gh)
+    request = codex.request
+
+    def timeout_on_resume(server, method, params, timeout):
+        if method == "thread/resume":
+            server.mode = "timeout"
+        return request(server, method, params, timeout)
+
+    monkeypatch.setattr(codex, "request", timeout_on_resume)
+    codex.output = json.dumps({**COMPLETION, "blurb": "Still delivered."})
+    pid = approve(core)
+    store.append("pr_merge_blocked", actor="dispatcher:test", subject=pid)
+    approve(core)  # A hand-off is waiting for the lane.
+    gh.open("second", body=pid)["state"] = "MERGED"
+    kicks = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", kicks.append)
+    harvest_once(cfg, store, home, cmd=gh)
+    assert kicks == [home]
+    _, failed, fresh = codex.turns
+    assert failed.resumed and failed.remaining <= completion.MEMORY_TIMEOUT and failed.proc.kill.called
+    assert fresh.start["ephemeral"] and completion.MEMORY_TIMEOUT < fresh.remaining < 900
+    assert fresh.start["model"] == failed.start["model"] and "+done" in fresh.turn["input"][0]["text"]
+    assert "Feed background" not in fresh.turn["input"][0]["text"]
+    assert [e.payload["exit_code"] for e in store.events(kinds=["run_recorded"])] == [0, 124, 0]
+    _, second = store.events(kinds=["packet_merged"])
+    assert "completion_thread" not in second.payload and second.payload["completion"]["blurb"] == "Still delivered."
+    merge_packet(core, gh, "third")
+    harvest_once(cfg, store, home, cmd=gh)
+    assert not codex.turns[-1].resumed
+    assert "Still delivered." in codex.turns[-1].turn["toolOutput"]["output"]
+
+
+def test_checkpoint_uses_pre_turn_snapshot_and_survives_replay(worker, codex, monkeypatch):
+    core, home = worker
+    cfg, store = config.load(), core.store
+    cfg.policy["completion_agent"] = "codex"
+    store.append("packet_proposed", actor="test", subject="pkt_xy")
+    store.append("packet_merged", actor="test", subject="pkt_xy", payload={
+        "completion_thread": {"model": MODEL, "through_seq": "broken", "id": "bogus", "turn_id": "bogus"},
+        "completion": {"summary": "A reading list."}})
+    before = store.max_seq()
+    request = codex.request
+
+    def change_during_turn(server, method, params, timeout):
+        if method == "turn/start":
+            assert not store.conn.in_transaction
+            store.append("tension_opened", actor="test", subject="ten_late", payload={"title": "Which edition?"})
+        return request(server, method, params, timeout)
+
+    monkeypatch.setattr(codex, "request", change_during_turn)
+    write = completion.writer(cfg, store, home, lambda pr: "")
+    packet = {"title": "Ratings", "id": "pkt_ab", "body_md": "Add ratings"}
+    record = write(packet, [])
+    assert not codex.turns[0].resumed and "A reading list." in codex.turns[0].turn["toolOutput"]["output"]
+    assert record["completion_thread"]["through_seq"] == before
+    store.append("packet_merged", actor="test", subject="pkt_ab", payload=record)
+    store.rebuild_index()
+    memory = completion_memory.prepare(store, "pkt_ac", MODEL)
+    assert memory.background["outstanding_changes"]["questions"][0]["title"] == "Which edition?"
+    assert store.verify() == []
 
 
 def test_rebuild_with_codex_compactor_uses_claude_defaults(worker, monkeypatch):
@@ -322,7 +539,17 @@ def test_model_facing_tools_with_installed_app_server(worker, codex_config, tmp_
                 batch = {"through_seq": start, "seqs": [], "pages": [], "summary": "No changes"}
                 message = {"type": "function_call", "name": "wiki_publish", "call_id": "call_1",
                            "arguments": json.dumps(batch)}
-            usage = {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}
+            if len(requests) == 3:
+                message["content"][0]["text"] = json.dumps({**COMPLETION, "blurb": "Your shelf is ready.",
+                                                            "idea": "Try a reading group."})
+            if len(requests) == 5:
+                # Simulate a lossy compaction summary. The writer still needs
+                # to know what Justin has already read in the feed.
+                message["content"][0]["text"] = "A reading app with shelves."
+            # Simulate a second turn crossing the actual completion threshold.
+            tokens = 49000 if len(requests) == 4 else 100
+            usage = {"input_tokens": tokens, "input_tokens_details": {"cached_tokens": 10},
+                     "output_tokens": 50, "total_tokens": tokens + 50}
             for event in [
                 {"type": "response.created", "response": {"id": "resp_1"}},
                 {"type": "response.output_item.done", "item": message},
@@ -361,8 +588,18 @@ command = "false"
             cfg.policy.update(compactor_agent="codex", compactor_effort="persistent", completion_agent="codex")
             start = core.store.max_seq() + 1
             assert wiki.compact(cfg, core.store, home, force=True, scheduled=False, dry_run=False, timeout=20) == 0
-            write = completion.writer(cfg, core.store, home, lambda pr: "", timeout=20)
-            assert write({"id": "packet", "title": "Test", "body_md": "Brief"}, []) == COMPLETION
+            write = completion.writer(cfg, core.store, home, lambda pr: pr["diff"], timeout=20)
+            for n in range(3):
+                pid = f"pkt_p{n}"
+                packet = {"id": pid, "title": "Test", "body_md": f"Brief {n}"}
+                core.store.append("packet_proposed", actor="test", subject=pid, payload=packet)
+                diff = "+old patch" + " line" * 5900 + " middle marker" + " line" * 5900 if not n else f"+patch {n}"
+                record = write(packet, [{"url": f"https://example.org/{n}", "diff": diff}])
+                checkpoint = record.pop("completion_thread")
+                assert checkpoint["model"] == MODEL
+                core.store.append("packet_merged", actor="test", subject=pid, payload={
+                    "completion_thread": checkpoint, "idea": record.pop("idea", None), "completion": record})
+            assert record == COMPLETION
         finally:
             server.shutdown()
             thread.join()
@@ -371,10 +608,11 @@ command = "false"
         nested = [t for item in request["input"] for t in item.get("tools", [])]
         return [*request.get("tools", []), *nested]
 
-    compact, follow_up, complete = requests
+    compact, follow_up, complete, resumed, condense, after = requests
     assert not notified.exists() and codex_config.read_bytes() == original
     assert "PERSONAL_" not in json.dumps(requests)
-    for request, role in ((compact, "compactor"), (complete, "completion")):
+    for request, role in ((compact, "compactor"), (complete, "completion"), (resumed, "completion"),
+                          (after, "completion")):
         developer = [block["text"] for item in request["input"] if item.get("role") == "developer"
                      for block in item["content"]]
         assert headless_codex.BASE_INSTRUCTIONS in developer
@@ -382,6 +620,19 @@ command = "false"
         assert any(guidance in text for text in developer)
     for request in (compact, follow_up):
         assert {t["name"] for t in tools(request)} == {"wiki_pending", "wiki_read", "wiki_publish"}
-    assert not tools(complete)
+    for request in (complete, resumed, condense, after):
+        assert not tools(request)
+    assert "Your shelf is ready." in json.dumps(resumed) and "Try a reading group." in json.dumps(resumed)
+    assert "recent blurbs" in json.dumps(condense)
+    assert "A reading app with shelves." in json.dumps(after)
+    assert "Try a reading group." in json.dumps(after) and "Your shelf is ready." in json.dumps(after)
+    assert "+old patch" in json.dumps(complete) and "middle marker" in json.dumps(complete)
+    assert "+old patch" not in json.dumps(after) and "+patch 1" not in json.dumps(after)
+    assert "+patch 2" in json.dumps(after)
+    runs = [e.payload for e in core.store.events(kinds=["run_recorded"]) if e.payload["role"] == "completion"]
+    assert len(runs) == 3 and {run["thread_id"] for run in runs} == {checkpoint["id"]}
+    assert [(run["input_tokens"], run["cache_read_tokens"], run["output_tokens"]) for run in runs] == [
+        (90, 10, 50), (48990, 10, 50), (180, 20, 100)]
+    assert runs[-1]["compactions"] == 1 and runs[-1]["num_turns"] == 2
     output = complete["text"]["format"]
-    assert output["type"] == "json_schema" and output["strict"] and output["schema"] == completion.SCHEMA
+    assert output["type"] == "json_schema" and output["strict"] and output["schema"] == completion.MEMORY_SCHEMA

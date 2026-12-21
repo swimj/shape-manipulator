@@ -289,6 +289,9 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                     record[key] = c[key]
             kind = "packet_merged"
             payload = {"pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"]}
+            for key in ("completion_thread", "idea"):
+                if key in c:
+                    payload[key] = c[key]
             note = f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups banked)"
         elif packet["state"] in ("pr_open", "blocked", "merge_blocked"):
             kind = "run_failed"

@@ -109,6 +109,9 @@ def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
             for key in ("blurb", "attention_reason"):
                 if isinstance(record.get(key), str):
                     entry[key] = record[key]
+            idea = payload.get("idea")
+            if isinstance(idea, dict) and isinstance(idea.get("text"), str) and idea["text"].strip():
+                entry["idea"] = idea
             entry["pr_url"] = payload.get("pr_url")
             entries.append(entry)
         return {"through_seq": through, "entries": entries, "has_more": len(rows) > limit}
