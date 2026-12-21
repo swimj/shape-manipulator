@@ -8,11 +8,12 @@ One shape-manipulator instance serves exactly one project, so no handle takes a 
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import re
 import sqlite3
 import subprocess
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -323,20 +324,37 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
     except UnicodeDecodeError as exc:
         raise HandleError("body must be UTF-8 text") from exc
     _nonempty(brief, "body")
-    handin_id = new_id("hin")
     payload = {"summary": summary, "source": source, "body": brief, "refs": refs, "labels": sorted(_labels(labels))}
-    with ExitStack() as files:
+    if research_thread is not None:
+        # Bind the receipt to the authenticated thread and exact submitted fields.
+        # Use the same bytes for matching and staging, independent of MIME detection.
+        attachments = list(handin_files.read_files(attachments or []))
+        documents = [(f.name, hashlib.sha256(f.data).hexdigest()) for f in attachments]
+        submission = dumps([research_thread, summary, brief, refs, labels, documents])
+        payload["research_submission"] = hashlib.sha256(submission.encode()).hexdigest()
+
+    with handin_files.transfer_resources() as files:
         if attachments:
             home = instance_dir or Path(store.path).resolve().parent
-            payload["attachments"] = files.enter_context(handin_files.publish(home, handin_id, attachments))
-        if research_thread is not None:
-            from .research_threads import require_open
+            tmp, payload["attachments"] = files.enter_context(handin_files.stage(home, attachments))
+        with store.transaction():
+            if research_thread is not None:
+                from .research_threads import require_open
 
-            # Close may have revoked the key during transfer or staging. Commit
-            # inside publish so a refusal or failed commit rolls back the files.
-            files.enter_context(store.transaction())
-            require_open(store, research_thread)
-        store.append("handin_received", actor="outside:handoff", subject=handin_id, payload=payload)
+                # Close can win during upload. Serialize even a retry with close
+                # and other submissions, regardless of the chief's review state.
+                require_open(store, research_thread)
+                receipt = store.query_one("""
+                    SELECT subject FROM events WHERE kind='handin_received'
+                    AND json_extract(payload, '$.research_submission')=?
+                """, (payload["research_submission"],))
+                if receipt:
+                    return receipt["subject"]
+            handin_id = new_id("hin")
+            if attachments:
+                # Keep rollback armed through the database commit.
+                files.enter_context(handin_files.publish(home, handin_id, tmp))
+            store.append("handin_received", actor="outside:handoff", subject=handin_id, payload=payload)
     return handin_id
 
 

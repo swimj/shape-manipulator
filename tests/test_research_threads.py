@@ -5,9 +5,12 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,8 +18,10 @@ import httpx
 import pytest
 import tomlkit
 
-from shape_manipulator import cli, command_log, config, handin_files, handoff_socket, mcp_server, research, research_threads as rt
+from shape_manipulator import cli, command_log, config, handin_files, handoff_socket, mcp_server, research
+from shape_manipulator import research_threads as rt
 from shape_manipulator.core import HANDLES, Caller, HandleError, RoleError, receive_handin
+from shape_manipulator.store import Store
 
 from test_core import EXAMPLE_ARGS
 from test_mcp_server import call, free_port, payload, serving
@@ -736,6 +741,98 @@ def research_handoff(instance, codex, monkeypatch):
     return opened.subject, Path(env["TMPDIR"]), header
 
 
+def test_research_submission_matches_all_inputs(instance, research_handoff):
+    cfg, core = instance
+    thread, scratch, header = research_handoff
+    notes, copy = scratch / "notes.txt", scratch / "copy.txt"
+    notes.write_bytes(b"abc")
+    copy.write_bytes(notes.read_bytes())
+
+    def send(summary="Results", body=b"Report\r\n", refs=("a", "b"), labels=("test",), files=(notes,)):
+        return handoff_socket.submit(os.environ["SM_HANDOFF_SOCKET"], cfg.name, summary, header["source"],
+                                     body, list(refs), list(labels), list(files))
+
+    with serving(cfg, core):
+        first = send()
+        assert send() == first
+        plain = send(files=())
+        assert send(files=()) == plain
+        ids = {first, plain, send(summary="More"), send(body=b"Report\n"), send(refs=("b", "a")),
+               send(labels=("other",)), send(files=(copy,)), send(files=(notes, notes))}
+        notes.write_bytes(b"xyz")
+        ids.add(send())
+        assert len(ids) == 9
+    assert {e.subject for e in core.store.events(kinds=["handin_received"])} == ids
+    assert (cfg.instance_dir / "handins" / first / "1.txt").read_bytes() == b"abc"
+
+    # Even identical fields (including the source label) do not confer thread identity.
+    args = (core.store, "Results", header["source"], b"Report\r\n", ["a", "b"], ["test"])
+    other = core.open_research_thread(Caller.for_role("chief"), "measurements", idle=True)["thread_id"]
+    assert other != thread
+    assert receive_handin(*args, research_thread=other) not in ids
+    local = receive_handin(*args)
+    assert local not in ids and receive_handin(*args) != local
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("state", ["accepted", "reference", "dismissed"])
+def test_research_retry_preserves_review_and_retention(instance, research_handoff, state):
+    cfg, core = instance
+    thread, _, header = research_handoff
+    chief = Caller.for_role("chief")
+    home = cfg.instance_dir
+
+    def send():
+        return receive_handin(core.store, "Results", header["source"], b"brief", [], [], research_thread=thread,
+                              attachments=[handin_files.Attachment("data", b"private data")])
+
+    receipt = send()
+    if state == "accepted":
+        core.handin_accept(chief, receipt)
+    elif state == "reference":
+        core.handin_reference(chief, receipt, "For later")
+    else:
+        core.handin_dismiss(chief, receipt, "Finished")
+    handin_files.cleanup(core.store, home, datetime.now(UTC) + timedelta(days=31))
+    before = core.handin_get(chief, receipt)
+    seq = core.store.max_seq()
+    assert before["state"] == state and before["attachments"][0]["removed"] == (state != "accepted")
+    core.store.rebuild_index()
+    assert send() == receipt
+    assert core.store.max_seq() == seq
+    assert core.handin_get(chief, receipt) == before
+    assert not list(home.glob(".handoff-*"))
+    assert [p.name for p in (home / "handins").iterdir()] == ([receipt] if state == "accepted" else [])
+    assert core.store.verify() == []
+
+
+def test_simultaneous_research_submissions_share_one_receipt(instance, research_handoff, monkeypatch):
+    cfg, core = instance
+    thread, _, header = research_handoff
+    staged = threading.Barrier(2, timeout=5)
+    stage = handin_files.stage
+
+    @contextmanager
+    def together(*args):
+        with stage(*args) as files:
+            staged.wait()
+            yield files
+
+    monkeypatch.setattr(handin_files, "stage", together)
+
+    def send(store):
+        return receive_handin(store, "Results", header["source"], b"brief", [], [], research_thread=thread,
+                              attachments=[handin_files.Attachment("data", b"abc")])
+
+    with closing(Store(cfg.db_path)) as other, ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(send, [core.store, other])
+    event, = core.store.events(kinds=["handin_received"])
+    assert first == second == event.subject
+    assert [p.name for p in (cfg.instance_dir / "handins").iterdir()] == [first]
+    assert not list(cfg.instance_dir.glob(".handoff-*"))
+    assert core.store.verify() == []
+
+
 def test_research_documents_survive_close(instance, research_handoff):
     cfg, core = instance
     thread, scratch, header = research_handoff
@@ -762,7 +859,9 @@ def test_research_documents_survive_close(instance, research_handoff):
                 {"name": "data.json", "size": len(data), "type": "application/json"}]
     event, = core.store.events(kinds=["handin_received"])
     assert event.subject == receipt and event.actor == "outside:handoff"
-    assert event.payload == {k: header[k] for k in ("summary", "body", "source", "refs", "labels")} | {
+    fields = event.payload.copy()
+    assert len(bytes.fromhex(fields.pop("research_submission"))) == 32
+    assert fields == {k: header[k] for k in ("summary", "body", "source", "refs", "labels")} | {
         "attachments": metadata}
     assert command_log.recent(home, "handoff", 1)[0]["args"]["attach"] == command_log.REDACTED
     history = (home / "commands.jsonl").read_text()
