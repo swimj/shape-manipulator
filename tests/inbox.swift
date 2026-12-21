@@ -23,6 +23,9 @@ let first = try JSONDecoder().decode(NoticePage.self, from: Data(#"""
 let opened = InboxNotice(seq: 2, ts: "2026-12-12T10:00:00.000000Z", kind: "pr_opened",
                          project: "b", line: "PR opened", packet_id: "pkt_bb", handle: "bb",
                          title: "New work", class: .update)
+let feedback = InboxNotice(seq: 3, ts: opened.ts, kind: "pr_feedback_finished",
+                           project: "b", line: "Answered", packet_id: "pkt_bb", handle: "bb",
+                           title: "New work", class: .update)
 let sync = InboxNotice(seq: 47, ts: "2026-12-13T10:00:00.000000Z", kind: "sync_due",
                        project: "a", line: "Sync due", packet_id: nil, handle: nil, title: nil, class: .update)
 let store = NoticeStore(directory: directory)
@@ -46,7 +49,7 @@ let inbox = InboxModel(store: store) { connection, cursor, waitingOnly in
             return NoticePage(through_seq: 1, has_more: false, notices: [], waiting_seqs: [])
         }
         precondition(!waitingOnly)
-        return NoticePage(through_seq: 3, has_more: false, notices: [opened, opened], waiting_seqs: [])
+        return NoticePage(through_seq: 3, has_more: false, notices: [opened, opened, feedback], waiting_seqs: [])
     }
     precondition(waitingOnly)
     requested.append(cursor)
@@ -61,14 +64,14 @@ precondition(requested == [0, 0, 45] && inbox.errors[a] != nil)
 await inbox.refresh(b).value
 precondition(inbox.items(for: [b]).isEmpty)
 await inbox.refresh(b).value
-precondition(inbox.errors[b] == nil && inbox.items(for: all).map(\.connection) == [b, a])
+precondition(inbox.errors[b] == nil && inbox.items(for: all).map(\.connection) == [a, b])
 precondition(inbox.items(for: current).map(\.group) == [.needsReply])
 precondition(chat.draft == "still typing" && chat.transcript.readingBlock == position)
 precondition(chat.transcript.blocks.map(\.text) == ["Reading this"])
 precondition(workspace[a].destination == .chief && chats.existing(b) == nil)
 
 let proposal = inbox.items(for: current)[0]
-let pr = inbox.items(for: all)[0]
+let pr = inbox.items(for: [b])[0]
 await inbox.mark([proposal.id], dismiss: true)
 await inbox.mark([pr.id])
 precondition(workspace[b].packetID == nil && workspace[a].destination == .chief)
@@ -83,8 +86,9 @@ let restored = InboxModel(store: disk) { connection, cursor, waitingOnly in
         return NoticePage(through_seq: 46, has_more: false, notices: first.notices, waiting_seqs: [2])
     }
     if connection == b { throw ConnectionError.message("Offline") }
-    // An overlap must not resurrect a dismissal. Repeated reads are idempotent.
-    return NoticePage(through_seq: 60, has_more: false, notices: first.notices + [sync], waiting_seqs: [2])
+    // An overlap must not duplicate a waiting decision.
+    return NoticePage(through_seq: 60, has_more: false, notices: first.notices + [sync],
+                      waiting_seqs: [2], actionable_seqs: [47])
 }
 await restored.refresh(b).value
 await restored.refresh(a).value
@@ -92,7 +96,7 @@ await restored.refresh(a).value
 await restored.refresh(a).value
 precondition(resumed == [3, 45, 46, 60])
 let items = restored.items(for: all)
-precondition(items.map(\.notice.seq) == [47, 2] && items.map(\.read) == [false, true])
+precondition(items.map(\.notice.seq) == [47, 2, 3] && items.map(\.read) == [false, false, true])
 precondition(restored.errors[b] != nil && restored.errors[a] == nil)
 
 workspace[a].show(.inbox)
@@ -100,7 +104,7 @@ precondition(workspace[a].primary == .inbox && !Destination.inbox.usesSnapshot)
 precondition(Workspace(defaults: defaults)[a].destination == .inbox)
 items[0].open(in: &workspace)
 precondition(workspace[a].destination == .inbox)
-items[1].open(in: &workspace)
+items[2].open(in: &workspace)
 precondition(workspace[b].destination == .work && workspace[b].packetID == "pkt_bb")
 precondition(workspace[a].destination == .inbox)
 func snapshotForB(_ packets: [[String: Any]]) throws -> Snapshot {
@@ -144,8 +148,8 @@ await upgraded.refresh(a).value
 precondition(upgradeBanners.count == 1)
 let reconciled = upgraded.items(for: current)
 precondition(reconciled.filter { $0.group == .needsReply }.map(\.notice.seq) == [4, 1])
-precondition(reconciled.filter { $0.group == .update }.map(\.notice.seq) == [5, 3, 2])
-precondition(reconciled.filter { $0.read }.map(\.notice.seq) == [2, 1])
+precondition(reconciled.filter { $0.group == .update }.map(\.notice.seq).isEmpty)
+precondition(reconciled.filter { $0.read }.map(\.notice.seq) == [1])
 
 let offline = InboxModel(store: NoticeStore(directory: legacyDir)) { _, _, _ in
     throw ConnectionError.message("Offline")
@@ -170,8 +174,10 @@ let batchDir = directory.appending(path: "batch")
 let seed = NoticeStore(directory: batchDir)
 for connection in all {
     let notices = (1...5).map { seq in
-        InboxNotice(seq: seq, ts: sync.ts, kind: "packet_proposed", project: connection.instance,
-                    line: "Waiting", packet_id: "pkt_\(seq)", handle: nil, title: nil, class: .needsReply)
+        let waiting = [1, 4].contains(seq)
+        return InboxNotice(seq: seq, ts: sync.ts, kind: waiting ? "packet_proposed" : "research_finished",
+                           project: connection.instance, line: "Test", packet_id: waiting ? "pkt_\(seq)" : nil,
+                           handle: nil, title: nil, class: waiting ? .needsReply : .update)
     }
     _ = try await seed.append(NoticePage(through_seq: 20, has_more: false, notices: notices,
                                          waiting_seqs: [1, 4]), for: connection)
@@ -213,14 +219,13 @@ let toDismiss = selection(a, [1, 2]).union(selection(b, [1, 3]))
 await batch.mark(toDismiss, dismiss: true)
 checkWrites(2)
 await batch.mark(toDismiss, dismiss: true)
-await batch.mark(toDismiss) // Stale IDs must not reappear in the read set.
 checkWrites(2)
-precondition(Set(batch.items(for: all).map(\.id)) == Set(rows.map(\.id)).subtracting(toDismiss))
+precondition(Set(batch.items(for: all).map(\.id)) == Set(rows.map(\.id)).subtracting(selection(a, [2]).union(selection(b, [3]))))
 let afterDismiss = NoticeStore(directory: batchDir)
 for connection in all {
     let archive = try await afterDismiss.load(connection)
-    precondition(archive.read == (connection == a ? [3] : [2, 4]))
-    precondition(archive.notices.map(\.seq) == (connection == a ? [3, 4, 5] : [2, 4, 5]))
+    precondition(archive.cleared == (connection == a ? [2] : [3]))
+    precondition(archive.notices.map(\.seq) == [1, 2, 3, 4, 5])
     precondition(archive.through == 20 && archive.waiting == [1, 4] && archive.seeding == false)
 }
 
@@ -235,12 +240,104 @@ let partial = InboxModel(store: failingStore) { _, _, _ in throw ConnectionError
 for connection in all { await partial.refresh(connection).value }
 await partial.mark(selection(a, [4, 5]).union(selection(b, [4, 5])), dismiss: true)
 precondition(partial.errors[a] == "Save failed")
-precondition(partial.items(for: [a]).map(\.notice.seq) == [5, 4, 3])
-precondition(partial.items(for: [b]).map(\.notice.seq) == [2])
+precondition(partial.items(for: [a]).map(\.notice.seq) == [4, 1, 5, 3])
+precondition(partial.items(for: [b]).map(\.notice.seq) == [4, 1, 2])
 let reopened = NoticeStore(directory: batchDir)
 for store in [failingStore, reopened] {
     let unchanged = try await store.load(a)
     let saved = try await store.load(b)
-    precondition(unchanged.notices.map(\.seq) == [3, 4, 5] && unchanged.read == [3])
-    precondition(saved.notices.map(\.seq) == [2] && saved.read == [2])
+    precondition(unchanged.cleared == [2] && unchanged.read == [1, 2, 3])
+    precondition(saved.cleared == [3, 5] && saved.read == [1, 2, 4])
 }
+
+// A complete snapshot can restore current rows that never arrived locally.
+// Both projects have the same event IDs and distinct waiting work.
+let focusDir = directory.appending(path: "focus")
+let now = snapshotDate(sync.ts)!
+let focusStore = NoticeStore(directory: focusDir)
+let issue = WorkProblem(packet_id: "pkt_child", handle: "cc", title: "Child", kind: "parent", key: "p")
+let recent = InboxNotice(seq: 9, ts: sync.ts, kind: "handin_received", project: "a", line: "Hand-in",
+                         packet_id: nil, handle: nil, title: "**Outside**", class: .needsReply,
+                         detail: "Source", reference: "hin_1")
+let old = InboxNotice(seq: 8, ts: "2026-12-01T00:00:00Z", kind: "tension_opened", project: "a",
+                      line: "Question", packet_id: nil, handle: nil, title: "Why?", class: .needsReply)
+let waitingA = [request(1), request(2, "run_failed"), old, recent]
+let waitingB = [request(1, "run_blocked"), request(2, "pr_merge_blocked"),
+                request(3, "pr_feedback_finished"), sync]
+var resolved = false
+var catchup = false
+var delivered: [Banner] = []
+let focus = InboxModel(store: focusStore, defaults: defaults) { connection, cursor, _ in
+    let current = connection == a ? waitingA : waitingB
+    let history = (100...330).map { seq in
+        InboxNotice(seq: seq, ts: sync.ts, kind: "packet_merged", project: connection.instance,
+                    line: "Merged", packet_id: "pkt_\(seq)", handle: nil, title: nil, class: .update)
+    }
+    let turns = (331...333).map { seq in
+        InboxNotice(seq: seq, ts: sync.ts, kind: "pr_feedback_finished", project: "a",
+                    line: "Answer \(seq)", packet_id: "pkt_new", handle: "hi", title: "Review", class: .update)
+    }
+    return NoticePage(through_seq: catchup ? 333 : 99, has_more: false,
+                      notices: catchup && cursor == 99 ? history + turns : [], waiting_seqs: [],
+                      attention: resolved || connection == b ? [] : [issue], actionable_seqs: [],
+                      needs_you: resolved ? [] : current)
+}
+focus.deliver = { delivered += $0 }
+precondition(!focus.verified(all))
+await focus.refresh(a).value
+precondition(focus.verified([a]) && !focus.verified(all))
+await focus.refresh(b).value
+precondition(focus.verified(all) && delivered.isEmpty)
+let needs = focus.items(for: all, now: now)
+precondition(needs.count == 9 && Set(needs.map(\.id)).count == 9)
+precondition(needs.prefix(5).allSatisfy { $0.rank == .stuck })
+precondition(needs[5...7].allSatisfy { $0.rank == .decision } && needs.last?.rank == .olderQuestion)
+catchup = true
+for connection in all { await focus.refresh(connection).value }
+let showing = focus.items(for: all, now: now)
+precondition(showing.count == 11 && showing.suffix(2).allSatisfy { $0.notice.seq == 333 })
+precondition(delivered.filter { $0.kind == .merge }.count == 462)
+await focus.mark(Set(showing.map(\.id)), dismiss: true)
+precondition(focus.items(for: all, now: now).map(\.id) == needs.map(\.id))
+let relaunch = InboxModel(store: NoticeStore(directory: focusDir)) { _, _, _ in throw ConnectionError.message("Offline") }
+await relaunch.restore(all)
+await relaunch.refresh(b).value
+precondition(!relaunch.verified(all) && relaunch.errors[b] != nil)
+precondition(relaunch.items(for: all, now: now).map(\.id) == needs.map(\.id))
+resolved = true
+for connection in all { await focus.refresh(connection).value }
+precondition(focus.verified(all) && focus.items(for: all).isEmpty)
+
+// Older minis identify active failures and syncs even on --waiting.
+// Seek them without moving the archive cursor or replaying other events.
+var legacyReads: [Int] = []
+let fallback = InboxModel(store: NoticeStore(directory: directory.appending(path: "fallback"))) { _, cursor, waiting in
+    legacyReads.append(cursor)
+    if cursor == 46 {
+        precondition(!waiting)
+        return NoticePage(through_seq: 100, has_more: false, notices: [sync], waiting_seqs: [])
+    }
+    return NoticePage(through_seq: 90, has_more: false, notices: [], waiting_seqs: [], actionable_seqs: [47])
+}
+fallback.deliver = { _ in fatalError("Replayed an old banner") }
+await fallback.refresh(a).value
+await fallback.refresh(a).value
+precondition(legacyReads == [0, 46, 90] && fallback.items(for: [a]).map(\.notice.seq) == [47])
+
+// The same PR can require feedback and a merge intervention. Preserve both
+// reasons under a single selection even on a mini without the new snapshot.
+var simultaneous = NoticeArchive()
+simultaneous.notices = [request(1, "pr_feedback_finished", packet: "pkt_pr")]
+simultaneous.waiting = [1]
+simultaneous.actionable = [InboxNotice(seq: 2, ts: sync.ts, kind: "pr_merge_blocked", project: "a",
+                                        line: "Blocked", packet_id: "pkt_pr", handle: nil, title: nil, class: .update)]
+let combined = simultaneous.items(for: a, now: now)
+precondition(combined.count == 1 && combined[0].line == "Blocked · Waiting")
+
+// A routine trip through Work is invisible, even with an old archive.
+let routine = ["packet_proposed", "packet_revised", "pr_opened", "packet_merged"].enumerated().map { index, kind in
+    InboxNotice(seq: index + 1, ts: sync.ts, kind: kind, project: "b", line: kind, packet_id: "pkt_bb",
+                handle: "bb", title: "Work", class: index == 0 ? .needsReply : .update)
+}
+let finished = NoticeArchive(through: 4, notices: routine, waiting: [])
+precondition(finished.items(for: b, now: now).isEmpty)

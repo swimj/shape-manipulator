@@ -342,6 +342,7 @@ private struct Overview: View {
     private var inbox: InboxModel { monitor.inbox }
     @ViewState private var reveal: InboxItem.ID?
     @ViewState private var inboxCurrentOnly = false
+    @ViewState private var mergeReveal: MergeItem.ID?
     @ViewState private var mergesCurrentOnly = false
     @ViewState private var mergesRefresh = 0
     @ViewState private var openedMerge: MergeItem?
@@ -532,9 +533,10 @@ private struct Overview: View {
         if connection != target.connection { select(target.connection.instance) }
         else if view == .chief { chiefs.existing(connection)?.detach() }
         target.open(in: &workspace)
-        reveal = target.packet == nil ? target.item : nil
+        mergeReveal = target.mergeID
+        reveal = target.packet == nil && mergeReveal == nil ? target.item : nil
         if target.packet == nil && target.item == nil { inboxCurrentOnly = true }
-        if let item = target.item { Task { await inbox.mark([item]) } }
+        if mergeReveal == nil, let item = target.item { Task { await inbox.mark([item]) } }
         refresh(discoverProjects: false)
     }
 
@@ -593,7 +595,7 @@ private struct Overview: View {
             ChiefView(chat: chiefs.chat(for: connection))
         } else if view == .merges {
             MergesView(selected: connection, projects: projects, discoveryError: discoveryError,
-                       refresh: mergesRefresh, currentOnly: $mergesCurrentOnly) { item in
+                       refresh: mergesRefresh, currentOnly: $mergesCurrentOnly, reveal: $mergeReveal) { item in
                 openedMerge = item
                 item.open(in: &workspace)
                 if item.connection != connection { select(item.connection.instance) }
@@ -604,7 +606,8 @@ private struct Overview: View {
             ArchivedMerge(item: item) { workspace[connection].backToList() }
         } else if view == .inbox {
             InboxView(model: inbox, reveal: $reveal, currentOnly: $inboxCurrentOnly,
-                      selected: connection, projects: projects, discoveryError: discoveryError) { item in
+                      selected: connection, projects: projects, discovered: discovered != nil,
+                      discoveryError: discoveryError) { item in
                 item.open(in: &workspace)
                 if item.connection != connection { select(item.connection.instance) }
                 // The notice can arrive ahead of the snapshot, even on the selected project.
@@ -1535,6 +1538,7 @@ private struct MergesView: View {
     let discoveryError: String?
     let refresh: Int
     @Binding var currentOnly: Bool
+    @Binding var reveal: MergeItem.ID?
     let open: (MergeItem) -> Void
     @StateObject private var model = MergesModel()
     @ViewState private var olderPage = 0
@@ -1543,7 +1547,9 @@ private struct MergesView: View {
     var body: some View {
         let connections = InboxModel.connections(selected: selected, projects: projects, currentOnly: currentOnly)
         let days = model.days(connections)
-        let boundary = days.flatMap(\.items).last(where: \.isNew)?.id
+        let items = days.flatMap(\.items)
+        let boundary = items.last(where: \.isNew)?.id
+        let target = items.first { $0.id == reveal }?.id
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Picker("Show", selection: $currentOnly) {
@@ -1553,41 +1559,48 @@ private struct MergesView: View {
                 if !model.loading.isEmpty { ProgressView().controlSize(.small) }
             }
             .padding(.horizontal, 20)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if let discoveryError { Text(verbatim: discoveryError).foregroundStyle(.secondary) }
-                    ForEach(connections, id: \.self) { connection in
-                        status(connection)
-                    }
-                    if days.isEmpty && connections.allSatisfy({ model.live.contains($0) }) {
-                        Text("No merges yet.").foregroundStyle(.secondary).padding(.vertical)
-                    }
-                    ForEach(days) { day in
-                        Section {
-                            ForEach(day.items) { item in
-                                Button { open(item) } label: {
-                                    MergeText(item: item).padding(.vertical, 14).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                                if item.id == boundary {
-                                    HStack {
-                                        Rectangle().frame(height: 1)
-                                        Label("New since your last visit", systemImage: "arrow.up").font(.caption.weight(.medium)).fixedSize()
-                                        Rectangle().frame(height: 1)
-                                    }.foregroundStyle(Color.accentColor)
-                                } else { Divider() }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let discoveryError { Text(verbatim: discoveryError).foregroundStyle(.secondary) }
+                        ForEach(connections, id: \.self) { connection in
+                            status(connection)
+                        }
+                        if days.isEmpty && connections.allSatisfy({ model.live.contains($0) }) {
+                            Text("No merges yet.").foregroundStyle(.secondary).padding(.vertical)
+                        }
+                        ForEach(days) { day in
+                            Section {
+                                ForEach(day.items) { item in
+                                    Button { open(item) } label: {
+                                        MergeText(item: item).padding(.vertical, 14).contentShape(Rectangle())
+                                    }.buttonStyle(.plain).id(item.id)
+                                    if item.id == boundary {
+                                        HStack {
+                                            Rectangle().frame(height: 1)
+                                            Label("New since your last visit", systemImage: "arrow.up").font(.caption.weight(.medium)).fixedSize()
+                                            Rectangle().frame(height: 1)
+                                        }.foregroundStyle(Color.accentColor)
+                                    } else { Divider() }
+                                }
+                            } header: {
+                                Text(day.id.formatted(.dateTime.weekday(.wide).month(.wide).day().year()))
+                                    .font(.title3.weight(.semibold)).padding(.top, 14)
                             }
-                        } header: {
-                            Text(day.id.formatted(.dateTime.weekday(.wide).month(.wide).day().year()))
-                                .font(.title3.weight(.semibold)).padding(.top, 14)
+                        }
+                        if connections.contains(where: { model.saved[$0]?.value.hasMore == true }) {
+                            Button("Load older merges") { olderPage += 1 }
+                                .disabled(!model.loading.isEmpty).padding(.vertical, 16)
                         }
                     }
-                    if connections.contains(where: { model.saved[$0]?.value.hasMore == true }) {
-                        Button("Load older merges") { olderPage += 1 }
-                            .disabled(!model.loading.isEmpty).padding(.vertical, 16)
-                    }
+                    .frame(maxWidth: 740, alignment: .leading).padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: 740, alignment: .leading).padding(.horizontal, 20)
-                .frame(maxWidth: .infinity)
+                .task(id: target) {
+                    guard let target else { return }
+                    proxy.scrollTo(target, anchor: .center)
+                    reveal = nil
+                }
             }
         }
         .task(id: Request(connections: connections, refresh: refresh, olderPage: olderPage)) {
@@ -1595,7 +1608,10 @@ private struct MergesView: View {
             lastRequest = olderPage
             await withTaskGroup(of: Void.self) { group in
                 for connection in connections {
-                    group.addTask { [model, loadOlder] in await model.refresh(connection, older: loadOlder) }
+                    let target = reveal?.connection == connection ? reveal?.seq : nil
+                    group.addTask { [model, loadOlder] in
+                        await model.refresh(connection, older: loadOlder, reveal: target)
+                    }
                 }
             }
         }
@@ -1652,6 +1668,7 @@ private struct InboxView: View {
     @Binding var currentOnly: Bool
     let selected: Connection
     let projects: [String]
+    let discovered: Bool
     let discoveryError: String?
     let open: (InboxItem) -> Void
     @ViewState private var selection: Set<InboxItem.ID> = []
@@ -1663,11 +1680,21 @@ private struct InboxView: View {
         let items = model.items(for: connections)
         let visible = Set(items.map(\.id))
         let targets = selection.intersection(visible)
+        let waiting = items.filter { $0.rank == .stuck || $0.rank == .decision }
+        let older = items.filter { $0.rank == .olderQuestion }
+        let updates = items.filter { $0.group == .update }
         VStack(alignment: .leading, spacing: 12) {
-            Picker("Show", selection: $currentOnly) {
-                Text("All projects").tag(false)
-                Text("Current project").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().fixedSize().padding(.horizontal)
+            HStack {
+                Picker("Show", selection: $currentOnly) {
+                    Text("All projects").tag(false)
+                    Text("Current project").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer()
+                if !updates.isEmpty {
+                    Button("Clear updates") { dismiss(Set(updates.map(\.id))) }
+                        .help("Clear updates for the projects shown")
+                }
+            }.padding(.horizontal)
             ScrollViewReader { proxy in
                 List(selection: $selection) {
                     if let discoveryError {
@@ -1683,18 +1710,23 @@ private struct InboxView: View {
                             }.selectionDisabled()
                         }
                     }
-                    if items.isEmpty {
-                        Text("No notices yet.").foregroundStyle(.secondary).selectionDisabled()
+                    if !waiting.isEmpty {
+                        Section("Needs you") { rows(waiting) }
                     }
-                    ForEach(NoticeClass.allCases, id: \.self) { group in
-                        let rows = items.filter { $0.group == group }
-                        if !rows.isEmpty {
-                            Section(group.heading) {
-                                ForEach(rows) { item in row(item).tag(item.id).id(item.id) }
-                            }
+                    if !older.isEmpty {
+                        Section("Older shaper questions") { rows(older) }
+                    }
+                    if waiting.isEmpty && older.isEmpty {
+                        empty(connections)
+                    }
+                    ForEach(connections, id: \.self) { connection in
+                        let news = updates.filter { $0.connection == connection }
+                        if !news.isEmpty {
+                            Section("Updates · \(connection.instance)") { rows(news) }
                         }
                     }
                 }
+                .task(id: connections) { await model.restore(connections) }
                 .listStyle(.inset)
                 .focused($listFocused)
                 .onAppear { listFocused = true }
@@ -1735,6 +1767,24 @@ private struct InboxView: View {
     }
 
     @ViewBuilder
+    private func rows(_ items: [InboxItem]) -> some View {
+        ForEach(items) { item in row(item).tag(item.id).id(item.id) }
+    }
+
+    @ViewBuilder
+    private func empty(_ connections: [Connection]) -> some View {
+        if discoveryError == nil && !connections.contains(where: { model.errors[$0] != nil }) {
+            if discovered && model.verified(connections) {
+                Label(currentOnly ? "Nothing waiting in this project." : "You’re clear across all projects.",
+                      systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary).selectionDisabled()
+            } else {
+                Text("Checking projects…").foregroundStyle(.secondary).selectionDisabled()
+            }
+        }
+    }
+
+    @ViewBuilder
     private func actions(for ids: Set<InboxItem.ID>, in items: [InboxItem]) -> some View {
         Button {
             Task { await model.mark(ids) }
@@ -1742,12 +1792,12 @@ private struct InboxView: View {
             Label("Mark read", systemImage: "checkmark.circle")
         }
         .help("Mark selected notices read")
-        .disabled(!items.contains { ids.contains($0.id) && !$0.read })
+        .disabled(!items.contains { ids.contains($0.id) && !$0.read && $0.notice.seq != 0 })
         Button { dismiss(ids) } label: {
-            Label("Dismiss", systemImage: "xmark.circle")
+            Label("Dismiss updates", systemImage: "xmark.circle")
         }
-        .help("Dismiss selected notices (Delete)")
-        .disabled(ids.isEmpty)
+        .help("Dismiss selected updates (Delete)")
+        .disabled(!items.contains { ids.contains($0.id) && $0.group == .update })
     }
 
     private func dismiss(_ ids: Set<InboxItem.ID>) {
@@ -1764,22 +1814,41 @@ private struct InboxView: View {
     private func row(_ item: InboxItem) -> some View {
         let notice = item.notice
         let date = snapshotDate(notice.ts)
+        let isOpen = expanded.contains(item.id)
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(verbatim: item.connection.instance).foregroundStyle(.secondary)
-                Text(verbatim: item.line).fontWeight(item.read ? .regular : .semibold)
+                Text(verbatim: item.line).fontWeight(item.read || item.rank == .olderQuestion ? .regular : .semibold)
                 Spacer()
                 Text(date?.formatted(.dateTime.month().day().hour().minute()) ?? notice.ts)
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let title = notice.title {
                 Text(verbatim: [notice.handle, title].compactMap { $0 }.joined(separator: " · "))
-                    .lineLimit(2)
-            } else if expanded.contains(item.id) {
-                Text(date?.formatted(date: .complete, time: .standard) ?? notice.ts)
-                    .foregroundStyle(.secondary)
+                    .lineLimit(isOpen ? nil : 2)
             }
-        }.padding(.vertical, 5)
+            if isOpen {
+                if let detail = notice.detail {
+                    Text(verbatim: detail).fixedSize(horizontal: false, vertical: true)
+                }
+                if let reference = notice.reference {
+                    Text(verbatim: reference).font(.caption).textSelection(.enabled)
+                }
+                Text(hint(notice)).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .foregroundStyle(item.rank == .olderQuestion ? .secondary : .primary)
+        .padding(.vertical, 5)
+    }
+
+    private func hint(_ notice: InboxNotice) -> String {
+        switch notice.kind {
+        case "tension_opened": "Answer this question in Chief."
+        case "handin_received": "Review this hand-in with Chief."
+        case "sync_due": "Start the sync in Chief."
+        case "research_finished", "research_thread_finished": "Ask Chief about this research."
+        default: "Ask Chief for the service status."
+        }
     }
 }
 

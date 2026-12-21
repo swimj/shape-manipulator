@@ -93,7 +93,7 @@ await inbox.refresh(b).value
 precondition(inbox.ready(received[0]) != nil)
 precondition(received.map(\.kind) == [.question, .proposal, .research])
 precondition(received.allSatisfy { $0.title.hasPrefix("b · ") })
-precondition(inbox.items(for: [b]).count == 6)
+precondition(inbox.items(for: [b]).count == 3)
 for banner in received { try await inbox.posted(banner) }
 resumeA?.resume()
 await slow.value
@@ -146,7 +146,7 @@ precondition(modern.committed(saved, after: 0, attention: [issue], for: b, defau
 precondition(modern.snapshot(unhandled, for: b).isEmpty)
 
 // A new project stays quiet across interrupted seeding and relaunch, including
-// Work problems that have no Inbox rows. An established project resumes from
+// Work problems that have no arrival notices. An established project resumes from
 // a saved partial page, even after repeated failures.
 let returnDir = directory.appending(path: "returns")
 var feeds: [Connection: [NoticePage]] = [:]
@@ -290,3 +290,18 @@ await model.refresh(b).value
 precondition(queued.count == 1 && queued[0].target.packet == "new")
 await model.refresh(b).value
 precondition(model.ready(queued.removeFirst()) == nil && queued.isEmpty)
+
+// Every packet banner goes to Work except merges, which reveal the exact
+// merge in history. Notification payloads survive an app restart.
+for (kind, _) in questions + updates {
+    let row = notice(20, kind, reply: questions.contains { $0.0 == kind }, packet: "p")
+    let target = Banner.arrivals([row], waiting: [20], for: b)[0].target
+    target.open(in: &workspace)
+    precondition(workspace[b].destination == (kind == "packet_merged" ? .merges : .work))
+}
+for banner in [merges[0], grouped] {
+    let target = try JSONDecoder().decode(BannerTarget.self, from: JSONEncoder().encode(banner.target))
+    target.open(in: &workspace)
+    precondition(workspace[b].destination == .merges)
+    precondition(target.mergeID == MergeItem.ID(connection: b, seq: banner.target.sequence!))
+}

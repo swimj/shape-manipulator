@@ -57,11 +57,18 @@ struct BannerTarget: Codable, Equatable {
     let connection: Connection
     let packet: String?
     let sequence: Int?
+    var merge: Bool?
+
+    var mergeID: MergeItem.ID? {
+        guard merge == true, let sequence else { return nil }
+        return MergeItem.ID(connection: connection, seq: sequence)
+    }
 
     var item: InboxItem.ID? { sequence.map { InboxItem.ID(connection: connection, seq: $0) } }
 
     func open(in workspace: inout Workspace) {
-        if let packet { workspace[connection].openPacket(packet) }
+        if mergeID != nil { workspace[connection].show(.merges) }
+        else if let packet { workspace[connection].openPacket(packet) }
         else { workspace[connection].show(.inbox) }
     }
 }
@@ -90,7 +97,8 @@ struct Banner {
             guard let kind = BannerKind.forNotice(row), row.actionable != false else { return nil }
             if row.class == .needsReply && (!waiting.contains(row.seq) || revisions[row.seq] != nil) { return nil }
             if let seq = row.decision_seq, !waiting.contains(seq) || revisions[seq] != row.seq { return nil }
-            let target = BannerTarget(connection: connection, packet: row.packet_id, sequence: row.seq)
+            let target = BannerTarget(connection: connection, packet: row.packet_id, sequence: row.seq,
+                                      merge: kind == .merge ? true : nil)
             let detail = [row.handle, row.title].compactMap { $0 }.joined(separator: " · ")
             let request = row.class == .needsReply ? row.seq : row.decision_seq
             var covers = Set<BannerID>()
@@ -139,7 +147,7 @@ struct Banner {
         let last = group.last!
         if group.count == 1 { return last }
         return Banner(kind: .merge, target: BannerTarget(connection: last.target.connection, packet: nil,
-                                                        sequence: last.target.sequence),
+                                                        sequence: last.target.sequence, merge: true),
                       reason: "\(group.count) packets merged",
                       body: group.suffix(3).map(\.body).joined(separator: ", "))
     }
@@ -193,7 +201,8 @@ struct BannerSession {
     }
 
     mutating func committed(_ archive: NoticeArchive, after cursor: Int, attention: [WorkProblem]?,
-                            for connection: Connection, defaults: UserDefaults = .standard) -> [Banner] {
+                            for connection: Connection, defaults: UserDefaults = .standard,
+                            arrivals: [InboxNotice]? = nil) -> [Banner] {
         defer { live = true }
         legacy = attention == nil
         current = Banner.current(archive, attention: attention, for: connection)
@@ -202,7 +211,7 @@ struct BannerSession {
             let banner = summary(for: connection, covered: archive.covered ?? [], defaults: defaults)
             return banner.map { [$0] } ?? []
         }
-        let fresh = archive.notices.filter { $0.seq > cursor }
+        let fresh = arrivals ?? archive.notices.filter { $0.seq > cursor }
         let banners = Banner.arrivals(fresh, waiting: archive.waiting ?? [], for: connection)
         return Banner.coalesced(banners + problems)
     }

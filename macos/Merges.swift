@@ -89,7 +89,7 @@ final class MergesModel: ObservableObject {
         return page
     }
 
-    func refresh(_ connection: Connection, older: Bool = false) async {
+    func refresh(_ connection: Connection, older: Bool = false, reveal: Int? = nil) async {
         if saved[connection] == nil {
             saved[connection] = store.load(.merges, for: connection)
             previous[connection] = saved[connection]?.value.through
@@ -116,7 +116,14 @@ final class MergesModel: ObservableObject {
                     entries += batch.entries
                 }
                 entries += prior?.value.entries ?? []
-                let next = MergeArchive(through: through, entries: entries, hasMore: prior?.value.hasMore ?? batch.has_more)
+                // A delayed notification can point below the first saved page.
+                var hasMore = prior?.value.hasMore ?? batch.has_more
+                while let reveal, hasMore, let before = entries.last?.seq, before > reveal {
+                    let more = try await page(connection, after: 0, before: before, minimum: through)
+                    entries += more.entries
+                    hasMore = more.has_more
+                }
+                let next = MergeArchive(through: through, entries: entries, hasMore: hasMore)
                 result = SavedRead(next)
                 previous[connection] = previous[connection] ?? through
             }
