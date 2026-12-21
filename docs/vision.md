@@ -67,9 +67,9 @@ Intake is the write path and shaping is compaction; the reader is the agentic co
 | Compaction policy | When to shape and delegate: small packets often, or larger strategic merges |
 | Reader | The agentic coding system that picks up approved packets |
 
-### The read barrier
+### Approval governs implementation
 
-One deliberate departure from LSM: a real LSM read merges across every level, including data not yet compacted. Here the implementation agent never reads raw intake, only approved packets. That barrier stops a half-formed idea from becoming code.
+Only approved packets and Justin’s guidance authorize changes to a codeline. An implementer can check intake, packets and open questions to avoid submitting a duplicate finding. Its brief waits in the inbox until Justin reviews it. Acceptance creates intake that still needs shaping and approval.
 
 ### Compaction policy is delegation timing
 

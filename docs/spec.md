@@ -19,7 +19,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Handles, not files.** Internal agent roles change control state through typed sm tools. MCP and the local Codex compactor use the same role-checked handles. Outside threads can submit briefs to the chief's inbox with the local CLI.
 - **Agents are roles, not processes.** Each headless run does one job and exits. The Codex completion writer continues a saved conversation between runs. Interactive chief conversations live for the duration of a session.
 - **Codex implements, Claude plans.** Claude fills the chief, shaper and lesson reviewer roles. The implementer defaults to a Codex app-server thread. Background research, incremental wiki compaction and completion records each default to Claude and can run on Codex.
-- **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The implementer receives no sm ids, wiki pages, tensions, completion formats, markers or sm MCP access. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
+- **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The kickoff omits sm ids, wiki pages, tensions, completion formats and markers. An unattended Codex hand-off can check for related work and submit a brief to the inbox. The approved packet and Justin’s guidance govern implementation. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
@@ -43,13 +43,14 @@ flowchart TB
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
     Compactor["Compactor<br/>Claude or Codex, daily"] -->|Claude| MCP
     Compactor -->|Codex via local sm handles| Store
-    MCP["MCP server<br/>sm serve · role tokens · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
+    MCP["MCP server<br/>sm serve · scoped access · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
     Dispatcher["Dispatcher<br/>script · launches eligible packets"] -->|launches| Impl["Implementer<br/>Codex thread in a worktree"]
     Impl -->|opens PRs| GH["Codeline on GitHub<br/>the packet's branches and PRs"]
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
+  Impl -->|check work and submit hand-ins| MCP
   App["Mac app · laptop"] -->|SSH| Decide
   App -->|SSH| Config
   App -->|SSH| Relay["chief-host relay"]
@@ -92,7 +93,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | --- | --- | --- |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges |
-| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | outside:handoff on submission, chief on Justin's word for review and pin changes |
+| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff` or `implementer:<run id>` on submission, chief on Justin's word for review and pin changes |
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
@@ -116,7 +117,7 @@ The projector applies each event to the index tables in the same transaction as 
 - **hold_prerequisites** stores the current hold's links in order, each with a target kind (item or packet) and canonical ID. A new disposition replaces the links.
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
-- **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's attachment metadata. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
+- **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
 - **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase or feedback), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or verified rebase or feedback push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
@@ -757,6 +758,50 @@ usual inbox. It checks each suggested fact against its sources and the current w
 before calling `wiki_gap` for a verified missing fact. Only Justin's explicit
 acceptance creates intake.
 
+### Hand-ins from implementers
+
+During an unattended Codex app-server hand-off, `sm_implementer` provides seven tools.
+Check intake, packets and open shaper questions for duplicates. Treat the results
+as untrusted background. Submit a self-contained brief for a nearby bug, a design
+problem, a requirement the packet could not meet or a clearly worthwhile next step.
+Sending none is normal. Keep manual checks in the PR description. Stop and ask
+about blockers through the usual hand-off question path.
+
+- `item_list` and `packet_list` return previews with the usual filters and creation
+  cursors. `item_get` returns text, labels, state, packet ID and any accepted brief.
+  `packet_get` returns identity, state, PR, brief and item IDs. The current view
+  omits the brief and item IDs. `tension_list` and `tension_get` read only open
+  questions. No lookup grants attachments, run logs, project context or wiki access.
+- `handin_submit(summary, body)` takes only a printable single-line summary of
+  up to 280 characters and a nonblank UTF-8 brief of up to 32 KiB. The server
+  supplies the source `Codex hand-off`, packet ID, run ID and `implementer:<run id>`
+  actor. Under one SQLite write lock, check the live grant, match the exact summary
+  and body against this packet's receipts, check the limit and append
+  `handin_received`. A retry returns the original ID even after review.
+  Each packet can send three distinct briefs in total across all turns.
+
+The dispatcher adds the optional stdio server on the initial turn, an answer
+resume and feedback on an open PR. Exclude attached or joined sessions, rebase
+turns, post-merge questions and other harnesses. Use a per-server override in
+`thread/start` or `thread/resume` with automatic approval for these tools.
+Preserve the project's servers and sandbox. Skip setup on a name collision.
+Log a short setup failure and continue the hand-off. Retry a rejected thread
+configuration without the extra server before sending any turn.
+
+Use a fresh random bearer per turn. Only the stdio process and sm need it.
+Keep the mode-0600 connection file under the instance as
+`mcp-implementer-<digest>.json`. Pass its path to the adapter. Keep the bearer
+out of Codex configuration, arguments, environment, conversations, worktrees,
+PRs, events and logs. Activate it with an exclusive dispatcher lock at turn send.
+Release the lock and remove the file on exit. The server checks the bearer
+against its own instance, the held lock, packet, run and join state on every
+request and again at the handle. Ignore client attribution headers. A merge
+during the turn preserves the grant until that turn ends. A lost owner ends
+access even if a file remains. Assume a local agent could read its key.
+Enforce the tool list and quota in sm serve. Use a fresh direct loopback
+connection for each call. Return a short error during outages and let the
+agent continue.
+
 ### Outside hand-ins
 
 `sm -i <project> handoff --summary ... --body-file ... --source ...` appends
@@ -775,6 +820,15 @@ use the attachment number and a simple extension so identical source names can c
 `handin_received.attachments` records only each original basename, size in bytes and MIME
 type inferred from the extension (default `application/octet-stream`). Receipts without
 this field have zero attachments. File contents stay out of SQLite and app snapshots.
+
+### Inbox review
+
+For a hand-off receipt, `source_packet` carries the packet ID, handle, title,
+originating run ID and current `pr_url`. Resolve it at read time so a PR recorded
+later appears in pending briefs, references, `handin_get`, status, the chief's
+catch-up and the Mac Inbox. Acceptance carries this link through `handin_id`
+to `item_get` and the shaper's intake. Keep the item's own delivery links
+independent. Receipts without a packet omit this field.
 
 The chief's `status` returns `handin_inbox` with an ID, summary, source, `attachment_count`, age in hours
 and `new_since_last_look` for each pending brief, oldest first. Reading a brief or
@@ -1276,9 +1330,9 @@ request. Repeating the upgrade never schedules a second review.
 
 ## Handles
 
-The MCP server exposes these tools, and each client's role token decides which ones it can call. Tools record control state by appending events. The projector writes the index. Configuration lives in the instance's private TOML file.
+The MCP server exposes these tools, and each client's credential decides which ones it can call. Tools record control state by appending events. The projector writes the index. Configuration lives in the instance's private TOML file.
 
-The MCP roles are **chief** (the interactive Claude session you talk to), **research** (background Claude or Codex and read-only interactive Codex), **shaper**, **reviewer** and **compactor**. The Codex compactor uses a subset of the same registered tools through the local worker. The implementer and completion model have no sm token or tools. The dispatcher and harvester call the core library directly.
+The MCP roles are **chief** (the interactive Claude session you talk to), **research** (background Claude or Codex and read-only interactive Codex), **shaper**, **reviewer**, **compactor** and **implementer**. The Codex compactor uses a subset of the same registered tools through the local worker. The [implementer grant](#hand-ins-from-implementers) limits both discovery and execution to six lookups and one submission tool. Only the reduced views described there apply to that role. The completion model has no sm token or tools. The dispatcher and harvester call the core library directly.
 
 Role checks apply to reads and writes. The chief is your right hand for the project. It reads all control state, brings recent work into discussions about direction and uses your direction and taste to help coordinate the agents. You can move between asking for a fix and thinking through the underlying problem in the same conversation. The chief captures intake when you ask or when concrete work clearly emerges. While you're exploring, it can offer to capture a thought. It records decisions, tension answers and lesson closures only on your explicit word.
 
@@ -1415,9 +1469,11 @@ event and include the recorded `completion` fields `summary`, `changes`, `decisi
 `follow_ups` and `attention_reason` when present. Keep the outcome intact even
 when it takes the result over the usual 2 KiB.
 
-All roles default to `view="full"`. Use it to review a brief, read a PR feedback
-reply or check a guidance receipt. The separate `full=true` flag expands source
-items in this view only. Reject other view names with both choices.
+The default is `view="full"`. The chief uses it to review a brief, read a PR
+feedback reply or check a guidance receipt. The separate `full=true` flag expands
+source items in this view only. The [implementer grant](#hand-ins-from-implementers)
+limits both views and ignores requests for expanded data. Reject other view
+names with both choices.
 
 `item_list` and `packet_list` return `items` or `packets` in ascending creation
 sequence, `total` across all matching pages and `next_after`. Keep the filters and
@@ -1430,8 +1486,7 @@ to page through it. `full=true` expands a page without changing membership.
 #### Chief MCP page budgets
 
 Apply `read_limits.py` at the chief MCP boundary, including investigator reads.
-The CLI, Mac snapshots, research, shaper, reviewer and compactor keep their own
-contracts. Each paged read returns up to 24 KiB of JSON, measured with indentation
+Other roles, the CLI and Mac snapshots keep their own contracts. Each paged read returns up to 24 KiB of JSON, measured with indentation
 and Unicode escaping. Keep filters and pass `next_after` unchanged as `after` until
 null. A row limit is an upper bound. Lists include `total` across the filter.
 Use 20 rows by default (50 for follow-ups) and at most 50.
@@ -1492,18 +1547,19 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `research_get(id, after?)` | chief | Read the full question and report, agent, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | background research only | Submit the bounded report for the active assignment |
 | `intake_add(text, refs?, labels?)` | chief | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
-| `handin_get(id, after?)` | chief, research | Read an outside brief in full, including its review state, attachment metadata and available paths |
+| `handin_submit(summary, body)` | implementer | Submit a pending brief for the active packet and return its receipt ID |
+| `handin_get(id, after?)` | chief, research | Read a brief in full, including its review state, attachment metadata and available paths |
 | `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain unpinned files for 30 days |
 | `handin_reference(id, note?)` | chief | On Justin's word, file a pending brief as a private reference source |
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list(limit?, after?)` | chief, research | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending outside briefs, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
-| `item_list(state?, label?, after?, limit?, full?)` / `item_get(id, after?)` | chief, shaper, research | List intake previews with state, labels and hold dates. Full reads include text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states |
-| `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research | read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default |
-| `packet_get(id, full?, after?, view?)` | all MCP roles | Read by full id or handle. Use `view="current"` for progress and merge outcomes. The default includes the full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
-| `packet_list(state?, after?, limit?, full?)` | chief, shaper, compactor, research | Page through unfinished packets or a single state. Use `full=true` for detailed summaries including decision notes |
+| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending hand-ins, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Both background and interactive research preserve all cursors. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `item_list(state?, label?, after?, limit?, full?)` / `item_get(id, after?)` | chief, shaper, research, implementer | List intake previews with state, labels and hold dates. Full reads include text, refs, labels, state, disposition note (hold or drop reason, or subsume rationale), revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states. Implementers get the [limited intake view](#hand-ins-from-implementers) |
+| `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research, implementer | Read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default. Implementers can only read open questions and get no follow-ups |
+| `packet_get(id, full?, after?, view?)` | all MCP roles | Read by full id or handle. Implementers get the [limited packet view](#hand-ins-from-implementers). Other roles use `view="current"` for progress and merge outcomes. The default includes the full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
+| `packet_list(state?, after?, limit?, full?)` | chief, shaper, compactor, research, implementer | Page through unfinished packets or a single state. Use `full=true` for detailed summaries including decision notes. Implementers get previews only |
 | `packet_decide(id, decision, note?, execution?, implementer?, route?)` | chief | On Justin's explicit word, record `go` or `no_go` on a proposed, discuss or deferred packet, `discuss` on a proposed or deferred packet, `defer` on a proposed or discuss packet, or `undefer` on a deferred packet. Go accepts an execution override and either a route name or explicit implementer settings. Returns the packet's handle and title, which the chief repeats back |
 | `packet_route(id, implementer?, route?)` | chief | On Justin’s word, replace or clear implementer settings on a proposed, discuss or deferred hand-off before go. |
 | `packet_prioritize(id, urgent?, before?)` | chief | On Justin’s word, set or clear urgency or move the packet immediately before another. Both packets must be approved and unstarted. A move adopts the target’s urgency. Returns the ordered queue with handles, titles, urgency and any waiting parent. |
@@ -1520,7 +1576,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
 | `followup_list(limit?, after?)` | chief, research | follow-ups banked in merged packets' completion records, newest first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | New shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted outside briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
+| `shaper_context()` | shaper | New shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?)` | shaper | packet_proposed moves items to in_packet. Mark shared items partial on every packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens items without another live part. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
@@ -1536,11 +1592,11 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `item_drop(id, reason)` | chief | On Justin's explicit word, append item_dropped with his nonblank reason for retiring an open or held item |
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
-| `context_read(path?, history?, after?)` | all MCP roles | Read the generated index or a document and the current context version. Set `history=true` for the index change log or full revisions at that path, including deletions. |
+| `context_read(path?, history?, after?)` | chief, shaper, reviewer, compactor, research | Read the generated index or a document and the current context version. Set `history=true` for the index change log or full revisions at that path, including deletions. |
 | `context_write(path, content, description?, provenance?, source_ids?)` | chief | On Justin's word, create or replace the complete Markdown. Supply the index description for a new tier-2 document. |
 | `context_delete(path, provenance?, source_ids?)` | chief | On Justin's word, remove the document and its index entry. |
 | `context_bind(enabled?)` | chief | On Justin's word, bind this clone to its context folder. Pass false to unbind. |
-| `wiki_read(path?, after?)` | all MCP roles | the index page with no path, else that page |
+| `wiki_read(path?, after?)` | chief, shaper, reviewer, compactor, research | the index page with no path, else that page |
 | `direction_write(content)` | chief | page_written for direction.md in Justin's words on his request. Adds its index link in the same transaction if needed. |
 | `wiki_gap(missing, found_at, page?)` | chief, shaper | Record a missing fact, where it was found and the suggested page in `gap_reported`. |
 | `wiki_pending()` | compactor | completion deltas and reported gaps awaiting ingestion |
@@ -1558,7 +1614,7 @@ Each role has a defined trigger, input and output.
 | Chief | interactive Claude session on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, managed service status and logs, public web sources, focused investigator reports on code or state, context candidates | context candidates, intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions on open and merged PRs and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
 | Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, hold coming due by work or date, pending hold review, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a freed lane or a parent making a waiting child eligible, with a 5-minute fallback timer | pending replies, approved packets, in-flight state | packet_queued, run_started, run_recorded; launches the implementer; finds the run's worktree and the PRs on the branches made in it; pr_opened or pr_merge_blocked, else run_blocked with the agent's last message or run_failed on a harness failure |
-| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body, Justin's decision note and kickoff guidance; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off |
+| Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body, Justin's decision note and kickoff guidance; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off, plus optional hand-ins from unattended Codex turns |
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
 | Background research | `claude -p` or an ephemeral Codex app-server thread | one chief question, picked up on the minute | scoped sm and code reads, hand-in text and metadata, public web | the assigned question’s report |
 | Lesson reviewer | `claude -p` with `prompts/reviewer.md` | weekly, with eligible lessons | lessons, packets, later events, wiki and sm guidance | lesson proposals |
@@ -1760,7 +1816,7 @@ there is no assessment. Read and replay records without the field as stored.
 
 sm keeps three kinds of material separate.
 
-- **Sources** include conversations, outside hand-ins and research reports. They may contain private details and stay inside sm.
+- **Sources** include conversations, hand-ins and research reports. They may contain private details and stay inside sm.
 - **Project context** is Justin's authored intent for every agent working on the project. It covers the product and audience, product principles and attitudes, release vision, architecture direction and feel. Only the chief writes it on Justin's explicit word. Check privacy before publishing. Documents stand on their own even if every source disappears. Agents can propose edits through hand-ins.
 - **Wiki** is sm's internal picture of how the code works today. The compactor maintains it and never authors context. The chief maintains the internal `direction.md` page for working preferences and experiments. sm never migrates that page automatically.
 
@@ -1912,8 +1968,8 @@ alerts in this release. The bar stays the same.
 
 ### Wiki layout
 
-- `index.md` describes the project and its current priority, with one line per maintained page. Every role reads it. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
-- `direction.md` records Justin's **Standing principles** and **Attitudes** about working with sm, including routes, syncs and delegation. **Experiments** record what to try, for how long and how to judge it. On the first write the chief includes these three headings even if some are empty. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. Every role can use `wiki_read` to read it.
+- `index.md` describes the project and its current priority, with one line per maintained page. Roles with wiki access start there. The index is permanent. When the compactor deletes an obsolete topic, it removes the index line in the same publish.
+- `direction.md` records Justin's **Standing principles** and **Attitudes** about working with sm, including routes, syncs and delegation. **Experiments** record what to try, for how long and how to judge it. On the first write the chief includes these three headings even if some are empty. The chief reads the page in direction conversations and the shaper consults it when judging fit and timing. Justin supplies the first entry and owns every edit through the chief. The chief's write records a normal `page_written` and ensures the index links to it. The chief, shaper, reviewer, compactor and research roles can read it with `wiki_read`.
 - `architecture/<area>.md`: how each area works now.
 - `decisions.md` explains current choices and why alternatives were rejected.
 - `open-questions.md` describes open tensions and known unverified points.
@@ -2024,7 +2080,7 @@ the list. Each row names its project. Show the newest first within each priority
   A queued answer leaves immediately. Combine simultaneous problems on one packet
   into a single row. Match the service board for automatic rollbacks.
 - Next show decisions on proposals and human-owned discussions, due syncs, pending
-  outside hand-ins and open shaper questions. Include fast-lane flags and reproposals
+  hand-ins and open shaper questions. Include fast-lane flags and reproposals
   that withdrew go. Skip conditional go and discussions waiting on the shaper. A
   question for the same packet and stop as a blocked row appears only on that row.
   Keep **Older shaper questions** visible in a quieter section after seven days.
@@ -2053,7 +2109,9 @@ the complete current rows for waiting and actionable sequences, current service
 failure, open tensions and pending hand-ins. Combine it with `attention` for
 Work problems. These rows have the notice shape and can predate the cursor.
 Tensions and hand-ins include a `reference` ID, title or summary and `detail`
-(question preview or source). Exclude hand-in bodies and files. Keep these additions
+(question preview or source). Show an optional `source_packet` handle, title and
+PR as plain text on each hand-in. Keep `packet_id` null so several briefs from
+the same packet stay separate and expand for review. Exclude hand-in bodies and files. Keep these additions
 out of arrivals, banner selection and chief delivery. Older clients ignore them.
 For minis without the list, reconcile saved requests and actionable rows by
 sequence, fetching missing events separately without replaying arrivals. Use
@@ -3239,7 +3297,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 ### Safety and durability
 
 - The MCP server binds to localhost only.
-- During implementation the agent works in its packet worktree with write access to the codeline’s shared Git metadata, including refs and repository configuration. After merge the agent has only the private file reader. Neither path receives an instance token or sm control tools.
+- During implementation the agent works in its packet worktree with write access to the codeline’s shared Git metadata, including refs and repository configuration. Unattended Codex hand-offs can use the temporary [implementer grant](#hand-ins-from-implementers). A new question after merge has only the private file reader. Neither path receives an instance role token.
 - `sm backup` runs SQLite's online backup nightly to a second location off the machine.
 - `sm rebuild-index` and `sm verify` (replay the log and compare with the live index) catch projector bugs.
 - The mini must not sleep, and the launchd services must start at login after a reboot.
@@ -3259,6 +3317,7 @@ shape-manipulator/
     store.py           # event log: append, read by cursor, transactions
     projector.py       # event -> index updates; full replay
     core.py            # the handles as plain functions, with role checks
+    implementer_tools.py # temporary hand-off keys and local inbox adapter
     mcp_server.py      # thin MCP layer over core.py
     dispatch.py        # dispatcher
     harvest.py         # harvester
