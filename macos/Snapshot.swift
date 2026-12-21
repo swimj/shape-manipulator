@@ -6,6 +6,11 @@ enum NoticeClass: String, Codable {
 }
 
 struct InboxNotice: Codable, Equatable {
+    struct SourcePacket: Codable, Equatable {
+        let handle, title: String
+        let pr_url: String?
+    }
+
     let seq: Int
     let ts, kind, project, line: String
     let packet_id, handle, title: String?
@@ -14,6 +19,7 @@ struct InboxNotice: Codable, Equatable {
     var actionable: Bool? = nil
     var decision_seq: Int? = nil
     var detail, reference: String?
+    var source_packet: SourcePacket?
 }
 
 struct NoticePage: Decodable {

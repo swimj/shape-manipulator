@@ -173,7 +173,7 @@ def test_undeclared_service_tools_are_hidden_and_refused(server):
     cfg, core = server
     service = {"service_status", "service_logs", "service_deploy", "service_restart", "service_rollback"}
     tools = call(cfg, "shaper", "__list__")
-    assert {t.name for t in tools.tools} == set(HANDLES) - service - {"diagnostic_list", "diagnostic_call"}
+    assert {t.name for t in tools.tools} == set(HANDLES) - service - {"diagnostic_list", "diagnostic_call", "handin_submit"}
     before = core.store.max_seq()
     for name in service:
         result = call(cfg, "chief", name)
@@ -1012,7 +1012,7 @@ def test_chief_reviews_outside_briefs_before_shaping(tmp_path, capsys):
         assert [h["id"] for h in inbox()] == [first]
         assert not read("shaper", "shaper_context")["new_events"]
         item = read("chief", "handin_accept", id=first, text="Measure feed latency")["id"]
-        assert inbox() == [] and "Handed in from outside" not in board()
+        assert inbox() == [] and "Pending hand-ins" not in board()
         assert call(cfg, "chief", "handin_accept", {"id": first}).is_error
         assert call(cfg, "chief", "handin_accept", {"id": second}).is_error
         assert call(cfg, "chief", "handin_dismiss", {"id": first, "reason": "Late"}).is_error

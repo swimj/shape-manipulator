@@ -24,7 +24,7 @@ from uuid import UUID
 
 import tomlkit
 
-from . import chief_config, command_log, config, feedback_reply, handin_files, lessons, project_context, upgrade_pending
+from . import chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context, upgrade_pending
 from .core import (
     APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, RoleError, available_handles,
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
@@ -246,12 +246,14 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         out.append("")
     inbox = pending_handins(store, store.get_cursor("chief:status"), datetime.now(UTC))
     if inbox:
-        out.append("Handed in from outside")
+        out.append("Pending hand-ins")
         for handin in inbox:
             new = " · new since chief's last look" if handin["new_since_last_look"] else ""
             count = handin["attachment_count"]
             files = f" · {count} attachment{'s' if count != 1 else ''}" if count else ""
             out.append(f"  {handin['id']}  {handin['summary']}  ({handin['source']}, {handin['age_hours']:g}h ago{files}{new})")
+            if packet := handin.get("source_packet"):
+                out.append(f"      {handins.caption(packet)}")
         out.append("")
     if sources := reference_sources(store):
         out.append("Reference sources")
@@ -259,6 +261,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             pin = " · pinned" if source["pinned"] else ""
             cited = f" · {n(source['citations'], 'citation')}" if source["citations"] else ""
             out.append(f"  {source['id']}  {source['summary']}{pin}{cited}")
+            if packet := source.get("source_packet"):
+                out.append(f"      {handins.caption(packet)}")
         out.append("")
     if threads := list_threads(store, cfg.name, since=store.get_cursor("chief:research"), peek=True):
         out.append("Interactive research")
@@ -1933,7 +1937,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_config)
 
     status_help = ("Show work that needs you, deferred packets, open PR stacks, waiting dependencies, "
-                   "answered hand-offs waiting to resume, outside hand-ins and lesson proposals.")
+                   "answered hand-offs waiting to resume, pending hand-ins and lesson proposals.")
     p = command("status", "one instance", "show open work and what needs you", description=status_help)
     p.add_argument("--json", action="store_true", help="the chief's raw status digest")
     p.set_defaults(func=cmd_status)

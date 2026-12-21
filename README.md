@@ -333,6 +333,14 @@ has its own total, such as `default · gpt-6.3-astra/high`. Answers that need no
 and all post-merge questions contribute tokens but don't count as rework. A missing model or effort appears
 as `unverified`. Add `--json` for packet-level data and totals.
 
+### Findings from a hand-off
+
+An unattended Codex hand-off can check for related intake, packets and open
+questions and send up to three briefs to your Inbox across its runs. Look for
+the source packet and its PR in Inbox or `sm status`. Review the brief with Chief.
+Only accepting it creates intake. Manual checks stay in the PR description,
+and questions that block the work still wait for your answer.
+
 ### Hand a thread’s findings to the chief
 
 From a shape-manipulator checkout on the mini, install the shared skill for the agents

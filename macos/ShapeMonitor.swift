@@ -1868,6 +1868,13 @@ private struct InboxView: View {
                 Text(verbatim: [notice.handle, title].compactMap { $0 }.joined(separator: " · "))
                     .lineLimit(isOpen ? nil : 2)
             }
+            if let source = notice.source_packet {
+                Text(verbatim: "\(source.handle) · \(source.title)")
+                    .font(.callout).foregroundStyle(.secondary)
+                if let pr = source.pr_url {
+                    Text(verbatim: pr).font(.caption).textSelection(.enabled)
+                }
+            }
             if isOpen {
                 if let detail = notice.detail {
                     Text(verbatim: detail).fixedSize(horizontal: false, vertical: true)

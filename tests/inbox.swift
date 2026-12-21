@@ -341,3 +341,29 @@ let routine = ["packet_proposed", "packet_revised", "pr_opened", "packet_merged"
 }
 let finished = NoticeArchive(through: 4, notices: routine, waiting: [])
 precondition(finished.items(for: b, now: now).isEmpty)
+
+// Keep separate, unread briefs from the same packet with or without a PR.
+let submissions = try JSONDecoder().decode([InboxNotice].self, from: Data(#"""
+[{"seq":80,"ts":"2026-12-11T10:00:00Z","kind":"handin_received","project":"a","line":"Hand-in",
+  "title":"[plain](file:///tmp)","class":"needs_reply","reference":"hin_a",
+  "source_packet":{"id":"pkt_a","handle":"abc","title":"Feed","pr_url":null}},
+ {"seq":81,"ts":"2026-12-11T10:01:00Z","kind":"handin_received","project":"a","line":"Hand-in",
+  "title":"<plain>","class":"needs_reply","reference":"hin_b",
+  "source_packet":{"id":"pkt_a","handle":"abc","title":"Feed","pr_url":"https://github.com/demo/example/pull/1"}}]
+"""#.utf8))
+let handinDirectory = directory.appending(path: "handins")
+let handinStore = NoticeStore(directory: handinDirectory)
+let beforePR = try await handinStore.append(
+    NoticePage(through_seq: 80, has_more: false, notices: [], waiting_seqs: [], needs_you: [submissions[0]]), for: a)
+let initialRow = beforePR.items(for: a, now: Date())[0]
+precondition(initialRow.notice.source_packet?.handle == "abc" && initialRow.notice.source_packet?.pr_url == nil)
+var afterPR = submissions
+afterPR[0].source_packet = submissions[1].source_packet
+_ = try await handinStore.append(
+    NoticePage(through_seq: 82, has_more: false, notices: [], waiting_seqs: [], needs_you: afterPR), for: a)
+let savedHandins = try await NoticeStore(directory: handinDirectory).load(a)
+let rowsFromPacket = savedHandins.items(for: a, now: Date())
+precondition(rowsFromPacket.count == 2 && rowsFromPacket.allSatisfy { $0.notice.packet_id == nil && !$0.read })
+precondition(rowsFromPacket.allSatisfy { $0.notice.source_packet?.pr_url == "https://github.com/demo/example/pull/1" })
+precondition(rowsFromPacket.last?.id == initialRow.id)
+precondition(rowsFromPacket.last?.notice.title == "[plain](file:///tmp)")

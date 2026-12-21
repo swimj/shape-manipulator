@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import chief_events, cli, codex_app, completion, feedback_reply, pr_feedback, routes
+from shape_manipulator import chief_events, cli, codex_app, completion, feedback_reply, implementer_tools, pr_feedback, routes
 from shape_manipulator.codex_app import AppServer
 from shape_manipulator.core import HandleError, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet
@@ -53,6 +53,11 @@ class FeedbackServer:
         thread = self.packet["thread_id"]
         if params.get("ephemeral"):
             return settings
+        if method == "config/read":
+            return {"config": {}}
+        if method == "mcpServerStatus/list":
+            return {"data": [{"name": implementer_tools.SERVER, "runtimeStatus": "connected",
+                              "tools": sorted(implementer_tools.TOOLS)}]}
         if method == "thread/list":
             return {"data": [{"id": thread}] if self.archive.exists() else []}
         assert params["threadId"] == thread
@@ -61,6 +66,7 @@ class FeedbackServer:
         elif method == "thread/archive":
             self.archive.touch(exist_ok=False)
         elif method == "thread/resume":
+            self.inbox = params["config"]["mcp_servers.sm_implementer"]
             assert not self.archive.exists()
             wt = Path(self.packet["worktree"])
             assert Path(params["cwd"]) == wt
@@ -136,6 +142,14 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
     last_message = report(outcome, reply)
 
     def on_start(prompt):
+        from shape_manipulator.mcp_server import RoleTokenVerifier
+
+        path = Path(server.inbox["args"][-1])
+        caller = RoleTokenVerifier(cfg, core).caller(json.loads(path.read_text())["token"])
+        assert caller.implementer.run_id == server.receipt
+        receipt = core.handin_submit(caller, "Follow-up", "Another label is unclear")
+        source = core.handin_get(CHIEF, receipt["id"])["source_packet"]
+        assert source["id"] == pid and source["run_id"] == server.receipt and source["pr_url"] == packet["pr_url"]
         assert prompt.startswith(message + "\n\n")
         assert packet["pr_url"] in prompt and packet["branch"] in prompt
         assert "--force-with-lease=refs/heads/" + packet["branch"] + ":" + packet["pr_head"] in prompt
@@ -181,6 +195,7 @@ def test_feedback_turn(handoffs, archive_codex, monkeypatch, policy, push, disco
 
     server.server.next_message.side_effect = activity
     assert "verifying" in dispatch()
+    assert not list(home.glob("mcp-implementer-*.json"))
     core.store.rebuild_index()
     job = core._packet(pid)["restack_job"]
     assert (job["turn_id"], job["outcome"], job["reply"]) == ("revision", outcome, reply)

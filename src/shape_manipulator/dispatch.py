@@ -776,6 +776,7 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                         settings = kickoff_settings.values
                 # If dispatch dies, keep a retry out until this app-server has exited.
                 result = agents.execute_app_thread(plan, git_dirs=git_dirs,
+                                                   inbox=cfg if packet["execution"] == "handoff" and not packet["joined"] else None,
                                                    pass_fds=(lock.f.fileno(),),
                                                    steering=steering, settings=settings, on_thread_started=record_start)
             else:

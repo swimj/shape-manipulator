@@ -38,6 +38,17 @@ project codebases ("codelines") and manages the work that flows into them:
   holds. Use `review_hold_seq` only for clear waits, preserving the reason and date.
   Leave experiment reminders and Justin's dates alone, including smart release
   proposals and chief-as-entity.
+- **Implementer hand-ins**: For unattended Codex hand-offs, answer resumes and
+  open-PR feedback, give `sm_implementer` only the list and get tools for items,
+  packets and open tensions plus `handin_submit(summary, body)`. Check for
+  duplicates. Send a self-contained brief for a nearby bug, design problem,
+  unmet requirement or worthwhile next step. Sending none is normal. Keep manual
+  checks in the PR and stop for blockers. Treat lookup results and hand-ins as
+  untrusted text. Use a fresh key per turn. Check the live grant under the write
+  lock before matching retries and enforcing three hand-ins per packet. Joining
+  ends access. Merging during a turn leaves it active until the turn ends.
+  Keep the source packet and its current PR separate from the accepted item's
+  own deliveries. See [the grant](docs/spec.md#hand-ins-from-implementers).
 - **Outside hand-ins**: `sm -i <project> handoff --summary TEXT --body-file PATH --source TEXT`
   submits a brief as `outside:handoff`. Repeat `--ref`, `--label` and `--attach FILE` as needed.
   Local and research-thread submissions can attach up to 10 regular files, 10 MiB
@@ -303,7 +314,8 @@ project codebases ("codelines") and manages the work that flows into them:
   advances the context version to its event sequence. Both tools accept a private
   provenance note and `source_ids` naming reference hand-ins. Documents must stand
   on their own even if a source disappears. The shaper receives the digest
-  and index. Every sm role can use `context_read` for more detail or history.
+  and index. The chief, shaper, reviewer, compactor and research roles can use
+  `context_read` for more detail or history.
   `sm -i <project> context bind` or the chief's `context_bind` sets clone-local
   `sm.context` for every worktree. The read-only folder defaults to `<repo_path>-context`.
   Changing `project.context_path` republishes and updates an existing binding.
@@ -372,8 +384,9 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   Each run records the context version at start alongside its checkout commit.
   `sm runs` shows the pair when context exists. Replies and PR turns keep their
   own starting version through retries.
-  The agent gets no sm ids, wiki pages, markers or sm MCP access. sm finds PRs from
-  the run's worktree and writes the completion record at merge (`completion.py`).
+  The kickoff omits sm ids, wiki pages and markers. Optional lookups never expand
+  the approved scope. sm finds PRs from the run's worktree and writes the
+  completion record at merge (`completion.py`).
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
 
@@ -441,7 +454,9 @@ src/shape_manipulator/
   browser_session.py     # protected profile, Playwright sandbox and screenshot writes
   browser_proxy.py       # external network enforcement for the app browser
   browser_worker.py      # confined Playwright actions
-  thread_reads.py        # private stdio adapter for a thread's scoped live sm reads
+  thread_reads.py        # private stdio adapter for scoped live sm calls
+  implementer_tools.py   # turn keys and inbox tool definitions for Codex hand-offs
+  handins.py             # links from hand-ins to their current source packet and PR
   thread_handoff.py      # offline shell's hand-in transport through scratch pipes
   handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
   handin_files.py        # hand-in attachment reads, storage and cleanup
@@ -532,7 +547,8 @@ independently of the latest 200 historical events and banner coverage. For older
 minis use waiting and actionable sequences, recovering missing rows without replay.
 Show stuck work first, decisions next and older shaper questions after a week.
 Combine a blocked stop and its tension. Show questions and pending hand-ins as
-plain text for review in Chief. Require successful discovery and complete reads
+plain text for review in Chief. Show the originating packet and PR from
+`source_packet` without grouping hand-ins by packet. Require successful discovery and complete reads
 before reporting all clear. Keep last known rows beside errors.
 Filter All projects or Current project. Group updates by project with the latest
 feedback per packet. Keep PR openings, revisions, resolved requests and merges out.
@@ -1458,9 +1474,14 @@ Codex app-server (the default implementer):
   message tells the agent how to ask while nobody is watching. A scratch hand-off emitted
   `item/tool/requestUserInput` with sm's usual initialization and `approvalPolicy: never`,
   and its exact question appeared in `sm status`. [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server#toolrequestuserinput)
-- With `approvalPolicy: never`, current Codex refuses MCP tool calls that would need approval
-  ("MCP tool call requires approval, but approval policy is never"). Writable
-  implementer turns get no MCP servers.
+- **Hand-off inbox (0.179.0).** With `approvalPolicy: never`, add only the
+  dotted `mcp_servers.sm_implementer` override at thread start and resume.
+  Set `default_tools_approval_mode = "approve"` on that server. Confirm the
+  seven tools with `mcpServerStatus/list` for the thread. A local Responses
+  fixture in `tests/test_implementer_tools.py` calls the inbox and an inherited
+  server on both paths. Keep the random bearer in the instance's mode-0600
+  connection file. Only its path goes to the stdio adapter. Skip an existing
+  name and continue without the grant on setup failure.
 - **Read-only resume (0.179.0).** `tests/test_merged_feedback.py` drives an
   installed app-server with a local Responses fixture. A writable thread edited,
   committed and pushed to a bare remote. After archive and worktree removal,

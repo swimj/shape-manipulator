@@ -32,6 +32,8 @@ def worker(world, monkeypatch):
 
 def start(method):
     return {
+        "config/read": {"config": {}},
+        "mcpServerStatus/list": {"data": []},
         "thread/start": {"thread": {"id": "thread"}, "model": "test", "reasoningEffort": "low"},
         "thread/name/set": {},
         "turn/start": {"turn": {"id": "turn"}},
@@ -86,7 +88,7 @@ def test_requests_on_both_sides_of_run_start(worker, monkeypatch, mode):
 
         attempts = pool.submit(after_start)
 
-        def request(method, params):
+        def request(method, params, **kwargs):
             if method == "thread/start":
                 # The plan exists, but the run has not been recorded.
                 p = chief._packet(pid)
@@ -167,7 +169,7 @@ def test_failure_only_counts_kickoff_if_turn_was_accepted(worker, stage):
     pid = approve(core)
     core.guidance_add(CHIEF, pid, "Measure twice")
 
-    def request(method, params):
+    def request(method, params, **kwargs):
         if method == stage:
             raise codex_app.AppServerError("thread refused")
         return start(method)
@@ -198,7 +200,7 @@ def test_reclaim_keeps_guidance_and_approval_order(worker, interruption):
     tasks = []
     opened = []
 
-    def request(method, params):
+    def request(method, params, **kwargs):
         if method == "thread/start" and not opened:
             opened.append(method)
             if interruption == "restart":
@@ -247,7 +249,7 @@ def test_failed_kickoff_settles_held_steer_and_never_repeats_uncertain_delivery(
     accepted = []
     attempts = []
 
-    def request(method, params):
+    def request(method, params, **kwargs):
         if not attempts and method == "thread/name/set":
             core.guidance_add(CHIEF, pid, "Too early for a turn")
             if failure == "crash":
@@ -375,7 +377,7 @@ def test_harvest_includes_only_received_guidance_once(worker):
     withdrawn = core.guidance_add(CHIEF, pid, "Omitted")
     core.guidance_withdraw(CHIEF, pid, withdrawn["seq"])
 
-    def request(method, params):
+    def request(method, params, **kwargs):
         if method == "turn/start":
             core.guidance_add(CHIEF, pid, "During turn")
         return start(method)

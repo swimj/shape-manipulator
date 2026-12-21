@@ -579,6 +579,7 @@ class Restack:
                 plan.reply = codex_app.ReplyTurn(p["thread_id"], job["previous_turn"], job["run_id"])
             return agents.execute_app_thread(
                 plan, git_dirs=self.project.git_writable_roots(wt, self.cmd),
+                inbox=cfg if feedback else None,
                 network_access=bool(job.get("agent_push")),
                 settings=implementer.resume_settings(cfg, self.store, self.home, p, plan),
                 pass_fds=pass_fds)
