@@ -52,7 +52,13 @@ def _checkpoint(store: Store, model: str) -> dict:
     # Never skip over a fallback, a Claude merge or a legacy event to find
     # an older thread. Its picture of the project would have a gap.
     last = store.query_one("SELECT seq, payload FROM events WHERE kind='packet_merged' ORDER BY seq DESC LIMIT 1")
-    prior = json.loads(last["payload"]).get("completion_thread") if last else None
+    payload = json.loads(last["payload"]) if last else {}
+    # Codex can replay the original developer instructions on the first resume
+    # even with the new turn schema. Seed once for threads that mixed follow-ups.
+    record = payload.get("completion")
+    if not isinstance(record, dict) or "hand_checks" not in record:
+        return {}
+    prior = payload.get("completion_thread")
     if not isinstance(prior, dict) or prior.get("model") != model:
         return {}
     if not all(isinstance(prior.get(k), str) and prior[k] for k in ("id", "turn_id")):

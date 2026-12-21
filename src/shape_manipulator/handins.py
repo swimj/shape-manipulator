@@ -8,6 +8,12 @@ SOURCE_PACKET = """(
     FROM packets p WHERE p.id=json_extract(e.payload, '$.packet_id')
 ) AS source_packet"""
 
+# Include reviewed receipts across all runs of this packet.
+PACKET_RECEIPTS = """
+    SELECT h.id, h.summary, h.body FROM handins h JOIN events e ON e.seq=h.created_seq
+    WHERE json_extract(e.payload, '$.packet_id')=? ORDER BY h.created_seq
+"""
+
 WITH_SOURCE = f"""(
     SELECT h.*, e.ts AS received_at, json_extract(e.payload, '$.attachments') AS attachments, {SOURCE_PACKET}
     FROM handins h JOIN events e ON e.seq=h.created_seq

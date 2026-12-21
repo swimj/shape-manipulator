@@ -1009,10 +1009,7 @@ class Core:
         grant = caller.implementer
         assert grant is not None
         payload = _handin_payload(summary, "Codex hand-off", _nonempty(body, "body").encode(), [], [])
-        receipts = self.store.query("""
-            SELECT h.id, h.summary, h.body FROM handins h JOIN events e ON e.seq=h.created_seq
-            WHERE json_extract(e.payload, '$.packet_id')=?
-        """, (grant.packet_id,))
+        receipts = self.store.query(handins.PACKET_RECEIPTS, (grant.packet_id,))
         for row in receipts:
             if (row["summary"], row["body"]) == (summary, body):
                 return {"id": row["id"]}
@@ -1493,7 +1490,7 @@ class Core:
                 "SELECT payload FROM events WHERE subject=? AND kind='packet_merged' ORDER BY seq DESC LIMIT 1",
                 (p["id"],))
             record = json.loads(row[0]).get("completion") if row else None
-            fields = ("summary", "changes", "decisions", "follow_ups", "attention_reason")
+            fields = ("summary", "changes", "decisions", "hand_checks", "follow_ups", "attention_reason")
             entry["completion"] = {k: v for k, v in record.items() if k in fields} if isinstance(record, dict) else {}
         entry["more"] = ("Use packet_get(id, full=true) for unshortened text, brief, rationale, source items, "
                          "notes, amendments, guidance, steers and PR feedback.")
@@ -1799,8 +1796,7 @@ class Core:
 
     @handle("chief", "research")
     def followup_list(self, caller: Caller, limit: int = MAX_ROWS) -> list[dict[str, Any]]:
-        """Follow-ups banked from merged work, newest first. They don't go to intake: Justin
-        reviews them with the chief, and any worth doing become intake in his words."""
+        """Missed requirements and historical follow-ups as recorded, newest first."""
         _require(isinstance(limit, int) and limit > 0, "limit must be a positive integer")
         out: list[dict[str, Any]] = []
         for e in reversed(self.store.events(kinds=["packet_merged"])):

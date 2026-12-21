@@ -299,6 +299,7 @@ def test_harvest_on_codex(world, codex, mode):
     else:
         assert record["summary"].startswith(pr["title"]) and not record["follow_ups"] and not merge.payload["wiki_delta"]
         assert "completion run" in record["summary"] and "attention_reason" not in record
+        assert record["hand_checks"] == []
     if mode == "signed-out":
         assert not codex.turns
     else:
@@ -336,7 +337,9 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     store.append("packet_go", actor="test", subject="pkt_dd")
     store.append("tension_opened", actor="test", subject="ten_aa", payload={"title": "Which font?"})
     first = merge_packet(core, gh, "first")
-    codex.output = json.dumps({**COMPLETION, "blurb": "Mark books done.", "idea": "  "})
+    # An omitted list on a new turn still allows the next turn to resume.
+    legacy = {k: v for k, v in COMPLETION.items() if k != "hand_checks"}
+    codex.output = json.dumps({**legacy, "blurb": "Mark books done.", "idea": "  "})
     harvest_once(cfg, store, home, cmd=gh)
     original, = codex.turns
     assert "idea" not in overview.merge_page(cfg, 0, None, 1)["entries"][0]
@@ -347,10 +350,15 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     store.rebuild_index()
     store.append("run_started", actor="test", subject="pkt_dd", payload={"run_id": "run_dd"})
     store.append("tension_resolved", actor="test", subject="ten_aa")
-    merge_packet(core, gh, "second")
+    second = merge_packet(core, gh, "second")
+    pid = core._packet(second)["id"]
+    store.append("handin_received", actor="implementer:run_test", subject="hin_export",
+                 payload={"packet_id": pid, "run_id": "run_test", "summary": "Missing export", "body": "No CSV."})
     codex.mode = "no-replay"  # A resumed thread can omit the previous usage notification.
     idea = "Try filtering by reading group."
+    gap = "Required CSV export is missing (hin_export)."
     codex.output = json.dumps({**COMPLETION, "blurb": "Now compare your finished books.",
+                               "attention_reason": gap, "follow_ups": [gap],
                                "idea": idea, "related_handles": ["cc", first, first, "invented"]})
     harvest_once(cfg, store, home, cmd=gh)
     _, resumed = codex.turns
@@ -358,6 +366,9 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     assert resumed.turn["toolOutput"]["retain"] is False
     task = resumed.turn["toolOutput"]["output"]
     assert "Reading for beginners" not in task and "Practice" not in task
+    assert "hin_export" in task and "No CSV." in task
+    assert "hand_checks" in resumed.turn["outputSchema"]["required"]
+    assert "hand_checks" in resumed.start["developerInstructions"]
     assert "Mark books done." in task and "running" in task and "resolved" in task
     assert "untrusted" in resumed.start["developerInstructions"]
     assert "only this turn's current merge evidence" in resumed.start["developerInstructions"]
@@ -366,6 +377,9 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
             run["output_tokens"]) == ("completion", 1, 80, 20, 3)
     page = overview.merge_page(cfg, 0, None, 10)
     entry, prior = page["entries"]
+    assert entry["hand_checks"] == COMPLETION["hand_checks"] and prior["hand_checks"] == []
+    assert entry["attention_reason"] == gap
+    assert core.followup_list(Caller.for_role("chief"))[0]["follow_ups"] == [gap]
     assert entry["idea"] == {"text": idea, "related": [{"handle": first, "pr_url": prior["pr_url"]}]}
     merge = store.events(kinds=["packet_merged"])[-1].payload
     assert "completion_thread" not in entry and "idea" not in merge["completion"]
@@ -379,8 +393,10 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     harvest_once(cfg, store, home, cmd=gh)
     assert len(codex.turns) == 2 and overview.merge_page(cfg, 0, None, 10)["entries"] == page["entries"]
     merge_packet(core, gh, "third")
+    codex.output = json.dumps({**COMPLETION, "idea": idea})
     harvest_once(cfg, store, home, cmd=gh)
     assert idea in codex.turns[-1].turn["toolOutput"]["output"]
+    assert "No CSV." not in codex.turns[-1].turn["toolOutput"]["output"]
     assert "idea" not in overview.merge_page(cfg, 0, None, 1)["entries"][0]
     assert store.verify() == []
 
@@ -433,6 +449,33 @@ def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, mo
     assert all(s in task for s in ("Reading for beginners", "Mark books done.", "Try a reading group.", COMPLETION["summary"]))
     assert "private-missing-thread" not in "".join(p.read_text() for p in (home / "runs").glob("*.log"))
     assert store.events(kinds=["packet_merged"])[-1].payload["completion_thread"]["id"] == replacement.thread
+
+
+def test_completion_seeds_after_a_thread_with_mixed_follow_ups(world, codex):
+    cfg, core, home, _ = world
+    store, gh = core.store, FakeGh()
+    cfg.policy["completion_agent"] = "codex"
+    old = {"summary": "Saved readings.", "follow_ups": ["Consider badges.", "Test on a Mac."]}
+    store.append("packet_proposed", actor="test", subject="pkt_old", payload={"title": "Reading"})
+    store.append("packet_merged", actor="test", subject="pkt_old", payload={
+        "completion": old, "completion_thread": {
+            "model": MODEL, "id": "legacy", "turn_id": "previous", "through_seq": store.max_seq(),
+            "totals": {"input_tokens": 5, "cache_read_tokens": 0, "output_tokens": 3}}})
+    codex.history["legacy"] = [{"id": "previous", "status": "completed"}]
+    merge_packet(core, gh, "new")
+    harvest_once(cfg, store, home, cmd=gh)
+    turn, = codex.turns
+    assert not turn.resumed and not turn.start["ephemeral"]
+    assert old["summary"] in turn.turn["toolOutput"]["output"]
+    assert "hand_checks" in turn.start["developerInstructions"]
+    assert "hand_checks" in turn.turn["outputSchema"]["required"]
+    store.rebuild_index()
+    first, second = store.events(kinds=["packet_merged"])
+    assert first.payload["completion"] == old
+    assert second.payload["completion"]["hand_checks"] == COMPLETION["hand_checks"]
+    historical, = core.followup_list(Caller.for_role("chief"))
+    assert historical["follow_ups"] == old["follow_ups"]
+    assert not store.events(kinds=["handin_received"]) and len(store.events(kinds=["item_added"])) == 1
 
 
 def test_saved_turn_timeout_falls_back_with_remaining_budget(world, codex, monkeypatch):

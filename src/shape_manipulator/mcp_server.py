@@ -705,8 +705,8 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def followup_list(ctx: Context, limit: int = MAX_ROWS,
                             after: int | str = 0) -> dict[str, Any] | list[dict]:
-        """Follow-ups banked from merged work, by packet with its PRs. The chief can
-        capture the ones Justin wants as intake in his words.
+        """Missed requirements by merged packet and PR. Older records can also contain
+        checks and ideas. Use packet_get(view="current") for a merge's hand checks.
         Chiefs get 1–50 rows and a total. Newest first. Pass next_after as after until null. [chief, research]"""
         return await call(ctx, "followup_list", after=after, limit=limit)
 

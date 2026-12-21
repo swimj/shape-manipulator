@@ -3,8 +3,8 @@
 Harvest asks GitHub for PRs on the branches made in the packet's worktree.
 An open auto hand-off PR needs Justin after the worker stops. Once none is open and at least one merged, sm writes the
 completion record itself from the brief and the merged PRs (see completion.py),
-records packet_merged with it. Follow-ups stay banked in that record (the chief's
-`followup_list`); they don't go to intake. If all closed without merging, it records run_failed.
+records packet_merged with it. Hand checks and missed requirements stay
+on the merge. If all closed without merging, it records run_failed.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from tempfile import TemporaryFile
 from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, holds_handoff_lane, packet_amendments, packet_steers
-from . import chief_copy, completion as completion_mod, implementer, launchd, pr_feedback
+from . import chief_copy, completion as completion_mod, handins, implementer, launchd, pr_feedback
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
 from .feedback_reply import REWORK_DELIVERIES
@@ -282,10 +282,11 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                 f" JOIN {REWORK_DELIVERIES} d ON d.subject=e.subject AND d.request_seq=e.seq"
                 " WHERE e.subject=? AND e.kind='pr_feedback_requested' ORDER BY e.seq",
                 (pid,)))
+            packet["handins"] = _rows(store.query(handins.PACKET_RECEIPTS, (pid,)))
             c = write_completion(packet, merged)
             record = {
                 "summary": c["summary"], "changes": c["changes"], "decisions": c["decisions"],
-                "follow_ups": c["follow_ups"],
+                "hand_checks": c.get("hand_checks", []), "follow_ups": c["follow_ups"],
                 "prs": [pr["url"] for pr in merged],
                 "closed_unmerged": [pr["url"] for pr, st in zip(prs, states) if st == "CLOSED"],
             }
@@ -297,7 +298,9 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             for key in ("completion_thread", "idea"):
                 if key in c:
                     payload[key] = c[key]
-            note = f"{pid}: merged {len(merged)} PR(s) ({len(record['follow_ups'])} follow-ups banked)"
+            note = f"{pid}: merged {len(merged)} PR(s)"
+            if missed := len(record["follow_ups"]):
+                note += f" ({missed} missed requirement{'s' if missed != 1 else ''})"
         elif packet["state"] in ("pr_open", "blocked", "merge_blocked"):
             kind = "run_failed"
             payload = {"reason": "all PRs closed without merging: " + ", ".join(pr["url"] for pr in prs)}
