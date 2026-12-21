@@ -105,7 +105,8 @@ class Restack:
     def view(self, p: dict, extra: str = "") -> dict:
         pr = json.loads(self.gh(p["pr_url"], "view", "--json", PR_FIELDS + extra))
         if pr["url"] != p["pr_url"] or pr["headRefName"] != p["branch"]:
-            raise PRIdentityChanged(f"PR identity changed for {p['handle']}")
+            raise PRIdentityChanged(f"PR identity changed for {p['handle']} · check {p['pr_url']} and "
+                                    f"restore the recorded branch {p['branch']} before retrying")
         return pr
 
     def request(self, p: dict, head: str | None = None) -> None:
@@ -114,7 +115,7 @@ class Restack:
         self.store.append("pr_rebase_requested", actor=self.actor, subject=p["id"],
                           payload={"job": job, "note": "Rebase requested"})
 
-    def sync(self, pid: str, *, expected_head: str | None = None) -> str | None:
+    def sync(self, pid: str, *, expected_head: str | None = None, observe_only: bool = False) -> str | None:
         """Caller holds the harvester lock. Serialize worktree changes with interactive joins."""
         try:
             with implementer.join_lock(self.home, pid, wait=False), agents.locked(self.home, f"implementer-{pid}"):
@@ -122,7 +123,7 @@ class Restack:
                 if p["state"] not in OPEN_PR_STATES:
                     return None
                 try:
-                    return self._sync(p, expected_head)
+                    return self._sync(p, expected_head, observe_only)
                 except (CommandError, OSError, json.JSONDecodeError) as exc:
                     job = p["restack_job"]
                     if job and job.get("kind") == "feedback":
@@ -176,7 +177,8 @@ class Restack:
         except CommandError as exc:
             raise MergePending(f"Could not verify {label} on origin/{self.project.base} · retry later") from exc
         if not landed:
-            raise InvalidTarget(f"{label} is not on the fetched project base origin/{self.project.base}")
+            raise InvalidTarget(f"{label} is not on the fetched project base origin/{self.project.base} · "
+                                "check where the PR landed before retrying")
         return merge, tip
 
     def target(self, p: dict, pr: dict) -> tuple[str, str] | None:
@@ -207,8 +209,16 @@ class Restack:
             return parent["branch"], revision
         raise CommandError("Unexpected parent PR state")
 
-    def _sync(self, p: dict, expected_head: str | None) -> str | None:
+    def _sync(self, p: dict, expected_head: str | None, observe_only: bool) -> str | None:
         job = p["restack_job"]
+        if observe_only:
+            # Before a middle PR can be rewritten, capture any verified work
+            # above it. Leave active jobs and all branch changes to normal sync.
+            if p["joined"] or not self.stacked(p) or not p["pr_head"] or (job and job["stage"] != "requested"):
+                return None
+            if not expected_head and (not p["worktree"] or
+                                      self.git(Path(p["worktree"]), "rev-parse", "HEAD") == p["pr_head"]):
+                return None  # No extra GitHub lookup for an unchanged checkout.
         if job and job.get("kind") == "feedback":
             if p["joined"]:
                 return pr_feedback.finish(self, p, job, reason="Justin joined the thread during PR feedback")
@@ -241,15 +251,20 @@ class Restack:
                 raise CommandError("This packet has no open PR")
             return None
         if expected_head and pr["headRefOid"] != expected_head:
-            raise CommandError("Child head changed since the stack merge started")
+            raise CommandError("Child head changed since the stack merge started · review the push and retry")
         if pr.get("isCrossRepository") is not False:
-            raise CommandError("The recorded PR is not in the project repository")
+            raise CommandError("The recorded PR is not in the project repository · check the PR and its origin")
+        if observe_only:
+            if pr.get("headRefOid") != p["pr_head"]:
+                self.recognize_rebase(p, pr)
+            return None
 
         if not job or job["stage"] == "requested":
             requested = job is not None
+            previous = p["pr_head"]
             job = self.plan(p, pr, job)
             if not job:
-                return p["restack_note"] if p["restack_attention"] or requested else None
+                return p["restack_note"] if p["restack_attention"] or requested or p["pr_head"] != previous else None
         if pr["baseRefName"] not in (job.get("prior_target", p["base_branch"]), job["base_branch"]):
             raise CommandError("PR target moved during the rebase")
         if job["stage"] == "planned":
@@ -274,16 +289,109 @@ class Restack:
                 raise CommandError("The project origin differs from the PR repository")
         return push_destination(push)
 
+    def branch_destination(self, p: dict, pr: dict, branch: str) -> str:
+        """Check the target and branch ownership before accepting a head or planning a push."""
+        if p["joined"]:
+            raise CommandError("Restack manually because you joined this packet")
+        stacked = self.stacked(p)
+        if stacked and pr["baseRefName"] not in (p["base_branch"], branch):
+            raise CommandError(f"PR target differs from the recorded stack · check the PR base and retarget to {branch}")
+        if (stacked and p["merge_policy"] == "review" and not p["owned_branch"]
+                and Core(self.store)._packet(p["builds_on"])["execution"] == "handoff"):
+            raise CommandError("This PR needs a manual restack. Its branch was not created by sm")
+        if not p["branch"] or p["branch"] in (self.project.base, branch):
+            raise CommandError("PR head branch must differ from the base branch · check the PR branches")
+        if not p["worktree"] or not Path(p["worktree"]).is_dir():
+            raise CommandError("Missing packet worktree · restore the packet checkout before retrying")
+        return p["owned_remote"] if p["owned_branch"] else self.project_origin(p)
+
+    def contains_replaced_commits(self, old: str, new: str, head: str) -> bool:
+        """Given new is an ancestor of head, did head keep any commits unique to old?"""
+        # old minus head is a subset of old minus new. A smaller count means
+        # at least one replaced commit survived, even if the old tip did not.
+        def missing(tip: str) -> str:
+            return self.git(self.project.repo, "rev-list", "--count", old, "--not", tip)
+
+        return old != new and missing(new) != missing(head)
+
+    def _verify_inheritance(self, old: str, tip: str, head: str, landing: tuple[str, str] | None) -> None:
+        action = f"rebase only the child's commits onto parent {tip[:12]}, push with a lease and retry"
+        try:
+            inherited = self.is_ancestor(tip, head)
+            replaced = inherited and self.contains_replaced_commits(old, tip, head)
+        except CommandError as exc:
+            raise CommandError(f"Could not verify the current parent head {tip[:12]} or its history · "
+                               "fetch the missing commits and retry") from exc
+        if not inherited:
+            raise CommandError(f"Child is missing the current parent head {tip[:12]} · {action}")
+        if replaced:
+            raise CommandError(f"Child still contains replaced parent commits · {action}")
+        if landing and self.is_ancestor(landing[0], head) and not self.is_ancestor(tip, landing[1]):
+            raise CommandError(f"Child contains both the parent branch and its squash merge · {action}")
+
+    def _confirm_heads(self, p: dict, pr: dict, parent: dict, parent_pr: dict) -> None:
+        """Recheck the two PR snapshots and live refs after the ancestry checks."""
+        refs = {}
+        for packet, before in ((parent, parent_pr), (p, pr)):
+            after = self.view(packet)
+            if any(after.get(k) != before.get(k) for k in PR_FIELDS.split(",")):
+                raise CommandError(f"PR #{before['number']} changed during verification · review the stack and retry")
+            if before["state"] == "OPEN":  # A merged parent may have lost its branch.
+                refs["refs/heads/" + packet["branch"]] = before["headRefOid"]
+        if self.worktree_head(p) != pr["headRefOid"]:
+            raise CommandError("Packet worktree HEAD moved during verification · review the checkout and retry")
+        remote = self.git(Path(p["worktree"]), "ls-remote", "--refs", "origin", *refs)
+        actual = {ref: oid for oid, ref in (line.split() for line in remote.splitlines())}
+        for ref, oid in refs.items():
+            if actual.get(ref) != oid:
+                raise CommandError(f"{ref} moved during verification · review the remote head and retry")
+
+    def recognize_rebase(self, p: dict, pr: dict) -> tuple[str, str] | None:
+        """Record a moved stacked head. Only a landed parent still needs a replay."""
+        if not self.stacked(p):
+            raise CommandError("PR head moved since sm last observed it")
+        if not pr.get("headRefOid"):
+            raise CommandError("Missing PR head · check the PR on GitHub and retry")
+        parent = Core(self.store)._packet(p["builds_on"])
+        parent_pr = self.view(parent)
+        if parent["branch"] != p["base_branch"] or parent_pr.get("isCrossRepository") is not False:
+            raise CommandError("Parent PR branch or repository changed · check the recorded parent before retrying")
+        if parent_pr["state"] not in ("OPEN", "MERGED"):
+            raise CommandError("Parent PR closed without merging · review the stack before restacking manually")
+        tip = parent_pr.get("headRefOid")
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tip or ""):
+            raise CommandError("Missing parent PR head · check the parent on GitHub and retry")
+        merged = parent_pr["state"] == "MERGED"
+        self.branch_destination(p, pr, self.project.base if merged else parent["branch"])
+        head = pr["headRefOid"]
+        if self.worktree_head(p) != head:
+            raise CommandError("Packet worktree HEAD differs from the GitHub PR head · review the push and "
+                               "reconcile the packet branch with GitHub before retrying")
+        landing = self.landing(parent_pr) if merged else None
+        self._verify_inheritance(p["base_commit"], tip, head, landing)
+        self._confirm_heads(p, pr, parent, parent_pr)
+
+        note = f"Verified existing head {head[:12]} on {parent['branch']} at {tip[:12]}"
+        # No push connects the old PR head to this one. A concurrent merge-stack
+        # may follow only a restack starting at the head it actually pinned.
+        self.store.append("pr_restacked", actor=self.actor, subject=p["id"], payload={
+            "method": "external", "stacked": True, "pr_url": p["pr_url"], "branch": p["branch"],
+            "lease": head, "result": head, "old_base": p["base_commit"], "base_branch": parent["branch"],
+            "base_commit": tip, "note": note})
+        p.update(Core(self.store)._packet(p["id"]))
+        return (self.project.base, landing[1]) if landing else None
+
     def plan(self, p: dict, pr: dict, request: dict | None) -> dict | None:
         """Pin the target, replay boundary and lease before the first worktree mutation."""
         stacked = self.stacked(p)
         observed = (request or {}).get("lease") or p["pr_head"]
         head = pr.get("headRefOid")
         if not re.fullmatch(r"[0-9a-f]{40,64}", head or ""):
-            raise CommandError("Missing PR head")
+            raise CommandError("Missing PR head · check the PR on GitHub and retry")
         if observed and observed != head:
-            raise CommandError("PR head moved since sm last observed it")
-        target = self.target(p, pr)
+            target = self.recognize_rebase(p, pr)
+        else:
+            target = self.target(p, pr)
         if not target:
             return None
         branch, revision = target
@@ -292,18 +400,7 @@ class Restack:
             if p["restack_attention"]:
                 pending(self.store, p, self.actor, None, "")
             return None
-        if p["joined"]:
-            raise CommandError("You cannot rebase this PR because you joined this packet")
-        if stacked and pr["baseRefName"] not in (p["base_branch"], branch):
-            raise CommandError("PR target differs from the recorded stack")
-        if (stacked and p["merge_policy"] == "review" and not p["owned_branch"]
-                and Core(self.store)._packet(p["builds_on"])["execution"] == "handoff"):
-            raise CommandError("This PR needs a manual restack. Its branch was not created by sm")
-        if not p["branch"] or p["branch"] in (self.project.base, branch):
-            raise CommandError("PR head branch must differ from the base branch")
-        if not p["worktree"]:
-            raise CommandError("Missing packet worktree")
-        destination = p["owned_remote"] if p["owned_branch"] else self.project_origin(p)
+        destination = self.branch_destination(p, pr, branch)
         common = self.git(self.project.repo, "merge-base", revision, head)
         current = common == revision and pr["baseRefName"] == branch and (not stacked or recorded)
         if (not observed or not current) and self.worktree_head(p) != head:
@@ -374,9 +471,7 @@ class Restack:
 
     def verify_history(self, wt: Path, job: dict, head: str) -> None:
         self.git(wt, "merge-base", "--is-ancestor", job["base_commit"], head)
-        if (job.get("stacked", True)
-                and self.git(wt, "merge-base", job["old_base"], job["base_commit"]) != job["old_base"]
-                and self.git(wt, "merge-base", job["old_base"], head) == job["old_base"]):
+        if job.get("stacked", True) and self.contains_replaced_commits(job["old_base"], job["base_commit"], head):
             raise CommandError("The result still contains the old parent's commits")
 
     def record_result(self, p: dict, job: dict, pr: dict, head: str) -> str:
@@ -413,31 +508,30 @@ class Restack:
         return self.cmd(["git", *args], cwd=wt).strip()
 
     def worktree_head(self, p: dict, *, allow_edits: bool = False, allow_detached: bool = False) -> str:
-        if not p["worktree"]:
-            raise CommandError("Missing packet worktree")
+        if not p["worktree"] or not Path(p["worktree"]).is_dir():
+            raise CommandError("Missing packet worktree · restore the packet checkout before retrying")
         wt = Path(p["worktree"])
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
         if (self.git(wt, *common) != self.git(self.project.repo, *common) or wt.resolve() == self.project.repo.resolve()
                 or Path(self.git(wt, "rev-parse", "--show-toplevel")).resolve() != wt.resolve()):
-            raise CommandError("Packet checkout is not a separate project worktree")
+            raise CommandError("Packet checkout is not a separate project worktree · restore it before retrying")
         if p["owned_branch"] and (p["owned_branch"] != p["branch"] or not p["owned_remote"]):
-            raise CommandError("The PR head or push destination differs from its managed stack record")
+            raise CommandError("The PR head or push destination differs from its managed stack record · "
+                               "check the PR branch and origin before retrying")
         job = p["restack_job"] or {}
         destination = p["owned_remote"] or job.get("destination")
         if destination and push_destination(origin_push_url(wt, self.cmd)) != destination:
-            raise CommandError("The origin push destination changed")
-        branch = self.git(wt, "branch", "--show-current")
-        status = ["status", "--porcelain"]
-        if job.get("kind") == "feedback":
-            # A local status.showUntrackedFiles setting must not hide unfinished work.
-            status.append("--untracked-files=normal")
-        if ((branch != p["branch"] and not (allow_detached and not branch))
-                or (not allow_edits and self.git(wt, *status))):
-            raise CommandError("Packet worktree is dirty or on a different branch")
+            raise CommandError("The origin push destination changed · check and restore origin before retrying")
         git_dir = Path(self.git(wt, "rev-parse", "--absolute-git-dir"))
         if any((git_dir / name).exists() for name in ("rebase-merge", "rebase-apply", "MERGE_HEAD",
-                                                       "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer")):
-            raise CommandError("Packet worktree has a Git operation in progress")
+                                                       "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_START")):
+            raise CommandError("Packet worktree has a Git operation in progress · finish or abort it and retry")
+        branch = self.git(wt, "branch", "--show-current")
+        if branch != p["branch"] and not (allow_detached and not branch):
+            raise CommandError(f"Packet worktree is on a different branch · switch back to {p['branch']} and retry")
+        # A local status.showUntrackedFiles setting must not hide unfinished work.
+        if not allow_edits and self.git(wt, "status", "--porcelain", "--untracked-files=normal"):
+            raise CommandError("Packet worktree is dirty · commit or stash the changes and retry")
         return self.git(wt, "rev-parse", "HEAD")
 
     def turn_prompt(self, p: dict, job: dict) -> str:

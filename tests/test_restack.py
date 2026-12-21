@@ -121,6 +121,28 @@ def advance(core, root, *, conflict=False):
     git("push", "origin", parent["branch"], cwd=wt)
 
 
+def push_head(p, lease):
+    ref = "refs/heads/" + p["branch"]
+    git("push", f"--force-with-lease={ref}:{lease}", "origin", f"HEAD:{ref}", cwd=p["worktree"])
+
+
+def outside_rebase(stack, *, rewrite):
+    _, core, _, gh, root, child = stack
+    parent, p = core._packet(root), core._packet(child)
+    if rewrite:
+        wt = Path(parent["worktree"])
+        git("reset", "--soft", parent["base_commit"] or "main", cwd=wt)
+        commit_file(wt, "root", "rewritten parent")
+        push_head(parent, p["base_commit"])
+    else:
+        advance(core, root)
+    tip = gh.head(parent["branch"])
+    git("rebase", "--onto", tip, p["base_commit"], cwd=p["worktree"])
+    push_head(p, p["pr_head"])
+    gh.calls.clear()
+    return tip, gh.head(p["branch"])
+
+
 def tick(stack):
     cfg, core, home, gh, _, _ = stack
     return harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
@@ -191,20 +213,236 @@ def test_parent_merge_requires_proof_on_fetched_base(stack, case):
         assert core._packet(child)["base_commit"] == landed["oid"] and pr["baseRefName"] == "main"
 
 
-def test_github_retarget_does_not_authorize_a_moved_child_head(stack):
-    cfg, core, home, gh, root, child = stack
+def test_github_retarget_replays_a_verified_extra_child_commit(stack):
+    _, core, _, gh, _, child = stack
     parent, pr = gh.prs
     gh.squash(parent)
     pr["baseRefName"] = "main"
-    advance(core, child)
+    original = core._packet(child)
+    commit_file(Path(original["worktree"]), "more", "child follow-up")
+    push_head(original, original["pr_head"])
     moved = gh.head(pr["headRefName"])
     tick(stack)
     p = core._packet(child)
-    assert p["restack_attention"] and "head moved" in p["restack_note"]
-    with pytest.raises(CommandError, match="head moved"):
+    assert not p["restack_attention"] and p["base_branch"] == "main"
+    assert p["pr_head"] == gh.head(p["branch"]) != moved
+    assert git("log", "--format=%s", "--reverse", "main..HEAD", cwd=p["worktree"]).splitlines() == [
+        "initial", "child follow-up"]
+    assert any(f"--force-with-lease=refs/heads/{p['branch']}:{moved}" in call for call in gh.calls)
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+@pytest.mark.parametrize("recovery", ["fresh", "harvest", "rebase"])
+def test_recognize_outside_rebase_without_rewriting(stack, rewrite, recovery):
+    cfg, core, home, gh, root, child = stack
+    original = core._packet(child)
+    tip, head = outside_rebase(stack, rewrite=rewrite)
+    if recovery != "fresh":
+        core.store.append("pr_restack_pending", actor="harvester", subject=child, payload={
+            "job": None, "attention": True, "note": "Restack pending · PR head moved since sm last observed it"})
+    if recovery == "rebase":
+        note = restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
+        assert tip[:12] in note
+    else:
+        tick(stack)
+    p = core._packet(child)
+    assert not p["restack_attention"] and not p["restack_job"]
+    assert p["start_commit"] == original["base_commit"] != p["base_commit"] == tip
+    assert p["pr_head"] == head != original["pr_head"]
+    event, = core.store.events(kinds=["pr_restacked"])
+    assert event.payload["method"] == "external" and event.payload["result"] == head
+    assert event.payload["base_commit"] == tip and not event.payload.get("comment")
+    seq = core.store.max_seq()
+    core.store.rebuild_index()
+    tick(stack)
+    assert core.store.max_seq() == seq and core.store.verify() == []
+    assert gh.head(p["branch"]) == head and not gh.prs[1]["comments"]
+    assert not any("rebase" in call or "push" in call or "comment" in call for call in gh.calls)
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+@pytest.mark.parametrize("action", ["harvest", "rebase", "merge-stack", "merge-stack after harvest", "already merged"])
+def test_squash_after_outside_rebase(stack, rewrite, action):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    tip, head = outside_rebase(stack, rewrite=rewrite)
+    if action in ("harvest", "rebase", "already merged"):
+        gh.squash(parent)
+        git("push", "origin", "--delete", parent["headRefName"], cwd=gh.repo)
+        if action != "rebase":
+            pr["baseRefName"] = "main"
+    if action == "harvest":
+        tick(stack)
+    elif action == "rebase":
+        core.store.append("pr_restack_pending", actor="harvester", subject=child, payload={
+            "job": None, "attention": True, "note": "Restack pending · PR head moved since sm last observed it"})
+        assert "Rebased onto main" in restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
+    else:
+        if action == "merge-stack after harvest":
+            tick(stack)
+        assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=gh)
+        assert parent["state"] == pr["state"] == "MERGED"
+    p = core._packet(child)
+    assert not p["restack_attention"] and not p["restack_job"]
+    assert p["base_branch"] == pr["baseRefName"] == "main"
+    assert p["base_commit"] == parent["mergeCommit"]["oid"] == git("rev-parse", "HEAD^", cwd=p["worktree"]).strip()
+    assert git("diff", "--name-only", "HEAD^..HEAD", cwd=p["worktree"]).splitlines() == ["child"]
+    assert p["pr_head"] == gh.head(p["branch"]) != head
+    result = core.store.events(kinds=["pr_restacked"])[-1].payload
+    assert (result["old_base"], result["lease"], result["result"]) == (tip, head, p["pr_head"])
+    push, = (call for call in gh.calls if call[:2] == ["git", "push"])
+    assert f"--force-with-lease=refs/heads/{p['branch']}:{head}" in push
+    seq = core.store.max_seq()
+    tick(stack)
+    if action == "harvest":
+        assert core.store.max_seq() == seq
+    assert len(pr["comments"]) == 1 and "(mechanical)" in pr["comments"][0]["body"]
+    assert core.store.verify() == []
+
+
+def test_github_retarget_does_not_authorize_another_checkout(stack):
+    cfg, core, home, gh, root, child = stack
+    parent, pr = gh.prs
+    original = core._packet(child)
+    gh.squash(parent)
+    pr["baseRefName"] = "main"
+    other = gh.repo.parent / "other"
+    git("clone", "-b", original["branch"], str(gh.repo.parent / "origin.git"), str(other), cwd=gh.repo)
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "outside", cwd=other)
+    git("push", "origin", original["branch"], cwd=other)
+    moved = gh.head(pr["headRefName"])
+    tick(stack)
+    p = core._packet(child)
+    assert p["restack_attention"] and "worktree HEAD" in p["restack_note"]
+    with pytest.raises(CommandError, match="worktree HEAD.*[Rr]eview"):
         restack.request_rebase(cfg, core.store, home, child, CHIEF.actor, cmd=gh)
-    assert gh.head(p["branch"]) == moved != p["pr_head"]
+    assert gh.head(p["branch"]) == moved != p["pr_head"] == original["pr_head"]
     assert not core.store.events(kinds=["pr_restacked"])
+
+
+@pytest.mark.parametrize(("case", "mismatch", "action"), [
+    ("dirty", "dirty", "stash"),
+    ("detached", "different branch", "switch"),
+    ("bisect", "Git operation", "finish"),
+    ("joined", "you joined", "manual"),
+    ("different PR", "PR identity", "check"),
+    ("fork", "repository", "check"),
+    ("retargeted", "PR target", "retarget"),
+    ("intermediate", "missing the current parent head", "rebase"),
+    ("mixed", "replaced parent commits", "rebase"),
+    ("partial", "replaced parent commits", "rebase"),
+])
+def test_unverified_outside_rebase_leaves_both_heads_alone(stack, case, mismatch, action):
+    _, core, _, gh, root, child = stack
+    first_parent = core._packet(child)["base_commit"]
+    if case == "partial":
+        # Two commits will be replaced. Keep just the first in the child's history.
+        advance(core, root)
+        tick(stack)
+    p = core._packet(child)
+    wt = Path(p["worktree"])
+    _, head = outside_rebase(stack, rewrite=True)
+    if case == "dirty":
+        git("config", "status.showUntrackedFiles", "no", cwd=wt)
+        (wt / "unsaved").write_text("keep this")
+    elif case == "detached":
+        git("switch", "--detach", cwd=wt)
+    elif case == "bisect":
+        git("bisect", "start", cwd=wt)
+    elif case == "joined":
+        core.store.append("run_joined", actor="human", subject=child)
+    elif case == "different PR":
+        gh.prs[1]["url"] = "https://gh/other/demo/pull/2"
+    elif case == "fork":
+        gh.prs[1]["isCrossRepository"] = True
+    elif case == "retargeted":
+        gh.prs[1]["baseRefName"] = "main"
+    elif case == "intermediate":
+        advance(core, root)
+    elif case in ("mixed", "partial"):
+        git("merge", "-s", "ours", "--no-edit", first_parent, cwd=wt)
+        push_head(p, head)
+        head = gh.head(p["branch"])
+    seq = core.store.max_seq()
+    tick(stack)
+    after = core._packet(child)
+    assert after["restack_attention"] and not after["restack_job"]
+    assert mismatch in after["restack_note"] and action in after["restack_note"]
+    assert after["pr_url"] == p["pr_url"]
+    assert (after["pr_head"], after["base_commit"]) == (p["pr_head"], p["base_commit"])
+    assert gh.head(p["branch"]) == git("rev-parse", "HEAD", cwd=wt).strip() == head
+    assert not any(e.seq > seq for e in core.store.events(kinds=["pr_restacked"]))
+    assert not any("rebase" in call or "push" in call or "comment" in call for call in gh.calls)
+
+
+@pytest.mark.parametrize("moving", ["parent", "child"])
+@pytest.mark.parametrize("when", ["checking history", "after GitHub lookup"])
+def test_branch_moves_during_outside_rebase_check(stack, moving, when):
+    cfg, core, home, gh, root, child = stack
+    p = core._packet(child)
+    tip, head = outside_rebase(stack, rewrite=True)
+    raced = False
+
+    def race(argv, **kwargs):
+        nonlocal raced
+        during_history = argv == ["git", "merge-base", "--is-ancestor", tip, head]
+        at_check = during_history if when == "checking history" else argv[:2] == ["git", "ls-remote"]
+        if not raced and at_check:
+            advance(core, root if moving == "parent" else child)
+            raced = True
+        return gh(argv, **kwargs)
+
+    harvest_once(cfg, core.store, home, cmd=race, write_completion=Writer())
+    after = core._packet(child)
+    assert raced and after["restack_attention"] and "retry" in after["restack_note"]
+    assert after["pr_head"] == p["pr_head"] and after["base_commit"] == p["base_commit"]
+    assert not core.store.events(kinds=["pr_restacked"])
+    assert not any("rebase" in call or "push" in call for call in gh.calls)
+
+
+@pytest.mark.parametrize("late_push", [False, True])
+def test_merge_stack_follows_only_the_head_pinned_before_harvest(stack, late_push):
+    cfg, core, home, gh, root, child = stack
+    outside_rebase(stack, rewrite=True)
+    parent, pr = gh.prs
+    harvested = False
+
+    def run(argv, **kwargs):
+        nonlocal harvested
+        if not harvested and parent["state"] == "MERGED" and argv[:4] == ["gh", "pr", "view", "1"]:
+            if late_push:
+                advance(core, child)
+            tick(stack)
+            harvested = True
+        return gh(argv, **kwargs)
+
+    if late_push:
+        with pytest.raises(CommandError, match="head changed since the stack merge started"):
+            merge_stack(cfg, core.store, home, child, cmd=run)
+        assert pr["state"] == "OPEN"
+    else:
+        assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=run)
+        assert pr["state"] == "MERGED"
+    assert harvested and core._packet(child)["base_branch"] == "main"
+    assert len(pr["comments"]) == 1
+
+
+@pytest.mark.parametrize("harvest_first", [False, True])
+def test_recognize_child_before_rewriting_its_parent(stack, harvest_first):
+    cfg, core, home, gh, root, middle = stack
+    child = open_layer(cfg, core, home, gh, "top", middle)
+    tip, head = outside_rebase((cfg, core, home, gh, middle, child), rewrite=True)
+    if harvest_first:
+        gh.squash(gh.prs[0])
+        tick(stack)
+        p = core._packet(child)
+        assert not p["restack_attention"] and p["base_commit"] == gh.head(gh.prs[1]["headRefName"])
+    assert "Stack complete" in merge_stack(cfg, core.store, home, child, cmd=gh)
+    assert all(pr["state"] == "MERGED" for pr in gh.prs)
+    replay = next(e.payload for e in core.store.events(kinds=["pr_restacked"])
+                  if e.subject == child and e.payload["method"] == "mechanical")
+    assert (replay["old_base"], replay["lease"]) == (tip, head)
+    assert git("diff", "--name-only", "main^..main", cwd=gh.repo).splitlines() == ["top"]
 
 
 def test_retarget_records_the_new_branch_even_when_the_boundary_is_unchanged(stack):
@@ -600,19 +838,26 @@ def test_merge_stack_confirms_landing_during_poll(stack):
     assert [call[3] for call in gh.calls if call[:3] == ["gh", "pr", "merge"]] == ["1"]
 
 
-def test_lease_rejects_racing_push_without_replacing_it(stack):
+@pytest.mark.parametrize("outside", [False, True])
+def test_lease_rejects_racing_push_without_replacing_it(stack, outside):
     cfg, core, home, gh, root, child = stack
     p = core._packet(child)
+    if outside:
+        _, lease = outside_rebase(stack, rewrite=True)
+        gh.squash(gh.prs[0])
+    else:
+        lease = p["pr_head"]
+        advance(core, root)
     wt = gh.repo.parent / "contributor"
-    git("worktree", "add", "--detach", str(wt), gh.head(p["branch"]), cwd=gh.repo)
+    git("worktree", "add", "--detach", str(wt), lease, cwd=gh.repo)
     commit_file(wt, "contributor", "keep my edit")
     contributor = git("rev-parse", "HEAD", cwd=wt).strip()
-    advance(core, root)
     raced = False
 
     def race(argv, **kwargs):
         nonlocal raced
         if not raced and argv[:2] == ["git", "push"] and any(a.startswith("--force-with-lease=") for a in argv):
+            assert f"--force-with-lease=refs/heads/{p['branch']}:{lease}" in argv
             git("push", "origin", f"HEAD:refs/heads/{p['branch']}", cwd=wt)
             raced = True
         return gh(argv, **kwargs)
@@ -621,7 +866,9 @@ def test_lease_rejects_racing_push_without_replacing_it(stack):
     tick(stack)
     assert raced and gh.head(p["branch"]) == contributor
     assert "lease" in core._packet(child)["restack_note"]
-    assert not core.store.events(kinds=["pr_restacked"]) and not gh.prs[1]["comments"]
+    events = core.store.events(kinds=["pr_restacked"])
+    assert [e.payload["method"] for e in events] == (["external"] if outside else [])
+    assert core._packet(child)["pr_head"] == lease and not gh.prs[1]["comments"]
 
 
 def test_legacy_child_branch_never_force_pushed(stack):

@@ -231,7 +231,12 @@ def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | N
                     return status
                 if p["joined"]:
                     raise CommandError(f"You joined {p['handle']}")
-                heads.append(_preflight(stack, p, pr))
+                head = _preflight(stack, p, pr)
+                heads.append(head)
+                if pr["state"] == "OPEN" and stack.stacked(p) and p["pr_head"] and p["pr_head"] != head:
+                    with _harvest_lock(home, report):
+                        if note := stack.sync(p["id"], expected_head=head, observe_only=True):
+                            raise CommandError(note)
         for p, expected in zip(path, heads, strict=True):
             with _progress(p["handle"]) as report:
                 print(_merge_one(stack, p, expected, since, timeout, interval, report), flush=True)
