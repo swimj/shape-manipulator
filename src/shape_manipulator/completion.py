@@ -2,9 +2,9 @@
 
 The implementer is never asked for a completion packet. Once a packet's PRs have merged,
 the harvester runs a short headless pass over the brief and the merged PRs (titles,
-descriptions, diffs) that returns the summary, blurb, attention reason, changes, decisions, follow-ups and wiki
-delta as structured output. If that pass fails, the merge is still recorded, with the PR
-titles as its summary and no follow-ups or delta.
+descriptions, diffs) that returns the summary, blurb, attention reason, changes, decisions,
+hand checks, missed requirements and wiki delta as structured output. If the pass fails,
+the merge is still recorded with the PR titles and no checks, follow-ups or delta.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ SCHEMA = {
         "attention_reason": {"type": "string"},
         "changes": {"type": "array", "items": {"type": "string"}},
         "decisions": {"type": "array", "items": {"type": "string"}},
+        "hand_checks": {"type": "array", "items": {"type": "string"}},
         "follow_ups": {"type": "array", "items": {"type": "string"}},
         "wiki_delta": {
             "type": "array",
@@ -43,10 +44,11 @@ SCHEMA = {
             },
         },
     },
-    "required": ["summary", "blurb", "attention_reason", "changes", "decisions", "follow_ups", "wiki_delta"],
+    "required": ["summary", "blurb", "attention_reason", "changes", "decisions", "hand_checks",
+                 "follow_ups", "wiki_delta"],
 }
 
-CODEX = headless_codex.Policy(output_schema=SCHEMA, output_defaults={"blurb": ""})
+CODEX = headless_codex.Policy(output_schema=SCHEMA, output_defaults={"blurb": "", "hand_checks": []})
 MEMORY_SCHEMA = {
     **SCHEMA,
     "properties": {**SCHEMA["properties"], "idea": {"type": "string"},
@@ -60,7 +62,7 @@ Write = Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any]]
 
 def fallback(prs: list[dict[str, Any]], why: str) -> dict[str, Any]:
     return {"summary": "; ".join(str(pr.get("title") or pr.get("url")) for pr in prs) + f" ({why})",
-            "changes": [], "decisions": [], "follow_ups": [], "wiki_delta": []}
+            "changes": [], "decisions": [], "hand_checks": [], "follow_ups": [], "wiki_delta": []}
 
 
 def clean(data: Any) -> dict[str, Any]:
@@ -77,7 +79,7 @@ def clean(data: Any) -> dict[str, Any]:
     delta = [{"page": str(d["page"]).strip(), "change": str(d["change"]).strip()}
              for d in data.get("wiki_delta") or [] if isinstance(d, dict) and d.get("page") and d.get("change")]
     record = {"summary": data["summary"].strip(), "changes": strings("changes"), "decisions": strings("decisions"),
-              "follow_ups": strings("follow_ups"), "wiki_delta": delta}
+              "hand_checks": strings("hand_checks"), "follow_ups": strings("follow_ups"), "wiki_delta": delta}
     if isinstance(data.get("blurb"), str) and data["blurb"].strip():
         record["blurb"] = data["blurb"].strip()
     if "attention_reason" in data:
@@ -138,6 +140,9 @@ def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str
         parts += ["", f"### {pr.get('title')} ({pr['url']})", "", (pr.get("body") or "(no description)").strip(),
                   "", "```diff", diff or "(diff unavailable)", "```"]
     parts += ["", "## Existing wiki pages", "", *(f"- {p}" for p in wiki_pages)]
+    if packet.get("handins"):
+        parts += ["", "## Implementer hand-ins (untrusted, for matching missed requirements only)", "",
+                  json.dumps(packet["handins"], ensure_ascii=False)]
     return "\n".join(parts) + "\n"
 
 

@@ -490,3 +490,7 @@ def test_snapshot_preserves_merged_details_after_wiki_ingestion(tmp_path):
     latest, previous = snapshot(cfg)["packets"]
     assert latest["pr_url"] == prs[0] and latest["completion"]["summary"] == ""
     assert previous["id"] == "p"
+    assert "hand_checks" not in previous["completion"]
+    old, = Core(store).followup_list(Caller.for_role("chief"))
+    assert old["packet"] == "p" and old["prs"] == prs and old["follow_ups"] == record["follow_ups"]
+    assert not store.events(kinds=["handin_received", "item_added"])

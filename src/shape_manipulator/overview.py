@@ -83,6 +83,11 @@ def heartbeat(cfg: Config) -> dict:
         return {"seq": seq, "needs_you": digest, "open_tensions": tensions}
 
 
+def _strings(record: dict, key: str) -> list[str]:
+    entries = record.get(key)
+    return [s for s in entries if isinstance(s, str) and s.strip()] if isinstance(entries, list) else []
+
+
 def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
     """Read committed merge events without opening a writer or moving role cursors."""
     if not 0 <= after < 2**63 or (before is not None and not 0 < before < 2**63) or not 1 <= limit <= 500:
@@ -109,6 +114,8 @@ def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
             for key in ("blurb", "attention_reason"):
                 if isinstance(record.get(key), str):
                     entry[key] = record[key]
+            if "hand_checks" in record:
+                entry["hand_checks"] = _strings(record, "hand_checks")
             idea = payload.get("idea")
             if isinstance(idea, dict) and isinstance(idea.get("text"), str) and idea["text"].strip():
                 entry["idea"] = idea
@@ -125,8 +132,10 @@ def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
     summary = record.get("summary")
     result["summary"] = summary.strip() if isinstance(summary, str) else ""
     for key in ("changes", "decisions", "follow_ups", "prs"):
-        entries = record.get(key)
-        result[key] = [s for s in entries if isinstance(s, str) and s.strip()] if isinstance(entries, list) else []
+        result[key] = _strings(record, key)
+    # Absence preserves the historical, mixed meaning of follow_ups.
+    if "hand_checks" in record:
+        result["hand_checks"] = _strings(record, "hand_checks")
     delta = merge.get("wiki_delta")
     result["wiki_delta"] = [
         d for d in delta if isinstance(d, dict)
