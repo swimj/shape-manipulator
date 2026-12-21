@@ -86,6 +86,8 @@ def provider(instance, codex_config, tool_calls):
                 if n in tool_calls:
                     release.wait(25)
                     name, args = tool_calls[n]
+                    if callable(args):
+                        args = args()  # Some commands need the ID assigned at open.
                     namespace, _, name = name.rpartition(".")
                     emit(type="response.output_item.done", item={"type": "function_call", "name": name,
                          **({"namespace": namespace} if namespace else {}),
@@ -560,6 +562,46 @@ def test_here_document_after_join(instance, provider, tool_calls, live):
     result = scratch / "joined.txt"
     assert result.is_file(), output
     assert result.read_text().splitlines() == [str(scratch), str(scratch / "zsh")], output
+
+
+@CODEX
+@pytest.mark.parametrize("live", [True, False], ids=["live", "resume"])
+@pytest.mark.parametrize("attach", [False, True], ids=["text", "attachment"])
+def test_handoff_after_join(instance, provider, tool_calls, live, attach):
+    cfg, core = instance
+    requests, _, _ = provider
+    call = 2 if live else 3
+
+    def command():
+        opened, = core.store.events(kinds=[rt.OPENED])
+        source = rt.source_label(opened.subject, TITLE)
+        cmd = shlex.join(["sm", "-i", cfg.name, "handoff", "--source", source,
+                          "--summary", "Joined research", "--body-file", "-"])
+        if attach:
+            cmd = 'printf "test data" > "$TMPDIR/notes.txt" && ' + cmd + ' --attach "$TMPDIR/notes.txt"'
+        return {"cmd": cmd + """ > "$TMPDIR/receipt" 2> "$TMPDIR/errors" <<'EOF'
+Joined findings
+EOF
+status_code=$?
+echo "$status_code" > "$TMPDIR/status"
+exit "$status_code"
+""", "yield_time_ms": 10000}
+
+    tool_calls[call] = "exec_command", command
+    # No approval response. A prompt would stall the turn before the next request.
+    with serving(cfg, core), joined_turn(core, provider, live):
+        wait_for(lambda: len(requests) > call)
+    output = shell_output(requests)
+    opened, = core.store.events(kinds=[rt.OPENED])
+    scratch = Path(opened.payload["checkout"]).parent / "tmp"
+    assert (scratch / "status").is_file(), output
+    assert (scratch / "errors").read_text() == ""
+    assert (scratch / "status").read_text() == "0\n"
+    receipt, = core.store.events(kinds=["handin_received"])
+    assert (scratch / "receipt").read_text() == receipt.subject + "\n"
+    handin = core.handin_get(CHIEF, receipt.subject)
+    assert handin["body"] == "Joined findings\n"
+    assert [Path(a["path"]).read_bytes() for a in handin["attachments"]] == ([b"test data"] if attach else [])
 
 
 @CODEX

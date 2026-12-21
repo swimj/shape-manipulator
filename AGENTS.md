@@ -42,7 +42,7 @@ project codebases ("codelines") and manages the work that flows into them:
   submits a brief as `outside:handoff`. Repeat `--ref`, `--label` and `--attach FILE` as needed.
   Local and research-thread submissions can attach up to 10 regular files, 10 MiB
   each and 32 MiB total. sm rejects symlinks and copies the files into
-  `<instance>/handins/<handin id>/`. Events keep names, byte sizes and MIME types only.
+  `<instance>/handins/<handin id>/`. Attachment metadata keeps names, byte sizes and MIME types.
   Status lists pending briefs, attachment counts and arrivals since the chief's last look.
   The chief uses `handin_get` and opens the files as untrusted evidence for review with Justin.
   On his word, `handin_accept` creates a linked intake item with the full body and keeps
@@ -242,7 +242,13 @@ project codebases ("codelines") and manages the work that flows into them:
   credential. The sandboxed CLI reads documents from `$TMPDIR` with `--attach FILE`
   and sends their basenames, sizes and bytes. For the offline shell the stdio
   adapter forwards the request from scratch pipes to the fixed hand-in socket.
-  The server never opens a source path.
+  The server never opens a source path. Run the command without escalation.
+  A confirmed ID survives cleanup errors. On uncertain delivery retry the same
+  command once with unchanged inputs. Under the write lock check the open
+  thread and match the receipt's `research_submission` fingerprint before
+  publishing files. It covers the thread ID, summary, body, refs, labels and
+  ordered attachment names and contents. Return the original ID even after
+  review or file expiry. Outside submissions always get a new ID.
   The copies survive thread closure and follow the usual hand-in retention rules.
   The chief reviews the brief with Justin and checks each wiki-worthy fact against
   its sources and the wiki before recording a missing fact with `wiki_gap`.
@@ -1477,8 +1483,10 @@ isolated Codex home and throwaway Chromium headless shell.
 To exercise interactive research from the source checkout on the mini, run
 `uv run --frozen ops/test-research-thread.py --check`. The sandbox checks use fake
 credentials, local Responses fixtures and a loopback website. They exercise
-here-documents unattended, during a live join and on terminal resume.
-A failed check cleans up the temporary files and stops before opening the
+here-documents unattended, during a live join and on terminal resume. Both
+join paths run `sm handoff` with and without an attachment and require a
+single ID, exit 0 and no approval prompt.
+A failed or skipped check cleans up the temporary files and stops before opening the
 interactive thread. The live test uses the normal Codex login and its own
 temporary project, instance and server. Use Enter to join and `s` to check
 the first turn. Exit terminal Codex
