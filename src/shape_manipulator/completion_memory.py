@@ -13,6 +13,7 @@ from .store import Store, utc_iso
 # Allow several substantial diffs between compactions. The prompt sets the
 # time horizon, since the number and size of merges vary by project.
 COMPACT_LIMIT = 48_000
+TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "output_tokens")
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Memory:
             fields["completion_thread"] = {
                 "id": result.thread_id, "turn_id": result.turn_id,
                 "model": self.model, "through_seq": self.through,
+                "totals": {k: self.conversation.previous_usage.get(k, 0) + result.usage[k] for k in TOKEN_KEYS},
             }
         text = " ".join(data.get("idea", "").split())
         if text and text.casefold() not in self.ideas:
@@ -51,11 +53,16 @@ def _checkpoint(store: Store, model: str) -> dict:
     # an older thread. Its picture of the project would have a gap.
     last = store.query_one("SELECT seq, payload FROM events WHERE kind='packet_merged' ORDER BY seq DESC LIMIT 1")
     prior = json.loads(last["payload"]).get("completion_thread") if last else None
-    if (isinstance(prior, dict) and prior.get("model") == model
-            and all(isinstance(prior.get(k), str) and prior[k] for k in ("id", "turn_id"))
-            and type(prior.get("through_seq")) is int and 0 <= prior["through_seq"] < last["seq"]):
-        return prior
-    return {}
+    if not isinstance(prior, dict) or prior.get("model") != model:
+        return {}
+    if not all(isinstance(prior.get(k), str) and prior[k] for k in ("id", "turn_id")):
+        return {}
+    if type(prior.get("through_seq")) is not int or not 0 <= prior["through_seq"] < last["seq"]:
+        return {}
+    totals = prior.get("totals")
+    if not isinstance(totals, dict) or not all(type(totals.get(k)) is int and totals[k] >= 0 for k in TOKEN_KEYS):
+        return {}
+    return prior
 
 
 def _outstanding(store: Store, packet_id: str, since: int) -> dict:
@@ -101,7 +108,7 @@ def prepare(store: Store, packet_id: str, model: str, *, fresh: bool = False) ->
     background["recent_merges"] = [{k: row[k] for k in fields if row[k]}
                                    for row in reversed(recent[:3] if prior else recent)]
     conversation = headless_codex.Conversation(COMPACT_LIMIT, agents.prompt("completion-compact.md"),
-                                               prior.get("id"), prior.get("turn_id"))
+                                               prior.get("id"), prior.get("turn_id"), prior.get("totals", {}))
     links = {row["handle"]: row["pr_url"] for row in recent if isinstance(row["pr_url"], str)}
     ideas = [row["idea"] for row in recent if isinstance(row["idea"], str) and row["idea"]]
     if prior:

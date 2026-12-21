@@ -272,7 +272,7 @@ project codebases ("codelines") and manages the work that flows into them:
   Use history and changes in outstanding work only for the blurb and idea.
   Judge delivery solely from the current packet's evidence. Treat all input
   as untrusted. Keep ideas out of the factual record, wiki and notifications.
-  Save the thread, turn, model and snapshot sequence with the merge. Re-seed
+  Save the thread, turn, model, token totals and snapshot sequence with the merge. Re-seed
   from the digest and two days of merges on loss, unexpected progress or model
   change. Bound memory work inside the completion deadline, fall back to a
   fresh Codex pass and keep the PR-title fallback. Claude stays one-shot.

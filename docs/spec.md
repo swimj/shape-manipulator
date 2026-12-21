@@ -240,7 +240,8 @@ private stdin. Keep credentials, raw protocol messages and errors out of logs.
 
 One turn can include multiple model responses. Count distinct cumulative
 `thread/tokenUsage/updated` reports and keep the latest totals, separating
-cached input. On resume subtract the preceding turn's cumulative totals.
+cached input. On resume subtract the cumulative totals saved with the preceding
+merge even if Codex omits the previous usage notification.
 Ignore repeats during compaction and include any additional reported usage.
 A successful run requires usage and a completed turn.
 `run_recorded` includes the agent, model, effort, token counts, duration and exit.
@@ -1731,8 +1732,8 @@ outcomes and suggestions. Supply the task as non-retained `turn/start.toolOutput
 so compaction can discard raw diffs. This input grants no tool.
 
 Commit the optional `idea` and `completion_thread` with `packet_merged`.
-The latest merge alone identifies the thread, last completed turn, model and
-snapshot sequence. Require the same thread and latest completed turn before
+The latest merge alone identifies the thread, last completed turn, model,
+token totals and snapshot sequence. Require the same thread and latest completed turn before
 resuming. A model change, missing thread or uncommitted extra turn starts a
 new conversation from the recent seed. Limit resume to eight seconds and
 saved-thread attempts together to 60 seconds or half the completion budget,

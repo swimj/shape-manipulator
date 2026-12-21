@@ -37,6 +37,7 @@ class Conversation:
     compact_prompt: str
     thread_id: str | None = None
     turn_id: str | None = None  # Last turn committed with a merge.
+    previous_usage: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -379,7 +380,7 @@ def _turn(server: codex_app.AppServer, thread: str, plan: agents.RunPlan, deadli
     turn = server.request("turn/start", params, timeout=_remaining(deadline))["turn"]["id"]
     if saved:
         result.thread_id, result.turn_id = thread, turn
-    previous = {}
+    previous = saved.previous_usage if saved else {}
     final = ""
     while True:
         msg = server.next_message(timeout=_remaining(deadline))
@@ -392,17 +393,11 @@ def _turn(server: codex_app.AppServer, thread: str, plan: agents.RunPlan, deadli
         if method and "id" in msg:
             _client_request(server, msg, thread, turn, tools, call_tool)
             continue
-        if params.get("threadId") != thread:
-            continue
-        if params.get("turnId", turn) != turn:
-            if saved and saved.turn_id == params.get("turnId") and method == "thread/tokenUsage/updated":
-                previous = codex_app.token_counts(params)
+        if params.get("threadId") != thread or params.get("turnId", turn) != turn:
             continue
         if method == "thread/tokenUsage/updated":
-            # Resume reports the previous turn's cumulative usage. Compaction
-            # may repeat those totals under the new turn ID before any work.
-            if saved and saved.thread_id and not previous:
-                raise HandleError("Codex did not report the previous completion's usage")
+            # Resume can omit the previous usage notification. Subtract the
+            # committed totals, including when compaction replays them.
             usage = {key: total - previous.get(key, 0) for key, total in codex_app.token_counts(params).items()}
             if previous and not any(usage.values()):
                 continue

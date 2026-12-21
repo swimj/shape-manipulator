@@ -126,7 +126,8 @@ def codex(monkeypatch):
             history = self.history[self.thread]
             self.turn_id = f"turn-{len(history)}"
             if self.resumed:
-                self.usage(len(history), history[-1]["id"])
+                if self.mode != "no-replay":
+                    self.usage(len(history), history[-1]["id"])
                 self.usage(len(history), self.turn_id)
             history.append({"id": self.turn_id, "status": "completed"})
             self.tool(1, "wiki_write", {})
@@ -347,6 +348,7 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     store.append("run_started", actor="test", subject="pkt_dd", payload={"run_id": "run_dd"})
     store.append("tension_resolved", actor="test", subject="ten_aa")
     merge_packet(core, gh, "second")
+    codex.mode = "no-replay"  # A resumed thread can omit the previous usage notification.
     idea = "Try filtering by reading group."
     codex.output = json.dumps({**COMPLETION, "blurb": "Now compare your finished books.",
                                "idea": idea, "related_handles": ["cc", first, first, "invented"]})
@@ -365,7 +367,9 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     page = overview.merge_page(cfg, 0, None, 10)
     entry, prior = page["entries"]
     assert entry["idea"] == {"text": idea, "related": [{"handle": first, "pr_url": prior["pr_url"]}]}
-    assert "completion_thread" not in entry and "idea" not in store.events(kinds=["packet_merged"])[-1].payload["completion"]
+    merge = store.events(kinds=["packet_merged"])[-1].payload
+    assert "completion_thread" not in entry and "idea" not in merge["completion"]
+    assert merge["completion_thread"]["totals"] == {"input_tokens": 160, "cache_read_tokens": 40, "output_tokens": 6}
     assert idea not in chief_digest.digest(store.conn, 0, store.max_seq(), "test")
     assert idea not in str(chief_events.notice_page(cfg, 0, 100))
     assert idea not in str(core.status(Caller.for_role("chief"))["completions_since_last_look"])
