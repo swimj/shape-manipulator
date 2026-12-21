@@ -84,6 +84,12 @@ class HandleError(ValueError):
     """The call is well-formed but not valid against current state."""
 
 
+class HandinReviewed(HandleError):
+    def __init__(self, id: str, state: str):
+        super().__init__(f"hand-in {id} is already {state}")
+        self.state = state
+
+
 @dataclass(frozen=True)
 class Caller:
     role: str
@@ -399,24 +405,34 @@ def reference_sources(store: Store) -> list[dict[str, Any]]:
 def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None = None) -> list[dict[str, Any]]:
     if since is None:
         since = store.get_cursor("chief:app_actions")
-    kinds = (*APP_ACTION_BY_EVENT, "packet_reprioritized")
-    rows = store.query(f"""SELECT e.seq, p.handle, p.title, e.kind, e.ts, json_extract(e.payload, '$.note') AS note,
+    kinds = (*APP_ACTION_BY_EVENT, "packet_reprioritized", *handins.APP_ACTIONS)
+    rows = store.query(f"""SELECT e.seq, p.handle, p.title, e.kind, e.ts, h.id AS handin_id, h.summary,
+                                  CASE e.kind WHEN 'item_added' THEN json_extract(e.payload, '$.text')
+                                              WHEN 'handin_dismissed' THEN json_extract(e.payload, '$.reason')
+                                              ELSE json_extract(e.payload, '$.note') END AS note,
                                   json_extract(e.payload, '$.urgent') AS urgent, target.handle AS before_handle
-                           FROM events e JOIN packets p ON p.id = e.subject
+                           FROM events e LEFT JOIN packets p ON p.id = e.subject
+                           {handins.APP_REVIEW_JOIN}
                            LEFT JOIN packets target ON target.id = json_extract(e.payload, '$.before')
-                           WHERE e.seq > ? AND e.actor = 'human:app' AND e.kind IN ({_placeholders(kinds)})
+                           WHERE e.seq > ? AND e.actor = 'human:app' AND (p.id IS NOT NULL OR h.id IS NOT NULL)
+                           AND e.kind IN ({_placeholders(kinds)})
                            ORDER BY e.seq""", (since, *kinds))
     actions = []
     for row in rows:
-        if row["kind"] == "packet_reprioritized":
+        if row["handin_id"]:
+            action = handins.APP_ACTIONS[row["kind"]]
+        elif row["kind"] == "packet_reprioritized":
             if row["before_handle"]:
                 action = f"before {row['before_handle']}"
             else:
                 action = "urgent" if row["urgent"] else "not-urgent"
         else:
             action = APP_ACTION_BY_EVENT[row["kind"]]
-        entry = {"handle": row["handle"], "title": row["title"], "action": action,
-                 "note": row["note"], "ts": row["ts"]}
+        entry = {"action": action, "note": row["note"], "ts": row["ts"]}
+        if row["handin_id"]:
+            entry.update(handin_id=row["handin_id"], title=row["summary"])
+        else:
+            entry.update(handle=row["handle"], title=row["title"])
         if compact:
             _preview(entry, "title", "note")
             if "note" in entry.get("truncated", ()):
@@ -1047,7 +1063,8 @@ class Core:
 
     def _pending_handin(self, caller: Caller, id: str) -> dict[str, Any]:
         row = self.handin_get(caller, id)
-        _require(row["state"] == "pending", f"hand-in {id} is already {row['state']}")
+        if row["state"] != "pending":
+            raise HandinReviewed(id, row["state"])
         return row
 
     @handle("chief", writes=True)
@@ -1059,7 +1076,9 @@ class Core:
 
     @handle("chief", writes=True)
     def handin_dismiss(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
-        return self._review_handin(caller, id, "dismissed", {"reason": _nonempty(reason, "reason")})
+        if caller.actor != "human:app" or reason != "":
+            _nonempty(reason, "reason")
+        return self._review_handin(caller, id, "dismissed", {"reason": reason})
 
     @handle("chief", writes=True)
     def handin_reference(self, caller: Caller, id: str, note: str | None = None) -> dict[str, Any]:
@@ -1284,6 +1303,10 @@ class Core:
                 if event.kind in ("item_held", "item_revisit_due"):
                     item = self._item(event.subject)
                     return {"id": item["id"], "text": item["text"], **event.payload}
+                if event.actor == "human:app" and event.kind == "item_added" and "handin_id" in event.payload:
+                    return {"handin_id": event.payload["handin_id"], "note": event.payload["text"]}
+                if event.actor == "human:app" and event.kind == "handin_dismissed":
+                    return {"handin_id": event.subject, "note": event.payload["reason"]}
                 if event.actor == "human:app" and event.kind in APP_ACTION_BY_EVENT:
                     return {"packet_id": event.subject, "note": event.payload.get("note")}
         raise HandleError("no matching status notice")

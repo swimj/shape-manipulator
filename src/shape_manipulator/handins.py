@@ -8,6 +8,13 @@ SOURCE_PACKET = """(
     FROM packets p WHERE p.id=json_extract(e.payload, '$.packet_id')
 ) AS source_packet"""
 
+# An acceptance event names the new item as its subject. A dismissal names the receipt.
+APP_ACTIONS = {"item_added": "accepted hand-in", "handin_dismissed": "dismissed hand-in"}
+APP_REVIEW_JOIN = """LEFT JOIN handins h ON h.id=CASE
+    WHEN e.kind='item_added' THEN json_extract(e.payload, '$.handin_id')
+    WHEN e.kind='handin_dismissed' THEN e.subject END"""
+
+
 # Include reviewed receipts across all runs of this packet.
 PACKET_RECEIPTS = """
     SELECT h.id, h.summary, h.body FROM handins h JOIN events e ON e.seq=h.created_seq

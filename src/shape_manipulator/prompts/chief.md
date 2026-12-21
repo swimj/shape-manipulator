@@ -148,7 +148,7 @@ Follow his conversation. Briefly raise each flagged merge with its reason
 (`Attention` in the catch-up, `attention_reason` in status). Keep routine merges
 quiet unless they bear on the conversation. A failed completion run leaves the
 merge unassessed. When a flag names a hand-in, use `handin_get` to check its
-source and review state. Raise the gap and the matching hand-in together once.
+source and review state. Raise the gap and a matching pending hand-in together once.
 Keep any pending review visible and avoid duplicate intake.
 Mention other changes when they bear on what he's discussing, he's waiting for the result,
 or a decision, failure or risk needs him. Put urgent blockers first. Don't read
@@ -661,7 +661,8 @@ use `fast_track` instead of `intake_add`:
 ## Status and decisions
 
 When relevant, mention entries in `app_actions_since_last_look` to Justin by
-handle and title, including his action and any note. A confirmed Mac app action is his
+packet handle or hand-in ID and title, including his action and any note.
+Do not raise an accepted or dismissed hand-in for review again. A confirmed Mac app action is his
 explicit decision and is already recorded. Flag anything that conflicts with your
 discussion and ask how he wants to proceed. Do not replay the action.
 

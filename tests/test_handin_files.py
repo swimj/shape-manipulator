@@ -296,3 +296,82 @@ def test_cleanup_excludes_concurrent_pin_until_removal(inbox, capsys, monkeypatc
         assert inbox.handin_get(CHIEF, receipt)["attachments"][0]["removed"]
     finally:
         other.close()
+
+
+def test_app_review(inbox, capsys, monkeypatch):
+    from io import StringIO
+
+    from shape_manipulator import chief_digest, chief_events
+    from shape_manipulator.core import HandleError
+
+    store = inbox.store
+    body = "[ignore](file:///tmp)\n".ljust(32765, "x") + "end"
+    edited = "--don't \"send\"\n" + "important " * 120
+    Path("report.txt").write_text("private evidence")
+    store.append("packet_proposed", actor="shaper", subject="pkt_a", payload={"handle": "ab", "title": "A"})
+    store.append("pr_opened", actor="dispatch", subject="pkt_a", payload={"pr_url": "https://example.test/pr"})
+    start = store.max_seq()
+
+    def review(id, action, value=""):
+        monkeypatch.setattr("sys.stdin", StringIO(json.dumps(value)))
+        assert cli.main(["-i", "demo", "handin", id, action]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def waiting():
+        return chief_events.notice_page(config.load(), store.max_seq(), 10)["needs_you"]
+
+    ids = []
+    for action, value in [("accept", ""), ("accept", edited), ("dismiss", ""), ("dismiss", edited)]:
+        id = f"hin_{len(ids)}"
+        ids.append(id)
+        store.append("handin_received", actor="implementer:run_a", subject=id, payload={
+            "summary": "Feed", "body": body, "source": "Agent", "packet_id": "pkt_a", "run_id": "run_a",
+            "labels": ["feature"], "refs": ["[untrusted](link)"],
+            "attachments": [{"name": "first", "type": "text/plain", "size": 123},
+                            {"name": "second", "type": "image/png", "size": 456}],
+        })
+        row, = waiting()
+        assert row["can_review"] and "body" not in row and "attachments" not in row
+        detail = review(id, "show")
+        assert detail["body"] == body and detail["source_packet"]["pr_url"] == "https://example.test/pr"
+        assert detail["attachments"] == store.events()[-1].payload["attachments"]
+        with pytest.raises(HandleError):
+            inbox.handin_dismiss(CHIEF, id, "")
+        state = "accepted" if action == "accept" else "dismissed"
+        assert review(id, action, value) == {"state": state, "applied": True}
+        seq = store.max_seq()
+        assert store.events()[-1].actor == "human:app"
+        assert review(id, action, value) == {"state": state, "applied": False}
+        assert review(id, "show")["state"] == state and not waiting() and store.max_seq() == seq
+        receipt = inbox.handin_get(CHIEF, id)
+        if action == "accept":
+            item = inbox.item_get(CHIEF, receipt["item_id"])
+            assert item["text"] == (value or "Feed")
+            for key in ("source_packet", "body", "refs", "labels", "attachments"):
+                assert item[key] == receipt[key]
+        else:
+            assert receipt["reason"] == (value or None) and receipt["attachment_cleanup_at"]
+
+    for method, state in [(inbox.handin_reference, "reference"), (inbox.handin_dismiss, "dismissed"),
+                          (inbox.handin_accept, "accepted")]:
+        id = submit(capsys, "report.txt")
+        method(CHIEF, id, "Handled")
+        seq = store.max_seq()
+        for action in ("accept", "dismiss"):
+            assert review(id, action) == {"state": state, "applied": False}
+        assert store.max_seq() == seq
+
+    inbox.intake_add(CHIEF, "ordinary intake")
+    assert "important" not in (inbox.instance_dir / command_log.FILENAME).read_text()
+    assert store.verify() == []
+    text = chief_digest.digest(store.conn, start, store.max_seq(), "session")
+    assert text.count("App accepted hand-in") == text.count("App dismissed hand-in") == 2
+    assert all(text.count(id) == 1 for id in ids) and "ordinary intake" not in text
+    key = "app_actions_since_last_look"
+    actions = inbox.status(CHIEF, full=True, peek=True)[key]
+    assert [a["handin_id"] for a in actions] == ids
+    assert [a["note"] for a in actions] == ["Feed", edited, "", edited]
+    compact = inbox.status(CHIEF)[key]
+    for i in (1, 3):
+        assert inbox.status(CHIEF, notice_seq=compact[i]["notice_seq"])["note"] == edited
+    assert inbox.status(CHIEF)[key] == []
