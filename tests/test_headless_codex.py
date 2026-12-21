@@ -522,7 +522,7 @@ def test_checkpoint_uses_pre_turn_snapshot_and_survives_replay(worker, codex, mo
     store.append("packet_proposed", actor="test", subject="pkt_xy")
     store.append("packet_merged", actor="test", subject="pkt_xy", payload={
         "completion_thread": {"model": MODEL, "through_seq": "broken", "id": "bogus", "turn_id": "bogus"},
-        "completion": {"summary": "A reading list."}})
+        "completion": {"summary": "A reading list.", "hand_checks": []}})
     before = store.max_seq()
     request = codex.request
 
@@ -538,7 +538,9 @@ def test_checkpoint_uses_pre_turn_snapshot_and_survives_replay(worker, codex, mo
     record = write(packet, [])
     assert not codex.turns[0].resumed and "A reading list." in codex.turns[0].turn["toolOutput"]["output"]
     assert record["completion_thread"]["through_seq"] == before
-    store.append("packet_merged", actor="test", subject="pkt_ab", payload=record)
+    checkpoint = record.pop("completion_thread")
+    store.append("packet_merged", actor="test", subject="pkt_ab",
+                 payload={"completion_thread": checkpoint, "completion": record})
     store.rebuild_index()
     memory = completion_memory.prepare(store, "pkt_ac", MODEL)
     assert memory.background["outstanding_changes"]["questions"][0]["title"] == "Which edition?"
