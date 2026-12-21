@@ -263,6 +263,7 @@ private struct ProjectCommands: Commands {
                 Button("Work") { selection?.show(.work) }.keyboardShortcut("2")
                 Button("Inbox") { selection?.show(.inbox) }.keyboardShortcut("3")
                 Button("Backlog") { selection?.show(.backlog) }.keyboardShortcut("4")
+                Button("Merges") { selection?.show(.merges) }.keyboardShortcut("5")
                 Button("Wiki") { selection?.show(.wiki) }
                 Button("Recent activity") { selection?.show(.activity) }
                 Button("Project Settings") { selection?.show(.settings) }
@@ -341,6 +342,9 @@ private struct Overview: View {
     private var inbox: InboxModel { monitor.inbox }
     @ViewState private var reveal: InboxItem.ID?
     @ViewState private var inboxCurrentOnly = false
+    @ViewState private var mergesCurrentOnly = false
+    @ViewState private var mergesRefresh = 0
+    @ViewState private var openedMerge: MergeItem?
     let chiefs: ChiefChats
     @Binding var settingsDrafts: [Connection: SettingsDraft]
     @StateObject private var wikiCache = WikiCache(store: .shared)
@@ -371,7 +375,13 @@ private struct Overview: View {
                 if snapshot == nil { refreshStatus }
             }
             if !host.isEmpty, !instance.isEmpty {
-                content.id(connection)
+                content
+                    .task(id: missingPacket) {
+                        if let id = missingPacket, openedMerge?.connection != connection || openedMerge?.entry.packet_id != id {
+                            openedMerge = MergeItem.saved(packet: id, for: connection)
+                        }
+                    }
+                    .id(connection)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if host.isEmpty {
                 VStack(spacing: 12) {
@@ -395,6 +405,7 @@ private struct Overview: View {
             }
             ToolbarItem {
                 Menu {
+                    Button("Merges") { show(.merges) }
                     Button("Backlog") { show(.backlog) }
                     Button("Wiki") { show(.wiki) }
                     Button("Recent activity") { show(.activity) }
@@ -563,6 +574,12 @@ private struct Overview: View {
         inbox.snapshot(saved ? next : nil, for: request.connection)
     }
 
+    private var missingPacket: String? {
+        guard view == .work, let id = workspace[connection].packetID,
+              snapshot?.packets.contains(where: { $0.id == id }) != true else { return nil }
+        return id
+    }
+
     @ViewBuilder
     private var content: some View {
         if view == .settings {
@@ -574,6 +591,17 @@ private struct Overview: View {
             }
         } else if view == .chief {
             ChiefView(chat: chiefs.chat(for: connection))
+        } else if view == .merges {
+            MergesView(selected: connection, projects: projects, discoveryError: discoveryError,
+                       refresh: mergesRefresh, currentOnly: $mergesCurrentOnly) { item in
+                openedMerge = item
+                item.open(in: &workspace)
+                if item.connection != connection { select(item.connection.instance) }
+                refresh(discoverProjects: false)
+            }
+        } else if let id = missingPacket, let item = openedMerge, item.connection == connection,
+                  id == item.entry.packet_id {
+            ArchivedMerge(item: item) { workspace[connection].backToList() }
         } else if view == .inbox {
             InboxView(model: inbox, reveal: $reveal, currentOnly: $inboxCurrentOnly,
                       selected: connection, projects: projects, discoveryError: discoveryError) { item in
@@ -601,7 +629,7 @@ private struct Overview: View {
                         wikiCache.rememberInline(wiki, for: connection, fetchedAt: date)
                     }
                 }
-            case .settings, .chief, .inbox: EmptyView()
+            case .settings, .chief, .inbox, .merges: EmptyView()
             }
         } else {
             placeholder
@@ -754,6 +782,7 @@ private struct Overview: View {
 
     @MainActor
     private func refresh(discoverProjects: Bool = true) {
+        if view == .merges { mergesRefresh += 1 }
         let discoveryHost = connection
         refreshes.run {
             if discoverProjects || discovered == nil {
@@ -1470,6 +1499,150 @@ struct WorkView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20).padding(.vertical, 14)
+    }
+}
+
+private struct MergeText: View {
+    let item: MergeItem
+
+    var body: some View {
+        let entry = item.entry
+        VStack(alignment: .leading, spacing: 6) {
+            if let reason = entry.attention_reason, !reason.isEmpty {
+                Label { Text(verbatim: reason).fontWeight(.medium) } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: item.connection.instance).fontWeight(.semibold)
+                if let handle = entry.handle { Text(verbatim: handle).monospaced() }
+                if item.isNew { Text("New").foregroundStyle(Color.accentColor).fontWeight(.semibold) }
+                Spacer()
+                Text(item.date, style: .time)
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            Text(verbatim: entry.title).font(.headline)
+            Text(verbatim: entry.text).lineSpacing(3)
+        }
+        .multilineTextAlignment(.leading).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct MergesView: View {
+    let selected: Connection
+    let projects: [String]
+    let discoveryError: String?
+    let refresh: Int
+    @Binding var currentOnly: Bool
+    let open: (MergeItem) -> Void
+    @StateObject private var model = MergesModel()
+    @ViewState private var olderPage = 0
+    @ViewState private var lastRequest = 0
+
+    var body: some View {
+        let connections = InboxModel.connections(selected: selected, projects: projects, currentOnly: currentOnly)
+        let days = model.days(connections)
+        let boundary = days.flatMap(\.items).last(where: \.isNew)?.id
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Picker("Show", selection: $currentOnly) {
+                    Text("All projects").tag(false)
+                    Text("Current project").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                if !model.loading.isEmpty { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal, 20)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if let discoveryError { Text(verbatim: discoveryError).foregroundStyle(.secondary) }
+                    ForEach(connections, id: \.self) { connection in
+                        status(connection)
+                    }
+                    if days.isEmpty && connections.allSatisfy({ model.live.contains($0) }) {
+                        Text("No merges yet.").foregroundStyle(.secondary).padding(.vertical)
+                    }
+                    ForEach(days) { day in
+                        Section {
+                            ForEach(day.items) { item in
+                                Button { open(item) } label: {
+                                    MergeText(item: item).padding(.vertical, 14).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                if item.id == boundary {
+                                    HStack {
+                                        Rectangle().frame(height: 1)
+                                        Label("New since your last visit", systemImage: "arrow.up").font(.caption.weight(.medium)).fixedSize()
+                                        Rectangle().frame(height: 1)
+                                    }.foregroundStyle(Color.accentColor)
+                                } else { Divider() }
+                            }
+                        } header: {
+                            Text(day.id.formatted(.dateTime.weekday(.wide).month(.wide).day().year()))
+                                .font(.title3.weight(.semibold)).padding(.top, 14)
+                        }
+                    }
+                    if connections.contains(where: { model.saved[$0]?.value.hasMore == true }) {
+                        Button("Load older merges") { olderPage += 1 }
+                            .disabled(!model.loading.isEmpty).padding(.vertical, 16)
+                    }
+                }
+                .frame(maxWidth: 740, alignment: .leading).padding(.horizontal, 20)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .task(id: Request(connections: connections, refresh: refresh, olderPage: olderPage)) {
+            let loadOlder = olderPage != lastRequest
+            lastRequest = olderPage
+            await withTaskGroup(of: Void.self) { group in
+                for connection in connections {
+                    group.addTask { [model, loadOlder] in await model.refresh(connection, older: loadOlder) }
+                }
+            }
+        }
+    }
+
+    private struct Request: Equatable {
+        let connections: [Connection]
+        let refresh: Int
+        let olderPage: Int
+    }
+
+    @ViewBuilder
+    private func status(_ connection: Connection) -> some View {
+        let error = model.errors[connection]
+        if let saved = model.saved[connection], !model.live.contains(connection) {
+            HStack {
+                Text(verbatim: connection.instance).font(.caption.weight(.medium))
+                OfflineStatus(updated: saved.fetchedAt, detail: error)
+            }
+        } else if let error {
+            Text(verbatim: connection.instance + " · " + error)
+                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+}
+
+// Keep a useful read-only destination after the packet ages out of Work.
+private struct ArchivedMerge: View {
+    let item: MergeItem
+    let back: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: back) { Label("Back to Work", systemImage: "chevron.left") }
+                .buttonStyle(.plain).padding(.horizontal, 20).padding(.vertical, 10)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Merged \(item.date.formatted(date: .long, time: .omitted))").foregroundStyle(.secondary)
+                    MergeText(item: item)
+                    if let raw = item.entry.pr_url, let url = URL(string: raw), url.scheme == "https", url.host != nil {
+                        Link("Open pull request", destination: url)
+                    }
+                }
+                .textSelection(.enabled).padding(20)
+            }
+        }
     }
 }
 
