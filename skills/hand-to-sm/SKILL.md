@@ -3,9 +3,16 @@ name: hand-to-sm
 description: Send this thread’s findings to a project’s shape-manipulator inbox when Justin asks to hand work to sm or its chief.
 ---
 
-Use the project Justin named or the instance clearly associated with this work. If
-the target is ambiguous, use `sm instances` and ask him which project he means.
-An exported `SM_HOME` overrides `-i`. Check the target before submitting.
+In an interactive sm research thread, use the project and exact source from
+the opening instructions. Keep the brief and attachments in `$TMPDIR`. Run
+`sm handoff` without requesting extra access. If delivery is uncertain, repeat
+the same command once with identical input and attachments in this thread.
+It returns the original ID if already delivered. Report any remaining error.
+
+Outside research threads, use the project Justin named or the instance clearly
+associated with this work. If the target is ambiguous, use `sm instances` and ask
+him which project he means. An exported `SM_HOME` overrides `-i`. Check the target
+before submitting.
 
 Write a self-contained UTF-8 brief of up to 32 KiB in a temporary file. Explain the
 problem, findings, supporting evidence, proposed scope and any unresolved questions.
@@ -21,6 +28,6 @@ sm -i "$project" handoff --summary "$summary" --body-file "$brief" --source "$so
 ```
 
 Report the project and the printed hand-in ID, then remove the temporary file.
-If the sandbox denies the instance write, report the error and tell Justin the
-command needs write access to the selected instance. The chief reviews the submission
-with him before creating intake.
+For a local hand-in outside research, report a denied instance write and tell
+Justin the command needs write access to the selected instance. The chief reviews
+the submission with him before creating intake.

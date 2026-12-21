@@ -7,7 +7,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,6 +24,17 @@ MAX_TOTAL_BYTES = 32 * 1024 * 1024
 class Attachment:
     name: str
     data: bytes
+
+
+@contextmanager
+def transfer_resources() -> Iterator[ExitStack]:
+    """Roll back on failure. After a commit or reply, cleanup is best effort."""
+    with ExitStack() as resources:
+        yield resources
+        # Only reached on normal exit. An error closing a descriptor or removing
+        # a temporary directory must not replace the receipt with a refusal.
+        with suppress(Exception):
+            resources.close()
 
 
 def check_count(count: int) -> None:
@@ -115,8 +126,8 @@ def _directory(home: Path) -> Iterator[int]:
 
 
 @contextmanager
-def publish(home: Path, handin_id: str, sources: list[Path] | list[Attachment]) -> Iterator[list[dict]]:
-    """Stage outside the readable tree, then expose the complete set for the event append."""
+def stage(home: Path, sources: list[Path] | list[Attachment]) -> Iterator[tuple[str, list[dict]]]:
+    """Copy outside the write lock. Unpublished files disappear on exit, including on a retry."""
     with tempfile.TemporaryDirectory(dir=home, prefix=".handoff-") as tmp:
         metadata = []
         for index, file in enumerate(read_files(sources), 1):
@@ -124,13 +135,19 @@ def publish(home: Path, handin_id: str, sources: list[Path] | list[Attachment]) 
             target.write_bytes(file.data)
             mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             metadata.append({"name": file.name, "size": len(file.data), "type": mime})
-        with _directory(home) as fd:
-            os.rename(tmp, handin_id, dst_dir_fd=fd)
-            try:
-                yield metadata
-            except BaseException:
-                os.rename(handin_id, tmp, src_dir_fd=fd)
-                raise
+        yield tmp, metadata
+
+
+@contextmanager
+def publish(home: Path, handin_id: str, tmp: str) -> Iterator[None]:
+    """Expose the staged directory only for a new receipt. Undo the rename on rollback."""
+    with _directory(home) as fd:
+        os.rename(tmp, handin_id, dst_dir_fd=fd)
+        try:
+            yield
+        except BaseException:
+            os.rename(handin_id, tmp, src_dir_fd=fd)
+            raise
 
 
 def cleanup_deadline(now: datetime, state: str, pinned: bool, handin: dict) -> str | None:

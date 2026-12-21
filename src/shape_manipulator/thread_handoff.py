@@ -7,6 +7,7 @@ each independent exchange so a dead sender can't corrupt the next upload.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import select
@@ -18,6 +19,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import handin_files, handoff_socket, inspection
+from .core import HandleError
 
 INBOX = ".sm-handoff"
 LIMIT = handoff_socket.WIRE_LIMIT + 1 + handin_files.MAX_TOTAL_BYTES
@@ -30,7 +32,7 @@ def _pipe(directory: int, name: str, mode: int = os.O_RDWR):
     try:
         info = os.fstat(fd)
         if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
-            raise ValueError("Expected a private research hand-in pipe")
+            raise HandleError("Expected a private research hand-in pipe")
         yield fd
     finally:
         os.close(fd)
@@ -41,7 +43,10 @@ def _read(fd: int, size: int, deadline: float) -> bytes:
     while len(data) < size:
         if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
             raise TimeoutError("Research hand-in timed out")
-        data.extend(os.read(fd, min(65536, size - len(data))))
+        chunk = os.read(fd, min(65536, size - len(data)))
+        if not chunk:
+            raise ConnectionError("Truncated research hand-in frame")
+        data.extend(chunk)
     return bytes(data)
 
 
@@ -54,20 +59,24 @@ def _write(fd: int, data: bytes, deadline: float) -> None:
 
 
 def submit(scratch: Path, data: bytes) -> bytes:
-    with TemporaryDirectory(dir=scratch, prefix=".send-") as folder:
-        directory = Path(folder)
-        for name in ("request", "reply"):
-            os.mkfifo(directory / name, 0o600)
-        deadline = time.monotonic() + handoff_socket.UPLOAD_TIMEOUT + 10
-        with (inspection.open_readonly(directory, directory=True) as parent,
-              _pipe(parent, "request") as request, _pipe(parent, "reply") as reply):
+    with handin_files.transfer_resources() as resources:
+        try:
+            directory = Path(resources.enter_context(TemporaryDirectory(dir=scratch, prefix=".send-")))
+            for name in ("request", "reply"):
+                os.mkfifo(directory / name, 0o600)
+            parent = resources.enter_context(inspection.open_readonly(directory, directory=True))
+            request = resources.enter_context(_pipe(parent, "request"))
+            reply = resources.enter_context(_pipe(parent, "reply"))
             with inspection.open_readonly(scratch, directory=True) as base, _pipe(base, INBOX, os.O_WRONLY) as inbox:
                 os.write(inbox, directory.name.encode() + b"\n")
-            _write(request, len(data).to_bytes(4) + data, deadline)
-            size = int.from_bytes(_read(reply, 4, deadline))
-            if size > 4096:
-                raise ValueError("Invalid research hand-in response")
-            return _read(reply, size, deadline)
+        except OSError:
+            raise HandleError("Cannot open the research hand-in pipes. Check that the thread is open and joined.") from None
+        deadline = time.monotonic() + handoff_socket.UPLOAD_TIMEOUT + 10
+        _write(request, len(data).to_bytes(4) + data, deadline)
+        size = int.from_bytes(_read(reply, 4, deadline))
+        if size > 4096:
+            raise ValueError("Invalid research hand-in response")
+        return _read(reply, size, deadline)
 
 
 def _forward(root: Path, name: str) -> None:
@@ -83,8 +92,10 @@ def _forward(root: Path, name: str) -> None:
             raise ValueError("Invalid research hand-in")
         try:
             result = handoff_socket.exchange(handoff_socket.path(root.parent.parent), header, files)
+        except HandleError as exc:
+            result = json.dumps({"error": str(exc)}).encode()
         except (ValueError, OSError, RecursionError):
-            result = b'{"error":"Cannot reach the research hand-in server"}'
+            result = json.dumps({"error": handoff_socket.UNCERTAIN}).encode()
         _write(reply, len(result).to_bytes(4) + result, time.monotonic() + 5)
 
 

@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -100,6 +101,22 @@ def test_receipt_and_review(inbox, capsys):
     assert [p.read_bytes() for p in paths] == [image, data]
     assert inbox.handin_get(CHIEF, second)["attachments"] == [dict(dismissed, path=None, removed=True)]
     assert "private pixels" not in json.dumps([e.payload for e in inbox.store.events()])
+
+
+def test_existing_receipts_without_a_fingerprint_survive_reopen_and_replay(inbox):
+    store = inbox.store
+    store.conn.execute("DROP INDEX research_submissions")
+    old = {"summary": "Report", "source": "Research thread example: Results", "body": "Brief",
+           "refs": [], "labels": [], "attachments": [{"name": "file.txt", "size": 1, "type": "text/plain"}]}
+    for subject in ("hin_first", "hin_second"):
+        store.append("handin_received", actor="outside:handoff", subject=subject, payload=old)
+    inbox.handin_reference(CHIEF, "hin_first", "Filed")
+    before = store.events()
+    with closing(Store(store.path)) as reopened:
+        reopened.rebuild_index()
+        assert reopened.events() == before and reopened.verify() == []
+        assert [(row["id"], row["state"]) for row in reopened.query("SELECT * FROM handins ORDER BY created_seq")] == [
+            ("hin_first", "reference"), ("hin_second", "pending")]
 
 
 @pytest.mark.parametrize("research", [False, True])

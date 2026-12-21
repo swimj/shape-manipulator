@@ -85,6 +85,9 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_subject ON events (subject);
 CREATE INDEX IF NOT EXISTS events_kind_seq ON events (kind, seq);
+-- Local and historical receipts have a NULL key and remain independent.
+CREATE UNIQUE INDEX IF NOT EXISTS research_submissions ON events(json_extract(payload, '$.research_submission'))
+    WHERE kind='handin_received';
 
 -- Read positions outside the projection.
 CREATE TABLE IF NOT EXISTS cursors (

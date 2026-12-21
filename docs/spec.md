@@ -724,8 +724,27 @@ The server checks the project, thread credential, open state and source in the b
 JSON header. For attachments it validates the count, sizes and basenames (no path
 separators or `..`) before requesting the file bytes. It reads exactly the declared
 lengths in order and rejects truncated or excess data. It never opens a thread-supplied
-path. After staging, the server rechecks that the thread is open in the transaction
-that records the hand-in. The chief reviews the pending brief with Justin through the
+path.
+
+The server computes a single SHA-256 fingerprint of the authenticated thread ID,
+summary, exact UTF-8 body, refs and labels as supplied, and the ordered attachment
+basenames and SHA-256 content digests. It stores only the combined fingerprint in
+`handin_received.research_submission`. A unique index on that field permits
+receipts without it, including all local submissions. Those receipts never match
+a retry. After staging, the server rechecks that the thread is open and looks up
+the fingerprint under the same database write lock as the append. On a match it
+discards the staging directory and returns the original ID without publishing files
+or appending an event. This works across concurrent sends, restarts, index rebuilds,
+review decisions and attachment expiry. A changed submission gets a new ID.
+
+Run `sm handoff` in the normal offline sandbox without requesting approval.
+The CLI prints the confirmed ID once and exits successfully even if closing
+descriptors or removing the temporary directory fails. A refusal gives its reason.
+If the reply is lost or invalid, report uncertain delivery and explain that it is
+safe to retry the same command with unchanged input. The thread retries once with
+the same inputs and permissions and reports any remaining error to Justin.
+
+The chief reviews the pending brief with Justin through the
 usual inbox. It checks each suggested fact against its sources and the current wiki
 before calling `wiki_gap` for a verified missing fact. Only Justin's explicit
 acceptance creates intake.

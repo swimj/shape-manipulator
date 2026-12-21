@@ -359,6 +359,12 @@ Use `--body-file -` to read stdin. The write-up must be nonblank UTF-8 and fit i
 `--attach` (10 MiB each, 32 MiB total). In a research thread, use
 `--attach "$TMPDIR/notes.md"` for a document you want to keep. sm copies it into the
 instance before the thread closes and its scratch directory disappears.
+In an interactive research thread the command runs without extra permissions.
+If delivery is uncertain, repeat the same command in that thread with the same
+input and attachments. You get the original ID even after review. Changing the
+brief, refs, labels, filenames or file contents creates a new hand-in. Outside
+research threads each submission gets a new ID.
+
 `sm -i my-project status` shows pending briefs with their
 source, age and attachment count. The chief reviews them with you. Accepting for
 work creates an intake item with the full brief and keeps the files. You can also
