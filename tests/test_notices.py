@@ -94,7 +94,7 @@ def test_read_only_pages_cross_silent_events(store, capsys, tmp_path):
         assert second["through_seq"] == 53 and not second["has_more"]
         assert [n["seq"] for n in second["notices"]] == [52]
         assert page(52) == {"through_seq": 53, "has_more": False, "notices": [],
-                            "waiting_seqs": [], "actionable_seqs": [], "attention": []}
+                            "waiting_seqs": [], "actionable_seqs": [], "attention": [], "needs_you": []}
     assert store.max_seq() == 54 and store.get_cursor("chief") == 1
     assert not (tmp_path / "commands.jsonl").exists()
     assert cli.main(["notices", "--after", "-1"]) == 2
@@ -271,3 +271,52 @@ def test_merges_history_is_read_only_and_replayable(store, tmp_path, capsys):
     assert store.verify() == []
     store.rebuild_index()
     assert page("--before", str(oldest.seq + 1))["entries"] == second["entries"][-1:]
+
+
+def test_inbox_snapshot_is_independent_of_arrivals_and_chief(store):
+    def add(kind, subject, **payload):
+        return store.append(kind, subject=subject, actor="test", payload=payload).seq
+
+    def current():
+        page = chief_events.notice_page(config.load(), store.max_seq(), 1, waiting_only=True)
+        assert page["notices"] == []
+        return {row["seq"]: row for row in page["needs_you"]}
+
+    proposal = add("packet_proposed", "pkt_aa", handle="aa", execution="handoff")
+    assert list(current()) == [proposal]
+    add("packet_go", "pkt_aa")
+    stop = add("run_blocked", "pkt_aa", question="Continue?")
+    add("tension_opened", "ten_stop", packet_id="pkt_aa", blocked_seq=stop, title="Same question")
+    question = add("tension_opened", "ten_new", title="Scope", body="What about mobile?")
+    brief = add("handin_received", "hin_1", summary="**Untrusted**", source="Outside", body="private")
+    add("handin_received", "hin_2")
+    add("handin_received", "hin_3")
+    rows = current()
+    assert len(rows) == 5 and rows[stop]["kind"] == "run_blocked"
+    assert rows[question]["detail"] == "What about mobile?"
+    assert rows[brief]["title"] == "**Untrusted**" and rows[brief]["detail"] == "Outside"
+    assert "private" not in json.dumps(rows)
+    assert not chief_events.notices(store, stop, store.max_seq())
+    add("tension_resolved", "ten_new")
+    add("tension_resolved", "ten_stop")
+    add("item_added", "itm_1", handin_id="hin_1")
+    add("handin_referenced", "hin_2")
+    add("handin_dismissed", "hin_3")
+    assert not current()
+
+    failed = add("run_failed", "pkt_aa")
+    add("packet_proposed", "pkt_bb", handle="bb")
+    merge = add("pr_merge_blocked", "pkt_bb")
+    add("sync_scheduled", "", next_at="now")
+    due = add("sync_due", "", next_at="now")
+    service = add("service_deploy_failed", "service", reason="private")
+    for _ in range(210):
+        add("research_finished", "q-1", state="answered")
+    seed = chief_events.notice_page(config.load(), 0, 1, waiting_only=True)
+    assert seed["notices"] == [] and {n["seq"] for n in seed["needs_you"]} == {failed, merge, due, service}
+    assert "private" not in json.dumps(seed)
+    add("run_started", "pkt_aa")
+    add("packet_merged", "pkt_bb")
+    add("sync_held", "", next_at="later")
+    add("service_deploy_succeeded", "service")
+    assert not current()
