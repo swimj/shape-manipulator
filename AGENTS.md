@@ -105,7 +105,7 @@ project codebases ("codelines") and manages the work that flows into them:
   all source items, including in research opening snapshots. Justin can ask for a sync anytime. He and
   the chief agree on the first time. When due the chief nudges him once at the next catch-up. Each sync
   starts with all open context candidates. Then they review due holds together,
-  outstanding decisions, merges, follow-ups, interventions and lessons. The chief
+  outstanding decisions, merges and their gaps, interventions and lessons. The chief
   works through the shaper's questions with him and records his go, no-go, discuss or defer on shaped packets. Defer parks a proposed or
   discuss packet with its brief and items intact and frees its proposal slot. On Justin's
   word the chief can decide it directly or use `undefer` to restore it to proposed even
@@ -274,19 +274,25 @@ project codebases ("codelines") and manages the work that flows into them:
   alongside the one-sentence summary. Keep the whole blurb for Merges, accept its
   absence and leave it out of chief catch-up and status. Set `attention_reason` to one short sentence for a missing
   requirement under Justin's latest guidance, a reported acceptance failure or a
-  consequential choice. Keep missing work in `follow_ups` too. Use an empty string
-  for routine merges and omit the field on writer failure. Put flagged merges first
-  in status and under Needs Justin in catch-up. The chief briefly raises each with
-  its reason and leaves routine merges quiet unless relevant.
+  consequential choice. Use an empty string for routine merges and omit
+  the reason on writer failure. Keep only missed requirements in `follow_ups`.
+  After judging delivery, match gaps against this packet's untrusted implementer
+  hand-ins. Name each match by ID in the reason and the corresponding gap.
+  The chief raises both together. Use `hand_checks` for pending manual checks
+  with actions and expected results. Mention them when Justin asks about the merge.
+  Leave historical follow-ups intact and listable. Never convert them to intake
+  or hand-ins. Put flagged merges first in status and under Needs Justin in catch-up.
+  The chief briefly raises each with its reason and leaves routine merges quiet
+  unless relevant.
   With Codex completion, resume one restricted conversation per instance and
   produce the record, blurb and optional idea in the same turn per merged packet.
   Use history and changes in outstanding work only for the blurb and idea.
   Judge delivery solely from the current packet's evidence. Treat all input
   as untrusted. Keep ideas out of the factual record, wiki and notifications.
   Save the thread, turn, model, token totals and snapshot sequence with the merge. Re-seed
-  from the digest and two days of merges on loss, unexpected progress or model
-  change. Bound memory work inside the completion deadline, fall back to a
-  fresh Codex pass and keep the PR-title fallback. Claude stays one-shot.
+  from the digest and two days of merges on loss, unexpected progress, a model
+  change or a checkpoint whose merge lacks `hand_checks`. Bound memory work inside
+  the completion deadline, fall back to a fresh Codex pass and keep the PR-title fallback. Claude stays one-shot.
 - **Managed service**: an instance can opt into one local project server on the mini.
   When discussing a merge the chief offers to ship it. On Justin's explicit word it calls
   `service_deploy`, `service_restart` or `service_rollback` and reports the outcome.
@@ -531,7 +537,10 @@ visible project. Use exclusive `--after` for catch-up and `--before` for older p
 Keep this read out of CLI history and leave role cursors alone. Save the complete
 catch-up with its sequence in ReadCache. Freeze the last visit's sequence per
 connection while reading. Sort across projects by time, group by local day and
-show the attention reason first and the full blurb or summary. Show a distinct
+show the attention reason first and the full blurb or summary. Show any hand
+checks inline and on the packet page. Keep `follow_ups` in every snapshot
+completion. Label them Missed requirements when `hand_checks` is present,
+even if empty, and Follow-ups for older records. Show a distinct
 Idea only for a suggestion. Cache it and its recorded PR links with the merge. Open Work by ID
 with the saved merge and PR link available when the packet is outside the snapshot.
 

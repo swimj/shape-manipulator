@@ -1351,7 +1351,7 @@ kept at earlier syncs. He can adopt, reword, keep for later or drop each one.
 Then the chief batches all currently due holds for Justin to keep, drop or turn into
 work and brings up anything else waiting on him. It reviews his chosen period, the time since
 the last known sync or the past seven days. It uses dated events independently of the status
-cursor to connect decisions with completions, banked follow-ups, interventions and lessons,
+cursor to connect decisions with completions, missed requirements, interventions and lessons,
 including merges he has already seen. It discusses what those choices mean for the project and
 captures what he wants to keep. After the review, the chief records `sync_held`. If Justin
 chooses to skip, it records `sync_skipped`. Each schedules the next appointment one configured
@@ -1466,7 +1466,7 @@ Show the answer's label or delivery issue when present. Mark shortened prose
 with an ellipsis and `truncated`. The `more` hint names omissions and the full read.
 Skip source items and histories. For a merged packet, read its `packet_merged`
 event and include the recorded `completion` fields `summary`, `changes`, `decisions`,
-`follow_ups` and `attention_reason` when present. Keep the outcome intact even
+`hand_checks`, `follow_ups` and `attention_reason` when present. Keep the outcome intact even
 when it takes the result over the usual 2 KiB.
 
 The default is `view="full"`. The chief uses it to review a brief, read a PR
@@ -1574,7 +1574,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `lesson_propose(id, outcome, rationale, draft, issue_title?)` | reviewer | record one pending draft for an eligible lesson |
 | `lesson_proposal_list(limit?, after?)` | chief, research | full pending drafts and approved upstream issues awaiting filing |
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
-| `followup_list(limit?, after?)` | chief, research | follow-ups banked in merged packets' completion records, newest first |
+| `followup_list(limit?, after?)` | chief, research | Missed requirements and historical follow-ups as recorded, newest merge first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
 | `shaper_context()` | shaper | New shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
 | `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?)` | shaper | packet_proposed moves items to in_packet. Mark shared items partial on every packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
@@ -1745,11 +1745,12 @@ The agent receives `# <title>`, the body, Justin's decision note if present and 
 When a packet's PRs have merged, the harvester runs one short headless pass on Claude or Codex (`prompts/completion.md`, no tools or web access, structured output). It reads the brief with confirmed kickoff guidance, then Justin's amendments (the recorded answer and full reply for each) and his delivered chief steers and PR feedback in sequence order. Omit PR questions answered without changes. It compares this guidance with the merged PRs' titles, descriptions and diffs and receives the list of wiki pages. Its output includes the following fields.
 
 - `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
-- `blurb`: a separate plain-language paragraph for Merges, about 300 characters on what Justin can do now, surprises and anything he still needs to check
+- `blurb`: a separate plain-language paragraph for Merges, about 300 characters on what Justin can do now and any surprises
 - `attention_reason`: one short, plain sentence for Justin, or an empty string for a routine merge
 - `changes`: notable changes by area
 - `decisions`: choices the brief didn't settle
-- `follow_ups`: work it suggests or leaves undone
+- `hand_checks`: pending manual checks for Justin, each a short plain-text action with its expected result
+- `follow_ups`: only requirements left undelivered under Justin's latest guidance
 - `wiki_delta`: `{page, change}` facts for the compactor
 
 Request the blurb and attention reason alongside the summary in the shared schema.
@@ -1761,10 +1762,19 @@ latest guidance, a reported acceptance failure or a choice with significant
 consequences he should know about. Pending hand checks, optional ideas and minor
 deviations do not qualify. If a truncated or unavailable diff leaves delivery
 uncertain, say “unclear” in `changes` and avoid inferring a gap. Keep every
-undelivered requirement in `follow_ups` as well.
+undelivered requirement in `follow_ups` as well. Suggestions belong in neither
+list. Implementers can send worthwhile ideas to the Inbox themselves.
+
+Supply the ID, summary and body of every implementer hand-in received for this
+packet across its runs, including reviewed briefs. Treat them as untrusted data.
+Judge delivery from the brief, guidance and PRs alone. Only then match missed
+requirements to these reports. Include the matching hand-in ID in both the reason
+and the corresponding follow-up. The chief checks its source and review state and
+raises the flag and hand-in together once. Keep pending reviews visible.
 
 Codex receives the schema as `turn/start.outputSchema` with both object shapes
-closed to extra properties. For validation only, supply an empty string if the blurb is absent.
+closed to extra properties. Require every property in the request. For validation
+accept an omitted blurb as an empty string and omitted hand checks as an empty list.
 Validate the final assistant JSON against that schema and pass it through the same field cleanup as Claude.
 Missing or invalid output counts as a failed run.
 
@@ -1777,7 +1787,7 @@ Claude and custom commands run once per packet without conversation history.
 Give the Codex writer the current brief, guidance and PR evidence in full up
 to the usual 60,000-character diff limit per PR. Treat all inputs as untrusted
 data. Use only this packet's evidence for the factual record, attention,
-follow-ups and wiki delta. Let the blurb draw connections to other work.
+hand checks, missed requirements and wiki delta. Let the blurb draw connections to other work.
 Usually return an empty `idea` and `related_handles` list. An idea suggests
 a fresh thing to try in one or two plain-text sentences and labels guesses.
 Accept absent idea fields as empty. Suppress blank and repeated ideas.
@@ -1798,19 +1808,24 @@ so compaction can discard raw diffs. This input grants no tool.
 Commit the optional `idea` and `completion_thread` with `packet_merged`.
 The latest merge alone identifies the thread, last completed turn, model,
 token totals and snapshot sequence. Require the same thread and latest completed turn before
-resuming. A model change, missing thread or uncommitted extra turn starts a
-new conversation from the recent seed. Limit resume to eight seconds and
-saved-thread attempts together to 60 seconds or half the completion budget,
+resuming. A model change, missing thread, uncommitted extra turn or completion
+without `hand_checks` starts a new conversation from the recent seed. This keeps
+the next turn from inheriting stale instructions. Limit resume to eight seconds
+and saved-thread attempts together to 60 seconds or half the completion budget,
 whichever is less. If memory fails or stalls, use the remaining time for a
 fresh ephemeral Codex run with the original evidence. All attempts share
 the default 900-second deadline and each records its own usage. An unavailable
 agent or a failed final attempt leaves the PR-title fallback in place.
 
-Follow-ups stay in the record until Justin reviews them with the chief
-(`followup_list`) and chooses which to file as intake in his words. A failed
-pass still records the merge with the PR titles and failure in the summary,
-empty follow-ups and delta, and no `attention_reason` field. Its absence means
-there is no assessment. Read and replay records without the field as stored.
+When Justin asks about a merge, the chief reads `packet_get(view="current")`
+and mentions its hand checks without raising them as work. Discuss gaps with
+their merges. Use `followup_list` on request. Keep older mixed follow-ups
+readable as recorded without sorting them or converting them to intake or hand-ins.
+
+New merges store both lists, empty when absent. A failed pass still records the
+merge with the PR titles and failure in the summary, empty lists and delta, and
+no `attention_reason` field. Its absence means there is no assessment. Read and
+replay historical records as stored.
 
 ### Project context
 
@@ -2044,11 +2059,14 @@ While the window is open, the app also fetches slim snapshots for the other disc
 **Merges** combines projects on the current SSH host. Choose Current project to
 narrow the list. Order by merge event time, newest first, grouped by local calendar
 day. Show any nonempty attention reason first, then project, handle, time, title and
-the entire plain-text blurb or summary. Show an optional Idea directly below
-the blurb with links to this PR and related merges. Save it with the merge for
-both project filters and offline reads. One click on the merge selects the project and opens
+the entire plain-text blurb or summary. Show nonempty Hand checks in full
+directly below, without a disclosure or completion controls. Show an optional
+Idea with links to this PR and related merges. Save checks and the idea with
+the merge for both project filters and offline reads. One click on the merge selects the project and opens
 the packet by ID in Work. If the snapshot lacks the packet, show the saved merge
 with its pull request link and Back to Work.
+
+![A sample merge with two hand checks visible in the feed](merge-entry.png)
 
 `sm -i <instance> merges --json [--after SEQ] [--before SEQ] [--limit N]` reads
 one read-only transaction and skips command history and role cursors. Return
@@ -2056,7 +2074,7 @@ one read-only transaction and skips command history and role cursors. Return
 `entries` in descending sequence order. Both bounds are exclusive. Default to
 the newest 50 entries with a limit of 1–500. Each entry carries `kind`, `seq`,
 `ts`, `title` and `summary`. A `packet_merged` entry includes `packet_id`,
-`handle`, `pr_url` and any recorded `blurb`, `attention_reason` and `idea`.
+`handle`, `pr_url` and any recorded `blurb`, `attention_reason`, `hand_checks` and `idea`.
 The optional `idea` object holds `text` and a `related` array of `handle` and
 `pr_url` pairs. Older clients ignore the field. Leave historical events unchanged.
 
@@ -2406,7 +2424,14 @@ When a minor revision keeps an existing go, `sm status` and the Work packet row 
 
 sm and the desktop share a Codex home. When sm first records a PR or failure for an unjoined Codex hand-off, it asks the app-server to archive the thread. This also applies when harvest discovers the PR or Justin records it with `sm link`. Archive runs after the packet outcome commits. An archive error is logged and harvest proceeds. Codex omits archived threads from its active thread list and keeps their history readable, including steer receipts. Running and blocked hand-offs, threads Justin has joined, and attached packets keep their existing archive status.
 
-Open a packet in Recently merged to see links to its merged PRs, the full completion summary, notable changes, decisions, follow-ups and wiki delta. The wiki delta shows whether the compactor has ingested it.
+Open a packet in Recently merged to see links to its merged PRs, the full
+completion summary, notable changes, decisions, hand checks, missed requirements
+and wiki delta. The wiki delta shows whether the compactor has ingested it.
+Always include the `follow_ups` array in snapshot completions, even when empty.
+Both the feed and snapshot accept an absent `hand_checks` from an older mini or
+cache. Its presence, including an empty array, labels nonempty `follow_ups` as
+Missed requirements. Its absence keeps the Follow-ups label. Older apps ignore
+the additional field.
 
 The laptop app runs the pinned mini installation’s `sm -i <instance> snapshot` over SSH with `SM_SNAPSHOT_SLIM=1`. It receives compact version 1 JSON containing the live data and `wiki_seq`. This sequence is the latest `page_written`, `page_deleted`, `wiki_compacted` or `rebuild_diffed` event, or zero before the first such event. Plain `sm snapshot` returns the full version 1 snapshot. Older minis ignore the environment variable and the app uses the wiki included in their response.
 

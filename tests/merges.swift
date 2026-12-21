@@ -14,6 +14,7 @@ let first = try JSONDecoder().decode(MergePage.self, from: Data(#"""
 {"through_seq":11,"has_more":true,"entries":[
  {"seq":9,"ts":"2026-12-11T10:00:00.000000Z","kind":"packet_merged",
  "packet_id":"pkt_aa","handle":"aa","title":"Slice","summary":"Old summary.",
+ "hand_checks":["Switch projects and confirm the list updates."],
  "idea":{"text":"Try both filters together.","related":[{"handle":"cc","pr_url":"https://example.org/2"}]}}]}
 """#.utf8))
 let long = String(repeating: "Read it all. ", count: 40)
@@ -43,6 +44,9 @@ precondition(prior.count == 3 && !prior.contains(where: \.isNew))
 precondition(prior[1].entry.text == "Old summary." && prior[1].entry.attention_reason == nil)
 precondition(prior[1].entry.idea?.text == "Try both filters together.")
 precondition(start.days(current).first?.items.first?.entry.idea?.related.first?.handle == "cc")
+let checks = ["Switch projects and confirm the list updates."]
+precondition(prior[1].entry.hand_checks == checks && prior[0].entry.hand_checks == nil)
+precondition(start.days(current).first?.items.first?.entry.hand_checks == checks)
 precondition(prior[0].entry.idea == nil)
 precondition(prior[2].entry.text == "Original" && start.saved[a]?.value.through == 11)
 precondition(Set(prior.map(\.id)).count == 3)
@@ -84,6 +88,9 @@ await relaunch.refresh(b)
 let offline = relaunch.days(all).flatMap(\.items)
 precondition(offline.count == 6 && !offline.contains(where: \.isNew))
 precondition(relaunch.live.isEmpty && relaunch.errors.count == 2)
+precondition(offline.compactMap(\.entry.hand_checks) == [checks])
+precondition(relaunch.days(current).flatMap(\.items).compactMap(\.entry.hand_checks) == [checks])
+precondition(MergeItem.saved(packet: "pkt_aa", for: a, store: store)?.entry.hand_checks == checks)
 let savedIdea = MergeItem.saved(packet: "pkt_aa", for: a, store: store)?.entry.idea
 precondition(savedIdea?.related.first?.pr_url == "https://example.org/2")
 precondition(offline.compactMap(\.entry.idea?.text) == ["Try both filters together."])
@@ -104,4 +111,12 @@ let deepLink = MergesModel(store: store) { _, after, before in
 }
 await deepLink.refresh(other, reveal: 6)
 precondition(deepLink.days([other]).flatMap(\.items).map(\.entry.seq) == [6, 9])
+let details = try JSONDecoder().decode([Completion].self, from: Data(#"""
+[{"summary":"Old","harvested_at":"then","changes":[],"decisions":[],"follow_ups":["Consider export."],
+  "prs":[],"wiki_delta":[],"wiki_pending":false},
+ {"summary":"New","harvested_at":"now","changes":[],"decisions":[],"follow_ups":["Missing export."],
+  "prs":[],"wiki_delta":[],"wiki_pending":false,"hand_checks":[]}]
+"""#.utf8))
+precondition(details[0].followUpTitle == "Follow-ups" && details[0].hand_checks == nil)
+precondition(details[1].followUpTitle == "Missed requirements" && details[1].hand_checks == [])
 store.flush()

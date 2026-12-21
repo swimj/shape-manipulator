@@ -46,6 +46,7 @@ struct MergeEntry: Codable {
     let ts, kind, title, summary: String
     let packet_id, handle, blurb, attention_reason, pr_url: String?
     var idea: MergeIdea?
+    var hand_checks: [String]?
 
     var text: String {
         if let blurb, !blurb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return blurb }
@@ -271,6 +272,9 @@ struct Completion: Codable {
     let changes, decisions, follow_ups, prs: [String]
     let wiki_delta: [WikiDelta]
     let wiki_pending: Bool
+    var hand_checks: [String]?
+
+    var followUpTitle: String { hand_checks == nil ? "Follow-ups" : "Missed requirements" }
 }
 struct WikiDelta: Codable {
     let page, change: String

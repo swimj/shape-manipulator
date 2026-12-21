@@ -1308,6 +1308,24 @@ private struct PacketDetail: View {
     }
 }
 
+private struct HandChecks: View {
+    let checks: [String]?
+
+    var body: some View {
+        if let checks, !checks.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Hand checks").font(.headline)
+                ForEach(checks.indices, id: \.self) { index in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•").foregroundStyle(.secondary)
+                        Text(verbatim: checks[index]).lineSpacing(2)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct CompletionDetails: View {
     let completion: Completion
 
@@ -1330,7 +1348,8 @@ private struct CompletionDetails: View {
         VStack(alignment: .leading, spacing: 10) {
             section("Changes", entries: completion.changes)
             section("Decisions", entries: completion.decisions)
-            section("Follow-ups", entries: completion.follow_ups)
+            HandChecks(checks: completion.hand_checks)
+            section(completion.followUpTitle, entries: completion.follow_ups)
             if !completion.wiki_delta.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline) {
@@ -1526,6 +1545,7 @@ private struct MergeText: View {
             .font(.callout).foregroundStyle(.secondary)
             Text(verbatim: entry.title).font(.headline)
             Text(verbatim: entry.text).lineSpacing(3)
+            HandChecks(checks: entry.hand_checks)
         }
         .multilineTextAlignment(.leading).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
