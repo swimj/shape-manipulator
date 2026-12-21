@@ -26,6 +26,23 @@ struct NoticePage: Decodable {
     var actionable_seqs: Set<Int>? = nil
 }
 
+struct MergeEntry: Codable {
+    let seq: Int
+    let ts, kind, title, summary: String
+    let packet_id, handle, blurb, attention_reason, pr_url: String?
+
+    var text: String {
+        if let blurb, !blurb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return blurb }
+        return summary
+    }
+}
+
+struct MergePage: Decodable {
+    let through_seq: Int
+    let has_more: Bool
+    let entries: [MergeEntry]
+}
+
 struct Packet: Codable, Identifiable {
     let id, title, state, execution, body_md: String
     let handle, size: String?
@@ -839,6 +856,14 @@ struct Connection: Hashable, Codable {
     func save(_ draft: SettingsDraft, restart: Bool) async throws {
         try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
                           timeout: restart ? nil : 30) { _ in () }
+    }
+
+    func merges(after: Int, before: Int?) async throws -> MergePage {
+        var arguments = ["--json", "--after", String(after)]
+        if let before { arguments += ["--before", String(before)] }
+        return try await command("merges", arguments: arguments, sshConfig: nil) {
+            try JSONDecoder().decode(MergePage.self, from: $0)
+        }
     }
 
     func notices(after cursor: Int, waitingOnly: Bool) async throws -> NoticePage {

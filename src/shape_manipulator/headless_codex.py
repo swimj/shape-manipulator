@@ -30,6 +30,7 @@ class Policy:
     web_search: bool = False
     max_responses: int | None = None
     output_schema: dict | None = None
+    output_defaults: dict = field(default_factory=dict)
     tools: tuple[str, ...] = ()
     servers: tuple[str, ...] = ()
     check_models: Callable[[list[dict], RoleSettings], None] | None = field(default=None, repr=False)
@@ -370,6 +371,10 @@ def _turn(server: codex_app.AppServer, thread: str, plan: agents.RunPlan, deadli
                 data = json.loads(final)
                 # json.loads accepts escaped, unpaired surrogates that SQLite cannot store.
                 json.dumps(data, ensure_ascii=False).encode("utf-8")
+                # Strict structured output requires every property in the request.
+                # Allow a role to accept older replies missing specific fields.
+                if isinstance(data, dict):
+                    data = {**policy.output_defaults, **data}
                 if not Draft202012Validator(policy.output_schema).is_valid(data):
                     raise HandleError("Codex returned a record that does not match the requested schema")
             result.text = final

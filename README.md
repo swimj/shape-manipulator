@@ -582,14 +582,21 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. The app remembers the project list so you can switch projects offline.
 
-Work, the open packet, Backlog, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The offline label shows when the view was last updated. Hover over it for error details. The app refreshes in the background. Packet decisions and Settings saves wait for a current read. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
+Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The offline label shows when the view was last updated. Hover over it for error details. The app refreshes in the background. Packet decisions and Settings saves wait for a current read. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
 
 Use the toolbar or View menu for Chief (**⌘1**), Work (**⌘2**) and Inbox (**⌘3**). Each fills the window.
-The **More views** menu (•••) opens Backlog (⌘4), Wiki, Recent activity and
+The **More views** menu (•••) opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity and
 Project Settings. Press Esc or click the back arrow to return to the primary view.
 The app remembers the last view for each host and project across launches.
 New projects open in Work. The running app keeps Chief and Settings drafts and the place you were reading.
-Chief, Inbox and Project Settings work independently of the snapshot, even if it fails.
+Chief, Inbox, Merges and Project Settings work independently of the snapshot, even if it fails.
+
+Open **Merges** (⌘5) for a daily list of what landed across **All projects** on this
+host or just the **Current project**. Read down to **New since your last visit**.
+Each merge shows what you can do now and flags anything that needs your attention
+at the top. Older entries use their one-sentence summary. Click a merge to open
+the packet in its project. If it has aged out of Work, you can still read the saved
+entry and follow its PR link. Choose **Load older merges** for more history.
 
 **Inbox** collects arrivals from **All projects** on this host. Choose **Current project**
 to narrow the list. **Needs a reply** shows only decisions, blocked hand-offs, attached plans

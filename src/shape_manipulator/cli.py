@@ -1586,6 +1586,17 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_merges(args: argparse.Namespace) -> int:
+    from .overview import merge_page
+
+    page = merge_page(config.load(), args.after, args.before, args.limit)
+    if args.json:
+        print(json.dumps(page, separators=(",", ":"), ensure_ascii=False))
+    else:
+        _print(page)
+    return 0
+
+
 def cmd_notices(args: argparse.Namespace) -> int:
     from .chief_events import notice_page
 
@@ -1977,6 +1988,12 @@ def build_parser() -> argparse.ArgumentParser:
                 description="Show the full snapshot. Set SM_SNAPSHOT_SLIM=1 for compact live data and the wiki sequence.")
     p.add_argument("--wiki", action="store_true", help="show only the wiki pages, compactions, rebuild comparison and sequence")
     p.set_defaults(func=cmd_snapshot)
+    p = command("merges", "one instance", "read a page of merges, newest first")
+    p.add_argument("--after", type=int, default=0, help="exclusive lower event sequence")
+    p.add_argument("--before", type=int, help="exclusive upper event sequence")
+    p.add_argument("--limit", type=int, default=50, help="maximum entries, 1 to 500 (default 50)")
+    p.add_argument("--json", action="store_true", help="compact JSON for the Mac app")
+    p.set_defaults(func=cmd_merges)
     p = command("notices", "one instance", "read a page of Inbox notices in event order")
     p.add_argument("--waiting", action="store_true", help="only requests still waiting for a reply")
     p.add_argument("--after", type=int, default=0, help="exclusive event sequence (default 0)")

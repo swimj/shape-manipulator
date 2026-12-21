@@ -83,6 +83,37 @@ def heartbeat(cfg: Config) -> dict:
         return {"seq": seq, "needs_you": digest, "open_tensions": tensions}
 
 
+def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
+    """Read committed merge events without opening a writer or moving role cursors."""
+    if not 0 <= after < 2**63 or (before is not None and not 0 < before < 2**63) or not 1 <= limit <= 500:
+        raise ValueError("Expected valid event sequences and a limit from 1 to 500.")
+    with closing(open_reader(cfg.db_path)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        through = db.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0]
+        upper = through if before is None else min(through, before - 1)
+        rows = db.execute("""
+            SELECT e.seq,e.ts,e.kind,e.subject AS packet_id,p.handle,p.title,e.payload
+            FROM events e JOIN packets p ON p.id=e.subject
+            WHERE e.kind='packet_merged' AND e.seq>? AND e.seq<=?
+            ORDER BY e.seq DESC LIMIT ?
+        """, (after, upper, limit + 1)).fetchall()
+        entries = []
+        for row in rows[:limit]:
+            entry = dict(row)
+            payload = json.loads(entry.pop("payload"))
+            record = payload.get("completion")
+            if not isinstance(record, dict):
+                record = {}
+            entry["summary"] = record.get("summary") or ""
+            for key in ("blurb", "attention_reason"):
+                if isinstance(record.get(key), str):
+                    entry[key] = record[key]
+            entry["pr_url"] = payload.get("pr_url")
+            entries.append(entry)
+        return {"through_seq": through, "entries": entries, "has_more": len(rows) > limit}
+
+
 def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:
     record = merge.get("completion")
     if not isinstance(record, dict):
