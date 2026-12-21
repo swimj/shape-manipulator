@@ -1532,6 +1532,42 @@ private struct MergeText: View {
     }
 }
 
+private struct MergeSuggestion: View {
+    let entry: MergeEntry
+
+    var body: some View {
+        if let idea = entry.idea {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "lightbulb").foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 10) {
+                        Text("Idea").fontWeight(.semibold)
+                        if let handle = entry.handle, let raw = entry.pr_url { reference(handle, raw) }
+                        ForEach(idea.related, id: \.handle) { ref in reference(ref.handle, ref.pr_url) }
+                    }
+                    .font(.callout)
+                    Text(verbatim: idea.text).lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    @ViewBuilder
+    private func reference(_ handle: String, _ raw: String) -> some View {
+        if let url = URL(string: raw), url.scheme == "https", url.host != nil {
+            Link(destination: url) {
+                HStack(spacing: 2) {
+                    Text(verbatim: handle).monospaced()
+                    Image(systemName: "arrow.up.right").font(.caption2)
+                }
+            }.help("Open pull request for \(handle)")
+        }
+    }
+}
+
 private struct MergesView: View {
     let selected: Connection
     let projects: [String]
@@ -1572,9 +1608,13 @@ private struct MergesView: View {
                         ForEach(days) { day in
                             Section {
                                 ForEach(day.items) { item in
-                                    Button { open(item) } label: {
-                                        MergeText(item: item).padding(.vertical, 14).contentShape(Rectangle())
-                                    }.buttonStyle(.plain).id(item.id)
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Button { open(item) } label: {
+                                            MergeText(item: item).contentShape(Rectangle())
+                                        }.buttonStyle(.plain)
+                                        MergeSuggestion(entry: item.entry)
+                                    }
+                                    .padding(.vertical, 14).id(item.id)
                                     if item.id == boundary {
                                         HStack {
                                             Rectangle().frame(height: 1)
@@ -1652,6 +1692,7 @@ private struct ArchivedMerge: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Merged \(item.date.formatted(date: .long, time: .omitted))").foregroundStyle(.secondary)
                     MergeText(item: item)
+                    MergeSuggestion(entry: item.entry)
                     if let raw = item.entry.pr_url, let url = URL(string: raw), url.scheme == "https", url.host != nil {
                         Link("Open pull request", destination: url)
                     }

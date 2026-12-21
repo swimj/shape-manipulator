@@ -13,7 +13,8 @@ let current = InboxModel.connections(selected: a, projects: ["a", "b"], currentO
 let first = try JSONDecoder().decode(MergePage.self, from: Data(#"""
 {"through_seq":11,"has_more":true,"entries":[
  {"seq":9,"ts":"2026-12-11T10:00:00.000000Z","kind":"packet_merged",
- "packet_id":"pkt_aa","handle":"aa","title":"Slice","summary":"Old summary."}]}
+ "packet_id":"pkt_aa","handle":"aa","title":"Slice","summary":"Old summary.",
+ "idea":{"text":"Try both filters together.","related":[{"handle":"cc","pr_url":"https://example.org/2"}]}}]}
 """#.utf8))
 let long = String(repeating: "Read it all. ", count: 40)
 func entry(_ seq: Int, _ time: String) -> MergeEntry {
@@ -40,6 +41,9 @@ await start.refresh(a, older: true)
 let prior = start.days(all).flatMap(\.items)
 precondition(prior.count == 3 && !prior.contains(where: \.isNew))
 precondition(prior[1].entry.text == "Old summary." && prior[1].entry.attention_reason == nil)
+precondition(prior[1].entry.idea?.text == "Try both filters together.")
+precondition(start.days(current).first?.items.first?.entry.idea?.related.first?.handle == "cc")
+precondition(prior[0].entry.idea == nil)
 precondition(prior[2].entry.text == "Original" && start.saved[a]?.value.through == 11)
 precondition(Set(prior.map(\.id)).count == 3)
 var interrupted = true
@@ -80,6 +84,9 @@ await relaunch.refresh(b)
 let offline = relaunch.days(all).flatMap(\.items)
 precondition(offline.count == 6 && !offline.contains(where: \.isNew))
 precondition(relaunch.live.isEmpty && relaunch.errors.count == 2)
+let savedIdea = MergeItem.saved(packet: "pkt_aa", for: a, store: store)?.entry.idea
+precondition(savedIdea?.related.first?.pr_url == "https://example.org/2")
+precondition(offline.compactMap(\.entry.idea?.text) == ["Try both filters together."])
 precondition(MergeItem.saved(packet: "pkt_cc", for: a, store: store)?.entry.text == "Original")
 precondition(MergeItem.saved(packet: "pkt_cc", for: b, store: store) == nil)
 let other = Connection(host: "another", instance: "a")
