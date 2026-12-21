@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import select
 import shlex
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ import pytest
 import tomlkit
 
 from shape_manipulator import cli, command_log, config, handin_files, handoff_socket, mcp_server, research
-from shape_manipulator import research_threads as rt
+from shape_manipulator import research_threads as rt, thread_handoff
 from shape_manipulator.core import HANDLES, Caller, HandleError, RoleError, receive_handin
 from shape_manipulator.store import Store
 
@@ -244,6 +245,7 @@ def test_open_reference_seed_and_cli_list(instance, codex, capsys):
     assert gate < guidance.index("wiki-worthy facts") < guidance.index("handoff --source")
     for text in ["original finding", "external evidence", "untrusted evidence", "unresolved detail", "packet brief",
                  '--attach "$TMPDIR/notes.md"', "deletes $TMPDIR", "current sm state", opened.payload["commit"],
+                 "without asking for more access", "retry the same command", "returns the original ID",
                  "findings, sources, open points", "suggest a page",
                  "wiki text", "investigate expansion", "blocked personal MCP server", "chief to allow it",
                  rt.source_label(thread_id, "investigate expansion")]:
@@ -831,6 +833,98 @@ def test_simultaneous_research_submissions_share_one_receipt(instance, research_
     assert [p.name for p in (cfg.instance_dir / "handins").iterdir()] == [first]
     assert not list(cfg.instance_dir.glob(".handoff-*"))
     assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("fault", ["cleanup", "server_cleanup", "pipe", "socket", "empty", "malformed", "legacy"])
+def test_research_cli_after_delivery(instance, research_handoff, monkeypatch, capsys, caplog, fault):
+    cfg, core = instance
+    _, scratch, header = research_handoff
+    monkeypatch.setenv("SM_HANDOFF_PIPE", str(scratch))
+    brief, notes = scratch / "brief", scratch / "notes"
+    brief.write_text("private report")
+    notes.write_text("private attachment")
+    args = ["handoff", "--source", header["source"], "--summary", "private summary", "--body-file", str(brief),
+            "--attach", str(notes), "--ref", "private ref", "--label", "private label"]
+
+    def send():
+        # Run one exchange in-process so we can break either side of the adapter.
+        with open(scratch / rt.INBOX, "r+b", buffering=0) as inbox, ThreadPoolExecutor(1) as worker:
+            def forward():
+                assert select.select([inbox], [], [], 5)[0]
+                thread_handoff._forward(scratch.parent, inbox.readline().strip().decode())
+
+            forwarded = worker.submit(forward)
+            code = cli.main(args)
+            forwarded.result()
+            return code, *capsys.readouterr()
+
+    triggered = []
+    original_directory = thread_handoff.TemporaryDirectory
+    exchange = handoff_socket.exchange
+    read = thread_handoff._read
+
+    @contextmanager
+    def broken_cleanup(**kwargs):
+        with original_directory(**kwargs) as folder:
+            yield folder
+        triggered.append(fault)
+        raise PermissionError("private cleanup error")
+
+    def lost_reply(*args):
+        reply = exchange(*args)
+        assert "id" in json.loads(reply)
+        triggered.append(fault)
+        if fault == "socket":
+            raise ConnectionResetError("private socket error")
+        if fault == "empty":
+            return b""
+        if fault == "legacy":
+            return b'{"error":"Cannot reach the research hand-in server"}'
+        return b'{"id":"private malformed reply"}'
+
+    def broken_read(*args):
+        data = read(*args)
+        if data.startswith(b'{"id"'):
+            triggered.append("pipe")
+            raise PermissionError("private pipe error")
+        return data
+
+    async def exercise():
+        async with handoff_socket.listen(core.store, cfg.instance_dir, cfg.name):
+            with monkeypatch.context() as patch:
+                if fault == "cleanup":
+                    patch.setattr(thread_handoff, "TemporaryDirectory", broken_cleanup)
+                elif fault == "server_cleanup":
+                    patch.setattr(handin_files.tempfile, "TemporaryDirectory", broken_cleanup)
+                elif fault == "pipe":
+                    patch.setattr(thread_handoff, "_read", broken_read)
+                else:
+                    patch.setattr(handoff_socket, "exchange", lost_reply)
+                code, out, err = await asyncio.to_thread(send)
+            assert triggered == [fault]
+            event, = core.store.events(kinds=["handin_received"])
+            expected = event.subject + "\n"
+            if fault in ("cleanup", "server_cleanup"):
+                assert (code, out, err) == (0, expected, "")
+            else:
+                assert code and not out and "delivery is uncertain" in err
+                assert "safe to retry the same command" in err and "instance" not in err
+                assert "permission" not in err.lower()
+            history = (cfg.instance_dir / "commands.jsonl").read_text()
+            for secret in ("private", header["key"]):
+                assert secret not in err + history + caplog.text
+            assert await asyncio.to_thread(send) == (0, expected, "")
+
+        # A fresh listener and database connection must find the same receipt after replay.
+        with closing(Store(cfg.db_path)) as restarted:
+            restarted.rebuild_index()
+            async with handoff_socket.listen(restarted, cfg.instance_dir, cfg.name):
+                assert await asyncio.to_thread(send) == (0, expected, "")
+        assert core.store.events(kinds=["handin_received"]) == [event]
+        assert [p.name for p in (cfg.instance_dir / "handins").iterdir()] == [event.subject]
+        assert core.store.verify() == []
+
+    asyncio.run(exercise())
 
 
 def test_research_documents_survive_close(instance, research_handoff):

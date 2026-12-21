@@ -135,19 +135,19 @@ def cmd_handoff(args: argparse.Namespace) -> int:
                 body = f.read(HANDIN_BODY_BYTES + 1)
     except OSError as exc:
         return _failure(args, 2, exc, "error reading hand-in body: ")
-    try:
-        if endpoint:
-            from .handoff_socket import submit
+    if endpoint:
+        from .handoff_socket import submit
 
-            handin_id = submit(endpoint, args.instance or os.environ.get("SM_INSTANCE"),
-                               args.summary, args.source, body, args.ref, args.label, args.attach)
-        else:
+        handin_id = submit(endpoint, args.instance or os.environ.get("SM_INSTANCE"),
+                           args.summary, args.source, body, args.ref, args.label, args.attach)
+    else:
+        try:
             cfg = config.load()
             with closing(_store(cfg)) as store:
                 handin_id = receive_handin(store, args.summary, args.source, body, args.ref, args.label,
                                            attachments=args.attach, instance_dir=cfg.instance_dir)
-    except (sqlite3.OperationalError, OSError) as exc:
-        return _failure(args, 1, exc, "cannot write the selected instance: ", "Instance write failed")
+        except (sqlite3.OperationalError, OSError) as exc:
+            return _failure(args, 1, exc, "cannot write the selected instance: ", "Instance write failed")
     print(handin_id)
     return 0
 

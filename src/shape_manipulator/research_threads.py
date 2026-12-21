@@ -116,6 +116,9 @@ def seed(project: str, thread_id: str, title: str, context: list[dict], commit: 
         "sources, open points and wiki-worthy facts (suggest a page for each).\n"
         f"{command} --summary <one-line-summary> --body-file - (UTF-8 stdin)\n"
         'Use $TMPDIR. Repeat --attach "$TMPDIR/notes.md" (10 regular files maximum, 10 MiB each, 32 MiB total). '
+        "Run this command in the default sandbox without asking for more access. If delivery is uncertain, "
+        "retry the same command once in this thread with identical input and files. An identical submission "
+        "returns the original ID. Report any remaining error without escalating. "
         "Closing deletes $TMPDIR but preserves submissions. Return the hand-in ID.\n\n"
         f"sm snapshots (JSON)\n{json.dumps(context, ensure_ascii=False, indent=2)}"
     )

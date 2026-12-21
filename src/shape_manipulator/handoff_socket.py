@@ -16,13 +16,14 @@ from pathlib import Path
 
 from . import command_log, handin_files
 from .agents import locked
-from .core import HandleError, receive_handin
+from .core import SM_ID, HandleError, receive_handin
 from .research import token_hash
 from .store import Store
 
 # Accommodates a 32 KiB UTF-8 body after JSON escaping, plus refs and labels.
 WIRE_LIMIT = 256 * 1024
 UPLOAD_TIMEOUT = 30
+UNCERTAIN = "Research hand-in delivery is uncertain. It is safe to retry the same command with unchanged input."
 
 
 def path(home: Path) -> Path:
@@ -46,9 +47,13 @@ def _check_name(name: str) -> None:
 
 def submit(endpoint: str, project: str | None, summary: str, source: str, body: bytes,
            refs: list[str], labels: list[str], attachments: list[Path] | None = None) -> str:
+    try:
+        brief = body.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HandleError("body must be UTF-8 text") from None
     message = {
         "key": os.environ.get("SM_HANDOFF_KEY", ""), "project": project, "summary": summary,
-        "source": source, "body": body.decode("utf-8"), "refs": refs, "labels": labels,
+        "source": source, "body": brief, "refs": refs, "labels": labels,
     }
     # Read once inside the sandbox. Neither paths nor mutable source files
     # participate in the transfer after these checks.
@@ -63,16 +68,27 @@ def submit(endpoint: str, project: str | None, summary: str, source: str, body: 
     if len(request) > WIRE_LIMIT:
         raise HandleError("hand-in and metadata exceed the socket request limit")
     data = b"".join(file.data for file in files)
-    if folder := os.environ.get("SM_HANDOFF_PIPE"):
-        from .thread_handoff import submit as send
+    try:
+        if folder := os.environ.get("SM_HANDOFF_PIPE"):
+            from .thread_handoff import submit as send
 
-        reply = send(Path(folder), request + b"\n" + data)
-    else:
-        reply = exchange(endpoint, request, data)
-    response = json.loads(reply)
-    if "error" in response:
-        raise HandleError(response["error"])
-    return response["id"]
+            reply = send(Path(folder), request + b"\n" + data)
+        else:
+            reply = exchange(endpoint, request, data)
+        response = json.loads(reply)
+    except HandleError:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise HandleError(UNCERTAIN) from None
+    if isinstance(response, dict):
+        receipt = response.get("id")
+        if isinstance(receipt, str) and receipt.startswith("hin_") and SM_ID.fullmatch(receipt):
+            return receipt
+        error = response.get("error")
+        # A helper still running across an upgrade used this for lost replies too.
+        if isinstance(error, str) and error and error != "Cannot reach the research hand-in server":
+            raise HandleError(error)
+    raise HandleError(UNCERTAIN)
 
 
 def exchange(endpoint: Path | str, request: bytes, data: bytes) -> bytes:
@@ -80,19 +96,28 @@ def exchange(endpoint: Path | str, request: bytes, data: bytes) -> bytes:
     if not isinstance(header, dict):
         raise ValueError("Invalid research hand-in header")
     upload = "attachments" in header
-    with socket.socket(socket.AF_UNIX) as client:
+    with handin_files.transfer_resources() as resources:
+        client = resources.enter_context(socket.socket(socket.AF_UNIX))
         client.settimeout(UPLOAD_TIMEOUT if upload else 10)
-        client.connect(str(endpoint))
+        try:
+            client.connect(str(endpoint))
+        except OSError:
+            raise HandleError("Cannot connect to the research hand-in server. Check that sm serve is running.") from None
         client.sendall(request + b"\n")
-        with client.makefile("rb") as stream:
+        stream = resources.enter_context(client.makefile("rb"))
+        reply = stream.readline(4096)
+        if upload:
+            response = json.loads(reply)
+            if not isinstance(response, dict):
+                raise ValueError("Invalid research hand-in response")
+            if "error" in response:
+                return reply
+            if response != {"ready": True}:
+                raise ValueError("research hand-in server did not accept attachments")
+            client.sendall(data)
+            client.shutdown(socket.SHUT_WR)
             reply = stream.readline(4096)
-            if upload and "error" not in (response := json.loads(reply)):
-                if response != {"ready": True}:
-                    raise ValueError("research hand-in server did not accept attachments")
-                client.sendall(data)
-                client.shutdown(socket.SHUT_WR)
-                reply = stream.readline(4096)
-            return reply
+        return reply
 
 
 def _authorize(store: Store, project: str, message: dict) -> str:
@@ -156,7 +181,8 @@ def _receive(store: Store, home: Path, thread: str, message: dict,
     args = argparse.Namespace(command="handoff", summary=message["summary"], source=message["source"],
                               ref=message["refs"], label=message["labels"], body_file="-",
                               attach=[f.name for f in files])
-    command_log.record(args, [home], started, 0, None)
+    with suppress(Exception):  # A committed receipt takes precedence over best-effort CLI history.
+        command_log.record(args, [home], started, 0, None)
     return receipt
 
 
