@@ -598,26 +598,22 @@ at the top. Older entries use their one-sentence summary. Click a merge to open
 the packet in its project. If it has aged out of Work, you can still read the saved
 entry and follow its PR link. Choose **Load older merges** for more history.
 
-**Inbox** collects arrivals from **All projects** on this host. Choose **Current project**
-to narrow the list. **Needs a reply** shows only decisions, blocked hand-offs, attached plans
-and PR decisions or feedback problems still waiting for you. When a request is resolved, it moves to
-**Updates** alongside PRs opening, answers, fixes, merges, failures,
-brief revisions, research answers and due syncs. Each group shows the newest arrivals first.
+**Inbox** opens on **All projects** on this host. Choose **Current project** to
+narrow the list. **Needs you** puts stuck work first, followed by decisions,
+due syncs, hand-ins and shaper questions. Questions a week old have their own
+quieter section. Handle something anywhere and it leaves on the next refresh.
+A failed read shows **Retry** alongside the last known work. The app only says
+you’re clear across all projects once it has checked them all.
 
-Click to select a notice. Command-click toggles individual notices, Shift-click selects
-a range and ⌘A selects all visible notices across groups and projects. Double-click
-or press Return on one notice to mark it read and open its packet in that project's
-Work view. Notices without a packet expand in place.
+Click to select a row. Command-click toggles, Shift-click selects a range and
+⌘A selects all visible rows. Double-click or press Return to open the packet
+in Work or expand the row. Answer shaper questions and review hand-ins in Chief.
 
-Use **Mark read** or **Dismiss** in the toolbar or context menu for the selection.
-Right-clicking an unselected notice targets just that notice. Delete and Forward Delete
-dismiss the selection. Both actions are local to this Mac and leave packet decisions alone.
-
-The app catches up from each project's event log, including after a relaunch
-or lost connection. Each project starts with outstanding requests only. The Mac keeps
-those requests and the latest 200 updates per project. Offline, it uses the last
-successful read. A failed read
-shows **Retry** beside that project's error.
+**Updates** groups research results and the latest PR feedback by project.
+**Clear updates** clears the projects shown. Use the toolbar or context menu
+to mark events read or dismiss selected updates. Delete also dismisses updates.
+These actions are local to this Mac. Waiting work stays visible even when it
+ages out of the saved history of 200 events per project.
 
 **Banners** arrive only while Shape Manipulator is running, even with its window closed
 or minimized. Every project on the current host gets checked independently. Allow one
@@ -630,7 +626,8 @@ can update sooner. Quit with ⌘Q to stop polling.
   turns and due syncs. Work problems such as a closed parent or an answer that couldn’t
   be passed on also get banners.
 - Merges from one project within 20 seconds of the first arrival share a quiet banner.
-  PR openings, routine feedback and revisions that keep the decision unchanged stay in Inbox.
+  PR openings, routine feedback and minor revisions have banners off by default.
+  New shaper questions and hand-ins arrive silently.
 - Change these choices in **Preferences** (⌘,) and click **Apply**. The first banner
   requests macOS permission. Preferences indicates if permission is denied.
   The app saves Inbox entries even if notifications fail or are off.
@@ -645,7 +642,8 @@ can update sooner. Quit with ⌘Q to stop polling.
   and supply extra Work problems only while the window is open.
 
 Click a banner to open the packet in its project's Work view, or the corresponding
-Inbox entry for other events. A merge group opens the latest entry. An open editing
+Inbox entry for other events. A merge banner reveals the newest merge in its group
+in Merges. An open editing
 sheet waits for you to finish. Arrivals leave your view, drafts and Chief alone.
 
 To inspect a page on the mini, run `sm -i <project> notices --after 0 --json`.

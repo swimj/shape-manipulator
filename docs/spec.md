@@ -1957,19 +1957,26 @@ the oldest new entry and label individual new entries when project visits differ
 Failed reads keep the saved data and offline timestamp for that project. A mini
 without the command leaves recent merges available in Work.
 
-**Inbox** shows arrivals for All projects on the current SSH host or just the Current project.
-Each row names its project. Each group sorts newest first by event timestamp.
+**Inbox** opens on All projects on the current SSH host. Current project narrows
+the list. Each row names its project. Show the newest first within each priority group.
 
-- **Needs a reply** shows the latest decision request on each proposal or discussion
-  awaiting Justin. This includes fast-lane flags and reproposals that withdrew go.
-  A conditional go or discussion awaiting the shaper stays out. A blocked hand-off
-  must still have a question at that exact stop, either unanswered or returned to
-  Justin because the shaper deferred, failed or left the answer unhandled. An attached
-  stop must still be a plan ready to join. For an open, unjoined hand-off PR,
-  include only the latest outstanding decision or feedback delivery or verification failure.
-- **Updates** includes PR openings, blocked merges, PR answers, reported gaps and verified fixes, answered research,
-  interactive first-turn outcomes, packet merges, due syncs, run and service failures, ordinary revisions before or after go
-  and requests that no longer need a reply.
+- **Needs you** starts with stuck work. Include blocked hand-off questions at the
+  exact stop, attached plans ready to join, open PR feedback problems and decisions,
+  blocked merges, failed packets, current service failures and other current Work
+  problems. Show an unhandled answer once, even if its original question is waiting.
+  A queued answer leaves immediately. Combine simultaneous problems on one packet
+  into a single row. Match the service board for automatic rollbacks.
+- Next show decisions on proposals and human-owned discussions, due syncs, pending
+  outside hand-ins and open shaper questions. Include fast-lane flags and reproposals
+  that withdrew go. Skip conditional go and discussions waiting on the shaper. A
+  question for the same packet and stop as a blocked row appears only on that row.
+  Keep **Older shaper questions** visible in a quieter section after seven days.
+  Reconcile these groups on every complete read, regardless of where Justin acted.
+- **Updates** groups research answers, first-turn outcomes and routine PR feedback
+  by project since the last clear. Show just the latest feedback per packet. A later
+  request or merge supersedes earlier feedback. Skip packets already waiting on Justin.
+  PR openings, decisions and minor revisions remain in Recent activity. Use Merges
+  for merges.
 
 `sm -i <instance> notices --after SEQ --limit N --json` reads one SQLite transaction in
 read-only mode and skips command history. It returns `notices` in ascending sequence order,
@@ -1984,32 +1991,47 @@ last event. No role cursor changes. The feed shares selection and labels with th
 channel. Catch-up keeps individual event identities even when the live channel combines
 several proposals. A verified fix and its merge each have a notice.
 
+On the final page, including an empty or `--waiting` page, `needs_you` supplies
+the complete current rows for waiting and actionable sequences, current service
+failure, open tensions and pending hand-ins. Combine it with `attention` for
+Work problems. These rows have the notice shape and can predate the cursor.
+Tensions and hand-ins include a `reference` ID, title or summary and `detail`
+(question preview or source). Exclude hand-in bodies and files. Keep these additions
+out of arrivals, banner selection and chief delivery. Older clients ignore them.
+For minis without the list, reconcile saved requests and actionable rows by
+sequence, fetching missing events separately without replaying arrivals. Use
+available attention and keep service failure arrivals as updates on those minis.
+
 The running app polls all discovered projects independently of the snapshot queue,
 including with the window closed or minimized. The window supplies discovery while open
 and the app polls for projects itself while closed. Each selected refresh also checks
 that project. Concurrent reads for one project share one task. A project without an archive
 starts at zero with `--waiting` until its first complete fetch. Subsequent reads start at
 the saved sequence and include all arrivals. The app follows `has_more` immediately.
-It groups `needs_reply` rows by membership in the last successful `waiting_seqs`, including
-offline. Each page retains all outstanding rows and the newest 200 other rows by sequence.
 The app atomically replaces one JSON file per host and instance under Application
-Support/Shape Manipulator/Inbox with the rows, their read state, waiting set, first-fetch
-progress and cursor before using that cursor. Overlapping reads ignore sequences already
-covered, including dismissed notices. Each project retains its last successful page on error.
-Inbox shows that project's error and a retry button.
+Support/Shape Manipulator/Inbox before using its new cursor. Preserve outstanding
+requests and the newest 200 other notices, read and cleared IDs, waiting set,
+first-fetch progress, banner coverage and the latest complete current rows.
+The history limit and local actions cannot remove waiting work. Overlapping reads
+ignore sequences already covered, including dismissed notices. Restore saved work
+offline. Report a failed project's error with Retry and keep its last known items.
+Only report all projects clear after discovery and a complete successful read for
+every project, with no waiting work.
 
 One list supports selection across groups and projects. Click selects, Command-click
 toggles, Shift-click extends a range and ⌘A selects all visible notices. Filtering,
 refresh and dismissal remove hidden or missing notices from the selection. Double-click
-or Return opens one notice and marks it read. Opening a packet notice selects its project,
-opens Work by packet ID and refreshes the snapshot. Work keeps its missing-packet fallback.
-Other notices expand in place.
+or Return opens one notice and marks its event read. Opening a packet selects its
+project, opens Work by ID and refreshes the snapshot. Work keeps its missing-packet
+fallback. Other rows expand in place. Show hand-ins and shaper questions as plain
+text with a reminder to review or answer them in Chief.
 
-The toolbar and context menu offer Mark read and Dismiss for the selection. A context
-menu on an unselected row targets only that notice. Delete and Forward Delete dismiss
-the selection. Each action atomically replaces each changed local archive once, even
-offline. It leaves packet state, waiting sequences and feed cursors alone. Arrivals leave
-navigation, focus, Chief and drafts alone.
+Clear updates dismisses all visible updates across the selected projects. Toolbar
+and context actions mark events read or dismiss selected updates. Delete and Forward
+Delete dismiss updates only. A context menu on an unselected row targets just that
+row. Each local action atomically replaces each changed archive once, even offline.
+Keep the events for banner delivery. Arrivals leave navigation, focus, Chief and
+drafts alone.
 
 **Local banners** use the committed Inbox feed for every project on the current host.
 Allow one auto-refresh interval plus read time. The app has to be running. Closing
@@ -2042,7 +2064,7 @@ pages. Subsequent reads announce new arrivals normally.
   answers, both first-turn results and due syncs.
 - Collect merges for 20 seconds per project and post one quiet banner. Banners use
   no sound or elevated urgency. PR openings, ordinary revisions and routine feedback
-  default to Inbox only.
+  have their switches off by default. Shaper questions and hand-ins have no banner.
 - Preferences (⌘,) saves each kind locally on Apply. Ask for macOS alert permission
   on first use. Show a denial in Preferences. Banner delivery never controls the
   Inbox cursor. A failed delivery leaves the work eligible on a later return.
@@ -2052,20 +2074,22 @@ current blocked merge or due sync and `decision_seq` for a revision returning fr
 discussion. The original request and its return count once per read. Optional
 `actionable_seqs` lists the current failure, blocked merge and due sync event
 sequences across the project on every page. Keep those rows for banner checks
-even when the history limit removes them from Inbox. Without that list use
+even when the history limit removes their arrivals. Without that list use
 explicit per-row actionability and skip unconfirmed failures. The page's
 `attention` list identifies other current Work problems by packet, kind and stop or
 parent key. Compare it even on empty pages for newly unhandled answers, stopped
-parents, restack problems and stops without a question or plan. Keep these problems
-out of Inbox history and suppress duplicate arrivals for the same request.
+parents, restack problems and stops without a question or plan. Include these in
+Needs you and suppress duplicate arrivals for the same request.
 With a mini lacking these fields, use the fixed plan label and compare just the
 extra Work problems on live selected and background snapshots while the window is open.
 The feed additions leave the live chief channel unchanged.
 
 Clicking a banner raises or reopens the workspace and waits for any open sheet.
-A packet target selects the project and opens Work by ID with its usual missing-packet
-fallback. Other ordinary banners select and reveal their Inbox row, using the latest merge
-for a group. Mark the opened row read. Never change SSH hosts from a notification.
+A merge banner reveals its merge in Merges by project and event sequence, loading
+older pages when necessary. Use the newest merge of a group. Other packet targets,
+including PR openings and revisions, open Work by ID with its usual missing-packet
+fallback. Other ordinary banners open Inbox and reveal the event if
+still visible. Mark the opened event read. Never change SSH hosts from a notification.
 
 **Project Settings** reads `sm -i <instance> config --json` on opening, on project
 switch and on Reload settings. This separate SSH read uses the same public view as
