@@ -251,9 +251,13 @@ Reopen Chief after the host stops when idle, or launch or resume the terminal ch
 Other roles pick up settings at their next run. Check `sm -i demo runs` or Recent
 activity for the recorded agent, model and effort. `sm runs` also shows token counts.
 
-The Codex completion writer gets the brief, guidance, merged PRs and wiki page names
-in one request with no tools. If it fails or returns an invalid record, harvest records
-the merge with the PR titles. The Codex compactor can only read the wiki and pending
+With `policy.completion_agent=codex`, the completion writer remembers recent merges
+in one Codex conversation per project. Each merge takes one turn. The brief,
+guidance and merged PRs determine the factual record. Recent history and changes
+in outstanding work help the writer connect the blurb to what else is happening.
+Claude writes each merge independently. If the saved conversation fails, sm
+tries a fresh Codex run. If the writer fails, harvest records the merge with
+the PR titles. The Codex compactor can only read the wiki and pending
 sources and submit one publication. A failed run leaves the changes pending.
 Neither worker gets shell, file or web access.
 
@@ -594,7 +598,9 @@ Chief, Inbox, Merges and Project Settings work independently of the snapshot, ev
 Open **Merges** (⌘5) for a daily list of what landed across **All projects** on this
 host or just the **Current project**. Read down to **New since your last visit**.
 Each merge shows what you can do now and flags anything that needs your attention
-at the top. Older entries use their one-sentence summary. Click a merge to open
+at the top. When Codex has a suggestion, an **Idea** appears below the blurb.
+Click a handle there to open its pull request. Older entries use their
+one-sentence summary. Click a merge to open
 the packet in its project. If it has aged out of Work, you can still read the saved
 entry and follow its PR link. Choose **Load older merges** for more history.
 

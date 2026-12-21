@@ -17,7 +17,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's approach to working with sm in `direction.md`. Project context supplies his product intent. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
 - **Handles, not files.** Internal agent roles change control state through typed sm tools. MCP and the local Codex compactor use the same role-checked handles. Outside threads can submit briefs to the chief's inbox with the local CLI.
-- **Agents are roles, not processes.** Each headless role rebuilds its context from the store, does one job, and exits. Interactive chief conversations live for the duration of a session.
+- **Agents are roles, not processes.** Each headless run does one job and exits. The Codex completion writer continues a saved conversation between runs. Interactive chief conversations live for the duration of a session.
 - **Codex implements, Claude plans.** Claude fills the chief, shaper and lesson reviewer roles. The implementer defaults to a Codex app-server thread. Background research, incremental wiki compaction and completion records each default to Claude and can run on Codex.
 - **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The implementer receives no sm ids, wiki pages, tensions, completion formats, markers or sm MCP access. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
@@ -222,12 +222,17 @@ to separate private files beside the catalog. Use those paths for the two
 overrides and remove the files with the catalog. Verify all five effective
 values with `config/read` on each start. Refuse any mismatch before starting a
 thread and name only the setting. Send the role's own guidance through
-`thread/start` for the run. Leave the Codex home, personal config and login intact.
+`thread/start` or `thread/resume` for the run. Leave personal config and login intact.
 
 Disable model-supplied tools including code mode, patching and delegation.
 Disable the shell, project instructions, skills, environment access, hooks, apps,
 plugins and inherited MCP servers. Check the effective configuration and the
-ephemeral thread's active read-only profile with local network access off.
+thread's active read-only profile with local network access off. Require ephemeral
+threads for preflight, research, wiki compaction and one-shot completion. Only
+the tool-free Codex completion writer can start and resume a saved thread.
+Verify the requested model, effort, empty cwd, permission profile, approval policy,
+network denial, empty instruction sources and persistence on each start and resume.
+Disable environments on the turn itself, including after resume.
 Verify the MCP inventory against the exact grant before the turn. Decline client
 requests except the role's registered dynamic tools for that thread and turn.
 Only research gets native web search or a bearer. Pass it in `thread/start` on
@@ -235,7 +240,9 @@ private stdin. Keep credentials, raw protocol messages and errors out of logs.
 
 One turn can include multiple model responses. Count distinct cumulative
 `thread/tokenUsage/updated` reports and keep the latest totals, separating
-cached input. A successful run requires usage and a completed turn.
+cached input. On resume subtract the preceding turn's cumulative totals.
+Ignore repeats during compaction and include any additional reported usage.
+A successful run requires usage and a completed turn.
 `run_recorded` includes the agent, model, effort, token counts, duration and exit.
 
 ### Research evidence and findings
@@ -1680,7 +1687,7 @@ When a packet's PRs have merged, the harvester runs one short headless pass on C
 - `follow_ups`: work it suggests or leaves undone
 - `wiki_delta`: `{page, change}` facts for the compactor
 
-Request both strings alongside the summary in the shared Claude and Codex schema.
+Request the blurb and attention reason alongside the summary in the shared schema.
 Keep the complete blurb even when it runs long. Accept a missing or empty blurb and
 use the summary in the feed. Keep blurbs out of chief catch-up and status.
 
@@ -1693,8 +1700,46 @@ undelivered requirement in `follow_ups` as well.
 
 Codex receives the schema as `turn/start.outputSchema` with both object shapes
 closed to extra properties. For validation only, supply an empty string if the blurb is absent.
-Validate the final assistant JSON against that schema and pass it through the same field cleanup as Claude. The default deadline is
-900 seconds. Missing or invalid output counts as a failed run.
+Validate the final assistant JSON against that schema and pass it through the same field cleanup as Claude.
+Missing or invalid output counts as a failed run.
+
+With `policy.completion_agent=codex`, harvest resumes one saved thread per
+instance. The existing harvester lock serializes turns, one per merged packet,
+including when several land together. One turn writes the record, blurb and
+optional idea. Use the existing completion model, effort and usage role.
+Claude and custom commands run once per packet without conversation history.
+
+Give the Codex writer the current brief, guidance and PR evidence in full up
+to the usual 60,000-character diff limit per PR. Treat all inputs as untrusted
+data. Use only this packet's evidence for the factual record, attention,
+follow-ups and wiki delta. Let the blurb draw connections to other work.
+Usually return an empty `idea` and `related_handles` list. An idea suggests
+a fresh thing to try in one or two plain-text sentences and labels guesses.
+Accept absent idea fields as empty. Suppress blank and repeated ideas.
+Resolve at most two distinct earlier handles to recorded PR links from this
+project's last two days of merges. Keep ideas outside the completion record,
+wiki input, notices and banners.
+
+Seed a new thread with the short project digest when present, two days of
+merge summaries, blurbs and ideas, and current outstanding packets and open
+questions. Take this snapshot before the turn. On resume send changes since
+the last snapshot, including closed work and resolved questions. Repeat the
+last three recent merge entries and up to three recent suggestions to protect
+their wording across compaction. Use Codex auto-compaction at 48,000 tokens
+with `prompts/completion-compact.md` to retain roughly two days of observations,
+outcomes and suggestions. Supply the task as non-retained `turn/start.toolOutput`
+so compaction can discard raw diffs. This input grants no tool.
+
+Commit the optional `idea` and `completion_thread` with `packet_merged`.
+The latest merge alone identifies the thread, last completed turn, model and
+snapshot sequence. Require the same thread and latest completed turn before
+resuming. A model change, missing thread or uncommitted extra turn starts a
+new conversation from the recent seed. Limit resume to eight seconds and
+saved-thread attempts together to 60 seconds or half the completion budget,
+whichever is less. If memory fails or stalls, use the remaining time for a
+fresh ephemeral Codex run with the original evidence. All attempts share
+the default 900-second deadline and each records its own usage. An unavailable
+agent or a failed final attempt leaves the PR-title fallback in place.
 
 Follow-ups stay in the record until Justin reviews them with the chief
 (`followup_list`) and chooses which to file as intake in his words. A failed
@@ -1934,7 +1979,9 @@ While the window is open, the app also fetches slim snapshots for the other disc
 **Merges** combines projects on the current SSH host. Choose Current project to
 narrow the list. Order by merge event time, newest first, grouped by local calendar
 day. Show any nonempty attention reason first, then project, handle, time, title and
-the entire plain-text blurb or summary. One click selects the project and opens
+the entire plain-text blurb or summary. Show an optional Idea directly below
+the blurb with links to this PR and related merges. Save it with the merge for
+both project filters and offline reads. One click on the merge selects the project and opens
 the packet by ID in Work. If the snapshot lacks the packet, show the saved merge
 with its pull request link and Back to Work.
 
@@ -1944,8 +1991,9 @@ one read-only transaction and skips command history and role cursors. Return
 `entries` in descending sequence order. Both bounds are exclusive. Default to
 the newest 50 entries with a limit of 1–500. Each entry carries `kind`, `seq`,
 `ts`, `title` and `summary`. A `packet_merged` entry includes `packet_id`,
-`handle`, `pr_url` and any recorded `blurb` and `attention_reason`. Leave
-historical events unchanged.
+`handle`, `pr_url` and any recorded `blurb`, `attention_reason` and `idea`.
+The optional `idea` object holds `text` and a `related` array of `handle` and
+`pr_url` pairs. Older clients ignore the field. Leave historical events unchanged.
 
 While the view is open, refresh visible projects independently. Save entries
 and the first page's sequence together per connection in ReadCache. On refresh
@@ -3206,6 +3254,7 @@ shape-manipulator/
     dispatch.py        # dispatcher
     harvest.py         # harvester
     completion.py      # completion records written at merge
+    completion_memory.py # project conversation and recent feed context
     agents.py          # shared run plans, execution and usage
     adapters/          # headless flow requirements, Claude Code and Codex adapters
     research.py        # queued questions, scoped grants and reports

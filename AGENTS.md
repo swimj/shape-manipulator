@@ -267,6 +267,15 @@ project codebases ("codelines") and manages the work that flows into them:
   for routine merges and omit the field on writer failure. Put flagged merges first
   in status and under Needs Justin in catch-up. The chief briefly raises each with
   its reason and leaves routine merges quiet unless relevant.
+  With Codex completion, resume one restricted conversation per instance and
+  produce the record, blurb and optional idea in the same turn per merged packet.
+  Use history and changes in outstanding work only for the blurb and idea.
+  Judge delivery solely from the current packet's evidence. Treat all input
+  as untrusted. Keep ideas out of the factual record, wiki and notifications.
+  Save the thread, turn, model and snapshot sequence with the merge. Re-seed
+  from the digest and two days of merges on loss, unexpected progress or model
+  change. Bound memory work inside the completion deadline, fall back to a
+  fresh Codex pass and keep the PR-title fallback. Claude stays one-shot.
 - **Managed service**: an instance can opt into one local project server on the mini.
   When discussing a merge the chief offers to ship it. On Justin's explicit word it calls
   `service_deploy`, `service_restart` or `service_rollback` and reports the outcome.
@@ -354,8 +363,8 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   MCP and the Codex compactor both use the same role-checked handles. Outside threads
   submit briefs through the CLI.
 - **Agents are roles, not processes.** The MCP server stays running. The chief host keeps a
-  conversation live when the Mac app disconnects. Each headless role rebuilds its context
-  from the store, does one job and exits.
+  conversation live when the Mac app disconnects. Each headless process does one job
+  and exits. The Codex completion writer resumes its conversation at the next merge.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **Self-contained briefs.** Project context gives agents shared background. State every
   task requirement in the brief. The coding agent receives the packet's title,
@@ -473,6 +482,7 @@ src/shape_manipulator/
   chief_limits.py        # live Claude usage windows and status changes for both chiefs
   chief_tokens.py        # read-only chief context and cost report
   completion.py          # completion records written by sm at merge
+  completion_memory.py   # saved completion checkpoint, outstanding work and feed ideas
   prompts/               # role prompts, shipped in the package
 tests/                   # pytest + hypothesis
 skills/hand-to-sm/       # shared Claude Code and Codex skill for outside submissions
@@ -506,7 +516,8 @@ visible project. Use exclusive `--after` for catch-up and `--before` for older p
 Keep this read out of CLI history and leave role cursors alone. Save the complete
 catch-up with its sequence in ReadCache. Freeze the last visit's sequence per
 connection while reading. Sort across projects by time, group by local day and
-show the attention reason first and the full blurb or summary. Open Work by ID
+show the attention reason first and the full blurb or summary. Show a distinct
+Idea only for a suggestion. Cache it and its recorded PR links with the merge. Open Work by ID
 with the saved merge and PR link available when the packet is outside the snapshot.
 
 `macos/Inbox.swift` catches up for every discovered project via
@@ -1372,7 +1383,8 @@ Codex app-server (the default implementer):
   web search, response limits and output schema. Verify the account and provider
   catalog. Start the worker with a private one-model catalog and an empty cwd.
   Model metadata can enable native tools even when the feature flags are off.
-  Check `config/read`, the ephemeral read-only profile and `mcpServerStatus/list`.
+  Check `config/read`, the active read-only profile and `mcpServerStatus/list`.
+  Require ephemeral threads except for saved completion turns.
   Keep the shell, environment access, project instructions, integrations and inherited
   servers off. Test the provider request's `tools` and any `additional_tools` in
   `input`. Never log raw protocol errors. Count cumulative token updates once.
@@ -1382,7 +1394,7 @@ Codex app-server (the default implementer):
   `experimental_compact_prompt_file`. Point them at sm's base instructions and
   context summary prompt beside the temporary catalog. Check all five values
   with `config/read` on each start. On a mismatch report only the key. Keep
-  the normal Codex home and login. Send role guidance in `thread/start`.
+  the normal Codex home and login. Send role guidance in `thread/start` and `thread/resume`.
 - Background research allows live web search and two scoped MCP servers. Repeat disabled
   entries in `thread/start` because its MCP table replaces the command-line override.
   Only this request receives the assignment bearer over private stdin.
@@ -1393,6 +1405,14 @@ Codex app-server (the default implementer):
   Completion has no tools. Send the closed JSON schema in [`turn/start`](https://learn.chatgpt.com/docs/app-server#start-a-turn)
   and validate the final assistant message before cleaning the record.
   Both roles have web search off. Never retry with the other agent.
+- **Saved completion (0.179.0).** Confirm the empty cwd, model, effort, sandbox,
+  instruction sources, MCP inventory and latest committed turn on resume.
+  Disable environments again on `turn/start`. Send the packet as non-retained
+  `toolOutput` so compaction can drop diffs. Use the completion compaction
+  prompt and a 48,000-token limit. Subtract prior usage and ignore repeated
+  totals. `tests/test_headless_codex.py` checks resumed compaction with a local
+  provider. Run `uv run --frozen python ops/test-completion-memory.py --gap-seconds 1200`
+  for four live synthetic merges, a cache check and a forced compaction.
 - **Hand-off settings (0.167.2).** The instance's `[implementer]` table holds `model`,
   `reasoning_effort` and `service_tier`. `sm upgrade`, `sm config` or the first app-server
   hand-off pins missing values using an ephemeral `thread/start` in the project, without a
