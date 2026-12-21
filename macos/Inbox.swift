@@ -6,22 +6,33 @@ struct InboxItem: Identifiable {
     struct ID: Hashable {
         let connection: Connection
         let seq: Int
+        var problem: String? = nil
     }
 
     let connection: Connection
     let notice: InboxNotice
     let read: Bool
-    let group: NoticeClass
-    var id: ID { ID(connection: connection, seq: notice.seq) }
+    var group: NoticeClass { rank == .update ? .update : .needsReply }
+    var id: ID { ID(connection: connection, seq: notice.seq, problem: notice.seq == 0 ? notice.packet_id : nil) }
+    var line: String
+    let rank: Rank
+    enum Rank: Int { case stuck, decision, olderQuestion, update }
 
-    var line: String {
-        guard notice.class == .needsReply && group == .update else { return notice.line }
-        switch notice.kind {
-        case "run_blocked": return "Run stopped"
-        case "pr_feedback_finished": return "PR feedback received a response"
-        case "packet_flagged": return "Packet flagged"
-        case "packet_reproposed_after_go": return "Revised after go"
-        default: return "Packet proposed"
+    init(connection: Connection, notice: InboxNotice, read: Bool, group: NoticeClass, now: Date) {
+        self.connection = connection
+        self.notice = notice
+        self.read = read
+        self.line = notice.line
+        if group == .update {
+            rank = .update
+        } else if notice.kind == "tension_opened", let date = snapshotDate(notice.ts),
+                  now.timeIntervalSince(date) >= 7 * 86400 {
+            rank = .olderQuestion
+        } else if ["packet_proposed", "packet_flagged", "packet_reproposed_after_go",
+                   "sync_due", "tension_opened", "handin_received"].contains(notice.kind) {
+            rank = .decision
+        } else {
+            rank = .stuck
         }
     }
 
@@ -42,6 +53,64 @@ struct NoticeArchive: Codable {
     var covered: Set<BannerID>?
     // Keep current failures, blocked merges and syncs even beyond the history limit.
     var actionable: [InboxNotice]?
+    // The last complete view is independent of event retention and banner coverage.
+    var needsYou: [InboxNotice]?
+    var attention: [WorkProblem]?
+    var recovered: [InboxNotice]?
+    var cleared: Set<Int>?
+
+    var current: [InboxNotice] {
+        if let needsYou { return needsYou }
+        let requests = notices.filter { group(for: $0) == .needsReply }
+        return requests + (actionable ?? []) + (recovered ?? [])
+    }
+
+    // Walk newest first so clearing the latest feedback never uncovers an older turn.
+    var updates: [InboxNotice] {
+        var packets = Set(current.compactMap(\.packet_id) + (attention ?? []).map(\.packet_id))
+        return notices.reversed().filter { row in
+            switch row.kind {
+            case "packet_merged":
+                if let packet = row.packet_id { packets.insert(packet) }
+                return false
+            case "pr_feedback_finished":
+                if let packet = row.packet_id, !packets.insert(packet).inserted { return false }
+            case "research_finished", "research_thread_finished": break
+            case "service_deploy_failed", "service_restart_failed", "service_rollback_failed":
+                guard needsYou == nil else { return false }
+            default: return false
+            }
+            return row.class == .update && cleared?.contains(row.seq) != true
+        }
+    }
+
+    func items(for connection: Connection, now: Date) -> [InboxItem] {
+        var rows = current
+        for problem in attention ?? [] {
+            // A returned answer and the original stop are one problem.
+            rows.removeAll { $0.packet_id == problem.packet_id && $0.kind == "run_blocked" }
+            rows.append(InboxNotice(seq: 0, ts: "", kind: "work_problem", project: connection.instance,
+                                    line: problem.reason, packet_id: problem.packet_id, handle: problem.handle,
+                                    title: problem.title, class: .needsReply))
+        }
+        // An open PR can need feedback and have a blocked merge at the same time.
+        var waiting: [InboxItem] = []
+        var index: [String: Int] = [:]
+        for row in rows.sorted(by: { $0.seq > $1.seq }) {
+            if let packet = row.packet_id {
+                if let position = index[packet] {
+                    waiting[position].line += " · " + row.line
+                    continue
+                }
+                index[packet] = waiting.count
+            }
+            waiting.append(InboxItem(connection: connection, notice: row, read: read.contains(row.seq),
+                                     group: .needsReply, now: now))
+        }
+        return waiting + updates.map {
+            InboxItem(connection: connection, notice: $0, read: read.contains($0.seq), group: .update, now: now)
+        }
+    }
 
     func group(for notice: InboxNotice) -> NoticeClass {
         guard let waiting, notice.class == .needsReply else { return notice.class }
@@ -53,7 +122,8 @@ struct NoticeArchive: Codable {
         let history = notices.filter { group(for: $0) == .update }
         let expired = Set(history.dropLast(Self.historyLimit).map(\.seq))
         notices.removeAll { expired.contains($0.seq) }
-        read.subtract(expired)
+        read.formIntersection(notices.map(\.seq) + current.map(\.seq))
+        cleared?.subtract(expired)
     }
 }
 
@@ -96,7 +166,8 @@ actor NoticeStore {
         return archive
     }
 
-    func append(_ page: NoticePage, for connection: Connection, readStart: Int? = nil) throws -> NoticeArchive {
+    func append(_ page: NoticePage, for connection: Connection, readStart: Int? = nil,
+                recovered: [InboxNotice]? = nil) throws -> NoticeArchive {
         var archive = try load(connection)
         guard page.through_seq >= archive.through, !page.has_more || page.through_seq > archive.through,
               page.notices.allSatisfy({ $0.seq > 0 && $0.seq <= page.through_seq }) else {
@@ -129,6 +200,12 @@ actor NoticeStore {
             changed = true
         }
         if !page.has_more {
+            if archive.needsYou != page.needs_you || archive.attention != page.attention || archive.recovered != recovered {
+                archive.recovered = recovered
+                archive.needsYou = page.needs_you
+                archive.attention = page.attention
+                changed = true
+            }
             let current = Banner.current(archive, attention: page.attention, for: connection)
             let active = Set(current.flatMap(\.covers))
             let covered = seeding ? active : active.intersection(archive.covered ?? [])
@@ -152,13 +229,12 @@ actor NoticeStore {
     func mark(_ sequences: Set<Int>, for connection: Connection, dismiss: Bool) throws -> NoticeArchive {
         var archive = try load(connection)
         // A refresh may have pruned some of the selection before this edit.
-        let present = sequences.intersection(archive.notices.lazy.map(\.seq))
-        guard !present.isEmpty else { return archive }
         if dismiss {
-            archive.notices.removeAll { present.contains($0.seq) }
-            archive.actionable?.removeAll { present.contains($0.seq) }
-            archive.read.subtract(present)
+            let visible = sequences.intersection(archive.updates.map(\.seq))
+            guard !visible.isEmpty else { return archive }
+            archive.cleared = (archive.cleared ?? []).union(visible)
         } else {
+            let present = sequences.intersection(archive.notices.map(\.seq) + archive.current.map(\.seq))
             guard !present.isSubset(of: archive.read) else { return archive }
             archive.read.formUnion(present)
         }
@@ -171,6 +247,7 @@ actor NoticeStore {
 final class InboxModel: ObservableObject {
     @Published private var archives: [Connection: NoticeArchive] = [:]
     @Published private(set) var errors: [Connection: String] = [:]
+    @Published private var complete: Set<Connection> = []
     private var fetching: [Connection: Task<Void, Never>] = [:]
     private var sessions: [Connection: BannerSession] = [:]
     var deliver: ([Banner]) -> Void = { _ in }
@@ -192,21 +269,28 @@ final class InboxModel: ObservableObject {
         return projects.map { Connection(host: selected.host, instance: $0) }
     }
 
-    func items(for connections: [Connection]) -> [InboxItem] {
-        connections.flatMap { connection -> [InboxItem] in
-            guard let archive = archives[connection] else { return [] }
-            return archive.notices.map {
-                InboxItem(connection: connection, notice: $0, read: archive.read.contains($0.seq),
-                          group: archive.group(for: $0))
-            }
-        }.sorted {
+    func items(for connections: [Connection], now: Date = Date()) -> [InboxItem] {
+        connections.flatMap { archives[$0]?.items(for: $0, now: now) ?? [] }.sorted {
+            if $0.rank != $1.rank { return $0.rank.rawValue < $1.rank.rawValue }
             if $0.notice.ts != $1.notice.ts { return $0.notice.ts > $1.notice.ts }
             if $0.notice.seq != $1.notice.seq { return $0.notice.seq > $1.notice.seq }
             return $0.connection.instance < $1.connection.instance
         }
     }
 
+    func verified(_ connections: [Connection]) -> Bool {
+        !connections.isEmpty && connections.allSatisfy { complete.contains($0) && errors[$0] == nil }
+    }
+
+    func restore(_ connections: [Connection]) async {
+        for connection in connections where archives[connection] == nil {
+            let cached = try? await store.load(connection)
+            if archives[connection] == nil { archives[connection] = cached }
+        }
+    }
+
     func keep(_ connections: Set<Connection>) {
+        complete.formIntersection(connections)
         for (connection, task) in fetching where !connections.contains(connection) {
             task.cancel()
             fetching[connection] = nil
@@ -237,6 +321,30 @@ final class InboxModel: ObservableObject {
         if !banners.isEmpty { deliver(banners) }
     }
 
+    // Older minis can identify a failure on --waiting without sending its row.
+    // Read just the missing sequences, never feeding history back into banners.
+    private func recover(_ page: NoticePage, archive: NoticeArchive, for connection: Connection) async throws -> [InboxNotice]? {
+        guard !page.has_more, page.needs_you == nil else { return nil }
+        var missing = page.waiting_seqs.union(page.actionable_seqs ?? [])
+        missing.subtract(archive.notices.map(\.seq))
+        missing.subtract((archive.actionable ?? []).map(\.seq))
+        missing.subtract(page.notices.map(\.seq))
+        guard !missing.isEmpty else { return nil }
+        var rows = (archive.recovered ?? []).filter { missing.remove($0.seq) != nil }
+        while let first = missing.min() {
+            guard first > 0, first <= page.through_seq else {
+                throw ConnectionError.message("Invalid waiting sequence for \(connection.instance).")
+            }
+            let history = try await read(connection, first - 1, false)
+            try Task.checkCancellation()
+            rows += history.notices.filter { missing.remove($0.seq) != nil }
+            guard !missing.contains(first) else {
+                throw ConnectionError.message("The mini omitted waiting work from the Inbox.")
+            }
+        }
+        return rows
+    }
+
     @discardableResult
     func refresh(_ connection: Connection) -> Task<Void, Never> {
         if let active = fetching[connection] { return active }
@@ -247,17 +355,27 @@ final class InboxModel: ObservableObject {
                 try Task.checkCancellation()
                 archives[connection] = cached
                 var archive = cached
+                var arrivals: [InboxNotice] = []
                 while !Task.isCancelled {
                     let page = try await read(connection, archive.through, archive.seeding == true)
                     try Task.checkCancellation()
-                    archive = try await store.append(page, for: connection, readStart: cached.through)
+                    // The history cap can prune the start of a long live poll.
+                    var seen = Set<Int>()
+                    arrivals += page.notices.filter { $0.seq > archive.through && seen.insert($0.seq).inserted }
+                    let recovered = try await recover(page, archive: archive, for: connection)
+                    archive = try await store.append(page, for: connection, readStart: cached.through, recovered: recovered)
                     try Task.checkCancellation()
                     archives[connection] = archive
+                    if page.has_more {
+                        complete.remove(connection)
+                        continue
+                    }
                     errors[connection] = nil
-                    guard !page.has_more else { continue }
+                    complete.insert(connection)
                     // Use the final page’s waiting set, even for requests on an earlier page.
                     let banners = sessions[connection, default: BannerSession()]
-                        .committed(archive, after: cached.through, attention: page.attention, for: connection, defaults: defaults)
+                        .committed(archive, after: cached.through, attention: page.attention,
+                                   for: connection, defaults: defaults, arrivals: arrivals)
                     if !banners.isEmpty { deliver(banners) }
                     break
                 }

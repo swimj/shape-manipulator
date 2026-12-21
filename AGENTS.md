@@ -516,16 +516,19 @@ event selection in `chief_events.py` shared with the live channel.
 Only the feed supplies Inbox rows. Keep polling independent of the snapshot queue.
 The feed skips CLI history and leaves all role cursors alone. Save notices, read
 state, cursor, first-fetch progress and `waiting_seqs` atomically per SSH host and
-instance in Application Support. Reconcile even on empty pages. Keep requests
-whose event sequences are still waiting and the latest 200 updates, including
-resolved requests. Use the saved waiting set offline.
-Filter All projects or Current project and group by Needs a reply and Updates.
-Use one native selection across groups and projects, keyed by connection and sequence.
-Drop hidden and missing notices from selection. Double-click or Return opens one notice.
-Opening a packet notice switches to its project's Work detail. Arrivals never
-navigate, change focus or touch Chief. Mark read and Dismiss in the toolbar and
-context menu act locally on the selection or just the unselected row under the menu.
-Delete and Forward Delete dismiss the selection. Write each affected archive once per action.
+instance in Application Support. Save the final page's `needs_you` and `attention`
+independently of the latest 200 historical events and banner coverage. For older
+minis use waiting and actionable sequences, recovering missing rows without replay.
+Show stuck work first, decisions next and older shaper questions after a week.
+Combine a blocked stop and its tension. Show questions and pending hand-ins as
+plain text for review in Chief. Require successful discovery and complete reads
+before reporting all clear. Keep last known rows beside errors.
+Filter All projects or Current project. Group updates by project with the latest
+feedback per packet. Keep PR openings, revisions, resolved requests and merges out.
+Use one native selection across groups and projects. Double-click or Return opens
+one notice. Opening a packet switches to its project's Work detail. Arrivals never
+navigate, change focus or touch Chief. Clear updates, Dismiss and Delete only
+affect updates. Write each affected archive once per action.
 
 The toolbar project picker and the **Project** menu share the same selection and snapshot refresh.
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
@@ -660,8 +663,9 @@ and forget cleared problems. Respect the return and individual kind switches.
 Compare `attention` for additional Work problems, using live snapshots
 only for minis without it. Keep routine feedback, PR openings and ordinary revisions
 off by default. Group merges per project for 20 seconds. Apply local choices and show
-denied permission in Preferences. A click opens the packet by ID or reveals the Inbox
-entry, preserving drafts and the configured SSH host.
+denied permission in Preferences. Reveal a merge banner's latest event in Merges.
+Other clicks open Work by packet ID or the project's Inbox. Preserve drafts and
+the configured SSH host. Give hand-ins and shaper questions no banners.
 
 Release builds probe the signed Sparkle feed at launch and every four hours. The
 **Update available** button and **Check for Updates…** menu item open the standard

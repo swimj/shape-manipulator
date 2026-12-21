@@ -1,13 +1,11 @@
 import Foundation
 import OSLog
 
-enum NoticeClass: String, Codable, CaseIterable {
+enum NoticeClass: String, Codable {
     case needsReply = "needs_reply", update
-
-    var heading: String { self == .needsReply ? "Needs a reply" : "Updates" }
 }
 
-struct InboxNotice: Codable {
+struct InboxNotice: Codable, Equatable {
     let seq: Int
     let ts, kind, project, line: String
     let packet_id, handle, title: String?
@@ -15,6 +13,7 @@ struct InboxNotice: Codable {
     var execution: String? = nil
     var actionable: Bool? = nil
     var decision_seq: Int? = nil
+    var detail, reference: String?
 }
 
 struct NoticePage: Decodable {
@@ -24,6 +23,7 @@ struct NoticePage: Decodable {
     let waiting_seqs: Set<Int>
     var attention: [WorkProblem]? = nil
     var actionable_seqs: Set<Int>? = nil
+    var needs_you: [InboxNotice]?
 }
 
 struct MergeEntry: Codable {
@@ -395,7 +395,7 @@ struct Snapshot: Codable {
     }
 }
 
-struct WorkProblem: Decodable {
+struct WorkProblem: Codable, Equatable {
     let packet_id: String
     let handle, title: String?
     let kind, key: String

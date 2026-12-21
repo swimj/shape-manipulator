@@ -87,3 +87,14 @@ precondition(MergeItem.saved(packet: "pkt_cc", for: other, store: store) == nil)
 let legacy = MergesModel(store: store) { _, _, _ in throw ConnectionError.message("invalid choice: 'merges'") }
 await legacy.refresh(other)
 precondition(legacy.errors[other]?.contains("Work") == true)
+
+// An older banner can be the first visit to merge history.
+let deepLink = MergesModel(store: store) { _, after, before in
+    precondition(after == 0)
+    if before == nil { return first }
+    precondition(before == 9)
+    return MergePage(through_seq: 11, has_more: true, entries: [entry(6, "10:00")])
+}
+await deepLink.refresh(other, reveal: 6)
+precondition(deepLink.days([other]).flatMap(\.items).map(\.entry.seq) == [6, 9])
+store.flush()

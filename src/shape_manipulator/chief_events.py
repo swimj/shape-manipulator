@@ -284,6 +284,54 @@ def _banner_fields(db: sqlite3.Connection, row: sqlite3.Row, actionable: set[int
     return {}
 
 
+def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list[int],
+               actionable: set[int], attention: list[dict]) -> list[dict]:
+    """Hydrate current work independently of the arrival cursor and history limit."""
+    active = actionable.union(waiting)
+    # Match the service board, including a deployment that rolled back automatically.
+    service = db.execute("""
+        SELECT seq, kind, json_extract(payload, '$.automatic') FROM events
+        WHERE ledger='service' AND subject='service' ORDER BY seq DESC LIMIT 1""").fetchone()
+    if service and (service[1] in SERVICE_FAILURES or service[2]):
+        failure = db.execute("""
+            SELECT max(seq) FROM events WHERE ledger='service' AND subject='service'
+            AND kind IN (?,?,?)""", SERVICE_FAILURES).fetchone()[0]
+        if failure:
+            active.add(failure)
+
+    items = []
+    sql, params = _selection(0, through, inbox=True)
+    for row in db.execute(f"SELECT * FROM ({sql}) WHERE seq IN (SELECT value FROM json_each(?))",
+                          (*params, json.dumps(sorted(active)))):
+        if label := notice_label(row):
+            items.append({
+                "seq": row["seq"], "ts": row["ts"], "kind": row["kind"], "project": project,
+                "packet_id": row["subject"] if row["handle"] else None,
+                "handle": row["handle"], "title": row["title"], "line": label, "class": "needs_reply",
+            })
+
+    stops = {(item["packet_id"], item["seq"]) for item in items if item["kind"] == "run_blocked"}
+    stops.update((issue["packet_id"], int(issue["key"])) for issue in attention
+                 if issue["kind"] in ("reply", "stop") and issue["key"])
+    for row in db.execute("""
+            SELECT e.seq, e.ts, e.kind, t.id, t.title, substr(t.body, 1, 1200) AS detail, t.packet_id, t.blocked_seq
+            FROM tensions t JOIN events e ON e.seq=t.created_seq WHERE t.state='open'
+            UNION ALL
+            SELECT e.seq, e.ts, e.kind, h.id, h.summary, h.source, NULL, NULL
+            FROM handins h JOIN events e ON e.seq=h.created_seq WHERE h.state='pending'
+            ORDER BY seq"""):
+        if (row["packet_id"], row["blocked_seq"]) in stops:
+            continue
+        question = row["kind"] == "tension_opened"
+        items.append({
+            "seq": row["seq"], "ts": row["ts"], "kind": row["kind"], "project": project,
+            "packet_id": None, "handle": None, "title": row["title"], "class": "needs_reply",
+            "line": "Shaper question" if question else "Hand-in",
+            "detail": row["detail"], "reference": row["id"],
+        })
+    return items
+
+
 def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = False) -> dict:
     from .store import open_reader
 
@@ -326,8 +374,12 @@ def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = Fal
                 "class": "needs_reply" if reply else "update",
                 **_banner_fields(db, row, actionable),
             })
-        return {"through_seq": through, "has_more": has_more, "notices": items,
-                "waiting_seqs": waiting, "actionable_seqs": sorted(actionable), "attention": _attention(db)}
+        attention = _attention(db)
+        page = {"through_seq": through, "has_more": has_more, "notices": items,
+                "waiting_seqs": waiting, "actionable_seqs": sorted(actionable), "attention": attention}
+        if not has_more:
+            page["needs_you"] = _needs_you(db, cfg.name, through, waiting, actionable, attention)
+        return page
 
 
 def notices(store: Store, after: int, through: int, sent: set[int] | None = None, *,
