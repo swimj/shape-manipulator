@@ -59,7 +59,8 @@ project codebases ("codelines") and manages the work that flows into them:
   On his word, `handin_accept` creates a linked intake item with the full body and keeps
   the files accessible through `item_get`. On his word `handin_reference` files a private
   source with an optional note without creating intake or publishing context.
-  `handin_dismiss` records his reason. Chief status lists sources separately. The chief
+  `handin_dismiss` requires his reason. Justin can accept or dismiss directly in
+  the Mac Inbox, with a reason optional there. Chief status lists sources separately. The chief
   and research roles use `reference_list` for files, pins and citing context revisions.
   Only the chief on Justin's word can pin or unpin any hand-in with `handin_pin`.
   A pin or any citation in context history keeps files indefinitely. Otherwise a
@@ -555,9 +556,15 @@ instance in Application Support. Save the final page's `needs_you` and `attentio
 independently of the latest 200 historical events and banner coverage. For older
 minis use waiting and actionable sequences, recovering missing rows without replay.
 Show stuck work first, decisions next and older shaper questions after a week.
-Combine a blocked stop and its tension. Show questions and pending hand-ins as
-plain text for review in Chief. Show the originating packet and PR from
-`source_packet` without grouping hand-ins by packet. Require successful discovery and complete reads
+Combine a blocked stop and its tension. Answer shaper questions in Chief.
+Keep each hand-in separate. Only rows with `can_review` open a review sheet.
+Read `sm handin <id> show` on demand. Keep text inert, list file metadata only
+and open the source packet in Work with a read-only fallback for finished packets.
+Discuss with Chief prepares a draft. Send `accept` or `dismiss` once with a JSON
+string on stdin. Reconcile lost replies with reads. Preserve loaded text offline.
+Both paths check pending state under the write lock. Report `human:app` reviews in
+chief status and catch-up without asking for a second decision.
+Require successful discovery and complete reads
 before reporting all clear. Keep last known rows beside errors.
 Filter All projects or Current project. Group updates by project with the latest
 feedback per packet. Keep PR openings, revisions, resolved requests and merges out.

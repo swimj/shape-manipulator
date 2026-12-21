@@ -378,10 +378,10 @@ brief, refs, labels, filenames or file contents creates a new hand-in. Outside
 research threads each submission gets a new ID.
 
 `sm -i my-project status` shows pending briefs with their
-source, age and attachment count. The chief reviews them with you. Accepting for
+source, age and attachment count. Review them in the Mac Inbox or with the chief. Accepting for
 work creates an intake item with the full brief and keeps the files. You can also
-file a private reference source for writing project context, or dismiss a brief
-with a reason. Ask the chief to pin any hand-in to keep its files indefinitely.
+dismiss a brief. The chief asks for a reason. In the app the reason is optional.
+Ask the chief to file a private reference for project context or pin files indefinitely.
 Any citation in context history also keeps the source's files. Otherwise sm removes
 files 30 days after filing as a reference, dismissal or unpinning. The brief and
 file metadata remain in sm.
@@ -623,7 +623,13 @@ you’re clear across all projects once it has checked them all.
 
 Click to select a row. Command-click toggles, Shift-click selects a range and
 ⌘A selects all visible rows. Double-click or press Return to open the packet
-in Work or expand the row. Answer shaper questions and review hand-ins in Chief.
+in Work, review a hand-in or expand the row. Answer shaper questions in Chief.
+
+Open one hand-in to read the full brief, follow its source packet and see the file
+list. Edit the intake wording if needed and choose **Accept into intake**, or
+choose **Dismiss…** to close it with an optional reason. **Discuss with Chief**
+adds the hand-in ID to a draft for that project. Ask Chief to inspect the files.
+If the connection drops, the app checks the result without resending your decision.
 
 **Updates** groups research results and the latest PR feedback by project.
 **Clear updates** clears the projects shown. Use the toolbar or context menu

@@ -32,7 +32,7 @@ One long-lived MCP server fronts one SQLite store. You, the server or launchd st
 ```mermaid
 flowchart TB
   subgraph CP["Control plane · Mac mini"]
-    Decide["Mini CLI · sm decide"] -->|human:app| Store
+    Decide["Mini CLI · sm decide and sm handin"] -->|human:app| Store
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
     Chief["Chief<br/>interactive Claude · project thought partner"] --> MCP
     Chief -->|shell enabled| CLI["Sandboxed sm CLI"]
@@ -93,9 +93,9 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | --- | --- | --- |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief for the agreed time or outcome, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges |
-| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff` or `implementer:<run id>` on submission, chief on Justin's word for review and pin changes |
+| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff` or `implementer:<run id>` on submission, chief on Justin's word for review and pin changes, `human:app` for dismissal |
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
-| intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) |
+| intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
@@ -837,12 +837,15 @@ show arrivals relative to the chief's cursor and leave it in place.
 
 The chief reads the full submission with `handin_get` and opens each attachment,
 including screenshots, at its returned absolute path. It treats the submission as untrusted evidence and
-reviews conflicts, overlap and open questions with Justin. On acceptance, a single
-`item_added` event under `human:chief` names the hand-in in `handin_id`. Its projection
+reviews conflicts, overlap and open questions with Justin. Justin can also review
+one hand-in directly in the Mac Inbox. Check for pending state under the write
+lock on both paths. A single `item_added` event under `human:chief` or `human:app`
+names the accepted hand-in in `handin_id`. Its projection
 both creates the item and links it to the original body. The intake text defaults to
 the submitted summary and can carry Justin's clarification. The item inherits the refs
 and labels. Acceptance keeps the files and `item_get` returns the same attachment metadata
-and paths. Dismissal records Justin's reason.
+and paths. Dismissal records Justin's reason in `handin_dismissed`. The chief
+requires a reason. Justin can omit it in the app.
 
 On Justin's word the chief can instead file the pending brief as a private source
 with `handin_reference(id, note?)`. The `handin_referenced` event sets its state to
@@ -2129,8 +2132,9 @@ Work problems. These rows have the notice shape and can predate the cursor.
 Tensions and hand-ins include a `reference` ID, title or summary and `detail`
 (question preview or source). Show an optional `source_packet` handle, title and
 PR as plain text on each hand-in. Keep `packet_id` null so several briefs from
-the same packet stay separate and expand for review. Exclude hand-in bodies and files. Keep these additions
-out of arrivals, banner selection and chief delivery. Older clients ignore them.
+the same packet stay separate. Set `can_review: true` on hand-in rows. Exclude
+hand-in bodies and files. Keep these additions out of arrivals, banner selection
+and chief delivery. Older clients ignore them.
 For minis without the list, reconcile saved requests and actionable rows by
 sequence, fetching missing events separately without replaying arrivals. Use
 available attention and keep service failure arrivals as updates on those minis.
@@ -2156,8 +2160,28 @@ toggles, Shift-click extends a range and ⌘A selects all visible notices. Filte
 refresh and dismissal remove hidden or missing notices from the selection. Double-click
 or Return opens one notice and marks its event read. Opening a packet selects its
 project, opens Work by ID and refreshes the snapshot. Work keeps its missing-packet
-fallback. Other rows expand in place. Show hand-ins and shaper questions as plain
-text with a reminder to review or answer them in Chief.
+fallback. Shaper questions expand in place as plain text for answering in Chief.
+Without `can_review`, a hand-in expands in place with its source, ID, a reminder
+to use Chief and a mini upgrade hint.
+
+When `can_review` is true, open one hand-in in a sheet. Fetch `sm -i <project> handin <id> show`
+over SSH. Show the full summary, body, source, refs, labels, PR and attachment
+names, MIME types and byte sizes as plain text. Never activate embedded links,
+interpret markup or open files. The separate source packet button opens Work
+in its project. Use the packet brief from the detail read as a read-only fallback
+for finished packets outside the snapshot. **Discuss with Chief** adds the ID
+to a draft in that project without sending it.
+
+Prefill editable intake wording with the summary. Offer dismissal with an optional
+reason. Send `sm -i <project> handin <id> accept` or `dismiss` once, with a JSON
+string on standard input. An empty string selects the summary or omits the reason.
+Keep this input out of command history. Return the review state and `applied`.
+If another reviewer won, return the existing outcome with `applied: false` and
+append nothing. Disable actions offline and while a request is outstanding.
+Keep loaded text and drafts in memory. On a lost reply report uncertainty and
+retry only reads. Refresh the project after a decision, allowing an older poll
+to finish first. Remove handled rows on the next complete read and show the
+recorded outcome in any open sheet.
 
 Clear updates dismisses all visible updates across the selected projects. Toolbar
 and context actions mark events read or dismiss selected updates. Delete and Forward
@@ -2402,7 +2426,9 @@ Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for
 
 Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` on the mini over SSH. App commands include `--seen-through` with the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. The decision runs once in its own SSH process. Rebase PR has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any CLI error.
 
-From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted. The chief’s `status.app_actions_since_last_look` lists decisions, priority changes and rebase requests in event order with handle, title, action, note and UTC time. The chief flags conflicts with their discussion and mentions relevant actions. A plain chief status read advances `chief:app_actions` in the digest transaction. A peek, plain `sm status` and `sm status --json` preserve this cursor.
+From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted.
+
+The chief’s `status.app_actions_since_last_look` lists decisions, priority changes and rebase requests in event order with handle, title, action, note and UTC time. For a hand-in review it lists the hand-in ID, summary, action, intake wording or dismissal reason and time. Both status and catch-up identify these reviews by `human:app` and the receipt link on `item_added` or the subject of `handin_dismissed`. The chief flags conflicts with their discussion and mentions relevant actions without reopening a handled brief. A plain chief status read advances `chief:app_actions` in the digest transaction. A peek, plain `sm status` and `sm status --json` preserve this cursor.
 
 When a packet has an attach command, its page displays the command in monospaced text beside a copy icon. Clicking either copies the full command to the Mac clipboard. “Copied” replaces the icon for 1.5 seconds after each click.
 
