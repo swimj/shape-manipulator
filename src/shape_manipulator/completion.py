@@ -2,7 +2,7 @@
 
 The implementer is never asked for a completion packet. Once a packet's PRs have merged,
 the harvester runs a short headless pass over the brief and the merged PRs (titles,
-descriptions, diffs) that returns the summary, attention reason, changes, decisions, follow-ups and wiki
+descriptions, diffs) that returns the summary, blurb, attention reason, changes, decisions, follow-ups and wiki
 delta as structured output. If that pass fails, the merge is still recorded, with the PR
 titles as its summary and no follow-ups or delta.
 """
@@ -25,6 +25,7 @@ SCHEMA = {
     "additionalProperties": False,
     "properties": {
         "summary": {"type": "string"},
+        "blurb": {"type": "string"},
         "attention_reason": {"type": "string"},
         "changes": {"type": "array", "items": {"type": "string"}},
         "decisions": {"type": "array", "items": {"type": "string"}},
@@ -39,10 +40,10 @@ SCHEMA = {
             },
         },
     },
-    "required": ["summary", "attention_reason", "changes", "decisions", "follow_ups", "wiki_delta"],
+    "required": ["summary", "blurb", "attention_reason", "changes", "decisions", "follow_ups", "wiki_delta"],
 }
 
-CODEX = headless_codex.Policy(output_schema=SCHEMA)
+CODEX = headless_codex.Policy(output_schema=SCHEMA, output_defaults={"blurb": ""})
 
 Write = Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any]]
 
@@ -67,6 +68,8 @@ def clean(data: Any) -> dict[str, Any]:
              for d in data.get("wiki_delta") or [] if isinstance(d, dict) and d.get("page") and d.get("change")]
     record = {"summary": data["summary"].strip(), "changes": strings("changes"), "decisions": strings("decisions"),
               "follow_ups": strings("follow_ups"), "wiki_delta": delta}
+    if isinstance(data.get("blurb"), str) and data["blurb"].strip():
+        record["blurb"] = data["blurb"].strip()
     if "attention_reason" in data:
         if not isinstance(data["attention_reason"], str):
             raise ValueError("attention_reason must be a string")

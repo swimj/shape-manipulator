@@ -251,7 +251,8 @@ def test_harvest_on_codex(world, codex, mode):
     pr["state"] = "MERGED"
     core.store.append("pr_opened", actor="dispatcher:test", subject=pid, payload={"branch": "feature", "pr_url": pr["url"]})
     codex.mode = mode
-    expected = {**COMPLETION, "attention_reason": "The required export check failed."}
+    expected = {**COMPLETION, "blurb": "You can now see which readings you finished.",
+                "attention_reason": "The required export check failed."}
     codex.output = {"ok": json.dumps(expected), "malformed": "bad json", "incomplete": '{"summary":"missing fields"}',
                     "surrogate": json.dumps({**COMPLETION, "summary": "\ud800"}),
                     "wrong-type": json.dumps({**COMPLETION, "wiki_delta": 1})}.get(mode, codex.output)

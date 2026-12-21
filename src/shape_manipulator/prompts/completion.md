@@ -9,6 +9,10 @@ Write the completion record as JSON matching your output schema:
 
 - `summary`: state the main outcome in one plain sentence. Aim for 25 words or fewer.
   Put supporting details in `changes`.
+- `blurb`: write a separate plain-language paragraph for Justin's Merges feed.
+  Lead with what he can do now. Mention anything surprising and any checks
+  left for him. Make it understandable without opening the packet. Aim for
+  about 300 characters and finish each sentence. Use plain text.
 - `attention_reason`: use an empty string for routine merges. Give one short, plain
   sentence explaining what Justin needs to know only if a requirement went undelivered,
   an acceptance check is reported as failed, or a choice has a significant consequence

@@ -233,3 +233,41 @@ def test_banner_metadata_is_current_and_inbox_only(store):
     again = add("run_failed")
     assert page()["actionable_seqs"] == [again]
     assert "private" not in json.dumps(page())
+
+
+def test_merges_history_is_read_only_and_replayable(store, tmp_path, capsys):
+    def page(*args):
+        assert cli.main(["merges", "--json", "--limit", "10", *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def merge(handle, **fields):
+        packet = "pkt_" + handle
+        store.append("packet_proposed", subject=packet, actor="shaper", payload={"handle": handle, "title": handle})
+        return store.append("packet_merged", subject=packet, actor="harvest",
+                            payload={"completion": {"summary": handle, **fields}, "pr_url": "https://example.org/1"})
+
+    store.set_cursor("chief", 1)
+    oldest = merge("aa")
+    for handle in "bcdefghijk":
+        merge(handle * 2, attention_reason="")
+    latest = merge("mm", blurb="Read the whole paragraph.", attention_reason="Check the export.", changes=["private"])
+    with store.transaction():
+        merge("nn")
+        first = page()
+        assert first["through_seq"] == latest.seq and first["has_more"]
+        assert len(first["entries"]) == 10
+        assert first["entries"][0] == dict(seq=latest.seq, ts=latest.ts, kind="packet_merged", packet_id="pkt_mm",
+                                            handle="mm", title="mm", summary="mm", blurb="Read the whole paragraph.",
+                                            attention_reason="Check the export.", pr_url="https://example.org/1")
+        assert first["entries"][1]["attention_reason"] == ""
+    second = page("--before", str(first["entries"][-1]["seq"]))
+    assert not second["has_more"] and [e["summary"] for e in second["entries"]] == ["bb", "aa"]
+    assert "attention_reason" not in second["entries"][-1] and "blurb" not in second["entries"][-1]
+    assert [e["summary"] for e in page("--after", str(latest.seq))["entries"]] == ["nn"]
+    assert store.get_cursor("chief") == 1 and store.max_seq() == latest.seq + 2
+    assert not (tmp_path / "commands.jsonl").exists()
+    assert cli.main(["merges", "--before", "-1"]) == 2
+    assert cli.main(["merges", "--limit", "501"]) == 2
+    assert store.verify() == []
+    store.rebuild_index()
+    assert page("--before", str(oldest.seq + 1))["entries"] == second["entries"][-1:]

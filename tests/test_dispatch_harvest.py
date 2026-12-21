@@ -1259,7 +1259,8 @@ def test_completion_writer_runs_claude_with_schema(world, monkeypatch):
     core.store.append("pr_opened", actor="dispatcher:test", subject=pid,
                       payload={"branch": "feature", "pr_url": pr["url"]})
     runs = []
-    record = {**COMPLETION, "attention_reason": "  The required manual\nmark-as-read action is missing. ",
+    blurb = "You can see where you finished. " * 12 + "Check the last page."
+    record = {**COMPLETION, "blurb": blurb, "attention_reason": "  The required manual\nmark-as-read action is missing. ",
               "follow_ups": ["Add a manual mark-as-read action."]}
 
     def fake_execute(c, run, timeout):
@@ -1271,6 +1272,10 @@ def test_completion_writer_runs_claude_with_schema(world, monkeypatch):
     harvest_once(cfg, core.store, instance, cmd=gh)
     status = core.status(CHIEF)
     entry, = status["completions_since_last_look"]
+    merge, = core.store.events(kinds=["packet_merged"])
+    assert merge.payload["completion"]["blurb"] == blurb
+    assert entry["summary"] == record["summary"] and "blurb" not in entry
+    assert blurb not in chief_digest.digest(core.store.conn, 0, status["through_seq"], "test")
     assert entry["attention_reason"] == "The required manual mark-as-read action is missing."
     assert entry["attention_reason"] in chief_digest.digest(core.store.conn, 0, status["through_seq"], "test")
     assert core.followup_list(CHIEF)[0]["follow_ups"] == record["follow_ups"]
