@@ -375,3 +375,53 @@ def test_app_review(inbox, capsys, monkeypatch):
     for i in (1, 3):
         assert inbox.status(CHIEF, notice_seq=compact[i]["notice_seq"])["note"] == edited
     assert inbox.status(CHIEF)[key] == []
+
+
+def test_app_accept_races_chief_and_preserves_files(inbox, capsys):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from shape_manipulator.core import HandinReviewed
+
+    store = inbox.store
+    id = submit(capsys, "brief.md")
+    (file,) = inbox.handin_get(CHIEF, id)["attachments"]
+    start = Barrier(2)
+
+    def accept(caller):
+        with closing(Store(store.path)) as db:
+            core = Core(db, instance_dir=inbox.instance_dir)
+            start.wait(timeout=10)
+            try:
+                core.handin_accept(caller, id)
+                return "applied"
+            except HandinReviewed as exc:
+                return exc.state
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(accept, [Caller("chief", "human:app"), CHIEF])) == ["accepted", "applied"]
+    item, = store.events(kinds=["item_added"])
+    assert inbox.item_get(CHIEF, item.subject)["attachments"] == [file]
+    assert Path(file["path"]).read_bytes() == Path("brief.md").read_bytes()
+
+
+def test_app_dismissal_needs_complete_input_and_expires_files(inbox, capsys, monkeypatch):
+    from io import StringIO
+
+    id = submit(capsys, "brief.md")
+    args = ["-i", "demo", "handin", id, "dismiss"]
+    for bad_input in ("", '"unfinished', "null"):
+        monkeypatch.setattr("sys.stdin", StringIO(bad_input))
+        assert cli.main(args) != 0
+        assert inbox.handin_get(CHIEF, id)["state"] == "pending"
+    monkeypatch.setattr("sys.stdin", StringIO('""'))
+    assert cli.main(args) == 0
+    receipt = inbox.handin_get(CHIEF, id)
+    path = Path(receipt["attachments"][0]["path"])
+    deadline = datetime.fromisoformat(receipt["attachment_cleanup_at"])
+    handin_files.cleanup(inbox.store, inbox.instance_dir, deadline - timedelta(seconds=1))
+    assert path.exists()
+    handin_files.cleanup(inbox.store, inbox.instance_dir, deadline)
+    assert not path.exists()
+    assert cli.main(["-i", "demo", "status"]) == 0
+    assert f"{id}  Feed  · dismissed hand-in" in capsys.readouterr().out
