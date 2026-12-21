@@ -259,7 +259,9 @@ project codebases ("codelines") and manages the work that flows into them:
   removing the private checkout and scratch directory. Closed threads appear in the
   list and cannot be joined again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
-  back as completion records. Set `attention_reason` to one short sentence for a missing
+  back as completion records. Request a plain-language `blurb` of about 300 characters
+  alongside the one-sentence summary. Keep the whole blurb for Merges, accept its
+  absence and leave it out of chief catch-up and status. Set `attention_reason` to one short sentence for a missing
   requirement under Justin's latest guidance, a reported acceptance failure or a
   consequential choice. Keep missing work in `follow_ups` too. Use an empty string
   for routine merges and omit the field on writer failure. Put flagged merges first
@@ -481,7 +483,7 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 ## Mac app
 
 The workspace shows one full-width view at a time. Chief (⌘1), Work (⌘2) and Inbox (⌘3)
-share the toolbar picker. More views opens Backlog (⌘4), Wiki, Recent activity
+share the toolbar picker. More views opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity
 and Project Settings. Esc returns to the primary view. Keep editing keys and
 sheet cancellation local. `macos/Workspace.swift` remembers the last view and
 primary view per SSH host and instance in user defaults, defaulting to Work.
@@ -490,7 +492,7 @@ in memory per connection. Each compact packet row opens its page. Use
 `ProjectViewState.openPacket(_:)` to navigate by ID. Resolve the packet from the current
 snapshot on each refresh. Keep Back to Work and Esc available if it disappears. Preferences (⌘,)
 holds the SSH host and auto-refresh interval. Snapshot errors and freshness
-belong to snapshot views. Chief, Inbox and Project Settings can open before any snapshot.
+belong to snapshot views. Chief, Inbox, Merges and Project Settings can open before any snapshot.
 
 For a blocked hand-off, match the resolved tension by packet and `blocked_seq`.
 Use `replies.py` across status, Work, heartbeat and Inbox. Show Queued from the
@@ -498,6 +500,14 @@ answer through the wait for a lane. Return it to Needs you with a reason if
 the shaper defers or a pass covering the answer ends without acting. Alert on
 a new stop even if a refresh missed the resume. Keep attached plans with Justin.
 Only a recorded amendment queues a reply for dispatch.
+
+`macos/Merges.swift` reads `sm -i <project> merges --json` independently for each
+visible project. Use exclusive `--after` for catch-up and `--before` for older pages.
+Keep this read out of CLI history and leave role cursors alone. Save the complete
+catch-up with its sequence in ReadCache. Freeze the last visit's sequence per
+connection while reading. Sort across projects by time, group by local day and
+show the attention reason first and the full blurb or summary. Open Work by ID
+with the saved merge and PR link available when the packet is outside the snapshot.
 
 `macos/Inbox.swift` catches up for every discovered project via
 `sm -i <project> notices --after SEQ --json`. Add `--waiting` throughout a fresh

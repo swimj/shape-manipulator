@@ -1673,13 +1673,18 @@ The agent receives `# <title>`, the body, Justin's decision note if present and 
 When a packet's PRs have merged, the harvester runs one short headless pass on Claude or Codex (`prompts/completion.md`, no tools or web access, structured output). It reads the brief with confirmed kickoff guidance, then Justin's amendments (the recorded answer and full reply for each) and his delivered chief steers and PR feedback in sequence order. Omit PR questions answered without changes. It compares this guidance with the merged PRs' titles, descriptions and diffs and receives the list of wiki pages. Its output includes the following fields.
 
 - `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
+- `blurb`: a separate plain-language paragraph for Merges, about 300 characters on what Justin can do now, surprises and anything he still needs to check
 - `attention_reason`: one short, plain sentence for Justin, or an empty string for a routine merge
 - `changes`: notable changes by area
 - `decisions`: choices the brief didn't settle
 - `follow_ups`: work it suggests or leaves undone
 - `wiki_delta`: `{page, change}` facts for the compactor
 
-The shared Claude and Codex schema requires the string. Flag a missing requirement under Justin's
+Request both strings alongside the summary in the shared Claude and Codex schema.
+Keep the complete blurb even when it runs long. Accept a missing or empty blurb and
+use the summary in the feed. Keep blurbs out of chief catch-up and status.
+
+For `attention_reason`, flag a missing requirement under Justin's
 latest guidance, a reported acceptance failure or a choice with significant
 consequences he should know about. Pending hand checks, optional ideas and minor
 deviations do not qualify. If a truncated or unavailable diff leaves delivery
@@ -1687,8 +1692,8 @@ uncertain, say “unclear” in `changes` and avoid inferring a gap. Keep every
 undelivered requirement in `follow_ups` as well.
 
 Codex receives the schema as `turn/start.outputSchema` with both object shapes
-closed to extra properties. Validate the final assistant JSON against that schema
-and pass it through the same field cleanup as Claude. The default deadline is
+closed to extra properties. For validation only, supply an empty string if the blurb is absent.
+Validate the final assistant JSON against that schema and pass it through the same field cleanup as Claude. The default deadline is
 900 seconds. Missing or invalid output counts as a failed run.
 
 Follow-ups stay in the record until Justin reviews them with the chief
@@ -1914,9 +1919,9 @@ Development and release builds copy the committed `macos/Tangram.icns` into `Con
 
 The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
 
-The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1), Work (⌘2) and Inbox (⌘3). More views and the View menu open Backlog (⌘4), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work saves the open packet ID with navigation and keeps list scroll and disclosures in memory.
+The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1), Work (⌘2) and Inbox (⌘3). More views and the View menu open Backlog (⌘4), Merges (⌘5), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work saves the open packet ID with navigation and keeps list scroll and disclosures in memory.
 
-Chief, Inbox and Project Settings open independently of the first snapshot. The app saves the project list per host for offline navigation. Only live discovery schedules background reads.
+Chief, Inbox, Merges and Project Settings open independently of the first snapshot. The app saves the project list per host for offline navigation. Only live discovery schedules background reads.
 
 Under Application Support/Shape Manipulator/ReadCache (0700), the app atomically replaces separate JSON files (0600) for each SSH host and instance, using the Inbox filename hash. A snapshot includes packet details, backlog and activity. Wiki and public settings have separate files. Each file includes its fetch time. Unreadable files are discarded. Launch and project switches show the last good data immediately while live reads run. Offline views show “Last updated” and put read errors in the label’s help. Failed, cancelled, incomplete and older reads leave the last good data in place. An equal snapshot sequence can still carry fresh run activity.
 
@@ -1925,6 +1930,32 @@ Only a successful selected refresh enables packet and queue actions. A switch, c
 Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
+
+**Merges** combines projects on the current SSH host. Choose Current project to
+narrow the list. Order by merge event time, newest first, grouped by local calendar
+day. Show any nonempty attention reason first, then project, handle, time, title and
+the entire plain-text blurb or summary. One click selects the project and opens
+the packet by ID in Work. If the snapshot lacks the packet, show the saved merge
+with its pull request link and Back to Work.
+
+`sm -i <instance> merges --json [--after SEQ] [--before SEQ] [--limit N]` reads
+one read-only transaction and skips command history and role cursors. Return
+`through_seq` for the transaction, `has_more` within the requested range and
+`entries` in descending sequence order. Both bounds are exclusive. Default to
+the newest 50 entries with a limit of 1–500. Each entry carries `kind`, `seq`,
+`ts`, `title` and `summary`. A `packet_merged` entry includes `packet_id`,
+`handle`, `pr_url` and any recorded `blurb` and `attention_reason`. Leave
+historical events unchanged.
+
+While the view is open, refresh visible projects independently. Save entries
+and the first page's sequence together per connection in ReadCache. On refresh
+read after that sequence and page before the last entry until the gap is
+complete. Load older merges extends each history without advancing its sequence.
+Use the saved sequence at the start of the visit as the fixed boundary for New.
+The first successful read establishes a baseline. Show the stopping line after
+the oldest new entry and label individual new entries when project visits differ.
+Failed reads keep the saved data and offline timestamp for that project. A mini
+without the command leaves recent merges available in Work.
 
 **Inbox** shows arrivals for All projects on the current SSH host or just the Current project.
 Each row names its project. Each group sorts newest first by event timestamp.
