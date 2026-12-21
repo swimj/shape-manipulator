@@ -4,7 +4,7 @@ import sys
 import pytest
 
 from shape_manipulator import agents, cli, config, wiki
-from shape_manipulator.core import ALL_ROLES, Caller, HandleError, publish_wiki_batch
+from shape_manipulator.core import Caller, HandleError, publish_wiki_batch
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def test_chief_writes_direction_and_links_it_once(core, has_index):
     assert (event.kind, event.subject, event.actor) == ("page_written", "direction.md", "human:chief")
     assert event.seq == written["seq"]
     core.store.rebuild_index()
-    for role in ALL_ROLES:
+    for role in (*config.ROLES, "research"):
         assert core.wiki_read(Caller.for_role(role), "direction.md")["content"] == content
     assert core.wiki_read(CHIEF) == index
 

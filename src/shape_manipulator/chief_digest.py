@@ -9,7 +9,7 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 
-from . import chief_events, replies
+from . import chief_events, handins, replies
 
 MAX_BYTES = 4096
 MAX_ROWS = 20
@@ -24,6 +24,7 @@ class Notice:
     text: str = ""
     needs_justin: bool = False
     attention_reason: str = ""
+    source: str = ""
 
     def line(self) -> str:
         # Keep each piece of multiline agent text inside a quoted field. In particular,
@@ -31,7 +32,7 @@ class Notice:
         line = f"#{self.seq} {self.label}"
         if self.ref and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.ref):
             line += f" {self.ref}"
-        for prefix, text in ((" ", self.text), (" Attention ", self.attention_reason)):
+        for prefix, text in ((" ", self.text), (" From ", self.source), (" Attention ", self.attention_reason)):
             if not text:
                 continue
             value = " ".join(text[:180].split())
@@ -60,21 +61,22 @@ def _requests(db: sqlite3.Connection, after: int):
                  WHEN state='pr_open' THEN 'Restack needs attention'
                  WHEN state='blocked' AND stop_reason='plan_ready' THEN 'Attached plan ready'
                  WHEN state='blocked' THEN 'Blocked'
-                 ELSE 'Awaiting decision' END AS label, handle AS ref, title
+                 ELSE 'Awaiting decision' END AS label, handle AS ref, title, NULL AS source_packet
         FROM packets p WHERE updated_seq > :after AND (
              (state='proposed' AND go_on_clear=0) OR (state='discuss' AND discussion_owner='human')
              OR (state='blocked' AND joined=0 AND NOT ({replies.queued_sql(db)}))
              OR (state='pr_open' AND restack_attention=1 AND feedback_question IS NULL)
              OR state IN ('failed','merge_blocked'))
-        UNION ALL SELECT created_seq, 'Open tension', id, title FROM tensions WHERE state='open' AND created_seq>:after
-        UNION ALL SELECT created_seq, 'Hand-in', id, summary FROM handins WHERE state='pending' AND created_seq>:after
-        UNION ALL SELECT seq, 'Lesson proposal', '', outcome FROM lesson_proposals WHERE state='pending' AND seq>:after
-        UNION ALL SELECT (SELECT max(seq) FROM events WHERE kind='sync_due'), 'Sync due', '', next_at
+        UNION ALL SELECT created_seq, 'Open tension', id, title, NULL FROM tensions WHERE state='open' AND created_seq>:after
+        UNION ALL SELECT created_seq, 'Hand-in', id, summary, source_packet FROM {handins.WITH_SOURCE}
+            WHERE state='pending' AND created_seq>:after
+        UNION ALL SELECT seq, 'Lesson proposal', '', outcome, NULL FROM lesson_proposals WHERE state='pending' AND seq>:after
+        UNION ALL SELECT (SELECT max(seq) FROM events WHERE kind='sync_due'), 'Sync due', '', next_at, NULL
             FROM chief_sync WHERE due=1
         ORDER BY seq DESC""", {"after": after})
-    for seq, label, ref, title in rows:
+    for seq, label, ref, title, source in rows:
         if seq and seq > after:
-            yield Notice(seq, label, ref, title, True)
+            yield Notice(seq, label, ref, title, True, source=handins.caption(json.loads(source)) if source else "")
 
 
 def _outcomes(db: sqlite3.Connection, after: int):

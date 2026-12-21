@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import feedback_reply, replies
+from . import feedback_reply, handins, replies
 from .dependencies import PACKETS_WITH_PARENT
 from .ids import is_handle
 
@@ -313,12 +313,13 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
     stops = {(item["packet_id"], item["seq"]) for item in items if item["kind"] == "run_blocked"}
     stops.update((issue["packet_id"], int(issue["key"])) for issue in attention
                  if issue["kind"] in ("reply", "stop") and issue["key"])
-    for row in db.execute("""
-            SELECT e.seq, e.ts, e.kind, t.id, t.title, substr(t.body, 1, 1200) AS detail, t.packet_id, t.blocked_seq
+    for row in db.execute(f"""
+            SELECT e.seq, e.ts, e.kind, t.id, t.title, substr(t.body, 1, 1200) AS detail,
+                   t.packet_id, t.blocked_seq, NULL AS source_packet
             FROM tensions t JOIN events e ON e.seq=t.created_seq WHERE t.state='open'
             UNION ALL
-            SELECT e.seq, e.ts, e.kind, h.id, h.summary, h.source, NULL, NULL
-            FROM handins h JOIN events e ON e.seq=h.created_seq WHERE h.state='pending'
+            SELECT created_seq, received_at, 'handin_received', id, summary, source, NULL, NULL, source_packet
+            FROM {handins.WITH_SOURCE} WHERE state='pending'
             ORDER BY seq"""):
         if (row["packet_id"], row["blocked_seq"]) in stops:
             continue
@@ -328,6 +329,7 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
             "packet_id": None, "handle": None, "title": row["title"], "class": "needs_reply",
             "line": "Shaper question" if question else "Hand-in",
             "detail": row["detail"], "reference": row["id"],
+            **({"source_packet": json.loads(row["source_packet"])} if row["source_packet"] else {}),
         })
     return items
 

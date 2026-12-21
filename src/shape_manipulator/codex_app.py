@@ -18,11 +18,12 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import ExitStack, closing
+from contextlib import AbstractContextManager, ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TextIO
 
+from . import implementer_tools
 from .activity import RunActivity
 
 if TYPE_CHECKING:
@@ -273,6 +274,51 @@ def token_counts(params: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _open_thread(server: AppServer, method: str, options: dict, log: TextIO, resources: ExitStack,
+                 inbox: AbstractContextManager[implementer_tools.Connection] | None
+                 ) -> tuple[dict, implementer_tools.Connection | None]:
+    """Add only our stdio server. Never log inherited definitions or raw configuration errors."""
+    if not inbox:
+        return server.request(method, options), None
+    name = implementer_tools.SERVER
+    try:
+        inherited = server.request("config/read", {"cwd": options["cwd"]}, timeout=5)["config"]
+        if not isinstance(inherited, dict) or not isinstance(inherited.get("mcp_servers"), (dict, type(None))):
+            raise AppServerError("Missing MCP configuration")
+    except (AppServerError, OSError, KeyError, TypeError):
+        log.write("# sm inbox unavailable: cannot check for an existing MCP server\n")
+        return server.request(method, options), None
+    if name in (inherited.get("mcp_servers") or {}):
+        log.write(f"# sm inbox unavailable: MCP name {name} already in use\n")
+        return server.request(method, options), None
+    try:
+        connection = resources.enter_context(inbox)
+    except (OSError, ValueError) as exc:
+        log.write(f"# sm inbox unavailable: failed to prepare the private connection ({type(exc).__name__})\n")
+        return server.request(method, options), None
+
+    config = {**options["config"], f"mcp_servers.{name}": connection.spec}
+    try:
+        result = server.request(method, {**options, "config": config})
+    except AppServerDisconnected:
+        raise
+    except AppServerError:
+        # A configuration rejection precedes any turn or kickoff receipt.
+        log.write("# sm inbox unavailable: Codex rejected the extra MCP configuration\n")
+        return server.request(method, options), None
+
+    try:
+        status = server.request("mcpServerStatus/list", {"threadId": result["thread"]["id"],
+                                                         "serverName": name}, timeout=10)
+        if any(row["name"] == name and row.get("runtimeStatus") == "connected"
+               and set(row["tools"]) == implementer_tools.TOOLS for row in status["data"]):
+            return result, connection
+    except (AppServerError, OSError, KeyError, TypeError):
+        pass
+    log.write("# sm inbox unavailable: Codex did not confirm the connected tools\n")
+    return result, None
+
+
 def run_thread(
     argv: list[str],
     *,
@@ -291,6 +337,7 @@ def run_thread(
     steering: Steering | None = None,
     server_factory: Callable[..., AppServer] | None = None,
     pass_fds: tuple[int, ...] = (),
+    inbox: AbstractContextManager[implementer_tools.Connection] | None = None,
 ) -> ThreadResult:
     """Run the brief in a new thread, or deliver a reply to an existing thread once."""
     started = time.monotonic()
@@ -305,6 +352,7 @@ def run_thread(
                 result.text = str(item.get("text") or "")
 
     steering_open = False
+    connection = None
     try:
         if reply and reply.read_only:
             from .headless_codex import PROFILE, inspection_thread
@@ -324,11 +372,11 @@ def run_thread(
                 **_thread_options(settings or {}, config),
             }
             if reply:
-                response = server.request("thread/resume", {**options, "threadId": reply.thread_id, "excludeTurns": True})
-                if response["thread"]["id"] != reply.thread_id:
-                    raise AppServerError("app-server resumed a different thread")
-            else:
-                response = server.request("thread/start", options)
+                options.update(threadId=reply.thread_id, excludeTurns=True)
+            method = "thread/resume" if reply else "thread/start"
+            response, connection = _open_thread(server, method, options, log, resources, inbox)
+            if reply and response["thread"]["id"] != reply.thread_id:
+                raise AppServerError("app-server resumed a different thread")
         result.thread_id = response["thread"]["id"]
         log.write(f"# codex thread {result.thread_id}: \"{name}\" (open it in the Codex app)\n\n")
         log.flush()
@@ -359,6 +407,11 @@ def run_thread(
             if kickoff:
                 turn_params["clientUserMessageId"] = kickoff.client_id
                 kickoff.record("sending")
+            if connection:
+                try:
+                    connection.activate()
+                except OSError:
+                    log.write("# sm inbox unavailable: could not lock the turn's key\n")
             try:
                 result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
             except (AppServerDisconnected, OSError):

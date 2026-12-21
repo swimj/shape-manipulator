@@ -89,7 +89,7 @@ def test_handoff_kickoff_sends_merge_policy_and_unattended_notice(tmp_path, monk
     assert params["turn/start"]["input"] == [{"type": "text", "text": (
         "# Do X\n\nb\n\nNobody is watching this run live. If you need human input, use request_user_input "
         "or end your turn with the question. Don't ask in a progress update and keep working.\n\n"
-        f"{instruction}\n"
+        f"{agents.INBOX_INSTRUCTION}\n\n{instruction}\n"
     )}]
 
 
@@ -276,3 +276,49 @@ def test_live_steers_are_turn_bound_and_visible(tmp_path, monkeypatch):
     store.rebuild_index()
     assert core.packet_get(shaper, "p")["steers"][:-1] == rows
     assert store.verify() == []
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("configuration", "cannot check"),
+    ("collision", "already in use"),
+    ("credential", "private connection"),
+    ("rejection", "rejected"),
+    ("connection", "did not confirm"),
+])
+def test_optional_inbox_setup_failures_still_send_one_turn(tmp_path, monkeypatch, failure, reason):
+    """Only retry an explicit thread rejection, before any model turn."""
+    cfg = Config(instance_dir=tmp_path, project={"name": "test"})
+    packet = {"id": "packet", "title": "Test", "body_md": "Build"}
+    plan = agents.plan_implementer(cfg, tmp_path, packet, tmp_path)
+    private = "private detail from the project config"
+    if failure == "credential":
+        cfg.host = "outside.invalid"
+    make, _ = factory([{"method": "turn/completed", "params": {"turn": {"status": "completed"}}}])
+    worker = make([], env={}, cwd=tmp_path)
+    request = worker.request
+    starts = []
+
+    def respond(method, params, **kwargs):
+        if method == "config/read":
+            if failure == "configuration":
+                raise codex_app.AppServerError(private)
+            servers = {"sm_implementer": {"command": private}} if failure == "collision" else {}
+            return {"config": {"mcp_servers": servers}}
+        if method == "thread/start":
+            starts.append(params["config"])
+            if failure == "rejection" and len(starts) == 1:
+                raise codex_app.AppServerError(private)
+        if method == "mcpServerStatus/list":
+            assert failure == "connection"
+            return {"data": []}
+        return request(method, params, **kwargs)
+
+    monkeypatch.setattr(worker, "request", respond)
+    monkeypatch.setattr(codex_app, "AppServer", lambda *args, **kwargs: worker)
+    assert agents.execute_app_thread(plan, git_dirs=[], inbox=cfg).exit_code == 0
+    assert sum(m.get("method") == "turn/start" for m in worker.sent) == 1
+    assert len(starts) == (2 if failure == "rejection" else 1)
+    assert ("mcp_servers.sm_implementer" in starts[-1]) == (failure == "connection")
+    log = plan.log_path.read_text()
+    assert reason in log and private not in log and private not in str(worker.sent)
+    assert not list(tmp_path.glob("mcp-implementer-*.json"))

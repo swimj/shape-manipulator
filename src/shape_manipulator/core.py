@@ -19,7 +19,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import command_log, diagnostics, handin_files, holds, inspection, lessons, project_context, replies
+from . import (
+    command_log, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons, project_context, replies,
+)
 from .chief_events import APP_ACTION_BY_EVENT
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
 from .dependencies import PACKETS_WITH_PARENT, ordered_packets, pr_stacks
@@ -30,7 +32,7 @@ from .read_limits import DEFAULT_ROWS, MAX_ROWS
 from .steering import GUIDANCE, PACKET_GUIDANCE, RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
-ALL_ROLES = (*ROLES, "research")  # Research credentials belong to one run or open thread.
+ALL_ROLES = (*ROLES, "research", "implementer")
 DIRECTION_PAGE = "direction.md"
 DIRECTION_INDEX_LINE = f"- [Direction]({DIRECTION_PAGE})\n"
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
@@ -43,8 +45,9 @@ AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed", "dropped")
 HANDIN_BODY_BYTES = 32 * 1024
 RESEARCH_REPORT_BYTES = 16 * 1024
-ITEMS_WITH_BRIEFS = """(SELECT i.*, h.id AS handin_id, h.body FROM items i
-                       LEFT JOIN handins h ON h.item_id = i.id)"""
+ITEMS_WITH_BRIEFS = f"""(SELECT i.*, h.id AS handin_id, h.body, {handins.SOURCE_PACKET} FROM items i
+                        LEFT JOIN handins h ON h.item_id = i.id
+                        LEFT JOIN events e ON e.seq = h.created_seq)"""
 EXPLICIT_SHAPE_REQUEST = "kind = 'shape_requested' AND subject NOT GLOB 'ten_*'"
 EXTERNAL_WORK = """e.ledger NOT IN ('inbox', 'research', 'sync', 'service', 'candidate')
                    AND e.actor NOT GLOB 'research:*'"""
@@ -88,11 +91,14 @@ class Caller:
     hosted: bool = False  # Chief presentation only. Never changes authority or attribution.
     tool_grant: frozenset[str] | None = None
     paged: bool = False  # Chief MCP presentation supplies its own outer page budget.
+    implementer: implementer_tools.Grant | None = None
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
         if role not in ALL_ROLES:
             raise RoleError(f"unknown role {role!r}")
+        if role == "implementer":
+            raise RoleError("implementer access requires an active hand-off key")
         if role == "chief":
             return cls(role, "human:chief")
         return cls(role, f"{role}:{run_id or 'manual'}")
@@ -130,7 +136,13 @@ def handle(*roles: str, writes: bool = False) -> Callable:
                     f"role {caller.role!r} may not call {spec.name}; allowed: {', '.join(spec.roles)}"
                 )
             if caller.tool_grant is not None and spec.name not in caller.tool_grant:
-                raise RoleError(f"{spec.name} is outside the research tool grant")
+                raise RoleError(f"{spec.name} is outside the {caller.role} tool grant")
+            if caller.role == "implementer":
+                with self.store.transaction():
+                    if (spec.name not in implementer_tools.TOOLS or not caller.implementer
+                            or not caller.implementer.active(self.instance_dir, self.store)):
+                        raise RoleError("inactive implementer grant")
+                    return fn(self, caller, *args, **kwargs)
             return fn(self, caller, *args, **kwargs)
 
         wrapper.spec = spec  # type: ignore[attr-defined]
@@ -143,6 +155,8 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     out = dict(row)
+    if source := out.pop("source_packet", None):
+        out["source_packet"] = json.loads(source)
     for k in JSON_COLUMNS & out.keys():
         out[k] = json.loads(out[k]) if out[k] is not None else None
     return out
@@ -309,11 +323,7 @@ def _labels(values: list[str] | None) -> set[str]:
 SM_ID = re.compile(r"\b(?:" + "|".join(PREFIXES) + r")_[0-9A-HJKMNP-TV-Z]{26}\b")
 
 
-def receive_handin(store: Store, summary: str, source: str, body: bytes,
-                   refs: list[str], labels: list[str], *,
-                   attachments: list[Path] | list[handin_files.Attachment] | None = None,
-                   instance_dir: Path | None = None, research_thread: str | None = None) -> str:
-    """Record a local submission or an authenticated research hand-in."""
+def _handin_payload(summary: str, source: str, body: bytes, refs: list[str], labels: list[str]) -> dict:
     for value, field, limit in ((summary, "summary", 280), (source, "source", 160)):
         _nonempty(value, field)
         _require(value.isprintable() and len(value) <= limit,
@@ -324,13 +334,21 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
     except UnicodeDecodeError as exc:
         raise HandleError("body must be UTF-8 text") from exc
     _nonempty(brief, "body")
-    payload = {"summary": summary, "source": source, "body": brief, "refs": refs, "labels": sorted(_labels(labels))}
+    return {"summary": summary, "source": source, "body": brief, "refs": refs, "labels": sorted(_labels(labels))}
+
+
+def receive_handin(store: Store, summary: str, source: str, body: bytes,
+                   refs: list[str], labels: list[str], *,
+                   attachments: list[Path] | list[handin_files.Attachment] | None = None,
+                   instance_dir: Path | None = None, research_thread: str | None = None) -> str:
+    """Record a local submission or an authenticated research hand-in."""
+    payload = _handin_payload(summary, source, body, refs, labels)
     if research_thread is not None:
         # Bind the receipt to the authenticated thread and exact submitted fields.
         # Use the same bytes for matching and staging, independent of MIME detection.
         attachments = list(handin_files.read_files(attachments or []))
         documents = [(f.name, hashlib.sha256(f.data).hexdigest()) for f in attachments]
-        submission = dumps([research_thread, summary, brief, refs, labels, documents])
+        submission = dumps([research_thread, summary, payload["body"], refs, labels, documents])
         payload["research_submission"] = hashlib.sha256(submission.encode()).hexdigest()
 
     with handin_files.transfer_resources() as files:
@@ -359,21 +377,23 @@ def receive_handin(store: Store, summary: str, source: str, body: bytes,
 
 
 def pending_handins(store: Store, last_look: int, now: datetime) -> list[dict[str, Any]]:
-    rows = store.query("SELECT h.id, h.summary, h.source, e.ts, h.created_seq,"
-                       " json_array_length(e.payload, '$.attachments') AS attachment_count FROM handins h"
-                       " JOIN events e ON e.seq = h.created_seq WHERE h.state = 'pending' ORDER BY h.created_seq")
-    return [{"id": r["id"], "summary": r["summary"], "source": r["source"],
-             "attachment_count": r["attachment_count"] or 0,
-             "age_hours": round((now - datetime.fromisoformat(r["ts"])).total_seconds() / 3600, 2),
-             "new_since_last_look": r["created_seq"] > last_look} for r in rows]
+    rows = _rows(store.query(f"""
+        SELECT id, summary, source, source_packet, received_at, created_seq,
+               coalesce(json_array_length(attachments), 0) AS attachment_count
+        FROM {handins.WITH_SOURCE} WHERE state='pending' ORDER BY created_seq
+    """))
+    for row in rows:
+        row["age_hours"] = round((now - datetime.fromisoformat(row.pop("received_at"))).total_seconds() / 3600, 2)
+        row["new_since_last_look"] = row.pop("created_seq") > last_look
+    return rows
 
 
 def reference_sources(store: Store) -> list[dict[str, Any]]:
-    rows = store.query("""
-        SELECT id, summary, pinned, json_array_length(referenced_by) AS citations, attachment_cleanup_at
-        FROM handins WHERE state='reference' ORDER BY created_seq
-    """)
-    return [{**dict(row), "pinned": bool(row["pinned"])} for row in rows]
+    rows = _rows(store.query(f"""
+        SELECT id, summary, source_packet, pinned, json_array_length(referenced_by) AS citations, attachment_cleanup_at
+        FROM {handins.WITH_SOURCE} WHERE state='reference' ORDER BY created_seq
+    """))
+    return [{**row, "pinned": bool(row["pinned"])} for row in rows]
 
 
 def unseen_app_actions(store: Store, *, compact: bool = False, since: int | None = None) -> list[dict[str, Any]]:
@@ -983,17 +1003,36 @@ class Core:
         ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
         return {"id": item_id, "seq": ev.seq}
 
+    @handle("implementer", writes=True)
+    def handin_submit(self, caller: Caller, summary: str, body: str) -> dict[str, str]:
+        """The grant check holds BEGIN IMMEDIATE through retry, limit and append."""
+        grant = caller.implementer
+        assert grant is not None
+        payload = _handin_payload(summary, "Codex hand-off", _nonempty(body, "body").encode(), [], [])
+        receipts = self.store.query("""
+            SELECT h.id, h.summary, h.body FROM handins h JOIN events e ON e.seq=h.created_seq
+            WHERE json_extract(e.payload, '$.packet_id')=?
+        """, (grant.packet_id,))
+        for row in receipts:
+            if (row["summary"], row["body"]) == (summary, body):
+                return {"id": row["id"]}
+        _require(len(receipts) < 3, "This packet has reached its limit of three hand-ins across all runs.")
+        payload.update(packet_id=grant.packet_id, run_id=grant.run_id)
+        receipt = new_id("hin")
+        self.store.append("handin_received", actor=caller.actor, subject=receipt, payload=payload)
+        return {"id": receipt}
+
     @handle("chief", "research")
     def handin_get(self, caller: Caller, id: str) -> dict[str, Any]:
         return self._handin(id)
 
     def _handin(self, id: str) -> dict[str, Any]:
         row = _row(self.store.query_one(
-            "SELECT h.*, json_extract(e.payload, '$.attachments') AS attachments FROM handins h"
-            " JOIN events e ON e.seq = h.created_seq WHERE h.id = ?", (id,)))
+            f"SELECT * FROM {handins.WITH_SOURCE} WHERE id = ?", (id,)))
         if row is None:
             raise HandleError(f"no hand-in {id!r}")
         row.pop("cleanup_seq")
+        row.pop("received_at")
         return self._with_files(row)
 
     def _with_files(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -1003,11 +1042,9 @@ class Core:
 
     @handle("chief", "research")
     def reference_list(self, caller: Caller) -> list[dict[str, Any]]:
-        rows = _rows(self.store.query("""
-            SELECT h.id, h.summary, h.source, h.note, h.pinned, h.referenced_by, h.attachment_cleanup_at,
-                   json_extract(e.payload, '$.attachments') AS attachments
-            FROM handins h JOIN events e ON e.seq = h.created_seq
-            WHERE h.state = 'reference' ORDER BY h.created_seq
+        rows = _rows(self.store.query(f"""
+            SELECT id, summary, source, source_packet, note, pinned, referenced_by, attachment_cleanup_at, attachments
+            FROM {handins.WITH_SOURCE} WHERE state = 'reference' ORDER BY created_seq
         """))
         return [self._with_files(row) for row in rows]
 
@@ -1466,6 +1503,11 @@ class Core:
     def packet_get(self, caller: Caller, id: str, full: bool = False, view: str = "full") -> dict[str, Any]:
         _require(view in ("full", "current"), "view must be full or current")
         p = self._packet(id, current=view == "current")
+        if caller.role == "implementer":
+            keys = ("id", "handle", "title", "state", "pr_url")
+            if view == "full":
+                keys += ("body_md", "item_ids")
+            return {k: p[k] for k in keys}
         p["route"] = self._route(p)
         if view == "current":
             return self._current_packet(p)
@@ -1498,7 +1540,7 @@ class Core:
         rows = rows[:limit]
         return rows, {"total": total, "next_after": rows[-1]["created_seq"] if more else None}
 
-    @handle("chief", "shaper", "compactor", "research")
+    @handle("chief", "shaper", "compactor", "research", "implementer")
     def packet_list(self, caller: Caller, state: str | None = None, after: int = 0, limit: int = DEFAULT_ROWS,
                     full: bool = False) -> dict[str, Any]:
         where, params = (OPEN_PACKET, []) if state is None else ("state = ?", [state])
@@ -1511,6 +1553,8 @@ class Core:
                 page["finished_counts"] = {key: counts.get(key, 0) for key in FINISHED_PACKET_STATES}
         if caller.paged:
             page["_positions"] = [r["created_seq"] for r in rows]
+        if caller.role == "implementer":
+            return {**page, "packets": [{k: p[k] for k in ("id", "handle", "title", "state", "pr_url")} for p in rows]}
         summary = self._summary if full else self._compact_packet
         return {**page, "packets": [summary(p) for p in rows]}
 
@@ -1627,6 +1671,8 @@ class Core:
 
     def _item_view(self, item: dict[str, Any]) -> dict[str, Any]:
         out = {k: item[k] for k in ("id", "text", "refs", "labels", "state", "packet_id", "subsumed_by", "note", "revisit_at")}
+        if source := item.get("source_packet"):
+            out["source_packet"] = source
         if item["state"] == "held":
             out.update(holds.details(self.store, item, utc_iso(self.clock())))
         out["age_hours"] = self._age_hours(item["created_seq"])
@@ -1646,7 +1692,7 @@ class Core:
             if ref in (i["refs"] or [])
         ]
 
-    @handle("chief", "shaper", "research")
+    @handle("chief", "shaper", "research", "implementer")
     def item_list(self, caller: Caller, state: str | None = None, label: str | None = None,
                   after: int = 0, limit: int = DEFAULT_ROWS, full: bool = False) -> dict[str, Any]:
         if state is None:
@@ -1662,7 +1708,7 @@ class Core:
         with self.store.transaction():
             rows, page = self._page("items", sql, params, after, limit)
         out = []
-        detailed = full or caller.role == "shaper"
+        detailed = caller.role != "implementer" and (full or caller.role == "shaper")
         if caller.paged:
             page["_positions"] = [r["created_seq"] for r in rows]
         for item in rows:
@@ -1671,7 +1717,7 @@ class Core:
                 view["tensions"] = [t["id"] for t in self._tensions_for_item(item["id"]) if t["state"] == "open"]
             else:
                 view = _item_preview(item)
-                if item["state"] == "held":
+                if item["state"] == "held" and caller.role != "implementer":
                     details = holds.details(self.store, item, utc_iso(self.clock()))
                     view.update(revisit_at=item["revisit_at"], due=details["due"])
             out.append(view)
@@ -1679,9 +1725,11 @@ class Core:
             self._add_packet_links(out)
         return {**page, "items": out}
 
-    @handle("chief", "shaper", "research")
+    @handle("chief", "shaper", "research", "implementer")
     def item_get(self, caller: Caller, id: str) -> dict[str, Any]:
         row = self._item(id)
+        if caller.role == "implementer":
+            return {k: row[k] for k in ("id", "text", "labels", "state", "packet_id", "body")}
         item = self._item_view(row)
         self._add_packet_links([item])
         if row["handin_id"]:
@@ -1695,8 +1743,9 @@ class Core:
         item["follow_ups"] = self._follow_ups(id)
         return item
 
-    @handle("chief", "shaper", "research")
+    @handle("chief", "shaper", "research", "implementer")
     def tension_list(self, caller: Caller, state: str | None = "open") -> list[dict[str, Any]]:
+        _require(caller.role != "implementer" or state == "open", "Only open questions are available")
         _require(state in (None, "open", "resolved"), "state must be open, resolved or omitted for all")
         sql, params = "SELECT * FROM tensions", []
         if state is not None:
@@ -1707,9 +1756,12 @@ class Core:
             for t in _rows(self.store.query(sql + " ORDER BY created_seq", params))
         ]
 
-    @handle("chief", "shaper", "research")
+    @handle("chief", "shaper", "research", "implementer")
     def tension_get(self, caller: Caller, id: str) -> dict[str, Any]:
         t = self._tension(id)
+        if caller.role == "implementer":
+            _require(t["state"] == "open", "Only open questions are available")
+            return {k: t[k] for k in TENSION_FIELDS}
         out = {k: t[k] for k in TENSION_FIELDS}
         out["items"] = [self._item_view(self._item(i)) for i in t["item_ids"] or []]
         out["follow_ups"] = self._follow_ups(id)
@@ -2481,7 +2533,7 @@ class Core:
             raise HandleError(str(exc)) from exc
         return {"bound": enabled}
 
-    @handle(*ALL_ROLES)
+    @handle(*ROLES, "research")
     def context_read(self, caller: Caller, path: str | None = None, history: bool = False) -> dict[str, Any]:
         _require(type(history) is bool, "history must be a boolean")
         try:
@@ -2545,7 +2597,7 @@ class Core:
     def _wiki_page(self, path: str) -> dict[str, Any] | None:
         return _row(self.store.query_one("SELECT * FROM wiki_pages WHERE path = ?", (path,)))
 
-    @handle(*ALL_ROLES)
+    @handle(*ROLES, "research")
     def wiki_read(self, caller: Caller, path: str | None = None) -> dict[str, Any]:
         path = path or "index.md"
         page = self._wiki_page(path)

@@ -1985,7 +1985,11 @@ def test_handoff_pins_defaults_and_records_thread_readback_on_start_and_resume(
     methods = []
     worker = Mock(spec=codex_app.AppServer)
 
-    def request(method, params):
+    def request(method, params, **kwargs):
+        if method == "config/read":
+            return {"config": {}}
+        if method == "mcpServerStatus/list":
+            return {"data": []}
         if params.get("ephemeral"):
             assert method == "thread/start"
             methods.append("probe")
@@ -2140,7 +2144,11 @@ def test_routed_handoff_launch_fallback_and_reply(world, monkeypatch, choice, dr
     starts = []
     expected = cfg.implementer if drift else {**cfg.implementer, **choice}
 
-    def request(method, params):
+    def request(method, params, **kwargs):
+        if method == "config/read":
+            return {"config": {}}
+        if method == "mcpServerStatus/list":
+            return {"data": []}
         if method == "model/list":
             if not catalog:
                 raise codex_app.AppServerError("catalog unavailable")
