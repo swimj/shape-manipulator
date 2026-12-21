@@ -10,10 +10,13 @@ titles as its summary and no follow-ups or delta.
 from __future__ import annotations
 
 import json
+import logging
+import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agents, headless_codex
+from . import agents, completion_memory, headless_codex
 from .config import Config
 from .ids import new_id
 from .store import Store
@@ -44,6 +47,13 @@ SCHEMA = {
 }
 
 CODEX = headless_codex.Policy(output_schema=SCHEMA, output_defaults={"blurb": ""})
+MEMORY_SCHEMA = {
+    **SCHEMA,
+    "properties": {**SCHEMA["properties"], "idea": {"type": "string"},
+                   "related_handles": {"type": "array", "items": {"type": "string"}}},
+    "required": [*SCHEMA["required"], "idea", "related_handles"],
+}
+MEMORY_TIMEOUT = 60
 
 Write = Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any]]
 
@@ -77,7 +87,8 @@ def clean(data: Any) -> dict[str, Any]:
     return record
 
 
-def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> agents.RunPlan:
+def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str,
+         memory: completion_memory.Memory | None = None) -> agents.RunPlan:
     run_id = new_id("run")
     prompt = agents.prompt("completion.md").replace("{project}", cfg.name)
     mcp_path = instance_dir / "runs" / f"{run_id}.mcp.json"  # written empty: no servers
@@ -89,7 +100,13 @@ def plan(cfg: Config, instance_dir: Path, packet: dict[str, Any], task: str) -> 
     run = agents.RunPlan("completion", run_id, instance_dir, argv, task, instance_dir / "runs" / f"{run_id}.log",
                          mcp_path, subject=packet["id"], use_mcp=False, settings=settings)
     if settings.agent == "codex":
-        headless_codex.configure(run, CODEX, prompt)
+        policy = CODEX
+        if memory:
+            prompt += "\n" + agents.prompt("completion-memory.md")
+            run.task = memory.task(task, packet.get("handle"))
+            policy = replace(CODEX, conversation=memory.conversation, output_schema=MEMORY_SCHEMA,
+                             output_defaults={**CODEX.output_defaults, "idea": "", "related_handles": []})
+        headless_codex.configure(run, policy, prompt)
     return run
 
 
@@ -126,7 +143,31 @@ def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str
 
 def writer(cfg: Config, store: Store, instance_dir: Path, diff_of: Callable[[dict[str, Any]], str],
            *, timeout: int = 900) -> Write:
-    """The default completion writer: one recorded headless run per merged packet."""
+    """One turn per packet. Reserve the bulk of the deadline for a fresh writer on failure."""
+
+    def attempt(run: agents.RunPlan, prs: list[dict], budget: float,
+                memory: completion_memory.Memory | None = None) -> tuple[dict, agents.RunResult]:
+        started = time.monotonic()
+        try:
+            result = agents.execute(cfg, run, timeout=budget)
+        except (OSError, RuntimeError) as exc:
+            if not run.settings or run.settings.agent != "codex":
+                raise
+            result = agents.RunResult(run.run_id, 124 if isinstance(exc, TimeoutError) else 1,
+                                      type(exc).__name__, round(time.monotonic() - started, 1))
+        if result.exit_code:
+            record = fallback(prs, f"completion run {run.run_id} failed")
+        else:
+            try:
+                data = json.loads(result.text)
+                record = clean(data)
+                if memory:
+                    record.update(memory.fields(result, data))
+            except (TypeError, ValueError, RecursionError):
+                result.exit_code = 1
+                record = fallback(prs, f"completion run {run.run_id} returned an invalid record")
+        agents.record(store, run, result)
+        return record, result
 
     def write(packet: dict[str, Any], prs: list[dict[str, Any]]) -> dict[str, Any]:
         diffs = {}
@@ -136,17 +177,31 @@ def writer(cfg: Config, store: Store, instance_dir: Path, diff_of: Callable[[dic
             except Exception:
                 diffs[pr["url"]] = ""
         pages = [r[0] for r in store.query("SELECT path FROM wiki_pages ORDER BY path")]
-        run = plan(cfg, instance_dir, packet, task_text(packet, prs, diffs, pages))
-        result = agents.execute(cfg, run, timeout=timeout)
-        if result.exit_code:
-            record = fallback(prs, f"completion run {run.run_id} failed")
-        else:
-            try:
-                record = clean(json.loads(result.text))
-            except (TypeError, ValueError, RecursionError):
-                result.exit_code = 1
-                record = fallback(prs, f"completion run {run.run_id} returned an invalid record")
-        agents.record(store, run, result)
-        return record
+        evidence = task_text(packet, prs, diffs, pages)
+        settings = cfg.role_settings("completion")
+        budget = timeout
+        if settings.agent == "codex":
+            start = time.monotonic()
+            deadline = start + min(MEMORY_TIMEOUT, timeout / 2)
+            for fresh in (False, True):
+                try:
+                    memory = completion_memory.prepare(store, packet["id"], settings.model, fresh=fresh)
+                    run = plan(cfg, instance_dir, packet, evidence, memory)
+                except Exception as exc:
+                    # Keep private context and raw errors out of harvest logs.
+                    logging.getLogger(__name__).warning("Skipping completion memory (%s)", type(exc).__name__)
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                record, result = attempt(run, prs, remaining, memory)
+                if not result.exit_code or isinstance(result.launch_error, headless_codex.Unavailable):
+                    return record
+                if not (memory.conversation.thread_id and result.launch_error):
+                    break
+                # No task reached the lost thread. Seed a replacement immediately.
+            budget = max(0, timeout - (time.monotonic() - start))
+        run = plan(cfg, instance_dir, packet, evidence)
+        return attempt(run, prs, budget)[0]
 
     return write

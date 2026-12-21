@@ -266,7 +266,8 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         ),
         group(
             "Harvest and dispatch",
-            "Harvest checks PRs and records merges. Refresh LaunchAgents to change the schedule.",
+            "Codex remembers recent merges for blurbs and ideas. Claude writes each merge independently. "
+            "Refresh LaunchAgents to change the schedule.",
             *role_rows("completion", "Completion record"),
             row("policy.harvest_interval_seconds", "Harvest interval (seconds)", LAUNCHD),
         ),

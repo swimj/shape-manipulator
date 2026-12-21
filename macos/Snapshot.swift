@@ -26,10 +26,20 @@ struct NoticePage: Decodable {
     var needs_you: [InboxNotice]?
 }
 
+struct MergeIdea: Codable {
+    struct Reference: Codable {
+        let handle, pr_url: String
+    }
+
+    let text: String
+    let related: [Reference]
+}
+
 struct MergeEntry: Codable {
     let seq: Int
     let ts, kind, title, summary: String
     let packet_id, handle, blurb, attention_reason, pr_url: String?
+    var idea: MergeIdea?
 
     var text: String {
         if let blurb, !blurb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return blurb }
