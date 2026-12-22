@@ -1,7 +1,7 @@
 """Mini-wide device registry and bounded history of client update notifications.
 
-Only hashes, device metadata and observed project positions live here. The project
-event logs remain the authority for all reads, including notice and merge paging.
+Keep device grants and request identities outside project logs. Project changes
+carry their own transactional receipts. File edits use the registry as a journal.
 """
 
 from __future__ import annotations
@@ -14,15 +14,38 @@ import secrets
 import sqlite3
 import stat
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import config
-from .store import utc_iso
+from .store import dumps, utc_iso
 
 PAIR_MINUTES = 5
 HISTORY = 2048
 BATCH = 16
+REPLAY_DAYS = 30
+
+
+class WriteRefused(Exception):
+    def __init__(self, status: int, error: str):
+        self.status = status
+        self.error = error
+
+
+@dataclass(frozen=True)
+class WriteRequest:
+    device: str
+    key: bytes
+    project: str
+    operation: str
+    fingerprint: bytes
+
+    @classmethod
+    def create(cls, device: str, project: str, operation: str, data: dict) -> WriteRequest:
+        # Never persist client-supplied IDs or request bodies in the registry.
+        payload = dumps(["v1", project, operation, data]).encode()
+        return cls(device, _digest(data["request_id"]), project, operation, hashlib.sha256(payload).digest())
 
 
 def directory() -> Path:
@@ -66,6 +89,12 @@ class ClientStore:
                 CREATE TABLE IF NOT EXISTS devices (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, digest BLOB UNIQUE,
                     created TEXT NOT NULL, last_used TEXT, revoked TEXT
+                );
+                CREATE TABLE IF NOT EXISTS writers (device TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS requests (
+                    key BLOB PRIMARY KEY, device TEXT NOT NULL, project TEXT NOT NULL,
+                    operation TEXT NOT NULL, fingerprint BLOB NOT NULL, created TEXT NOT NULL,
+                    settings TEXT
                 );
                 CREATE TABLE IF NOT EXISTS updates (
                     seq INTEGER PRIMARY KEY, cursor TEXT UNIQUE NOT NULL,
@@ -112,12 +141,70 @@ class ClientStore:
     def devices(self) -> list[dict]:
         with self._connect() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id,name,created,last_used,revoked FROM devices ORDER BY created")]
+                "SELECT id,name,created,last_used,revoked,device IS NOT NULL AS can_write"
+                " FROM devices LEFT JOIN writers ON id=device ORDER BY created")]
+
+    def set_write(self, device: str, enabled: bool) -> bool:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM devices WHERE id=? AND revoked IS NULL", (device,)).fetchone():
+                return False
+            if enabled:
+                db.execute("INSERT OR IGNORE INTO writers VALUES (?)", (device,))
+            else:
+                db.execute("DELETE FROM writers WHERE device=?", (device,))
+            return True
 
     def revoke(self, device: str) -> bool:
         with self._connect() as db:
+            db.execute("DELETE FROM writers WHERE device=?", (device,))
             return bool(db.execute("UPDATE devices SET digest=NULL,revoked=? WHERE id=? AND revoked IS NULL",
                                    (utc_iso(datetime.now(UTC)), device)).rowcount)
+
+    @staticmethod
+    def _writer(db: sqlite3.Connection, digest: bytes) -> str:
+        row = db.execute("SELECT id,device FROM devices LEFT JOIN writers ON id=device"
+                         " WHERE digest=? AND revoked IS NULL", (digest,)).fetchone()
+        if not row:
+            raise WriteRefused(401, "unauthorized")
+        if not row["device"]:
+            raise WriteRefused(403, "write_forbidden")
+        return row["id"]
+
+    def writer(self, digest: bytes) -> str:
+        with self._connect() as db:
+            return self._writer(db, digest)
+
+    def request(self, digest: bytes, req: WriteRequest, *, admit: bool = False,
+                settings: dict | None = None) -> sqlite3.Row | None:
+        """Recheck permission and bind an ID at admission under the project lock.
+
+        Never wait for a project with a registry transaction open. A binding
+        survives even if the project disappears or its store is replaced.
+        """
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if self._writer(db, digest) != req.device:
+                raise WriteRefused(401, "unauthorized")
+            now = datetime.now(UTC)
+            row = db.execute("SELECT * FROM requests WHERE key=?", (req.key,)).fetchone()
+            if row:
+                if row["device"] != req.device or row["fingerprint"] != req.fingerprint:
+                    raise WriteRefused(409, "request_conflict")
+                if row["created"] <= utc_iso(now - timedelta(days=REPLAY_DAYS)):
+                    raise WriteRefused(410, "request_expired")
+            elif admit:
+                db.execute("INSERT INTO requests VALUES (?,?,?,?,?,?,?)",
+                           (req.key, req.device, req.project, req.operation, req.fingerprint,
+                            utc_iso(now), dumps(settings) if settings is not None else None))
+            return row
+
+    def record_settings(self, req: WriteRequest, receipt: dict) -> None:
+        """Finish already admitted work even if the device has since signed out."""
+        with self._connect() as db:
+            if not db.execute("UPDATE requests SET settings=? WHERE key=? AND device=? AND fingerprint=?",
+                              (dumps(receipt), req.key, req.device, req.fingerprint)).rowcount:
+                raise RuntimeError("Missing settings receipt")
 
     def authorize(self, digest: bytes, *, touch: bool = True) -> bool:
         with self._connect() as db:

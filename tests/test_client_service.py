@@ -95,6 +95,27 @@ def command(capsys, *args):
     return capsys.readouterr().out.strip()
 
 
+def test_write_permission_is_local_and_opt_in_across_upgrade(capsys):
+    store = client_store.ClientStore()
+    device = store.exchange(store.pair("Laptop"))
+    key = client_store.bearer_hash("Bearer " + device["token"])
+    ident = device["device_id"]
+    with store._connect() as db:
+        db.executescript("DROP TABLE writers; DROP TABLE requests;")
+    store = client_store.ClientStore()
+    assert store.authorize(key) and "read-only" in command(capsys, "client", "devices")
+    with pytest.raises(client_store.WriteRefused):
+        store.writer(key)
+    command(capsys, "client", "grant-write", ident)
+    assert store.writer(key) == ident and "can write" in command(capsys, "client", "devices")
+    command(capsys, "client", "remove-write", ident)
+    assert store.authorize(key) and "read-only" in command(capsys, "client", "devices")
+    command(capsys, "client", "grant-write", ident)
+    command(capsys, "client", "revoke", ident)
+    assert not store.authorize(key) and not store.devices()[0]["can_write"]
+    assert cli.main(["client", "grant-write", ident]) == 2
+
+
 def event(lines):
     fields = {}
     for line in lines:

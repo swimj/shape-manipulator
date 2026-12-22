@@ -1208,9 +1208,16 @@ def cmd_client(args: argparse.Namespace) -> int:
                 print(store.pair(args.name))
             elif action == "devices":
                 for device in store.devices():
-                    state = f"revoked {device['revoked']}" if device["revoked"] else "active"
+                    state = "active, can write" if device["can_write"] else "active, read-only"
+                    if device["revoked"]:
+                        state = f"revoked {device['revoked']}"
                     print(f"{device['id']}  {device['name']}  {state}  created {device['created']}"
                           f"  last used {device['last_used'] or 'never'}")
+            elif action in ("grant-write", "remove-write"):
+                enabled = action == "grant-write"
+                if not store.set_write(args.device_id, enabled):
+                    return _failure(args, 2, "No active device with that ID")
+                print("Device can change all projects." if enabled else "Device is read-only.")
             elif action == "revoke":
                 if not store.revoke(args.device_id):
                     return _failure(args, 2, "No active device with that ID")
@@ -2089,7 +2096,9 @@ def build_parser() -> argparse.ArgumentParser:
     client.add_parser("restart", help="restart the installed client LaunchAgent")
     client.add_parser("status", help="check service health over loopback")
     client.add_parser("pair", help="print a one-use sign-in code valid for five minutes").add_argument("name")
-    client.add_parser("devices", help="list device IDs, names and last use")
+    client.add_parser("devices", help="list device IDs, names, permissions and last use")
+    client.add_parser("grant-write", help="allow changes to all projects, including go").add_argument("device_id")
+    client.add_parser("remove-write", help="return a device to read-only access").add_argument("device_id")
     client.add_parser("revoke", help="sign out one device").add_argument("device_id")
 
     p = command("init", "no instance required", "create an instance for the named project",
