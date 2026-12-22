@@ -323,6 +323,8 @@ struct ShapeMonitor: App {
 
 private struct Overview: View {
     @ObservedObject var refreshes: SnapshotRefresh
+    @ObservedObject private var contact = MiniContact.shared
+    private var unreachable: Bool { contact.unreachable.contains(connection) }
     #if SM_UPDATES
     @EnvironmentObject private var updates: AppUpdates
     #endif
@@ -334,8 +336,8 @@ private struct Overview: View {
     private var projects: [String] { discovered ?? cachedProjects }
     @ViewState private var connectionChange = 0
     @ViewState private var projectKeyMonitor: Any?
-    @ViewState private var discoveryError: String?
-    @ViewState private var heartbeatError: String?
+    @ViewState private var discoveryError: ReadFailure?
+    @ViewState private var heartbeatError: ReadFailure?
     @ViewState private var snapshots = LiveSnapshotCache(store: .shared)
     @ObservedObject var monitor: NotificationDelegate
     @Environment(\.openWindow) private var openWindow
@@ -349,7 +351,7 @@ private struct Overview: View {
     let chiefs: ChiefChats
     @Binding var settingsDrafts: [Connection: SettingsDraft]
     @StateObject private var wikiCache = WikiCache(store: .shared)
-    @ViewState private var error: String?
+    @ViewState private var error: ReadFailure?
     @ViewState private var confirmation: PacketDecision?
     @ViewState private var settings = false
     @ViewState private var workspace = Workspace()
@@ -357,21 +359,24 @@ private struct Overview: View {
     private var snapshot: Snapshot? { snapshots[connection]?.value }
 
     private var snapshotLive: Bool {
-        guard let snapshot, discovered?.contains(instance) == true, !hasReadError else { return false }
+        guard let snapshot, discovered?.contains(instance) == true, !hasReadError, !unreachable else { return false }
         return snapshots.canDecide(connection, through: snapshot.through_seq)
     }
 
     private var view: Destination { workspace[connection].destination }
-    private var readError: String? { error ?? discoveryError ?? heartbeatError }
+    private var readError: ReadFailure? {
+        let failures = [error, discoveryError, heartbeatError].compactMap { $0 }
+        return failures.first { !$0.transport } ?? failures.first
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if view.usesSnapshot, view != .wiki || snapshot?.includedWiki != nil {
-                if let saved = snapshots[connection], !snapshotLive {
-                    OfflineStatus(updated: saved.fetchedAt, detail: readError).padding(.vertical, 4)
-                } else if let readError {
-                    Text(verbatim: readError).font(.caption).foregroundStyle(.secondary)
-                        .textSelection(.enabled).lineLimit(2).padding(.horizontal)
+            if instance.isEmpty || (view.usesSnapshot && (view != .wiki || snapshot?.includedWiki != nil)) {
+                if unreachable, let saved = snapshots[connection] {
+                    ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: readError).padding(.vertical, 4)
+                }
+                if let readError {
+                    ReadProblem(failure: readError, saved: snapshot != nil).padding(.horizontal)
                 }
                 if snapshot == nil { refreshStatus }
             }
@@ -496,13 +501,13 @@ private struct Overview: View {
                     let seq = try await connection.heartbeat()
                     guard !Task.isCancelled, connection == self.connection else { return }
                     heartbeatError = nil
-                    if seq != snapshot?.through_seq { snapshots.invalidate() }
+                    snapshots.heartbeat(seq, for: connection)
                     if !refreshes.loading, !snapshotLive { refresh() }
                 } catch {
                     guard !Task.isCancelled, connection == self.connection else { return }
                     if heartbeatError == nil { connectionChange += 1 }
                     snapshots.invalidate()
-                    heartbeatError = failure("Heartbeat", error)
+                    heartbeatError = ReadFailure(error, operation: "Heartbeat")
                 }
             }
         }
@@ -540,10 +545,6 @@ private struct Overview: View {
         if target.packet == nil && target.item == nil { inboxCurrentOnly = true }
         if mergeReveal == nil, let item = target.item { Task { await inbox.mark([item]) } }
         refresh(discoverProjects: false)
-    }
-
-    private func failure(_ kind: String, _ error: Error) -> String {
-        "\(kind) failed at \(Date().formatted(date: .omitted, time: .standard)). \(error.localizedDescription)"
     }
 
     private var hasReadError: Bool { readError != nil }
@@ -620,8 +621,8 @@ private struct Overview: View {
                 chat.discuss("Let’s discuss hand-in " + id + ".")
             }
         } else if view == .wiki, snapshot?.includedWiki == nil {
-            WikiTab(connection: connection, sequence: snapshot?.wiki_seq, live: snapshotLive,
-                    snapshotError: readError, cache: wikiCache)
+            WikiTab(connection: connection, sequence: snapshot?.wiki_seq, unreachable: unreachable,
+                    snapshotError: readError, retrySnapshot: { refresh() }, cache: wikiCache)
         } else if let snapshot {
             switch view {
             case .work:
@@ -745,10 +746,9 @@ private struct Overview: View {
                 .menuStyle(.borderlessButton).frame(width: 126, alignment: .leading)
                 .accessibilityLabel("Switch project, " + projectTitle)
                 .help("Switch project · " + projectTitle + " (⌃⇥ / ⌃⇧⇥)")
-                if view.usesSnapshot, snapshotLive, view != .wiki || snapshot?.includedWiki != nil,
+                if view.usesSnapshot, !unreachable, view != .wiki || snapshot?.includedWiki != nil,
                    let fetchedAt = snapshots[connection]?.fetchedAt {
-                    Text("Updated " + fetchedAt.formatted(date: .omitted, time: .shortened))
-                        .font(.caption).foregroundStyle(.secondary)
+                    ReadStatus(updated: fetchedAt, failure: readError)
                 } else if view == .chief, settingsDrafts[connection] != nil {
                     Text("Settings draft").font(.caption).foregroundStyle(.orange)
                 }
@@ -808,7 +808,7 @@ private struct Overview: View {
                     if !names.contains(instance) { select(names.first ?? "") }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    discoveryError = failure("Project discovery", error)
+                    discoveryError = ReadFailure(error, operation: "Project discovery")
                 }
             }
             guard !instance.isEmpty else { return }
@@ -828,7 +828,7 @@ private struct Overview: View {
                     if self.error == nil { connectionChange += 1 }
                     snapshots.record(nil, for: selected)
                     inbox.snapshot(nil, for: selected)
-                    self.error = failure("Snapshot", error)
+                    self.error = ReadFailure(error, operation: "Snapshot")
                 }
             }
         }
@@ -871,6 +871,9 @@ private struct DecisionConfirmation: View {
                     ProgressView().controlSize(.small)
                     Button("Refresh", action: refresh).keyboardShortcut("r")
                 }
+                if !submitting, error == nil, !canSubmit() {
+                    Text("Refresh and review the packet before confirming.").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(error == nil ? "Cancel" : "Close") { dismiss() }
                     .keyboardShortcut(.cancelAction).disabled(submitting)
@@ -897,7 +900,9 @@ private struct DecisionConfirmation: View {
                 try await decision.connection.decide(decision.action, packetID: decision.packet.id, note: note, through: decision.through)
                 dismiss()
             } catch {
-                self.error = error.localizedDescription
+                self.error = error is TransportFailure
+                    ? "The mini didn’t confirm the decision. Check the packet before trying again."
+                    : error.localizedDescription
             }
             submitting = false
             refresh()
@@ -1307,7 +1312,10 @@ private struct PacketDetail: View {
                         }
                     }
                     .disabled(!canDecide)
-                    .help(canDecide ? "" : "Waiting for a current snapshot.")
+                    if !canDecide {
+                        Text("Waiting for the latest packet before you can decide.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if let entries = packet.activity, let started = packet.run_started_at.flatMap(snapshotDate) {
                     Divider()
@@ -1625,12 +1633,13 @@ private struct MergeSuggestion: View {
 private struct MergesView: View {
     let selected: Connection
     let projects: [String]
-    let discoveryError: String?
+    let discoveryError: ReadFailure?
     let refresh: Int
     @Binding var currentOnly: Bool
     @Binding var reveal: MergeItem.ID?
     let open: (MergeItem) -> Void
     @StateObject private var model = MergesModel()
+    @ViewState private var retry = 0
     @ViewState private var olderPage = 0
     @ViewState private var lastRequest = 0
 
@@ -1652,9 +1661,12 @@ private struct MergesView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if let discoveryError { Text(verbatim: discoveryError).foregroundStyle(.secondary) }
+                        if let discoveryError { ReadProblem(failure: discoveryError, saved: !projects.isEmpty) }
                         ForEach(connections, id: \.self) { connection in
-                            status(connection)
+                            ProjectReadStatus(connection: connection, saved: model.saved[connection] != nil,
+                                              updated: model.saved[connection]?.fetchedAt, failure: model.errors[connection]) {
+                                retry += 1
+                            }
                         }
                         if days.isEmpty && connections.allSatisfy({ model.live.contains($0) }) {
                             Text("No merges yet.").foregroundStyle(.secondary).padding(.vertical)
@@ -1697,7 +1709,7 @@ private struct MergesView: View {
                 }
             }
         }
-        .task(id: Request(connections: connections, refresh: refresh, olderPage: olderPage)) {
+        .task(id: Request(connections: connections, refresh: refresh, retry: retry, olderPage: olderPage)) {
             let loadOlder = olderPage != lastRequest
             lastRequest = olderPage
             await withTaskGroup(of: Void.self) { group in
@@ -1714,20 +1726,38 @@ private struct MergesView: View {
     private struct Request: Equatable {
         let connections: [Connection]
         let refresh: Int
+        let retry: Int
         let olderPage: Int
     }
+}
 
-    @ViewBuilder
-    private func status(_ connection: Connection) -> some View {
-        let error = model.errors[connection]
-        if let saved = model.saved[connection], !model.live.contains(connection) {
+// A first load needs a way forward. With saved data keep each project's
+// transport diagnostics in help, even if discovery also failed.
+private struct ProjectReadStatus: View {
+    let connection: Connection
+    let saved: Bool
+    let updated: Date?
+    let failure: ReadFailure?
+    let retry: () -> Void
+    @ObservedObject private var contact = MiniContact.shared
+
+    var body: some View {
+        let unreachable = contact.unreachable.contains(connection)
+        if failure != nil || (saved && unreachable) {
             HStack {
                 Text(verbatim: connection.instance).font(.caption.weight(.medium))
-                OfflineStatus(updated: saved.fetchedAt, detail: error)
+                if let updated {
+                    ReadStatus(updated: updated, unreachable: unreachable, failure: failure)
+                } else if saved && unreachable {
+                    Text("Can’t reach the mini").font(.caption).foregroundStyle(.secondary)
+                }
+                if let failure {
+                    ReadProblem(failure: failure, saved: saved)
+                    if !saved || !failure.transport {
+                        Button("Retry", action: retry).buttonStyle(.borderless)
+                    }
+                }
             }
-        } else if let error {
-            Text(verbatim: connection.instance + " · " + error)
-                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
     }
 }
@@ -1764,7 +1794,7 @@ private struct InboxView: View {
     let selected: Connection
     let projects: [String]
     let discovered: Bool
-    let discoveryError: String?
+    let discoveryError: ReadFailure?
     let open: (Connection, String, Packet?) -> Void
     let discuss: (Connection, String) -> Void
     @ViewState private var reviewing: HandinReview?
@@ -1795,17 +1825,13 @@ private struct InboxView: View {
             ScrollViewReader { proxy in
                 List(selection: $selection) {
                     if let discoveryError {
-                        Text(discoveryError).foregroundStyle(.secondary).selectionDisabled()
+                        ReadProblem(failure: discoveryError, saved: !projects.isEmpty).selectionDisabled()
                     }
                     ForEach(connections, id: \.self) { connection in
-                        if let error = model.errors[connection] {
-                            HStack {
-                                Text(verbatim: connection.instance + " · " + error)
-                                    .foregroundStyle(.secondary).textSelection(.enabled)
-                                Spacer()
-                                Button("Retry") { model.refresh(connection) }.buttonStyle(.borderless)
-                            }.selectionDisabled()
-                        }
+                        ProjectReadStatus(connection: connection, saved: model.hasSavedRead(connection),
+                                          updated: model.fetchedAt(connection), failure: model.errors[connection]) {
+                            model.refresh(connection)
+                        }.selectionDisabled()
                     }
                     if !waiting.isEmpty {
                         Section("Needs you") { rows(waiting) }
@@ -1970,7 +1996,10 @@ private struct HandinSheet: View {
     @Environment(\.dismiss) private var close
     @ViewState private var dismissing = false
 
-    private var online: Bool { discovered && inbox.verified([review.connection]) }
+    @ObservedObject private var contact = MiniContact.shared
+    private var online: Bool {
+        discovered && inbox.verified([review.connection]) && !contact.unreachable.contains(review.connection)
+    }
     private var enabled: Bool {
         online && review.canSubmit && inbox.canReview(review.connection, id: review.id)
     }
@@ -2002,9 +2031,9 @@ private struct HandinSheet: View {
                         ProgressView().controlSize(.small)
                         Text(review.sending ? "Saving decision…" : "Checking hand-in…")
                     }
-                } else if !online || review.readFailed {
+                } else if !online || review.readFailed || !inbox.canReview(review.connection, id: review.id) {
                     HStack {
-                        Text(online ? "Couldn’t read the hand-in." : "Offline. Reconnect to review this hand-in.")
+                        Text(review.readFailed ? "Couldn’t read the hand-in." : "Review needs a current Inbox and hand-in.")
                         Button("Retry read") {
                             Task {
                                 await inbox.refresh(review.connection).value
@@ -2215,22 +2244,24 @@ struct BacklogView: View {
 private struct WikiTab: View {
     let connection: Connection
     let sequence: Int?
-    let live: Bool
-    let snapshotError: String?
+    let unreachable: Bool
+    let snapshotError: ReadFailure?
+    let retrySnapshot: () -> Void
     @ObservedObject var cache: WikiCache
-    @ViewState private var error: String?
+    @ViewState private var error: ReadFailure?
     @ViewState private var attempt = 0
 
     var body: some View {
         VStack {
             if let saved = cache.latest(connection) {
-                if !live || saved.value.wiki_seq < (sequence ?? 0) || error != nil {
-                    OfflineStatus(updated: saved.fetchedAt, detail: error ?? snapshotError)
-                }
+                ReadStatus(updated: saved.fetchedAt, unreachable: unreachable, failure: error ?? snapshotError)
+                if let error { ReadProblem(failure: error, saved: true) }
                 WikiView(snapshot: saved.value)
             } else if let detail = error ?? snapshotError {
-                Text(verbatim: detail).foregroundStyle(.secondary).textSelection(.enabled)
-                Button("Retry Wiki") { attempt += 1 }
+                ReadProblem(failure: detail)
+                Button("Retry Wiki") {
+                    if sequence == nil { retrySnapshot() } else { attempt += 1 }
+                }
             } else {
                 ProgressView("Loading wiki…")
             }
@@ -2246,7 +2277,7 @@ private struct WikiTab: View {
                     return
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self.error = "Wiki failed at \(Date().formatted(date: .omitted, time: .standard)). \(error.localizedDescription)"
+                    self.error = ReadFailure(error, operation: "Wiki")
                     try? await Task.sleep(for: .seconds(15))
                 }
             }

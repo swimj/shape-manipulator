@@ -9,7 +9,9 @@ struct ProjectSettings: View {
     private var settings: InstanceSettings? { read?.latest?.value }
     @ViewState private var selected: SettingEdit?
     @ViewState private var confirming = false
-    @ViewState private var failure: String?
+    @ViewState private var failure: ReadFailure?
+    @ObservedObject private var contact = MiniContact.shared
+    private var unreachable: Bool { contact.unreachable.contains(connection) }
     @ViewState private var attempt = 0
     @ViewState private var catalog: ModelCatalog?
     @ViewState private var research: [String: ModelCatalog] = [:]
@@ -31,19 +33,25 @@ struct ProjectSettings: View {
         VStack(spacing: 0) {
             HStack {
                 Text(verbatim: connection.instance).font(.headline)
+                if let saved = read?.latest, !unreachable {
+                    ReadStatus(updated: saved.fetchedAt, failure: failure)
+                }
                 Spacer()
                 if loadingCatalog || loadingResearch {
                     ProgressView("Loading models…").controlSize(.small)
                 } else if catalog == nil || (needsResearchCatalog && research.isEmpty) ||
                             research.values.contains(where: { $0.error != nil }) {
-                    Text("Some model choices are unavailable.").foregroundStyle(.secondary)
                     Button("Retry catalogs") { catalogAttempt += 1 }
+                        .help("Some model choices are unavailable. You can still enter values manually.")
                 }
                 Button("Reload settings", systemImage: "arrow.clockwise") { attempt += 1 }
                     .disabled((settings == nil && failure == nil) || draft?.saving == true)
             }.padding()
-            if let read, !read.live, let saved = read.latest {
-                OfflineStatus(updated: saved.fetchedAt, detail: failure).padding(.bottom, 8)
+            if unreachable, let saved = read?.latest {
+                ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: failure).padding(.bottom, 8)
+            }
+            if let failure {
+                ReadProblem(failure: failure, saved: settings != nil).padding(.horizontal)
             }
             Divider()
             if let draft {
@@ -54,9 +62,12 @@ struct ProjectSettings: View {
                         Text("Unsaved changes (\(draft.edits.count))").fontWeight(.semibold)
                     }
                     Spacer()
+                    if !draft.saving, !stale, read?.live != true || unreachable {
+                        Text("Waiting for current settings to save.").font(.caption).foregroundStyle(.secondary)
+                    }
                     Button("Discard") { drafts[connection] = nil }
                     Button("Save…") { confirming = true }
-                        .buttonStyle(.borderedProminent).disabled(read?.canSave(draft) != true)
+                        .buttonStyle(.borderedProminent).disabled(unreachable || read?.canSave(draft) != true)
                 }.padding().disabled(draft.saving)
                 if stale {
                     Text("Settings changed on the mini. Discard this draft to review the reloaded values.")
@@ -64,12 +75,10 @@ struct ProjectSettings: View {
                 }
                 Divider()
             }
-            if draft?.failure != nil || (settings == nil && failure != nil) {
+            if let error = draft?.failure {
                 ScrollView {
-                    VStack {
-                        if let error = draft?.failure { Text(verbatim: error) }
-                        if settings == nil, let failure { Text(verbatim: failure).foregroundStyle(.secondary) }
-                    }.foregroundStyle(.red).textSelection(.enabled).padding()
+                    Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled).padding()
+                        .help(draft?.failureDetail ?? error)
                 }.frame(maxHeight: 100)
             }
             if let base = draft?.base ?? settings {
@@ -111,10 +120,10 @@ struct ProjectSettings: View {
                     guard !Task.isCancelled else { return }
                     let detail = error.localizedDescription
                     if detail.contains("unrecognized arguments: --json") {
-                        failure = "Settings requires a newer version of sm on the mini."
+                        failure = ReadFailure(ConnectionError.message("Settings requires a newer version of sm on the mini."))
                         return
                     }
-                    failure = detail
+                    failure = ReadFailure(error)
                     try? await Task.sleep(for: .seconds(15))
                 }
             }
@@ -208,7 +217,7 @@ struct ProjectSettings: View {
             }
         }
         .sheet(isPresented: $confirming) {
-            ConfirmSettings(instance: connection.instance, draft: current, canSave: read?.canSave(current) == true) { restart in
+            ConfirmSettings(instance: connection.instance, draft: current, canSave: !unreachable && read?.canSave(current) == true) { restart in
                 save(current, restart: restart)
             }
         }
@@ -219,7 +228,7 @@ struct ProjectSettings: View {
     }
 
     private func save(_ current: SettingsDraft, restart: Bool) {
-        guard draft?.saving == false, read?.canSave(current) == true else { return }
+        guard !unreachable, draft?.saving == false, read?.canSave(current) == true else { return }
         read?.invalidate()
         confirming = false
         drafts[connection]?.saving = true
@@ -228,9 +237,12 @@ struct ProjectSettings: View {
             do {
                 try await connection.save(current, restart: restart)
             } catch {
-                let message = error.localizedDescription
+                let message = error is TransportFailure
+                    ? "The mini didn’t confirm the save. Check settings before trying again."
+                    : error.localizedDescription
                 drafts[connection]?.saving = false
                 drafts[connection]?.failure = message
+                drafts[connection]?.failureDetail = error.localizedDescription
                 return
             }
             drafts[connection] = nil
@@ -275,6 +287,9 @@ private struct ConfirmSettings: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                if !canSave {
+                    Text("Review current settings before saving.").font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Save") { save(restart) }.keyboardShortcut(.defaultAction).disabled(!canSave)
             }
         }.padding(24).frame(width: 480)

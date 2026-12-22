@@ -96,3 +96,65 @@ precondition(rebuilt[project] == nil && !files.fileExists(atPath: broken.path))
 rebuilt.record(initial, for: project)
 let reread: SavedRead<Snapshot>? = store.load(.snapshot, for: project)
 precondition(reread?.value.through_seq == 42)
+
+// A successful heartbeat can make a decision unsafe without an outage.
+// Use a disposable command instead of contacting a mini.
+func command(_ script: String) -> Process {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", script]
+    return process
+}
+let contact = MiniContact.shared
+let awake = SuspendingClock.now
+contact.record(project, reached: false, at: awake - .seconds(180))
+precondition(contact.unreachable.isEmpty)
+let heartbeat = SSHRead(kind: "heartbeat", connection: project)
+do {
+    _ = try await heartbeat.run(command("echo 'no route' >&2; exit 255"), timeout: 5) { _ in 0 }
+    fatalError("Expected a failed heartbeat")
+} catch {
+    let failure = ReadFailure(error)
+    precondition(failure.detail.contains("no route") && failure.message(saved: true) == nil)
+    precondition(failure.message(saved: false) != nil)
+}
+precondition(contact.unreachable == [project])
+contact.record(second, reached: true)
+contact.record(elsewhere, reached: true)
+precondition(contact.unreachable == [project])
+let seq = try await SSHRead(kind: "heartbeat", connection: project).run(command("printf 43"), timeout: 5) {
+    Int(String(decoding: $0, as: UTF8.self))!
+}
+rebuilt.heartbeat(seq, for: project)
+precondition(!rebuilt.canDecide(project, through: 42) && contact.unreachable.isEmpty)
+precondition(rebuilt[project]?.value.through_seq == 42)
+rebuilt.record(refreshed, for: project)
+rebuilt.heartbeat(seq, for: project)
+precondition(rebuilt.canDecide(project, through: seq))
+
+// Simulate a night asleep. SuspendingClock has the same instant on wake.
+// Invalidation for sleep and path changes must neither start nor reset a failure.
+contact.record(project, reached: false, at: awake)
+let bedtime = awake + .seconds(90)
+contact.record(project, reached: false, at: bedtime)
+rebuilt.invalidate()
+let wake = bedtime
+contact.record(project, reached: false, at: wake + .seconds(89))
+precondition(contact.unreachable.isEmpty && !rebuilt.canDecide(project, through: seq))
+contact.record(project, reached: false, at: wake + .seconds(90))
+precondition(contact.unreachable == [project])
+
+// A rejected save proves contact but does not authorize a decision or hide the rejection.
+do {
+    let rejected = command("echo \(SSHRead.remoteMarker) >&2; echo 'Revision changed' >&2; exit 1")
+    try await SSHRead(kind: "config", connection: project).run(rejected, timeout: 5) { _ in () }
+    fatalError("Expected a rejected save")
+} catch {
+    precondition(ReadFailure(error).message(saved: true) == "Revision changed")
+}
+precondition(contact.unreachable.isEmpty && !rebuilt.canDecide(project, through: seq))
+let today = Date()
+let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+precondition(ReadStatus.label(today, unreachable: false) == "Updated " + today.formatted(date: .omitted, time: .shortened))
+precondition(ReadStatus.label(yesterday, unreachable: true) ==
+             "Can’t reach the mini · Updated " + yesterday.formatted(date: .abbreviated, time: .shortened))

@@ -44,6 +44,7 @@ struct InboxItem: Identifiable {
 struct NoticeArchive: Codable {
     static let historyLimit = 200
     var through = 0
+    var fetchedAt: Date?
     var notices: [InboxNotice] = []
     var read: Set<Int> = []
     // Legacy files have neither field. Keep their cursor and last known
@@ -214,7 +215,12 @@ actor NoticeStore {
                 changed = true
             }
         }
-        guard changed else { return archive }
+        // Keep the latest confirmation in memory without rewriting unchanged archives.
+        if !page.has_more { archive.fetchedAt = Date() }
+        guard changed else {
+            archives[connection] = archive
+            return archive
+        }
         archive.prune()
         return try save(archive, for: connection)
     }
@@ -246,7 +252,7 @@ actor NoticeStore {
 @MainActor
 final class InboxModel: ObservableObject {
     @Published private var archives: [Connection: NoticeArchive] = [:]
-    @Published private(set) var errors: [Connection: String] = [:]
+    @Published private(set) var errors: [Connection: ReadFailure] = [:]
     @Published private var complete: Set<Connection> = []
     private var fetching: [Connection: Task<Void, Never>] = [:]
     private var reviews: [InboxItem.ID: HandinReview] = [:]
@@ -307,6 +313,13 @@ final class InboxModel: ObservableObject {
         // A poll already in flight may have read the state before the decision.
         await fetching[connection]?.value
         await refresh(connection).value
+    }
+
+    func fetchedAt(_ connection: Connection) -> Date? { archives[connection]?.fetchedAt }
+
+    func hasSavedRead(_ connection: Connection) -> Bool {
+        guard let archive = archives[connection] else { return false }
+        return archive.seeding != true || archive.through > 0
     }
 
     func verified(_ connections: [Connection]) -> Bool {
@@ -420,7 +433,7 @@ final class InboxModel: ObservableObject {
             } catch {
                 if !Task.isCancelled {
                     sessions[connection] = nil
-                    errors[connection] = error.localizedDescription
+                    errors[connection] = ReadFailure(error)
                 }
             }
         }
@@ -433,7 +446,7 @@ final class InboxModel: ObservableObject {
             do {
                 archives[connection] = try await store.mark(Set(group.map(\.seq)), for: connection, dismiss: dismiss)
             } catch {
-                errors[connection] = error.localizedDescription
+                errors[connection] = ReadFailure(error)
             }
         }
     }

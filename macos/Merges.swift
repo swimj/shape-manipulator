@@ -41,7 +41,7 @@ final class MergesModel: ObservableObject {
     private let store: ReadStore
     private let read: (Connection, Int, Int?) async throws -> MergePage
     @Published private(set) var saved: [Connection: SavedRead<MergeArchive>] = [:]
-    @Published private(set) var errors: [Connection: String] = [:]
+    @Published private(set) var errors: [Connection: ReadFailure] = [:]
     @Published private(set) var live: Set<Connection> = []
     @Published private(set) var loading: Set<Connection> = []
     // The archive advances for next time. This visit keeps the same boundary across refreshes.
@@ -136,8 +136,8 @@ final class MergesModel: ObservableObject {
             live.remove(connection)
             let detail = error.localizedDescription
             errors[connection] = detail.contains("invalid choice: 'merges'")
-                ? "Update sm on the mini for merge history. Recent merges are available in Work."
-                : detail
+                ? ReadFailure(ConnectionError.message("Update sm on the mini for merge history. Recent merges are available in Work."))
+                : ReadFailure(error)
         }
     }
 }

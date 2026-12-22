@@ -24,6 +24,10 @@ struct LiveSnapshotCache {
 
     mutating func invalidate() { live = nil }
 
+    mutating func heartbeat(_ sequence: Int, for connection: Connection) {
+        if sequence != entries[connection]?.value.through_seq { invalidate() }
+    }
+
     func canDecide(_ connection: Connection, through sequence: Int) -> Bool {
         live == connection && entries[connection]?.value.through_seq == sequence
     }

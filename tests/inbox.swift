@@ -85,7 +85,7 @@ let restored = InboxModel(store: disk) { connection, cursor, waitingOnly in
     if cursor == 45 {
         return NoticePage(through_seq: 46, has_more: false, notices: first.notices, waiting_seqs: [2])
     }
-    if connection == b { throw ConnectionError.message("Offline") }
+    if connection == b { throw TransportFailure(detail: "No route") }
     // An overlap must not duplicate a waiting decision.
     return NoticePage(through_seq: 60, has_more: false, notices: first.notices + [sync],
                       waiting_seqs: [2], actionable_seqs: [47])
@@ -98,6 +98,8 @@ precondition(resumed == [3, 45, 46, 60])
 let items = restored.items(for: all)
 precondition(items.map(\.notice.seq) == [47, 2, 3] && items.map(\.read) == [false, false, true])
 precondition(restored.errors[b] != nil && restored.errors[a] == nil)
+precondition(restored.hasSavedRead(b) && restored.fetchedAt(b) != nil)
+precondition(restored.errors[b]?.message(saved: true) == nil && !restored.verified([b]))
 
 workspace[a].show(.inbox)
 precondition(workspace[a].primary == .inbox && !Destination.inbox.usesSnapshot)
@@ -239,7 +241,7 @@ let failingStore = NoticeStore(directory: batchDir) { data, url in
 let partial = InboxModel(store: failingStore) { _, _, _ in throw ConnectionError.message("Offline") }
 for connection in all { await partial.refresh(connection).value }
 await partial.mark(selection(a, [4, 5]).union(selection(b, [4, 5])), dismiss: true)
-precondition(partial.errors[a] == "Save failed")
+precondition(partial.errors[a]?.detail == "Save failed")
 precondition(partial.items(for: [a]).map(\.notice.seq) == [4, 1, 5, 3])
 precondition(partial.items(for: [b]).map(\.notice.seq) == [4, 1, 2])
 let reopened = NoticeStore(directory: batchDir)
