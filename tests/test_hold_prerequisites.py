@@ -6,7 +6,7 @@ import pytest
 
 from shape_manipulator import agents, config, harvest
 from shape_manipulator.core import Caller, Core, HandleError
-from shape_manipulator.store import Store, utc_iso
+from shape_manipulator.store import Store, dumps, utc_iso
 
 CHIEF, SHAPER = Caller.for_role("chief"), Caller.for_role("shaper")
 APP = Caller("chief", "human:app")
@@ -113,7 +113,70 @@ def test_non_merge_endings_and_failure(core, outcome):
     assert agents.should_shape(core.store, core.policy, now=START)
 
 
-def test_split_and_reopened_intake_follow_only_current_attempts(core):
+def test_sequential_parts_wake_once_each_and_only_completion_releases_item_wait(core):
+    idea, target, packet_wait = add(core), add(core, "Export and import"), add(core)
+    store = core.store
+    core.item_hold(SHAPER, idea, "After both directions", prerequisites=[target])
+    core.request_shape(CHIEF)
+    initial = core.shaper_context(SHAPER)
+    first = propose(core, target, partial=True)
+    core.item_hold(SHAPER, packet_wait, "After export", prerequisites=[first["id"]])
+    core.run_complete(SHAPER, "shaper", initial["through_seq"])
+    merge(core, first)
+    assert not core.item_get(CHIEF, idea)["due"]
+    assert core.item_get(CHIEF, packet_wait)["due"]
+    core.item_drop(CHIEF, packet_wait, "Checked export")
+    store.append("run_recorded", actor="shaper:r", subject="", ts=utc_iso(START), payload={"role": "shaper"})
+    assert not agents.should_shape(store, core.policy, now=START)
+    core.clock = lambda: START + timedelta(minutes=core.policy["shaper_min_spacing_minutes"])
+    assert agents.should_shape(store, core.policy, now=core.clock())
+    context = core.shaper_context(SHAPER)
+    returned, = context["open_items"]
+    assert returned["id"] == target and returned["eligible"] and context["held_not_due"] == 1
+    assert returned["packet_links"][0]["state"] == "merged"
+    assert not context["packets"] and not context["linked_items"]
+    core.run_complete(SHAPER, "shaper", context["through_seq"])
+    assert not agents.should_shape(store, core.policy, now=START + timedelta(days=1))
+
+    second = propose(core, target, partial=True)
+    linked, = core.shaper_context(SHAPER)["linked_items"]
+    assert [(p["state"], p["retired_seq"]) for p in linked["packet_links"]] == [
+        ("merged", second["seq"]), ("proposed", None)]
+    merge(core, second)
+    assert agents.should_shape(store, core.policy, now=core.clock())
+    assert not core.item_get(CHIEF, idea)["due"]
+    core.item_complete(SHAPER, target, "Both directions shipped")
+    store.rebuild_index()
+    due, = core.shaper_context(SHAPER)["open_items"]
+    assert due["id"] == idea and due["release"]["trigger"] == "prerequisites"
+    work, = due["release"]["prerequisites"]
+    assert not work["open"] and work["outcome"] == "merged"
+    assert [p["id"] for p in work["packets"]] == [first["id"], second["id"]]
+
+
+@pytest.mark.parametrize("end", ["safety_net", "drop"])
+def test_late_direct_merge_wakes_an_already_open_split_without_releasing_wait(core, end):
+    target, waiting = add(core), add(core)
+    hold = core.item_hold(SHAPER, waiting, "Wait for all parts", prerequisites=[target])
+    packet = propose(core, target, partial=True)
+    core.store.append("run_failed", actor="dispatcher", subject=packet["id"])
+    core.run_complete(SHAPER, "shaper", core.shaper_context(SHAPER)["through_seq"])
+    merge(core, packet)  # PR already merged when harvest first sees it.
+    assert agents.should_shape(core.store, core.policy, now=START)
+    assert not core.item_get(CHIEF, waiting)["due"]
+    if end == "drop":
+        core.item_drop(CHIEF, target, "No more work planned")
+        release = core.item_get(CHIEF, waiting)["release"]
+        assert release["prerequisites"][0]["outcome"] == "dropped without merge"
+    else:
+        core.clock = lambda: datetime.fromisoformat(hold["revisit_at"])
+        core.item_complete(SHAPER, target, "Covered after all")
+        release = core.item_get(CHIEF, waiting)["release"]
+        assert release["trigger"] == "safety_net" and release["prerequisites"][0]["open"]
+    assert len(core.store.events(kinds=["item_revisit_due"])) == 1
+
+
+def test_split_and_reopened_intake_keep_delivered_parts(core):
     idea, target = add(core), add(core)
     core.item_hold(SHAPER, idea, "After the whole feature", prerequisites=[target])
     first, second = [propose(core, target, partial=True) for _ in range(2)]
@@ -129,10 +192,50 @@ def test_split_and_reopened_intake_follow_only_current_attempts(core):
     merge(core, retry)
     assert not core.item_get(SHAPER, idea)["due"]
     merge(core, extra)
+    assert not core.item_get(SHAPER, idea)["due"]
+    core.item_complete(CHIEF, target, "The retry and additional work cover the original request")
     notice, = core.status(CHIEF)["holds_due_since_last_look"]
     work, = notice["release"]["prerequisites"]
-    assert [p["id"] for p in work["packets"]] == [retry["id"], extra["id"]]
+    assert [p["id"] for p in work["packets"]] == [second["id"], retry["id"], extra["id"]]
     assert work["outcome"] == "merged"
+
+
+def test_upgrade_preserves_finished_split_and_released_wait_but_versions_in_flight_outcomes(tmp_path):
+    core = Core(Store(tmp_path / "old.db"), clock=lambda: START)
+    finished, waiting, pending = add(core), add(core), add(core)
+    old = propose(core, finished, partial=True)
+    live = propose(core, pending, partial=True)
+    hold = core.item_hold(SHAPER, waiting, "After delivery", prerequisites=[finished])
+    store = core.store
+    # Import historical rows directly so the current event writer cannot version them.
+    release = {"trigger": "prerequisites", "prerequisites": [
+        {"kind": "item", "id": finished, "state": "in_packet", "open": False, "outcome": "merged"}]}
+    with store.transaction() as db:
+        db.execute("PRAGMA user_version = 46")
+        merged = db.execute("INSERT INTO events(ts, ledger, kind, actor, subject, payload) "
+                            "VALUES (?, 'completion', 'packet_merged', 'harvester', ?, '{}')",
+                            (utc_iso(START), old["id"])).lastrowid
+        db.execute("INSERT INTO events(ts, ledger, kind, actor, subject, payload) "
+                   "VALUES (?, 'shaping', 'item_revisit_due', 'system:holds', ?, ?)",
+                   (utc_iso(START), waiting, dumps({"hold_seq": hold["seq"], "release": release})))
+    history = store.events()
+    store.close()
+    core.store = upgraded = Store(store.path)
+    try:
+        assert upgraded.events() == history
+        assert core.item_get(CHIEF, finished)["split_completed_seq"] == merged
+        assert core.item_get(CHIEF, waiting)["release"] == release
+        upgraded.append("run_joined", actor="human:attach", subject=old["id"])
+        assert core.item_hold(SHAPER, add(core), "After delivery", prerequisites=[finished])["due"]
+        merge(core, live)
+        upgraded.rebuild_index()
+        assert core.item_get(CHIEF, finished)["state"] == "in_packet"
+        assert core.item_get(CHIEF, pending)["state"] == "open"
+        assert core.item_get(CHIEF, waiting)["release"] == release
+        assert len(upgraded.events(kinds=["item_revisit_due"])) == 2
+        assert upgraded.verify() == []
+    finally:
+        upgraded.close()
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -198,6 +301,21 @@ def test_cycle_through_current_packet_membership_and_parent(core):
     assert all(node in str(error.value) for node in (a, b, other, packet["id"]))
     propose(core, b)  # Retire that attempt for B.
     core.item_hold(SHAPER, other, "After B", prerequisites=[b])
+
+
+def test_completed_split_no_longer_waits_on_shared_failed_attempt(core):
+    a, b = add(core), add(core)
+    shared = propose(core, a, b, partial=True)
+    delivered = propose(core, b, partial=True)
+    core.store.append("run_failed", actor="dispatcher", subject=shared["id"])
+    merge(core, delivered)
+    with pytest.raises(HandleError, match="circular wait"):
+        core.item_hold(CHIEF, a, "After B", prerequisites=[b])
+    core.item_complete(SHAPER, b, "The merged work covers B")
+    hold = core.item_hold(CHIEF, a, "After B", prerequisites=[b])
+    assert hold["due"]
+    work, = hold["release"]["prerequisites"]
+    assert work["outcome"] == "merged" and [p["id"] for p in work["packets"]] == [delivered["id"]]
 
 
 def test_later_fold_can_form_a_loop_but_date_still_works(core):
@@ -269,6 +387,40 @@ def test_invalid_dates_cannot_overwrite_an_existing_hold(core):
         with pytest.raises(HandleError, match="revisit_at"):
             core.item_hold(role, idea, "Wrong", **kwargs)
     assert core.item_get(CHIEF, idea)["prerequisites"][0]["id"] == p["id"]
+
+
+@pytest.mark.parametrize("recovery, ending", [("pr_opened", "packet_merged"), ("run_joined", "run_failed")])
+def test_recovered_retired_part_before_and_after_completion(core, recovery, ending):
+    target, waiting, later = add(core), add(core), add(core)
+    old = propose(core, target, partial=True)
+    store = core.store
+    store.append("run_failed", actor="dispatcher", subject=old["id"])
+    replacement = propose(core, target, partial=True)
+    core.item_hold(SHAPER, waiting, "Wait", prerequisites=[target])
+    merge(core, replacement)
+    store.append(recovery, actor="human", subject=old["id"])
+    assert core.item_get(CHIEF, target)["packet_id"] == old["id"]
+    with pytest.raises(HandleError, match="live"):
+        core.item_complete(CHIEF, target, "Too soon")
+    store.append("run_failed", actor="harvester", subject=old["id"])
+    assert not core.item_get(CHIEF, waiting)["due"]
+    done = core.item_complete(CHIEF, target, "Replacement includes everything")
+    frozen = core.item_get(CHIEF, waiting)["release"]
+    assert frozen["prerequisites"][0]["outcome"] == "merged"
+    store.append(recovery, actor="human", subject=old["id"])
+    assert core.item_get(CHIEF, waiting)["release"] == frozen
+    assert not core.item_hold(SHAPER, later, "Wait for recovery", prerequisites=[target])["due"]
+    with pytest.raises(HandleError, match="already complete"):
+        propose(core, target, partial=True)
+    linked, = core.shaper_context(SHAPER)["linked_items"]
+    assert linked["split_completed_seq"] == done["seq"]
+    store.append(ending, actor="harvester", subject=old["id"])
+    store.rebuild_index()
+    final = core.item_get(CHIEF, target)
+    assert final["state"] == "in_packet" and final["split_completed_seq"] == done["seq"]
+    assert core.item_get(CHIEF, later)["release"]["prerequisites"][0]["outcome"] == "merged"
+    assert core.item_get(CHIEF, waiting)["release"] == frozen
+    assert len(store.events(kinds=["item_revisit_due"])) == 2
 
 
 def test_late_recovery_does_not_repark_or_overwrite_release(core):

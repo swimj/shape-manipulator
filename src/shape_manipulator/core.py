@@ -645,7 +645,11 @@ class Core:
         if existing:
             items = [i for i in items if i["id"] not in existing]
         for item in items:
+            _require(not item["split_completed_seq"], f"item {item['id']} is already complete")
             if item["state"] in ("open", "held"):
+                if item["last_partial_merge_seq"] and item["id"] not in (partial_item_ids or []):
+                    raise HandleError(f"item {item['id']} has merged work. Include it in partial_item_ids "
+                                      "for every remaining part, including the last.")
                 continue
             if item["state"] == "in_packet":
                 # MIN is NULL with no live links, 0 if any one covers the whole item.
@@ -1607,7 +1611,7 @@ class Core:
         p["steers"] = packet_steers(self.store, p["id"])
         p["guidance"] = _rows(self.store.query(PACKET_GUIDANCE, (p["id"],)))
         p["items"] = [
-            {k: i[k] for k in ("id", "text", "state", "refs", "labels", "packet_id")}
+            {k: i[k] for k in ("id", "text", "state", "refs", "labels", "packet_id", "split_completed_seq")}
             for i in _rows(
                 self.store.query(
                     f"SELECT * FROM items WHERE id IN ({_placeholders(p['item_ids'])})", p["item_ids"]
@@ -1734,6 +1738,8 @@ class Core:
         partial = set()
         for item in items:
             item["packet_links"] = []
+            if not item.get("split_completed_seq"):
+                item.pop("split_completed_seq", None)
         if by_id:
             rows = self.store.query("""
                 SELECT l.item_id, l.packet_id, l.created_seq, l.partial, l.retired_seq, p.handle, p.title, p.state
@@ -1756,6 +1762,8 @@ class Core:
 
     def _item_view(self, item: dict[str, Any]) -> dict[str, Any]:
         out = {k: item[k] for k in ("id", "text", "refs", "labels", "state", "packet_id", "subsumed_by", "note", "revisit_at")}
+        if item["split_completed_seq"]:
+            out["split_completed_seq"] = item["split_completed_seq"]
         if source := item.get("source_packet"):
             out["source_packet"] = source
         if item["state"] == "held":
@@ -1925,7 +1933,7 @@ class Core:
             raise HandleError(f"no lesson with id {id}")
         _require(lesson["state"] == "active", f"lesson {id} is already {lesson['state']}")
         approved = self.store.query_one("SELECT 1 FROM lesson_proposals WHERE lesson_id = ? AND state = 'approved'", (id,))
-        _require(approved is None, "this lesson is awaiting its approved issue or project merge")
+        _require(approved is None, "this lesson is awaiting its approved issue or completion of its local item")
         return lesson
 
     @handle("chief", writes=True)
@@ -2048,7 +2056,7 @@ class Core:
             # Include blocked hand-offs even when their bodies stay out of the pass.
             linked_ids = {i for p in packets for i in p["item_ids"]}
             linked_items = _rows(self.store.query(
-                "SELECT id, packet_id FROM items WHERE state = 'in_packet'"
+                "SELECT id, packet_id, split_completed_seq FROM items WHERE state = 'in_packet'"
                 " AND id IN (SELECT value FROM json_each(?)) ORDER BY created_seq",
                 (dumps(sorted(linked_ids)),)))
             self._add_packet_links(items + linked_items, packets)
@@ -2068,8 +2076,9 @@ class Core:
         for item in items:
             item.pop("revisit_due_seq")
             created_at = item.pop("created_at")
+            delivered = item.pop("last_partial_merge_seq") is not None
             if item["state"] == "open":
-                item["eligible"] = created_at <= cutoff
+                item["eligible"] = delivered or created_at <= cutoff
             item["age_hours"] = round((as_of - datetime.fromisoformat(created_at)).total_seconds() / 3600, 2)
             item["idle_hours"] = self._age_hours(item["updated_seq"])
         awaiting = self._awaiting_count()
@@ -2496,6 +2505,28 @@ class Core:
             current = self._item(id)
             return {"id": id, "state": "held", "revisit_at": ev.payload["revisit_at"], "seq": ev.seq,
                     **holds.details(self.store, current, utc_iso(now))}
+
+    @handle("chief", "shaper", writes=True)
+    def item_complete(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
+        """Finish a split once its merged work covers the original request."""
+        _nonempty(reason, "reason")
+        with self.store.transaction():
+            item = self._item(id)
+            _require(not item["split_completed_seq"], f"item {id} is already complete")
+            # Live links, including recovered retired ones, keep the item in_packet.
+            _require(item["state"] in ("open", "held"),
+                     f"item {id} is {item['state']}. Completion requires open or held intake with no live parts.")
+            merge_seq = item["last_partial_merge_seq"]
+            _require(merge_seq is not None, "completion requires at least one merged partial packet")
+            # The last merge can differ from the latest link or the most recently updated PR.
+            packet_id, pr_url = self.store.query_one(
+                "SELECT subject, json_extract(payload, '$.pr_url') FROM events WHERE seq = ?", (merge_seq,))
+            now = utc_iso(self.clock())
+            holds.observe(self.store, now)
+            ev = self.store.append("item_completed", actor=caller.actor, subject=id, ts=now,
+                                   payload={"reason": reason, "merge_seq": merge_seq})
+            lessons.close_merged_lessons(self.store, packet_id, pr_url, caller.actor, item_id=id)
+        return {"id": id, "state": "in_packet", "seq": ev.seq, "pr_url": pr_url}
 
     @handle("chief", "sync", writes=True)
     def item_drop(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:

@@ -27,6 +27,8 @@ OPEN_PACKET = f"state NOT IN {FINISHED_PACKET_STATES}"
 # Failed runs still need attention on the board, but no longer cover a live part.
 LIVE_PACKET_STATES = ("proposed", "discuss", "deferred", "approved", "queued", "running",
                       "blocked", "pr_open", "merge_blocked")
+# Even a failure can end live coverage by a recovered, retired attempt.
+COVERAGE_ENDINGS = {"packet_merged", "packet_no_go", "packet_abandoned", "packet_dismissed", "run_failed"}
 QUEUE_KEY = "COALESCE(queue_seq, approved_seq, created_seq)"
 PACKET_ORDER = f"""state = 'approved', state = 'queued' DESC, CASE WHEN state = 'queued' THEN updated_seq END,
     urgent DESC, CASE WHEN state = 'approved' THEN {QUEUE_KEY} ELSE created_seq END, created_seq"""
@@ -97,7 +99,9 @@ CREATE TABLE IF NOT EXISTS items (
     state       TEXT NOT NULL,           -- open | held | in_packet | subsumed | dropped
     packet_id   TEXT,
     subsumed_by TEXT,
-    note        TEXT,                    -- hold or drop reason, or subsume rationale
+    note        TEXT,                    -- hold, drop, completion or subsumption reason
+    last_partial_merge_seq INTEGER,      -- delivered work survives retirement of the link
+    split_completed_seq INTEGER,         -- item_completed or the outcome that finished a legacy split
     revisit_at  TEXT,                    -- UTC deadline of the current hold
     revisit_kind TEXT,                   -- interval | safety_net | explicit
     revisit_due_seq INTEGER,             -- item_revisit_due for this hold
@@ -334,7 +338,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 46
+INDEX_VERSION = 47
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -466,7 +470,7 @@ def _link_items(conn: sqlite3.Connection, e: Event, added: list[str]) -> None:
             INSERT OR IGNORE INTO item_packets (item_id, packet_id, created_seq, partial)
             SELECT id, ?, ?, ? FROM items WHERE id = ?
         """, (e.subject, e.seq, item_id in partial, item_id))
-        _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject)
+        _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject, split_completed_seq=None)
     # A revision can also split an existing member. Keep the original link sequence.
     for item_id in partial.difference(added):
         conn.execute("UPDATE item_packets SET partial = 1 WHERE item_id = ? AND packet_id = ?",
@@ -476,10 +480,11 @@ def _link_items(conn: sqlite3.Connection, e: Event, added: list[str]) -> None:
 def _refresh_packet_items(conn: sqlite3.Connection, e: Event) -> None:
     """Reconcile coverage on both stops and recoveries, including a late PR or join."""
     members = conn.execute("""
-        SELECT i.id, i.state, i.packet_id FROM item_packets l JOIN items i ON i.id = l.item_id
+        SELECT i.id, i.state, i.packet_id, i.split_completed_seq
+        FROM item_packets l JOIN items i ON i.id = l.item_id
         WHERE l.packet_id = ? AND i.state NOT IN ('subsumed', 'dropped')
     """, (e.subject,)).fetchall()
-    for item_id, state, packet_id in members:
+    for item_id, state, packet_id, completed_seq in members:
         links = conn.execute("""
             SELECT l.packet_id, p.state, l.partial, l.retired_seq FROM item_packets l JOIN packets p ON p.id = l.packet_id
             WHERE l.item_id = ? ORDER BY l.created_seq DESC
@@ -492,8 +497,13 @@ def _refresh_packet_items(conn: sqlite3.Connection, e: Event) -> None:
         elif state == "held":
             continue
         elif partial:
-            complete = all(s == "merged" for _, s, _, retired in links if retired is None)
-            new_state = "in_packet" if complete else "open"
+            # Only historical outcomes could finish a split implicitly. Remember
+            # that decision across later joins, PRs and stops just like an explicit one.
+            if (not completed_seq and e.kind in COVERAGE_ENDINGS and "split_completion" not in e.payload
+                    and all(s == "merged" for _, s, _, retired in links if retired is None)):
+                completed_seq = e.seq
+                conn.execute("UPDATE items SET split_completed_seq = ? WHERE id = ?", (e.seq, item_id))
+            new_state = "in_packet" if completed_seq else "open"
         elif status in ("rejected", "abandoned"):
             # Keep the original projection for whole-item events, including the null pointer.
             new_state, latest = "open", None
@@ -865,6 +875,11 @@ def _hold_review_requested(conn: sqlite3.Connection, e: Event) -> None:
 @_on("item_dropped")
 def _item_dropped(conn: sqlite3.Connection, e: Event) -> None:
     _set_item(conn, e, e.subject, state="dropped", note=_str(e.payload.get("reason")))
+
+
+@_on("item_completed")
+def _item_completed(conn: sqlite3.Connection, e: Event) -> None:
+    _set_item(conn, e, e.subject, state="in_packet", split_completed_seq=e.seq, note=_str(e.payload.get("reason")))
 
 
 @_on("item_subsumed")
@@ -1240,6 +1255,10 @@ def _packet_abandoned(conn: sqlite3.Connection, e: Event) -> None:
 def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     pr_url = _str(p.get("pr_url")) or None
+    conn.execute("""
+        UPDATE items SET last_partial_merge_seq = ? WHERE id IN (
+            SELECT item_id FROM item_packets WHERE packet_id = ? AND partial = 1)
+    """, (e.seq, e.subject))
     _set_packet(conn, e, state="merged")
     if pr_url:
         _set_packet(conn, e, pr_url=pr_url)

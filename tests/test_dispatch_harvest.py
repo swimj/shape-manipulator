@@ -3174,7 +3174,7 @@ def test_failed_stacked_thread_start_never_harvests_parent_pr(world, monkeypatch
 
 
 @pytest.mark.parametrize("other_result", ["packet_no_go", "packet_merged"])
-def test_harvest_waits_for_all_parts_of_an_approved_lesson(world, other_result):
+def test_split_lesson_waits_for_completion_and_records_last_merge(world, other_result):
     cfg, core, instance, _ = world
     lesson = core.intervention_log(CHIEF, propose(core), "Redo", "Missed release steps")["id"]
     proposal = core.lesson_propose(Caller.for_role("reviewer"), lesson, "integrate-into-project",
@@ -3183,19 +3183,52 @@ def test_harvest_waits_for_all_parts_of_an_approved_lesson(world, other_result):
     first, last = [core.packet_propose(SHAPER, title, "S", title, [item], title, partial_item_ids=[item])["id"]
                    for title in ("Document", "Check")]
     # Merge the newest link first, so neither merge can rely on items.packet_id.
+    gh = FakeGh()
     for index, pid in enumerate((last, first)):
         assert core.lesson_list(CHIEF)[0]["id"] == lesson
         if pid == first and other_result == "packet_no_go":
             core.packet_decide(CHIEF, pid, "no_go")
             break
         core.packet_decide(CHIEF, pid, "go")
-        gh = FakeGh()
         dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, branches=(f"part/{index}",)))
-        gh.prs[0]["state"] = "MERGED"
+        gh.prs[-1]["state"] = "MERGED"
         harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
         assert core._packet(pid)["state"] == "merged"
-    expected = "integrated" if other_result == "packet_merged" else "active"
-    assert core.lesson_list(CHIEF, expected)[0]["id"] == lesson
+    assert core.shaper_context(SHAPER)["active_lessons"][0]["id"] == lesson
+    if other_result == "packet_merged":
+        core.store.append("run_joined", actor="human:attach", subject=last)
+        core.item_complete(SHAPER, item, "Documentation and checks both landed")
+        core.store.rebuild_index()
+        closed, = core.lesson_list(CHIEF, "integrated")
+        assert closed["id"] == lesson and closed["note"] == gh.prs[1]["url"]
+        assert closed["closed_by"] == SHAPER.actor
+        assert not core.shaper_context(SHAPER)["active_lessons"]
+    assert core.store.verify() == []
+
+
+def test_one_merge_can_finish_a_whole_lesson_and_contribute_to_two_splits(world):
+    cfg, core, instance, _ = world
+    lessons, items = [], []
+    for subject in ("Document", "Check", "Publish"):
+        lesson = core.intervention_log(CHIEF, propose(core), "Redo", subject)["id"]
+        proposal = core.lesson_propose(Caller.for_role("reviewer"), lesson, "integrate-into-project",
+                                       "Avoid repeats", subject)["proposal_id"]
+        lessons.append(lesson)
+        items.append(core.lesson_decide(CHIEF, proposal, "approve")["item_id"])
+    shared = core.packet_propose(SHAPER, "Release guide", "S", "Write guide", items, "Document the process",
+                                 partial_item_ids=items[1:])["id"]
+    core.packet_decide(CHIEF, shared, "go")
+    gh = FakeGh()
+    dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh))
+    gh.prs[0]["state"] = "MERGED"
+    harvest_once(cfg, core.store, instance, cmd=gh, write_completion=Writer())
+    assert [l["id"] for l in core.lesson_list(CHIEF)] == lessons[1:]
+    retry = core.packet_propose(SHAPER, "Check", "S", "More checks", [items[1]], "Verify",
+                                partial_item_ids=[items[1]])["id"]
+    core.packet_decide(CHIEF, retry, "no_go")
+    core.item_complete(CHIEF, items[1], "Existing checks suffice with the guide")
+    assert [l["id"] for l in core.lesson_list(CHIEF)] == lessons[2:]
+    assert [l["note"] for l in core.lesson_list(CHIEF, "integrated")] == [gh.prs[0]["url"]] * 2
     assert core.store.verify() == []
 
 

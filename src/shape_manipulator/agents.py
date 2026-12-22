@@ -149,6 +149,11 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
         return True
     if store.query_one("SELECT 1 FROM items WHERE revisit_due_seq > ? LIMIT 1", (cursor,)):
         return True
+    # Harvest can also discover a merged PR directly on a failed part,
+    # delivering work while the split is already back in open intake.
+    if store.query_one("SELECT 1 FROM items WHERE state = 'open' AND last_partial_merge_seq IS NOT NULL"
+                       " AND max(updated_seq, last_partial_merge_seq) > ? LIMIT 1", (cursor,)):
+        return True
     if holds.review_candidates(store, cursor, as_of):
         return True
     if store.query_one("SELECT 1 FROM events WHERE kind IN ('packet_discuss', 'tension_resolved', 'run_blocked')"
@@ -170,7 +175,7 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
             previous_cutoff = intake_created_cutoff(start, policy)
     return store.query_one("""
         SELECT 1 FROM items i JOIN events e ON e.seq = i.created_seq
-        WHERE i.state = 'open' AND i.created_seq > ? AND e.ts <= ?
+        WHERE i.state = 'open' AND i.last_partial_merge_seq IS NULL AND i.created_seq > ? AND e.ts <= ?
           AND (i.created_seq > ? OR e.ts > ?)
           AND json_extract(e.payload, '$.fast_track') IS NOT 1
           AND NOT EXISTS (SELECT 1 FROM shaper_intake_reads r WHERE r.completed = 1

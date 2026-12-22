@@ -100,6 +100,7 @@ SPEC_ROLES = {
     "run_steer": {"shaper"},
     "run_reply_defer": {"shaper"},
     "item_hold": {"chief", "shaper"},
+    "item_complete": {"chief", "shaper"},
     "item_drop": {"chief"},
     "item_subsume": {"shaper"},
     "run_complete": {"shaper", "compactor"},
@@ -212,6 +213,7 @@ EXAMPLE_ARGS = {
     "run_reply_defer": {"tension_id": "ten_x", "reason": "Changes acceptance"},
     "item_hold": {"id": "itm_x", "reason": "r"},
     "item_drop": {"id": "itm_x", "reason": "r"},
+    "item_complete": {"id": "itm_x", "reason": "r"},
     "item_subsume": {"id": "itm_x", "by": "itm_y", "rationale": "r"},
     "run_complete": {"role": "shaper", "through_seq": 0},
     "wiki_read": {},
@@ -678,15 +680,15 @@ def test_packet_propose_validation(core):
         propose(core, [a])  # already in a packet: no duplicate proposals
 
 
-@pytest.mark.parametrize("first_result, second_result, state", [
-    ("packet_no_go", "packet_no_go", "open"),
-    ("packet_merged", "packet_no_go", "open"),
-    ("packet_no_go", "packet_merged", "open"),
-    ("packet_merged", "packet_merged", "in_packet"),
-    ("run_failed", "packet_merged", "open"),
-    ("packet_merged", "run_failed", "open"),
+@pytest.mark.parametrize("first_result, second_result", [
+    ("packet_no_go", "packet_no_go"),
+    ("packet_merged", "packet_no_go"),
+    ("packet_no_go", "packet_merged"),
+    ("packet_merged", "packet_merged"),
+    ("run_failed", "packet_merged"),
+    ("packet_merged", "run_failed"),
 ])
-def test_split_item_follows_both_deliveries_and_keeps_history(core, first_result, second_result, state):
+def test_split_item_follows_both_deliveries_and_keeps_history(core, first_result, second_result):
     item = core.intake_add(CHIEF, "Offline reads and chat reconnect")["id"]
     first, second = [propose(core, [item], title=title, partial_item_ids=[item])
                      for title in ("Offline reads", "Chat reconnect")]
@@ -713,25 +715,72 @@ def test_split_item_follows_both_deliveries_and_keeps_history(core, first_result
     assert remaining["state"] == "in_packet" and remaining["packet_id"] == remaining["packet"]["id"] == first
     assert core.item_list(SHAPER)["items"] == []
     assert core.shaper_context(SHAPER)["linked_items"][0]["packet_links"] == remaining["packet_links"]
+    with pytest.raises(HandleError, match="live"):
+        core.item_complete(SHAPER, item, "Premature")
     core.store.rebuild_index()
     finish(first, first_result)
     result = core.item_get(CHIEF, item)
-    assert (result["state"], result["packet_id"]) == (state, second)
+    assert (result["state"], result["packet_id"]) == ("open", second)
     expected = {"packet_no_go": "rejected", "packet_merged": "merged", "run_failed": "failed"}
     assert [l["state"] for l in result["packet_links"]] == [expected[first_result], expected[second_result]]
     assert core.store.verify() == []
     core.store.rebuild_index()
     assert core.item_get(CHIEF, item)["packet_links"] == result["packet_links"]
-    if state == "open":
-        assert core.shaper_context(SHAPER)["open_items"][0]["packet_links"] == result["packet_links"]
-        retry = propose(core, [item], title="Finish the outstanding work")
+    assert core.shaper_context(SHAPER)["open_items"][0]["packet_links"] == result["packet_links"]
+    if "packet_merged" not in (first_result, second_result):
+        with pytest.raises(HandleError, match="merged"):
+            core.item_complete(CHIEF, item, "Nothing landed")
+        retry = propose(core, [item], title="Cover the entire idea")
         finish(retry, "packet_merged")
-        done = core.item_get(CHIEF, item)
-        assert (done["state"], done["packet_id"]) == ("in_packet", retry)
-        assert [l["packet_id"] for l in done["packet_links"]] == [first, second, retry]
-    else:
-        with pytest.raises(HandleError, match="live packet"):
-            propose(core, [item], partial_item_ids=[item])
+        assert core.item_get(CHIEF, item)["state"] == "in_packet"
+        return
+    with pytest.raises(HandleError, match="partial_item_ids"):
+        propose(core, [item], title="Bypass the split")
+    retry = propose(core, [item], title="Finish the outstanding work", partial_item_ids=[item])
+    finish(retry, "packet_merged")
+    assert core.item_get(CHIEF, item)["state"] == "open"
+    core.item_complete(SHAPER, item, "Offline reads and reconnect both shipped")
+    done = core.item_get(CHIEF, item)
+    assert (done["state"], done["packet_id"]) == ("in_packet", retry)
+    assert [l["packet_id"] for l in done["packet_links"]] == [first, second, retry]
+    with pytest.raises(HandleError, match="already complete"):
+        propose(core, [item], partial_item_ids=[item])
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("caller", [SHAPER, CHIEF])
+def test_complete_split_after_adding_last_part_by_revision(core, caller):
+    item, other = [core.intake_add(CHIEF, text)["id"] for text in ("Export and import", "Other")]
+    first = propose(core, [item], title="Export", partial_item_ids=[item])
+    core.store.append("packet_merged", actor="harvester", subject=first)
+    core.item_hold(SHAPER, item, "More later")
+    last = propose(core, [other])
+    with pytest.raises(HandleError, match="partial_item_ids"):
+        core.packet_revise(SHAPER, last, "Import", "Add import", [item])
+    core.packet_revise(SHAPER, last, "Import", "Add import", [item], partial_item_ids=[item])
+    history = next(i for i in core.packet_get(SHAPER, last)["items"] if i["id"] == item)["packet_links"]
+    assert [(l["title"], l["state"]) for l in history] == [("Export", "merged"), ("T", "proposed")]
+    merge = core.store.append("packet_merged", actor="harvester", subject=last, payload={"pr_url": "pr/2"})
+    core.item_hold(SHAPER, item, "Review coverage", prerequisites=[core.intake_add(CHIEF, "Check")["id"]])
+    with pytest.raises(HandleError, match="reason"):
+        core.item_complete(caller, item, "  ")
+    reason = "Both directions covered"
+    result = core.item_complete(caller, item, reason)
+    event, = core.store.events(kinds=["item_completed"])
+    assert (event.seq, event.actor, event.subject) == (result["seq"], caller.actor, item)
+    assert event.payload == {"merge_seq": merge.seq, "reason": reason}
+    assert result["pr_url"] == "pr/2"
+    core.store.rebuild_index()
+    view = core.item_get(CHIEF, item)
+    assert (view["state"], view["note"], view["split_completed_seq"]) == ("in_packet", reason, event.seq)
+    assert not view["revisit_at"] and not core.store.query("SELECT * FROM hold_prerequisites")
+    members = core.packet_get(CHIEF, last, full=True)["items"]
+    assert next(i for i in members if i["id"] == item)["split_completed_seq"] == event.seq
+    for target in (item, other):
+        with pytest.raises(HandleError):
+            core.item_complete(caller, target, "Already covered")
+    assert len(core.store.events(kinds=["item_completed"])) == 1
+    assert core.store.verify() == []
 
 
 @pytest.mark.parametrize("minor", [None, False, True])
@@ -811,7 +860,7 @@ def test_superseding_an_abandoned_part_leaves_deferred_sibling_alone(core):
         core.store.append("packet_merged", actor="harvester", subject=pid)
     core.store.rebuild_index()
     result = core.item_get(CHIEF, item)
-    assert result["state"] == "in_packet"
+    assert result["state"] == "open"
     assert [(l["state"], l["retired_seq"] is None) for l in result["packet_links"]] == [
         ("merged", True), ("abandoned", False), ("merged", True)]
 

@@ -1280,6 +1280,23 @@ def test_shaper_splits_intake_in_one_pass(server):
     assert core.store.verify() == []
 
 
+@pytest.mark.parametrize("role,actor", [("chief", "human:chief"), ("shaper", "shaper:run_complete_split")])
+def test_split_completion_over_mcp(server, role, actor):
+    cfg, core = server
+    item = payload(call(cfg, "chief", "intake_add", {"text": "Support both formats"}))["id"]
+    packet = payload(call(cfg, "shaper", "packet_propose", {
+        "title": "CSV", "body_md": "Export CSV", "size": "S", "rationale": "CSV first",
+        "item_ids": [item], "partial_item_ids": [item]}))
+    args = {"id": item, "reason": "CSV shipped and JSON already exists"}
+    assert call(cfg, role, "item_complete", args).is_error
+    core.store.append("packet_merged", actor="harvester", subject=packet["id"], payload={"pr_url": "pr/17"})
+    result = payload(call(cfg, role, "item_complete", args, run_id="run_complete_split"))
+    assert result["pr_url"] == "pr/17"
+    assert core.store.events(after=result["seq"] - 1, through=result["seq"])[0].actor == actor
+    assert payload(call(cfg, "chief", "item_get", {"id": item}))["note"] == args["reason"]
+    assert core.store.verify() == []
+
+
 def test_shaper_flow_records_run_id_as_actor(server, monkeypatch):
     cfg, core = server
     item = payload(call(cfg, "chief", "intake_add", {"text": "rename the settings page"}))["id"]

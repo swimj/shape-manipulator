@@ -678,7 +678,8 @@ def registered_tools() -> list[Tool]:
                        after: int | str = 0) -> dict[str, Any]:
         """Read an intake item's current state, disposition note, packet_links (all packets,
         states and partial coverage), most recent live or last packet, subsuming item, tensions
-        and later references. Holds show the date type, live prerequisites and release reason.
+        and later references. Completed splits have split_completed_seq.
+        Holds show the date type, live prerequisites and release reason.
         Accepted briefs include the original body, handin_id and any attachment paths
         or source_packet with its current PR.
         Chiefs pass next_after as after for the rest of a large result. [chief, shaper, research]"""
@@ -809,7 +810,8 @@ def registered_tools() -> list[Tool]:
         """Propose a work packet (size S, M or L) built from open or held items.
         To split one item across distinct deliveries, include its ID in both item_ids and
         partial_item_ids on every packet and say which part this one covers in rationale.
-        Only items with live, exclusively partial coverage can be shared. Cite the wiki pages
+        Keep the last part partial too. Only share an in_packet item with live,
+        exclusively partial coverage and no split_completed_seq. Cite the wiki pages
         relied on in wiki_refs. An L packet's rationale must say why it can't be split.
         If any item has the "attached" label, use execution="attached".
         Otherwise suggest "attached" when Justin wants to work alongside it, else "handoff".
@@ -845,7 +847,7 @@ def registered_tools() -> list[Tool]:
         """Supply the full revised body and rationale, optionally adding open or held items.
         To mark a new or existing member partial, include it in both item_ids and partial_item_ids
         and explain this delivery in rationale. Existing partial marks persist. Only share an
-        in_packet item when every live packet covers it in part.
+        unfinished in_packet item when every live packet covers it in part.
         Items labelled "attached" can only join an attached packet. Revisions keep execution fixed.
         Set builds_on to a parent handle or id, omit to keep it, or pass an empty string to clear it.
         Omit route to keep the packet’s routing, or set it to a name from shaper_context.routes. A change after go requires minor=false.
@@ -900,6 +902,13 @@ def registered_tools() -> list[Tool]:
         the original reason and prerequisites to keep the existing date as the safety net. [chief, shaper, sync]"""
         return await call(ctx, "item_hold", id=id, reason=reason, revisit_after_days=revisit_after_days,
                           prerequisites=prerequisites, revisit_at=revisit_at, review_hold_seq=review_hold_seq)
+
+    @registry.add_tool
+    async def item_complete(ctx: Context, id: str, reason: str) -> dict[str, Any]:
+        """Finish an open or held split item when the merged parts cover the entire request.
+        Check packet_links first. Give a short reason. Requires a merged part and no live parts.
+        This releases waits and integrates linked lessons. Chief only on Justin's explicit word. [chief, shaper]"""
+        return await call(ctx, "item_complete", id=id, reason=reason)
 
     @registry.add_tool
     async def item_drop(ctx: Context, id: str, reason: str) -> dict[str, Any]:

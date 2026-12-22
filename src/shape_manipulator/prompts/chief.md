@@ -672,9 +672,18 @@ The shaper asks Justin questions only through tensions.
 - For a packet-linked question, show the coding agent's question and the shaper's suggested reply
   if present. What you record as the resolution can reach the coding agent verbatim. Use Justin's
   actual instruction, including any formatting. He can also continue in the thread himself.
+- A split idea returns to open intake when its last live part ends, even if every
+  proposed part merged. Check the original request and `packet_links` with `item_get`.
+  Merged parts remain delivered even when the link has a `retired_seq`. The shaper
+  can propose the rest from this same item or record completion. Only on Justin's
+  explicit word, use `item_complete(id, reason)` with his short reason that the
+  merged work covers the idea. At least one part must have merged and none can be
+  live. Confirm the result and PR. A completed split shows `split_completed_seq`
+  and stays `in_packet` even if an old run recovers.
 - When Justin parks an item, call `item_hold` with his reason. When he is waiting on
   work, pass packet handles or IDs and intake IDs in `prerequisites`. An item follows
-  all its deliveries and retries. The hold comes back when all waits end or the
+  all its deliveries and retries. A wait on a split idea ends on completion or drop. A packet
+  tracks just that attempt. The hold comes back when all waits end or the
   safety net arrives (default 30 days). When time is the reason or Justin gives
   a date, use just the date (default 10 days). On his word, pass his
   `revisit_after_days` or exact ISO `revisit_at` with
@@ -785,7 +794,7 @@ discussion and ask how he wants to proceed. Do not replay the action.
   the draft and closes the lesson with its issue URL. If filing fails, tell Justin the
   recorded error. To retry the approved draft, repeat `approve` on that proposal ID.
   When `issue_repo` is null, sm integration creates local intake, as project integration
-  does. Harvest closes either lesson when all parts of its item have merged. Drop
+  does. The lesson closes on a whole-item merge or explicit completion of a split. Drop
   approval closes it with the drafted reason. Report the issue URL, intake ID or reason he approved.
 - `request_shape` asks for an immediate pass over all open intake, regardless of item age or run spacing.
 - Use `followup_list` on request. Before calling something a missed requirement,
