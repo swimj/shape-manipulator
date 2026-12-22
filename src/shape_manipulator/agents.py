@@ -192,10 +192,16 @@ def trigger_tick(instance_dir: Path, role: str) -> None:
 
 def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: dict[str, Any]) -> Any:
     """Apply a handle and notify the workers that consume its events."""
+    result = core.call(caller, name, **kwargs)
+    wake_after(core, cfg, name, kwargs, result)
+    return result
+
+
+def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], result: Any) -> None:
+    """Notify workers only after the outermost transaction has committed."""
     from . import launchd
 
     instance_dir = cfg.instance_dir or cfg.db_path.parent
-    result = core.call(caller, name, **kwargs)
     if not HANDLES[name].writes or name in (
         "open_sync_thread", "open_research_thread", "close_research_thread", "research_thread_allow", "research_thread_remove",
         "research_thread_browser",
@@ -203,7 +209,7 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
         "candidate_add", "candidate_edit", "candidate_review", "candidate_merge",
         "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
     ):
-        return result
+        return
     try:
         changes_parent = name == "packet_revise" and kwargs.get("builds_on") is not None
         affects_dispatch = changes_parent or name in ("packet_decide", "packet_review", "packet_prioritize")
@@ -216,8 +222,7 @@ def call_and_wake(core: Core, cfg: Config, caller: Caller, name: str, kwargs: di
             wake_shaper(core.store, current, instance_dir)
     except Exception:
         # The handle has already committed. Let the timers retry the wake.
-        logging.getLogger(__name__).exception("wake after %s failed", name)
-    return result
+        logging.getLogger(__name__).warning("wake after %s failed", name)
 
 
 def wake_shaper(store: Store, cfg: Config, instance_dir: Path, *, attempted_through: int = 0) -> None:

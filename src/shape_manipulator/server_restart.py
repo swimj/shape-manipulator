@@ -23,13 +23,14 @@ def pending_marks(homes: list[Path]) -> Iterator[dict[Path, Path]]:
         yield marks
 
 
-def _restart(home: Path, prepare: Callable[[], int] | None) -> int:
+def _restart(home: Path, prepare: Callable[[], int] | None, *, quiet: bool) -> int:
     with ExitStack() as locks:
         for role in launchd.SERVER_LOCKS:
             locks.enter_context(agents.locked(home, role))
         result = prepare() if prepare else 0
         label = launchd.job_label(home, "serve")
-        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], check=True)
+        subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
+                       check=True, capture_output=quiet)
     return result
 
 
@@ -65,7 +66,8 @@ def _upgrade_chief(home: Path) -> None:
 
 
 def restart_servers(managed: list[Path], *, refresh_jobs: bool = False,
-                    preparations: dict[Path, Callable[[], int]] | None = None, poll: float = 10.0) -> int:
+                    preparations: dict[Path, Callable[[], int]] | None = None, poll: float = 10.0,
+                    quiet: bool = False) -> int:
     """Upgrades also refresh jobs and prepare configured instances, including unmanaged ones."""
     preparations = preparations or {}
     with pending_marks(managed) as marks:
@@ -81,20 +83,23 @@ def restart_servers(managed: list[Path], *, refresh_jobs: bool = False,
                             launchd.install(config.load(home / "config.toml"), home, upgrading=True)
                             pending[home] = True
                         what = "restart the server"
-                        result |= _restart(home, preparations.get(home))
+                        result |= _restart(home, preparations.get(home), quiet=quiet)
                     else:
                         result |= preparations[home]()
                 except agents.LockBusy as busy:
-                    print(f"{home.name}: waiting to {what} ({busy})", flush=True)
+                    if not quiet:
+                        print(f"{home.name}: waiting to {what} ({busy})", flush=True)
                     continue
                 except (ValueError, RuntimeError, subprocess.CalledProcessError, OSError) as exc:
-                    print(f"{home.name}: could not {what}: {exc}", file=sys.stderr)
+                    if not quiet:
+                        print(f"{home.name}: could not {what}: {exc}", file=sys.stderr)
                     result = 1
                 else:
                     if home in marks:
                         marks[home].unlink()
                         release = f" on sm {version('shape-manipulator')}" if refresh_jobs else ""
-                        print(f"{home.name}: server restarted{release}", flush=True)
+                        if not quiet:
+                            print(f"{home.name}: server restarted{release}", flush=True)
                         launchd.kick_dispatcher(home)
                     if refresh_jobs:
                         _upgrade_chief(home)

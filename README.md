@@ -24,7 +24,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) gives signed-in devices read access across projects. The Mac app continues to use SSH.
+The optional [private client service](#private-client-service) lets paired devices read every project. You can separately allow a device to make decisions, review hand-ins and save settings. The Mac app continues to use SSH.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -797,19 +797,46 @@ In a private terminal on the mini run `sm client pair "Laptop"`. Give the
 one-use code to that device. Within five minutes it sends `POST /v1/pair`
 with `Content-Type: application/json` and body `{"code":"…"}`. Save the
 returned `token` in the device's Keychain and send it in the
-`Authorization: Bearer …` header on each read. Never put it in a URL,
+`Authorization: Bearer …` header on each request. Never put it in a URL,
 shell argument or log. Pair each device separately. Anyone with a valid
 token can read all current and future projects.
 
-Use `sm client devices` to see IDs, names and last use. Run
+Use `sm client devices` to see IDs, names, permissions and last use. Run
 `sm client revoke DEVICE_ID` to block that device and disconnect its stream.
 Revoke a lost credential before pairing again.
 
 Start with `GET /v1/projects`. Send its `cursor` as `Last-Event-ID` on
 `GET /v1/updates` to follow changes while fetching views. The
 [v1 contract](docs/spec.md#private-client-service) covers the read paths,
-resuming and recovery. Decisions, Chief chat and file downloads stay outside
-this API.
+resuming and recovery. Chief chat and file downloads stay outside this API.
+
+### Allow changes from a device
+
+New and existing pairings start read-only. **Go can start agents that run
+code on the mini.** A grant covers every current and future project. Check
+the ID against the pairing response before granting it. On the mini, run
+
+```sh
+sm client devices
+sm client grant-write DEVICE_ID
+```
+
+Use `sm client remove-write DEVICE_ID` to restore read-only access without
+signing the device out. This blocks the next change and access to past
+results. Work the service already accepted can finish.
+
+After confirmation a client can send a [packet decision, hand-in review
+or settings batch](docs/spec.md#confirmed-changes). Send the reviewed
+snapshot sequence for a packet or the public revision for settings. A stale
+view requires a refresh and another confirmation. Only pending hand-ins can
+be reviewed. Dismissal through this service needs a reason.
+
+Use a fresh random UUID as `request_id` for each confirmation. After a lost
+reply, retry the identical request from the same device. Results are
+available for 30 days. An expired ID returns `410 request_expired` and can
+never trigger the change again. Check `saved` and `restart` separately.
+If a restart failed or the outcome is uncertain, check the project on the
+mini before taking further action. See [retry and recovery](docs/spec.md#retry-and-recovery).
 
 ## On the laptop
 

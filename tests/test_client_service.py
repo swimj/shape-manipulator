@@ -58,14 +58,14 @@ def mini():
 
 
 @contextmanager
-def running(tmp_path):
+def running(tmp_path, *, launcher=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     (client_store.prepare() / "server.toml").write_text(f'port = {port}\nserve_host = "mini.tail.ts.net"\n')
     bind = client_service.settings()
     with (tmp_path / "logs").open("ab") as log:
-        proc = subprocess.Popen([sys.executable, "-m", "shape_manipulator.cli", "client", "serve"],
+        proc = subprocess.Popen([sys.executable, *(launcher or ["-m", "shape_manipulator.cli", "client", "serve"])],
                                 stdout=log, stderr=log)
         try:
             for _ in range(200):
@@ -93,6 +93,27 @@ def login(client, name="Laptop"):
 def command(capsys, *args):
     assert cli.main(list(args)) == 0
     return capsys.readouterr().out.strip()
+
+
+def test_write_permission_is_local_and_opt_in_across_upgrade(capsys):
+    store = client_store.ClientStore()
+    device = store.exchange(store.pair("Laptop"))
+    key = client_store.bearer_hash("Bearer " + device["token"])
+    ident = device["device_id"]
+    with store._connect() as db:
+        db.executescript("DROP TABLE writers; DROP TABLE requests;")
+    store = client_store.ClientStore()
+    assert store.authorize(key) and "read-only" in command(capsys, "client", "devices")
+    with pytest.raises(client_store.WriteRefused):
+        store.writer(key)
+    command(capsys, "client", "grant-write", ident)
+    assert store.writer(key) == ident and "can write" in command(capsys, "client", "devices")
+    command(capsys, "client", "remove-write", ident)
+    assert store.authorize(key) and "read-only" in command(capsys, "client", "devices")
+    command(capsys, "client", "grant-write", ident)
+    command(capsys, "client", "revoke", ident)
+    assert not store.authorize(key) and not store.devices()[0]["can_write"]
+    assert cli.main(["client", "grant-write", ident]) == 2
 
 
 def event(lines):

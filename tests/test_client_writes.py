@@ -1,0 +1,492 @@
+"""Confirmed device actions, including lost connections and interrupted file replacements."""
+
+import json
+import os
+import socket
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from threading import Event
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from shape_manipulator import (
+    agents, client_service, client_store, config, launchd, server_restart, settings_batch,
+)
+from shape_manipulator.core import receive_handin, unseen_app_actions
+from shape_manipulator.store import Store
+
+from test_client_service import event, login, mini, running
+from test_dispatch_harvest import git, world
+from test_restack import commit_file, handoffs, open_handoff
+
+
+DECIDE = "projects/alpha/packets/pkt_open/decision"
+SETTINGS = "projects/alpha/settings"
+
+
+def write_access(client, name="Writer"):
+    auth = login(client, name)
+    store = client_store.ClientStore()
+    device = next(d["id"] for d in store.devices() if d["name"] == name)
+    assert store.set_write(device, True)
+    return auth, device
+
+
+def decision(seq, action="go", **fields):
+    return {"request_id": action, "confirmed": True, "action": action, "seen_through": seq, **fields}
+
+
+def batch(client, **fields):
+    revision = client.get(SETTINGS).json()["revision"]
+    return {"request_id": "save", "confirmed": True, "revision": revision,
+            "edits": {"policy.handoff_lanes": {"value": "3"}}, **fields}
+
+
+@pytest.fixture
+def app(mini, monkeypatch):
+    monkeypatch.setattr(launchd, "kick_dispatcher", lambda home: None)
+    monkeypatch.setattr(agents, "wake_shaper", lambda *a: None)
+    with TestClient(client_service.application(client_service.Settings()), base_url="http://127.0.0.1:8736/v1/") as client:
+        auth, client.device = write_access(client)
+        client.headers.update(auth)
+        yield client
+
+
+@contextmanager
+def unread_reply(client, path, auth, data):
+    body = json.dumps(data).encode()
+    with socket.create_connection(("127.0.0.1", client.base_url.port)) as conn:
+        conn.sendall((f"POST /v1/{path} HTTP/1.1\r\nHost: 127.0.0.1:{client.base_url.port}\r\n"
+                      f"Authorization: {auth['Authorization']}\r\nContent-Type: application/json\r\n"
+                      f"Content-Length: {len(body)}\r\n\r\n").encode() + body)
+        yield
+
+
+def test_packet_actions_and_lost_reply_over_loopback(mini, tmp_path, monkeypatch):
+    alpha, beta = mini
+    kicks = tmp_path / "kicks"
+    fake = tmp_path / "launchctl"
+    release = tmp_path / "release"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> "{kicks}"\nwhile [ ! -f "{release}" ]; do sleep .05; done\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:" + os.environ["PATH"])
+    with closing(Store(alpha.db_path)) as db, running(tmp_path) as client:
+        reader = login(client, "Reader")
+        auth, device = write_access(client)
+        initial = client.get("projects/alpha/snapshot", headers=auth).json()["through_seq"]
+        go = decision(initial)
+        assert client.post(DECIDE, json=go, headers=reader).status_code == 403
+        with client.stream("GET", "updates", headers=reader) as stream:
+            lines = stream.iter_lines()
+            assert event(lines)[0] == "ready"
+            with unread_reply(client, DECIDE, auth, go):
+                assert event(lines)[2] == [{"project": "alpha", "through_seq": initial + 1, "status": "ready"}]
+            release.touch()  # Let the wake finish only after disconnecting.
+        first = client.post(DECIDE, json=go, headers=auth)
+        assert first.json() == {"state": "approved", "applied": True, "seq": initial + 1}
+        assert len(kicks.read_text().splitlines()) == 1 and "dispatcher" in kicks.read_text()
+        assert first.headers["cache-control"] == "no-store"
+        assert db.query_one("SELECT device FROM client_receipts")[0] == device
+        for urgent in (True, False):
+            payload = decision(db.max_seq(), "urgent" if urgent else "not-urgent")
+            with ThreadPoolExecutor(2) as pool:
+                responses = list(pool.map(lambda _: client.post(DECIDE, json=payload, headers=auth), range(2)))
+            assert responses[0].status_code == 200 and responses[0].content == responses[1].content
+            assert db.events()[-1].payload == {"urgent": urgent}
+        assert len(kicks.read_text().splitlines()) == 3
+        db.append("run_failed", actor="dispatcher", subject="pkt_open")
+        dismissed = decision(db.max_seq(), "dismiss", note="Deliberately closed")
+        assert client.post(DECIDE, json=dismissed, headers=auth).json()["state"] == "dismissed"
+        assert [a["action"] for a in unseen_app_actions(db)] == ["go", "urgent", "not-urgent", "dismiss"]
+        assert db.verify() == []
+        high = db.rebuild_index()
+        assert high == db.max_seq()
+
+    with running(tmp_path) as client, closing(Store(alpha.db_path)) as db, closing(Store(beta.db_path)) as other:
+        assert client.post(DECIDE, json=dict(reversed(go.items())), headers=auth).content == first.content
+        assert db.max_seq() == high and len(kicks.read_text().splitlines()) == 3
+        path = DECIDE.replace("alpha", "beta")
+        second, _ = write_access(client, "Other")
+        for url, data, headers in ((DECIDE, {**go, "action": "defer"}, auth), (path, go, auth), (DECIDE, go, second)):
+            reply = client.post(url, json=data, headers=headers)
+            assert reply.status_code == 409 and reply.json() == {"error": "request_conflict"}
+        for action, state in (("defer", "deferred"), ("undefer", "proposed"), ("no-go", "rejected")):
+            note = {} if action == "undefer" else {"note": "Not ready"}
+            data = decision(other.max_seq(), action, **note)
+            assert client.post(path, json=data, headers=auth).json()["state"] == state
+            assert other.events()[-1].actor == "human:app" and other.events()[-1].payload == {"note": note.get("note")}
+        assert other.verify() == []
+        registry = client_store.ClientStore()
+        with registry._connect() as conn:
+            conn.execute("UPDATE requests SET created='2000-01-01' WHERE operation='packet.go'")
+        expired = client.post(DECIDE, json=go, headers=auth)
+        assert expired.status_code == 410 and expired.json() == {"error": "request_expired"}
+        assert registry.set_write(device, False)
+        assert client.get("projects", headers=auth).status_code == 200
+        assert client.post(DECIDE, json=go, headers=auth).status_code == 403
+        assert registry.revoke(device)
+        assert client.post(DECIDE, json=go, headers=auth).status_code == 401
+        assert db.max_seq() == high
+
+
+def test_rebase_replays_the_request_after_real_git_push(handoffs, tmp_path, monkeypatch):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    commit_file(gh.repo, "base", "update")
+    git("push", "origin", "main", cwd=gh.repo)
+    monkeypatch.setenv("SM_ROOT", str(home.parent))
+    monkeypatch.setenv("PATH", f"{tmp_path}:" + os.environ["PATH"])
+    fake = tmp_path / "gh"
+    fake.write_text(f"""#!{sys.executable}
+import sys
+if sys.argv[1:3] == ["repo", "view"]:
+    print("https://gh/o/demo")
+elif sys.argv[1:3] == ["pr", "view"]:
+    print({json.dumps(gh.prs[0])!r})
+elif sys.argv[1:3] == ["pr", "comment"]:
+    with open({str(tmp_path / "comments")!r}, "a") as log:
+        print("comment", file=log)
+else:
+    sys.exit(1)
+""")
+    fake.chmod(0o755)
+    with running(tmp_path) as client:
+        auth, _ = write_access(client)
+        path = f"projects/instance/packets/{pid}/decision"
+        seq = core.store.max_seq()
+        assert client.post(path, json=decision(seq-1, "rebase"), headers=auth).json() == {"error": "stale_packet"}
+        data = decision(seq, "rebase", request_id="confirmed")
+        for _ in range(2):
+            assert client.post(path, json=data, headers=auth).json() == {
+                "state": "requested", "applied": True, "seq": seq + 1}
+        assert git("rev-parse", "HEAD^", cwd=core._packet(pid)["worktree"]).strip() == gh.head("main")
+        assert (tmp_path / "comments").read_text().splitlines() == ["comment"]
+        request, = core.store.events(kinds=["pr_rebase_requested"])
+        assert request.actor == "human:app" and core.store.verify() == []
+
+
+def test_review_over_loopback(mini, tmp_path):
+    cfg, _ = mini
+    with config.edit_config(cfg.instance_dir / "config.toml") as doc:
+        doc.setdefault("policy", {})["shape_on_request"] = False
+    with closing(Store(cfg.db_path)) as db, running(tmp_path) as client:
+        client.headers.update(write_access(client)[0])
+        original = db.query_one("SELECT id FROM handins")[0]
+        second = receive_handin(db, "New", "test", b"body", [], [])
+        third = receive_handin(db, "Third", "test", b"body", [], [])
+        seq = db.max_seq()
+        for ident, action, fields in ((original, "accept", {}), (second, "accept", {"summary": "Clarified"}),
+                                       (third, "dismiss", {"reason": "Duplicate"})):
+            path = f"projects/alpha/handins/{ident}/review"
+            data = {"request_id": ident, "confirmed": True, "action": action, **fields}
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(lambda _: client.post(path, json=data), range(2)))
+            assert all(r.status_code == 200 for r in results) and results[0].json() == results[1].json()
+            result = results[0].json()
+            assert result["applied"] and result["seq"] == seq + 1
+            seq += 1
+            assert db.events()[-1].actor == "human:app"
+            if action == "accept":
+                assert result["item_id"] == db.events()[-1].subject and result["state"] == "accepted"
+                assert db.events()[-1].payload["text"] == fields.get("summary", "alpha hand-in")
+            else:
+                assert result["state"] == "dismissed" and db.events()[-1].payload["reason"] == "Duplicate"
+            conflict = client.post(path, json={**data, "request_id": ident + "-again"})
+            assert conflict.status_code == 409 and conflict.json()["error"] == "handin_reviewed"
+        assert db.events(after=seq-3)[0].payload["labels"] == ["tag"]
+        assert db.verify() == [] and db.max_seq() == seq
+
+
+def test_settings_loopback_stream_stale_and_no_duplicate_restart(mini, tmp_path, monkeypatch):
+    cfg, _ = mini
+    path = cfg.instance_dir / "config.toml"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    jobs = tmp_path / "Library/LaunchAgents"
+    jobs.mkdir(parents=True)
+    (jobs / (launchd.job_label(cfg.instance_dir, "serve") + ".plist")).touch()
+    fake = tmp_path / "launchctl"
+    kicks = tmp_path / "kicks"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> "{kicks}"\necho private-launchctl-error >&2\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:" + os.environ["PATH"])
+    with running(tmp_path) as client:
+        reader = login(client, "Reader")
+        auth, device = write_access(client)
+        client.headers.update(auth)
+        data = batch(client, restart=True)
+        with client.stream("GET", "updates", headers=reader) as stream:
+            lines = stream.iter_lines()
+            baseline = event(lines)[2]["projects"][0]
+            with ThreadPoolExecutor(2) as pool:
+                replies = list(pool.map(lambda _: client.post(SETTINGS, json=data), range(2)))
+            result = {"changed": True, "saved": True, "restart": "failed", "notification": "succeeded"}
+            assert all(r.status_code == 200 and r.json() == result for r in replies)
+            assert replies[0].content == replies[1].content
+            assert event(lines)[2] == [baseline]  # Settings-only update at the same project sequence.
+        assert config.load(path).handoff_lanes == 3
+        stale = client.post(SETTINGS, json={**data, "request_id": "stale"})
+        assert stale.status_code == 409 and stale.json() == {"error": "stale_revision"}
+        assert client.post(SETTINGS, json={**data, "restart": False}).json() == {"error": "request_conflict"}
+        other, _ = write_access(client, "Another writer")
+        assert client.post(SETTINGS, json=data, headers=other).json() == {"error": "request_conflict"}
+        reuse = decision(baseline["through_seq"], request_id=data["request_id"])
+        assert client.post(DECIDE, json=reuse).json() == {"error": "request_conflict"}
+        with client_store.ClientStore()._connect() as db:
+            row = db.execute("SELECT * FROM requests WHERE operation='settings' ORDER BY created").fetchone()
+            assert row["device"] == device and json.loads(row["settings"])["body"] == result
+        with config.edit_config(path) as doc:
+            doc["policy"]["handoff_lanes"] = 4
+    with running(tmp_path) as client:
+        assert client.post(SETTINGS, json=data, headers=auth).json() == result
+        assert config.load(path).handoff_lanes == 4
+        assert len(kicks.read_text().splitlines()) == 1 and "-k" in kicks.read_text()
+    assert "private-launchctl-error" not in (tmp_path / "logs").read_text()
+
+
+def test_settings_use_public_rules_and_restart_outside_the_lock(mini, app, monkeypatch):
+    cfg, _ = mini
+    home = cfg.instance_dir
+    path = home / "config.toml"
+    before = path.read_bytes()
+    called = []
+
+    def restart(homes, *, quiet):
+        with config.lock_config_directory(home, wait=False):
+            called.append((homes, config.load(path).merge_policy, quiet))
+        return 0
+
+    monkeypatch.setattr(launchd, "job_installed", lambda *_: True)
+    monkeypatch.setattr(server_restart, "restart_servers", restart)
+    data = batch(app, restart=True)
+    for i, edits in enumerate([{}, {"roles.chief": {"value": cfg.tokens["chief"]}},
+                               {"server.port": {"value": "1234"}}, {"policy.handoff_lanes": {"value": 1}},
+                               {"policy.handoff_lanes": {"clear": 1}},
+                               {**data["edits"], "project.merge_policy": {"value": "auto"}}]):
+        reply = app.post(SETTINGS, json={**data, "edits": edits, "request_id": str(i)})
+        assert reply.status_code == 400 and reply.json() == {"error": "invalid_request"}
+        assert path.read_bytes() == before and not called
+
+    data["edits"] = {"policy.handoff_lanes": {"value": "1"}, "project.merge_policy": {"value": "auto"}}
+    assert app.post(SETTINGS, json=data).json()["restart"] == "succeeded"
+    assert app.post(SETTINGS, json=data).json()["restart"] == "succeeded"
+    noop = batch(app, request_id="apply", restart=True, edits=data["edits"])
+    for _ in range(2):
+        assert app.post(SETTINGS, json=noop).json() == {"saved": True, "changed": False, "restart": "succeeded"}
+    assert called == [([home.resolve()], "auto", True)] * 2
+
+
+# Kill a real server with no unwinding, before/after rename and during a restart.
+CRASH = """
+import os, sys
+from pathlib import Path
+from shape_manipulator import client_service, launchd, server_restart
+
+stage = sys.argv[1]
+rename = os.replace
+def replace(source, dest):
+    if Path(dest).name == "config.toml" and stage == "before":
+        os._exit(20)
+    rename(source, dest)
+    if Path(dest).name == "config.toml" and stage == "after":
+        os._exit(21)
+
+def restart(homes, **options):
+    (homes[0] / "restarted").touch()
+    os._exit(22)
+
+os.replace = replace
+launchd.job_installed = lambda *_: True
+server_restart.restart_servers = restart
+client_service.serve(client_service.settings())
+"""
+
+
+@pytest.mark.parametrize("stage", ["before", "after", "later-edit", "restart"])
+def test_interrupted_settings_save_is_discoverable_without_redelivery(mini, tmp_path, stage):
+    cfg, _ = mini
+    path = cfg.instance_dir / "config.toml"
+    original = path.read_bytes()
+    with running(tmp_path, launcher=["-c", CRASH, "after" if stage == "later-edit" else stage]) as client:
+        auth, _ = write_access(client)
+        client.headers.update(auth)
+        data = batch(client, restart=True)
+        with pytest.raises(httpx.RemoteProtocolError):
+            client.post(SETTINGS, json=data)
+    assert (cfg.instance_dir / "restarted").exists() == (stage == "restart")
+    assert (path.read_bytes() == original) == (stage == "before")
+    if stage in ("later-edit", "restart"):
+        with config.edit_config(path) as doc:
+            doc["policy"]["handoff_lanes"] = 4
+    saved = path.stat()
+    with running(tmp_path) as client:
+        for _ in range(2):
+            response = client.post(SETTINGS, json=data, headers=auth)
+            result = response.json()
+            if stage in ("before", "later-edit"):
+                assert response.status_code == 409
+                assert result["error"] == ("save_interrupted" if stage == "before" else "save_unknown")
+                assert result["saved"] is (False if stage == "before" else None)
+            else:
+                assert response.status_code == 200 and result["saved"] and result["changed"]
+            assert result["restart"] == ("unknown" if stage == "restart" else "not_started")
+            assert path.stat().st_ino == saved.st_ino
+            assert path.stat().st_mtime_ns == saved.st_mtime_ns
+
+
+def test_admission_rechecks_access_after_slow_validation_and_isolates_projects(mini, app, monkeypatch):
+    alpha, beta = mini
+    entered, release = Event(), Event()
+    real = settings_batch.stage_batch
+    data = batch(app)
+    path = alpha.instance_dir / "config.toml"
+    original = path.read_bytes()
+
+    def slow(*args, **kwargs):
+        real(*args, **kwargs)
+        entered.set()
+        assert release.wait(10)
+
+    monkeypatch.setattr(settings_batch, "stage_batch", slow)
+    with ThreadPoolExecutor(4) as pool:
+        save = pool.submit(app.post, SETTINGS, json=data)
+        assert entered.wait(3)
+        try:
+            # No registry, event-loop or other-project lock during validation.
+            read = pool.submit(app.get, "projects/beta/snapshot")
+            seq = read.result(timeout=3).json()["through_seq"]
+            other = pool.submit(app.post, DECIDE.replace("alpha", "beta"), json=decision(seq))
+            assert other.result(timeout=3).json()["state"] == "approved"
+            assert app.get(SETTINGS).json()["revision"] == data["revision"]
+            assert client_store.ClientStore().set_write(app.device, False)
+        finally:
+            release.set()
+        assert save.result(timeout=3).status_code == 403
+    assert path.read_bytes() == original
+
+
+def test_project_writer_wait_rechecks_revocation(mini, app, monkeypatch):
+    alpha, _ = mini
+    opened = Event()
+    init = Store.__init__
+
+    def opening(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        if kwargs.get("initialize") is False:
+            opened.set()
+
+    monkeypatch.setattr(Store, "__init__", opening)
+    with closing(Store(alpha.db_path)) as db, ThreadPoolExecutor(2) as pool:
+        with db.transaction():
+            seq = db.max_seq()
+            pending = pool.submit(app.post, DECIDE, json=decision(seq))
+            assert opened.wait(2)
+            assert client_store.ClientStore().revoke(app.device)
+        assert pending.result(timeout=3).status_code == 401
+        assert db.max_seq() == seq
+
+
+def test_stale_writes_replay_and_a_failed_receipt_rolls_back_the_action(mini, app):
+    cfg, _ = mini
+    with closing(Store(cfg.db_path)) as db:
+        before = db.max_seq()
+        db.append("packet_revised", actor="shaper", subject="pkt_open", payload={"body_md": "Changed"})
+        for seq in (before, db.max_seq() + 1):
+            stale = app.post(DECIDE, json=decision(seq, request_id=str(seq)))
+            assert stale.status_code == 409 and stale.json() == {"error": "stale_packet"}
+        data = decision(db.max_seq())
+        db.conn.execute("""CREATE TRIGGER fail BEFORE INSERT ON client_receipts
+                           BEGIN SELECT RAISE(ABORT, 'secret diagnostic'); END""")
+        result = app.post(DECIDE, json=data)
+        assert result.status_code == 503 and result.json() == {"error": "project_unavailable"}
+        db.conn.execute("DROP TRIGGER fail")
+        assert app.post(DECIDE, json=data).json() == {"error": "receipt_missing"}
+        assert db.max_seq() == before + 1 and not db.events(kinds=["packet_go"])
+        db.append("sync_due", actor="clock", subject="")  # Unrelated changes are fine.
+        assert app.post(DECIDE, json=decision(before + 1, request_id="fresh")).json()["state"] == "approved"
+        assert app.post(DECIDE, json=decision(before, request_id=str(before))).json() == {"error": "stale_packet"}
+        assert db.verify() == []
+
+
+def test_strict_routes_and_private_inputs(mini, app):
+    cfg, _ = mini
+    with closing(Store(cfg.db_path)) as db:
+        seq = db.max_seq()
+        data = decision(seq)
+        for fields in ({"confirmed": 1}, {"confirmed": False}, {"request_id": ""}, {"request_id": 1},
+                       {"seen_through": None}, {"seen_through": True}, {"seen_through": -1},
+                       {"action": "discuss"}, {"action": "before"}, {"action": "service_deploy"},
+                       {"agent": "chief"}, {"execution": "handoff"}, {"note": "on go"},
+                       {"action": "defer", "note": cfg.tokens["chief"]},
+                       {"action": "defer", "note": app.headers["Authorization"]}):
+            result = app.post(DECIDE, json={**data, **fields})
+            assert result.status_code == 400 and result.json() == {"error": "invalid_request"}
+        for field in ("request_id", "confirmed", "seen_through"):
+            assert app.post(DECIDE, json={k: v for k, v in data.items() if k != field}).status_code == 400
+        assert app.post(DECIDE, content=b"{}").status_code == 415
+        for raw in (b"{", b'{"action":"go","action":"defer"}', b'{"f":NaN}', b'{"f":"\\udfff"}'):
+            assert app.post(DECIDE, content=raw, headers={"Content-Type": "application/json"}).status_code == 400
+        assert app.post(DECIDE, json={**data, "padding": "x"*65536}).status_code == 413
+        assert app.post(DECIDE, json=data, headers={"Origin": "null"}).status_code == 403
+        assert app.post(DECIDE, json=data, headers={"Authorization": "Bearer " + cfg.tokens["chief"]}).status_code == 401
+        assert app.post("projects/alpha/call", json=data).status_code == 405
+        assert app.post(DECIDE + "?action=go", json=data).status_code == 400
+        assert app.post(DECIDE.replace("alpha", "al"), json=data).status_code == 404
+        assert app.post(DECIDE.replace("pkt_open", "open"), json=data).status_code == 405
+        assert app.post(SETTINGS, json=batch(app, restart="yes")).status_code == 400
+        handin = db.query_one("SELECT id FROM handins")[0]
+        url = f"projects/alpha/handins/{handin}/review"
+        for fields in ({"action": "dismiss"}, {"action": "dismiss", "reason": " "},
+                       {"action": "accept", "summary": 42}, {"action": "accept", "reason": "do it"}):
+            assert app.post(url, json={"confirmed": True, "request_id": "review", **fields}).status_code == 400
+        assert db.max_seq() == seq and not (cfg.instance_dir / "commands.jsonl").exists()
+    for path in client_store.directory().glob("*db*"):
+        assert app.headers["Authorization"].split()[1].encode() not in path.read_bytes()
+        assert all(t.encode() not in path.read_bytes() for t in cfg.tokens.values())
+
+
+def test_unavailable_project_on_write_never_recreates_store(mini, app):
+    alpha, beta = mini
+    data = batch(app)
+    with config.lock_config_directory(alpha.instance_dir):
+        assert app.post(SETTINGS, json=data).status_code == 503
+    alpha.db_path.unlink()
+    for url, body in ((DECIDE, decision(5)), (SETTINGS, data)):
+        reply = app.post(url, json=body)
+        assert reply.status_code == 503 and reply.json() == {"error": "project_unavailable"}
+    assert not alpha.db_path.exists()
+    path = beta.instance_dir / "config.toml"
+    path.write_text("invalid private TOML")
+    assert app.post(DECIDE.replace("alpha", "beta"), json=decision(5)).json() == {"error": "project_unavailable"}
+
+
+def test_wake_sees_committed_acceptance_only_once(mini, app, monkeypatch):
+    cfg, _ = mini
+    wakes = []
+    with closing(Store(cfg.db_path)) as observer:
+        def wake(store, current, home):
+            wakes.append((home, observer.events()[-1].kind, observer.query_one(
+                "SELECT device FROM client_receipts")[0]))
+
+        monkeypatch.setattr(agents, "wake_shaper", wake)
+        ident = observer.query_one("SELECT id FROM handins")[0]
+        path = f"projects/alpha/handins/{ident}/review"
+        data = {"request_id": "accept", "confirmed": True, "action": "accept"}
+        first = app.post(path, json=data)
+        assert first.status_code == 200 and app.post(path, json=data).content == first.content
+        assert wakes == [(cfg.instance_dir, "item_added", app.device)]
+
+
+def test_replaced_project_cannot_replay_a_lost_receipt_as_new_work(mini, app):
+    cfg, _ = mini
+    data = decision(app.get("projects/alpha/snapshot").json()["through_seq"])
+    assert app.post(DECIDE, json=data).json()["state"] == "approved"
+    cfg.db_path.rename(cfg.db_path.with_suffix(".old"))
+    with closing(Store(cfg.db_path)) as empty:
+        empty.append("packet_proposed", actor="shaper", subject="pkt_open")
+        for _ in range(data["seen_through"] - 1):
+            empty.append("sync_due", actor="clock", subject="")
+        assert app.post(DECIDE, json=data).json() == {"error": "receipt_missing"}
+        assert not empty.events(kinds=["packet_go"])

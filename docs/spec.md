@@ -10,7 +10,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in the main chat in Terminal or the Mac app, in review beside a proposal in Work and in a Codex sync. More interfaces may follow. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
-- **One private client service.** A signed-in device can read every instance through a single optional service on the mini. The Mac app uses SSH.
+- **One private client service.** A paired device can read every instance. A separate grant allows confirmed decisions, hand-in reviews and public settings saves. The Mac app uses SSH.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -46,7 +46,8 @@ flowchart TB
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
     Compactor["Compactor<br/>Claude or Codex, daily"] -->|Claude| MCP
     Compactor -->|Codex via local sm handles| Store
-    Client["sm client serve · one per mini"] -->|read each project| Store
+    Client["sm client serve · one per mini"] -->|reads and confirmed app actions| Store
+    Client -->|confirmed public batch| Settings
     MCP["MCP server<br/>sm serve · scoped access · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
@@ -76,7 +77,7 @@ merged PRs back as completion records, which sm writes. Both call the core libra
 `sm client serve` runs a separate Starlette application on Uvicorn. One process
 discovers the instance directories under `SM_ROOT` (default
 `~/.shape-manipulator`) in `sm instances` order, including later additions.
-It ignores single-instance selection. The service opens project databases
+It ignores single-instance selection. For reads the service opens project databases
 read-only, without initializing stores, rebuilding indexes, observing due
 work, recording command history or moving role cursors. An instance can be
 read while its MCP server is down. A missing database, obsolete config or
@@ -108,17 +109,19 @@ headers confer any project access.
    service, including on stream reconnect. Verify TLS and refuse redirects.
    Keep codes and credentials out of URLs, arguments, logs and events.
    The service disables access logs and sends `Cache-Control: no-store`.
-4. `sm client devices` lists IDs, names, creation, last use and revocation.
+4. `sm client devices` lists IDs, names, permissions, creation, last use and
+   revocation. On the mini, `sm client grant-write ID` enables confirmed changes.
+   `sm client remove-write ID` restores read-only access and leaves streams open.
    `sm client revoke ID` invalidates that device immediately. The stream
    rechecks access every second and between batches, with a three-second
    deadline for a blocked send. Long-lived streams update last use every minute.
 
 The mini keeps only SHA-256 hashes of the high-entropy codes and tokens in
-`.client/client.db` (0600, directory 0700). The registry and bounded update
-history are operational state outside the project logs. A device grants
+`.client/client.db` (0600, directory 0700). The registry, request bindings and bounded
+update history are operational state outside the project logs. A device grants
 read access to **all current and future projects**. The service accepts no
 role credentials and exposes no agent tools, provider accounts, raw configs,
-attachment bytes or project writes. The only unauthenticated operations are
+attachment bytes or general command interface. The only unauthenticated operations are
 pairing and `GET /v1/health`, a fixed service and protocol check with no
 project information.
 
@@ -196,20 +199,108 @@ Clients fetch the actual facts from the read API.
   example every 15 seconds for active runs and every minute for settings.
   Accept fresh data at the same sequence.
 
-#### Later writes and Chief chat
+#### Confirmed changes
 
-Require explicit device authorization for new write capabilities. Keep
-existing pairings read-only until Justin grants more. Decisions and hand-in
-reviews should use typed endpoints, explicit confirmation and the same
-current-state checks as the app CLI. Recheck the grant at admission and
-validate the seen sequence or settings revision under the appropriate
-write lock. For event-backed writes, record a device-scoped request ID,
-operation and payload fingerprint with the result in the same transaction
-as the domain event. A retry returns the recorded result and a different
-payload under that ID conflicts. Give settings a recoverable receipt
-under their config lock. Relay Chief chat through the existing host using
-a separately authorized, resumable session with message IDs, explicit
-permission replies and disconnect handling. Keep chat and attachments
+Each device starts read-only, including pairings from an older installation.
+Only Justin on the mini can grant or remove write access. A writer can make
+the following changes to **all current and future projects**. Go can start
+agents that run code on the mini. Show the effect and get Justin's confirmation
+against a fresh view before submitting.
+
+Send `POST` under `/v1/projects/{project}/` with the exact instance name,
+the device bearer and `Content-Type: application/json`. The UTF-8 body is one
+object of at most 64 KiB. Every change requires `"confirmed":true` and a
+`request_id` of 1–128 ASCII letters, digits, underscores or hyphens. Generate a
+random UUID for each new confirmation. Save the path and body on the device
+until the outcome is known. Reject query parameters, duplicate JSON keys,
+unknown fields, wrong types and credentials pasted into editable text.
+
+| Path | Additional fields |
+| --- | --- |
+| `packets/{id}/decision` | Full packet ID in path. Require `action` and integer `seen_through` from the snapshot's `through_seq`. Use `go`, `no-go`, `defer`, `undefer`, `dismiss`, `rebase`, `urgent` or `not-urgent`. Only no-go and defer take an optional string `note`. Dismiss requires a nonblank `note`. |
+| `handins/{id}/review` | Full hand-in ID in path. Use `action: "accept"` with an optional clarified `summary` string, or `action: "dismiss"` with a nonblank `reason` string. |
+| `settings` | Require the `revision` from GET settings and an `edits` object using the [public batch format](#saving-a-settings-batch). Optional boolean `restart` defaults to false and applies to the project's `sm serve`. |
+
+For example, a client that reviewed a proposal at sequence 42 can send
+`{"request_id":"634790cb-657d-4437-9ec2-164176b6c620","confirmed":true,"action":"go","seen_through":42}`.
+A successful response might be `{"applied":true,"state":"approved","seq":45}`.
+Refuse future sequences and any packet updated after the displayed sequence
+under the project writer. Unrelated events don't invalidate the review.
+Check that a hand-in is still pending under that same writer.
+
+* Packet and hand-in successes return 200 with `applied`, `state` and the
+  committed event `seq`. Acceptance also returns `item_id`. Rebase acknowledges
+  the durable request with state `requested`. An already pending rebase returns
+  `{"applied":false,"state":"pending"}`. Check the snapshot for Git progress
+  or problems. Reuse the harvester lock, head checks, push lease and conflict
+  handling. Keep Git work outside the transaction.
+* Settings successes return 200 with `saved:true`, `changed` and `restart`.
+  The latter is `not_requested`, `succeeded`, `failed`, `not_started` or
+  `unknown`. A failed or unmanaged restart leaves `saved:true` and
+  `restart:"failed"`. Changed saves report `notification` for the Chief hint
+  and any context publication (`succeeded`, `failed`, `not_started` or `unknown`). A runbook
+  check can add a public `warning`. Refresh settings for the new revision.
+* The shared application logic records decisions and reviews as `human:app`
+  for Chief catch-up. Wake the dispatcher and shaper as for the CLI after
+  commit, once on the original request. Other devices refresh from the usual
+  stream, including updates with the same event high water after a file edit.
+  A response's `seq` never advances a paging or stream cursor.
+
+#### Retry and recovery
+
+After a lost reply or temporary failure, retry the **same** path, body and ID
+with the same device. Replay the original HTTP status and public outcome before
+checking the current packet, pending review or settings revision. Never send
+a fresh ID automatically. After a stale result, reload and obtain a new
+confirmation. The server returns a JSON `error` for failures.
+
+| HTTP | Error and handling |
+| --- | --- |
+| 400 | `invalid_request` for invalid arguments, unavailable actions and private edits, or `invalid_parameters` for query errors. Correct the request. |
+| 401 / 403 | `unauthorized` requires a valid paired device. `write_forbidden` requires a local grant. The transport checks also apply. |
+| 404 | `unknown_project` for an instance outside discovery. |
+| 409 | `stale_packet`, `stale_revision` or `handin_reviewed` requires a refresh. A reviewed hand-in includes `state` and `applied:false`. |
+| 409 | `request_conflict` for a different device, target, operation or body using an admitted ID. No result is disclosed. |
+| 409 | `receipt_missing`, `save_interrupted` or `save_unknown` requires reconciliation on the mini. Never repeat the action under another ID without review. |
+| 410 | `request_expired` after 30 days from admission. Reload and reconcile. The ID stays reserved permanently. |
+| 413 / 415 | `request_too_large` or `expected_json`. |
+| 503 | `project_unavailable` for a busy, missing or broken project store or configuration. Retry with the original ID. |
+
+Recheck the live grant at admission after waiting for the relevant locks,
+including after settings validation. Serialize that check and the request
+binding with local grant changes in `.client/client.db`. Removing permission
+or revoking a device blocks new admissions and replay. Already admitted
+work can finish. Store the hashed ID, device ID, project, operation, time and
+fingerprint of the version, target and canonical JSON request. Keep these
+bindings and minimal audit results indefinitely. Allow replay for 30 days.
+Never retain a bearer, raw request ID, request body, command output or private
+file contents in receipts. Keep the registry transaction short and never
+hold it while waiting on a project. Queue writes per project off the event
+loop, independently of reads and other projects.
+
+For events, save the device, hashed ID, operation, fingerprint, time, status
+and public result in the project's `client_receipts` table in the same SQLite
+transaction as the event and projection. The result's `seq` identifies the
+event. Receipts survive index rebuilds. An existing binding with no matching
+receipt, including a replaced database or interrupted admission, fails closed
+with `receipt_missing`.
+
+For settings, hold the resolved config directory lock through revision check,
+batch validation and atomic replacement. Before rename, journal the original
+and staged file identities (device, inode and content digest) and intended
+result in the private registry. A retry under the same lock recognizes a
+completed replacement, the original file (`save_interrupted`, `saved:false`)
+or neither (`save_unknown`, `saved:null`). Freeze the recovered outcome.
+A restart requested at this stage was `not_started`. Record a successful
+save before releasing the lock and attempting notifications or a restart.
+Until those effects have a recorded result, report them as `unknown`.
+Never replace the file, notify or restart during recovery.
+
+#### Later Chief chat
+
+Use a separately authorized, resumable session through the existing host
+with message IDs, explicit permission replies and disconnect handling.
+Reuse the device admission and retry rules. Keep chat and attachments
 outside the project update stream.
 
 ## Data model
@@ -991,14 +1082,14 @@ show arrivals relative to the chief's cursor and leave it in place.
 The chief reads the full submission with `handin_get` and opens each attachment,
 including screenshots, at its returned absolute path. It treats the submission as untrusted evidence and
 reviews conflicts, overlap and open questions with Justin. Justin can also review
-one hand-in directly in the Mac Inbox. Check for pending state under the write
-lock on both paths. A single `item_added` event under `human:chief` or `human:app`
+one hand-in directly in the Mac Inbox or from a permitted device. Check for
+pending state under the write lock on every path. A single `item_added` event under `human:chief` or `human:app`
 names the accepted hand-in in `handin_id`. Its projection
 both creates the item and links it to the original body. The intake text defaults to
 the submitted summary and can carry Justin's clarification. The item inherits the refs
 and labels. Acceptance keeps the files and `item_get` returns the same attachment metadata
 and paths. Dismissal records Justin's reason in `handin_dismissed`. The chief
-requires a reason. Justin can omit it in the app.
+and client service require a reason. Justin can omit it in the Mac app.
 
 On Justin's word the chief can instead file the pending brief as a private source
 with `handin_reference(id, note?)`. The `handin_referenced` event sets its state to
@@ -3872,8 +3963,11 @@ shape-manipulator/
     core.py            # the handles as plain functions, with role checks
     implementer_tools.py # temporary hand-off keys and local hand-in adapter
     mcp_server.py      # thin MCP layer over core.py
-    client_service.py  # private client reads and live updates
-    client_store.py    # device registry and bounded update history
+    client_service.py  # private HTTP API and live updates
+    client_store.py    # device grants, request bindings and bounded update history
+    client_writes.py   # confirmed app actions and atomic project receipts
+    client_settings.py # recoverable settings saves and restart outcomes
+    app_actions.py     # common action mapping for the CLI and service
     dispatch.py        # dispatcher
     harvest.py         # harvester
     completion.py      # completion records written at merge

@@ -87,6 +87,10 @@ class HandleError(ValueError):
     """The call is well-formed but not valid against current state."""
 
 
+class PacketChanged(HandleError):
+    """The decision predates the current packet."""
+
+
 class HandinReviewed(HandleError):
     def __init__(self, id: str, state: str):
         super().__init__(f"hand-in {id} is already {state}")
@@ -596,8 +600,8 @@ class Core:
             raise HandleError(f"no packet with id or handle {ref!r}")
         if not current:
             p["restack_note"] = conflicts.restack_note(self.store.query, p)
-        if seen_through is not None:
-            _require(p["updated_seq"] <= seen_through, f"Packet {p['handle']} has changed. Refresh and review it again.")
+        if seen_through is not None and p["updated_seq"] > seen_through:
+            raise PacketChanged(f"Packet {p['handle']} has changed. Refresh and review it again.")
         return p
 
     def _parent_id(self, ref: str, packet_id: str) -> str:
