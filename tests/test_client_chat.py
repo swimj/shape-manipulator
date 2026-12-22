@@ -1,9 +1,25 @@
 """Chief through the private client service and the SSH relay on a disposable mini."""
 
-import pytest
+import asyncio
+import base64
+import io
+import json
+import os
+import re
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from uuid import uuid4
 
-from shape_manipulator import cli, client_store
-from test_client_service import command
+import httpx
+import pytest
+from PIL import Image
+
+from shape_manipulator import chief_attach as wire, chief_reads, chief_uploads, cli, client_service, client_store, launchd
+from test_chief_host import Client, binary, detached, instance, wait_for
+from test_client_service import command, event, login, running
+from test_client_writes import unread_reply
 
 
 def test_chat_grant_is_independent_and_does_not_revive_old_connections(capsys):
@@ -34,3 +50,382 @@ def test_chat_grant_is_independent_and_does_not_revive_old_connections(capsys):
     command(capsys, "client", "revoke", ident)
     assert not store.devices()[0]["can_chat"]
     assert cli.main(["client", "grant-chat", ident]) == 2
+
+
+CHAT = "projects/demo/chat"
+ATTACH = CHAT + "/attach"
+DELIVERED = {"delivered": True}
+
+
+@pytest.fixture
+def mini(instance, detached, tmp_path, monkeypatch):
+    cfg, home = instance
+    monkeypatch.setenv("SM_ROOT", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{tmp_path}:" + os.environ["PATH"])
+    # Only a kickstart through this disposable scheduler can start the test host.
+    fake = tmp_path / "launchctl"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> "{tmp_path}/kicks"\n')
+    fake.chmod(0o755)
+    return cfg, home, detached[1]
+
+
+def grant(client, name="phone"):
+    auth = login(client, name)
+    store = client_store.ClientStore()
+    device = next(d["id"] for d in store.devices() if d["name"] == name)
+    assert store.set_chat(device, True)
+    return auth, device
+
+
+class Stream:
+    def __init__(self, response):
+        assert response.status_code == 200, response.read()
+        assert response.headers["cache-control"] == "no-store"
+        self.lines = response.iter_lines()
+        hello = self.read("attached")
+        self.control = {key: hello[key] for key in ("stream", "lease")}
+        self.stream = hello["stream"]
+
+    def read(self, kind=None):
+        line = next(line for line in self.lines if line.startswith("data: "))
+        assert not any(s in line for s in ("private@example", "never on wire", "synthetic-secret",
+                                            "apiKeySource", "Claude Pro", "grant", ".claude/uploads/"))
+        frame = json.loads(line[6:])
+        assert kind is None or frame["type"] == kind, frame
+        return frame
+
+    def through(self, kind):
+        frames = []
+        while True:
+            frames.append(self.read())
+            if frames[-1]["type"] == kind:
+                return frames
+
+
+@contextmanager
+def attach(client, auth, mode, **fields):
+    with client.stream("POST", ATTACH, json={"mode": mode, **fields}, headers=auth) as response:
+        yield Stream(response)
+
+
+def serve(mini):
+    _, home, spawn = mini
+    host = spawn("--serve")
+    wait_for(lambda: (home / wire.SOCKET).is_socket() or host.poll() is not None)
+    assert host.poll() is None
+    return host
+
+
+def test_client_launch_drop_resume_and_answer(mini, tmp_path, binary):
+    _, home, spawn = mini
+    store = client_store.ClientStore()
+    kicks = tmp_path / "kicks"
+
+    def scheduler():
+        wait_for(kicks.exists)
+        assert kicks.read_text().strip() == f"kickstart gui/{os.getuid()}/{launchd.job_label(home, 'chief-host')}"
+        return serve(mini)
+
+    with running(tmp_path) as client, ThreadPoolExecutor() as pool:
+        phone, device = grant(client)
+        reader = login(client, "laptop")
+        assert client.get(CHAT, headers=phone).json() == {"type": "status", "running": False}
+        assert client.get(CHAT).status_code == 401
+        assert client.get(CHAT, headers=reader).status_code == 403
+        assert client.post(ATTACH, json={"mode": "start"}, headers=reader).status_code == 403
+        assert client.get("projects/de/chat", headers=phone).status_code == 404
+        follow = {"mode": "follow", "stream": str(uuid4())}
+        assert client.post(ATTACH, json=follow, headers=phone).status_code == 409
+        assert not kicks.exists() and not (home / wire.SOCKET).exists()
+        job = pool.submit(scheduler)
+        with attach(client, phone, "start") as chat:
+            host = job.result(timeout=10)
+            chat.read("caught_up")
+            sid = chat.read("ready")["session"]
+            assert client.post(CHAT + "/renew", json=chat.control, headers=phone).json() == {"renewed": True}
+            data = {**chat.control, "request_id": "first-send", "text": "wait"}
+            assert client.post(CHAT + "/message", json=data, headers=reader).status_code == 403
+            with unread_reply(client, CHAT + "/message", phone, data):
+                assert chat.read("user")["text"] == "wait"
+                after = chat.read("init")["seq"]
+            assert client.post(CHAT + "/message", json=data, headers=phone).json() == DELIVERED
+        wait_for(lambda: not wire.query(home, "status")["attached"])
+        binary.with_name("go").touch()
+        wait_for(lambda: wire.query(home, "status")["pending"] == 1)
+    # The host (with a pending permission) outlives the HTTP process.
+    with running(tmp_path) as client:
+        status = client.get(CHAT, headers=phone).json()
+        assert status["busy"] and status["session"] == sid and status["stream"] == chat.stream
+        assert client.post(CHAT + "/message", json=data, headers=phone).json() == DELIVERED
+        with attach(client, phone, "reconnect", stream=chat.stream, after=after) as second:
+            reply = second.through("caught_up")
+            assert [f["seq"] for f in reply[:-1]] == [after + 1, after + 2]
+            assert [f["text"] for f in reply if f["type"] == "text"] == ["checking."]
+            question, = [f for f in reply if f["type"] == "permission"]
+            cursor = reply[-1]["through"]
+        assert not binary.with_name("answer").exists()
+        with attach(client, phone, "follow", stream=chat.stream, after=cursor) as last:
+            assert last.read("permission") == {k: v for k, v in question.items() if k != "seq"}
+            assert last.read("caught_up")["through"] == cursor
+            answer = {**last.control, "id": question["id"], "request_id": "answer", "allow": True}
+            post = lambda **edits: client.post(CHAT + "/permission", headers=phone, json={**answer, **edits})
+            assert post(id=str(uuid4()), request_id="wrong").json() == {"error": "permission_gone"}
+            assert not binary.with_name("answer").exists()
+            with unread_reply(client, CHAT + "/permission", phone, answer):
+                end = last.through("end")
+            assert post().json() == DELIVERED
+            assert post(allow=False).json() == {"error": "request_conflict"}
+            assert post(request_id="late").json() == {"error": "permission_gone"}
+            assert [f["text"] for f in end if f["type"] == "text"] == ["allow."]
+            assert binary.with_name("answer").read_text() == "allow"
+            stop = {**last.control, "request_id": "done"}
+            assert client.post(CHAT + "/stop", json=stop, headers=phone).json() == DELIVERED
+            assert last.through("ended")[-1]["session"] == sid
+        assert host.wait(timeout=8) == 0
+        assert client.post(CHAT + "/stop", json=stop, headers=phone).json() == DELIVERED
+        assert client.get(CHAT, headers=phone).json() == {
+            "type": "status", "running": False, "stream": chat.stream, "session": sid}
+        assert store.set_chat(device, False)
+        assert client.post(CHAT + "/message", json=data, headers=phone).status_code == 403
+    assert len(kicks.read_text().splitlines()) == 1
+
+
+def test_lease_transfers_between_devices_and_ssh(mini, tmp_path, monkeypatch, binary):
+    import sys
+    import test_chief_host
+
+    _, home, spawn = mini
+    with monkeypatch.context() as patch:
+        patch.setattr(test_chief_host, "HOST", [sys.executable, "-c", """
+from shape_manipulator import cli, chief_devices
+chief_devices.LEASE_SECONDS = 2
+raise SystemExit(cli.main())
+""", "chief-host"])
+        host = serve(mini)
+    with running(tmp_path) as client:
+        phone, _ = grant(client)
+        tablet, _ = grant(client, "tablet")
+
+        def post(auth, action, **data):
+            return client.post(CHAT + "/" + action, headers=auth, json=data).json()
+
+        with attach(client, phone, "start") as first:
+            first.through("ready")
+            stream = first.stream
+            message = {**first.control, "text": "fixture", "request_id": "msg"}
+            assert post(phone, "message", **message) == DELIVERED
+            prompt = first.through("permission")[-1]
+            assert post(tablet, "message", **message) == {"error": "request_conflict"}
+            assert post(tablet, "renew", **first.control) == {"error": "lease_lost"}
+            assert post(tablet, "attach", mode="follow", stream=stream) == {"error": "occupied"}
+            wait_for(lambda: client.get(CHAT, headers=tablet).json()["protected_seconds"] == 0)
+            assert post(tablet, "attach", mode="reconnect", stream=stream) == {"error": "occupied"}
+            with attach(client, tablet, "follow", stream=stream) as second:
+                first.read("taken_over")
+                frames = second.through("caught_up")
+                assert [f["text"] for f in frames if f["type"] == "user"] == ["fixture"]
+                assert prompt in frames
+                assert post(phone, "stop", **first.control, request_id="stale") == {"error": "lease_lost"}
+                assert not binary.with_name("answer").exists()
+                with attach(client, phone, "takeover", stream=stream, after=prompt["seq"]) as third:
+                    second.read("taken_over")
+                    assert third.read("permission")["id"] == prompt["id"]
+                    third.read("caught_up")
+                    ssh = Client(spawn("--reattach", "--stream", stream))
+                    third.read("taken_over")
+                    assert prompt in ssh.through("caught_up")
+                    assert post(phone, "permission", **third.control, id=prompt["id"], allow=True,
+                                request_id="old") == {"error": "lease_lost"}
+                    assert post(phone, "attach", mode="follow", stream=stream) == {"error": "occupied"}
+                    with attach(client, tablet, "takeover", stream=stream) as last:
+                        ssh.read("taken_over")
+                        assert prompt in last.through("caught_up")
+                        assert post(tablet, "permission", **last.control, id=prompt["id"], allow=False,
+                                    request_id="deny") == DELIVERED
+                        assert last.read("resolved")["id"] == prompt["id"]
+                        last.through("end")
+                        assert binary.with_name("answer").read_text() == "deny"
+                        assert post(tablet, "stop", **last.control, request_id="stop") == DELIVERED
+        assert host.wait(timeout=8) == 0
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_live_access_ends_without_answering(mini, tmp_path, binary, revoke):
+    _, home, spawn = mini
+    host = serve(mini)
+    store = client_store.ClientStore()
+    with running(tmp_path) as client:
+        phone, ident = grant(client)
+        with attach(client, phone, "start") as chat:
+            chat.through("ready")
+            assert client.post(CHAT + "/message", json={**chat.control, "request_id": "send", "text": "fixture"},
+                               headers=phone).json() == DELIVERED
+            question = chat.through("permission")[-1]
+            start = time.monotonic()
+            if revoke:
+                assert store.revoke(ident)
+            else:
+                assert store.set_chat(ident, False)
+            assert not any(chat.lines) and time.monotonic() - start < 4
+        assert client.get(CHAT, headers=phone).status_code == (401 if revoke else 403)
+        wait_for(lambda: not wire.query(home, "status")["attached"])
+        assert wire.query(home, "status")["pending"] == 1 and not binary.with_name("answer").exists()
+        ssh = Client(spawn("--reattach", "--if-detached", "--stream", chat.stream))
+        assert question in ssh.through("caught_up")
+        ssh.send("stop")
+        assert host.wait(timeout=8) == 0
+
+
+CRASH = """
+import os
+from shape_manipulator import client_service, client_store
+def die(*args):
+    os._exit(27)
+client_store.ClientStore.record_chat = die
+client_service.serve(client_service.settings())
+"""
+
+
+@pytest.mark.parametrize("lose_host", [False, True])
+def test_crash_between_host_acceptance_and_durable_ack(mini, tmp_path, binary, lose_host):
+    _, home, spawn = mini
+    host = serve(mini)
+    with running(tmp_path, launcher=["-c", CRASH]) as client:
+        auth, _ = grant(client)
+        with attach(client, auth, "start") as first:
+            sid = first.through("ready")[-1]["session"]
+            data = {**first.control, "request_id": "synthetic-msg-id", "text": "wait"}
+            with pytest.raises(httpx.RemoteProtocolError):
+                client.post(CHAT + "/message", json=data, headers=auth)
+    wait_for(lambda: wire.query(home, "status")["busy"])
+    if lose_host:
+        host.kill()
+        host.wait(timeout=5)
+    with running(tmp_path) as client:
+        status = client.get(CHAT, headers=auth).json()
+        assert status["session"] == sid and status["running"] is not lose_host
+        retry = client.post(CHAT + "/message", json=data, headers=auth)
+        changed = client.post(CHAT + "/message", json={**data, "text": "another"}, headers=auth)
+        assert changed.json() == {"error": "request_conflict"}
+        if lose_host:
+            assert retry.status_code == 409 and retry.json() == {"error": "delivery_unknown"}
+            assert not (tmp_path / "kicks").exists()
+            return
+        assert retry.json() == DELIVERED
+        binary.with_name("go").touch()
+        wait_for(lambda: wire.query(home, "status")["pending"])
+        with attach(client, auth, "follow", stream=first.stream) as live:
+            assert client.post(CHAT + "/message", json={**data, **live.control}, headers=auth).json() == DELIVERED
+            frames = live.through("caught_up")
+            assert [f["text"] for f in frames if f["type"] == "user"] == ["wait"]
+            assert not any(f["type"] == "error" for f in frames)
+            assert client.post(CHAT + "/stop", json={**live.control, "request_id": "end"}, headers=auth).json() == DELIVERED
+            live.through("ended")
+    assert host.wait(timeout=8) == 0
+    assert b"synthetic-msg-id" not in client_store.ClientStore().path.read_bytes()
+
+
+def test_upload_is_one_message_or_nothing(mini, tmp_path, binary):
+    host = serve(mini)
+    with running(tmp_path) as client:
+        phone, _ = grant(client)
+        with attach(client, phone, "start") as chat:
+            sid = chat.through("ready")[-1]["session"]
+            folder = chief_reads.session_uploads(sid)
+            png = io.BytesIO()
+            Image.new("RGB", (16, 8), "red").save(png, format="PNG")
+            image = png.getvalue()
+            note = b'\n{"type":"stop"}\n\xff' + b"x" * wire.FRAME_LIMIT
+            files = [{"name": "screen.png", "size": len(image)}, {"name": "note.md", "size": len(note)}]
+            data = {**chat.control, "text": "", "request_id": "upload-one", "files": files}
+            header, payload = wire.encode(data), image + note
+            url = CHAT + "/message"
+
+            def upload(content):
+                return client.post(url, headers={**phone, "Content-Type": "application/octet-stream"}, content=content)
+
+            with socket.create_connection(("127.0.0.1", client.base_url.port)) as conn:
+                conn.sendall((f"POST /v1/{url} HTTP/1.1\r\nHost: 127.0.0.1:{client.base_url.port}\r\n"
+                              f"Authorization: {phone['Authorization']}\r\nContent-Type: application/octet-stream\r\n"
+                              f"Content-Length: {len(header) + len(payload)}\r\n\r\n").encode() + header + image)
+            assert upload(header + payload[:-1]).status_code == 400
+            assert upload(header + payload + b"x").status_code == 413
+            for invalid in ([], [files[0]] * 11, [{"name": "a", "size": 11 * 1024**2}],
+                            [{"name": "a", "size": 8 * 1024**2}] * 3, [{"name": "b", "size": True}]):
+                assert upload(wire.encode({**data, "files": invalid})).status_code == 400
+            assert client.post(url, json=data, headers=phone).status_code == 400
+            assert client.post(url, json={**data, "files": None, "attachments": ["a"]}, headers=phone).status_code == 400
+            assert not list(folder.iterdir()) and not binary.with_name("content").exists()
+
+            assert upload(iter([header[:8], header[8:] + image, note])).json() == DELIVERED
+            assert chat.read("user")["text"] == "📎 `screen.png`\n\n📎 `note.md`"
+            chat.through("end")
+            assert upload(header + payload).json() == DELIVERED
+            assert upload(header + payload[:-1] + b"y").json() == {"error": "request_conflict"}
+            assert upload(wire.encode({**data, "text": "new"}) + payload).json() == {"error": "request_conflict"}
+            assert len(list(folder.iterdir())) == 2
+            block, text = json.loads(binary.with_name("content").read_text())
+            assert base64.b64decode(block["source"]["data"]) == image
+            path, = folder.glob("*note.md")
+            assert path.read_bytes() == note and str(path) in text["text"]
+            assert path.stat().st_mode & 0o777 == 0o600
+            assert client.post(CHAT + "/stop", headers=phone, json={**chat.control, "request_id": "end"}).json() == DELIVERED
+            chat.read("ended")
+    assert host.wait(timeout=8) == 0
+    assert b"screen.png" not in client_store.ClientStore().path.read_bytes()
+
+
+def test_resume_only_last_conversation_and_read_redacted_history(mini, tmp_path, detached, monkeypatch):
+    cfg, home, _ = mini
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    first, ssh = detached[0]()
+    sid = ssh.read("ready")["session"]
+    # The pinned SDK fixture keeps no transcript. Supply one in Claude's documented workspace.
+    cwd = str(home.resolve() / "chief-code")
+    path = tmp_path / "config/projects" / re.sub(r"[^a-zA-Z0-9]", "-", cwd) / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"".join(wire.encode({"sessionId": sid, "cwd": cwd, "type": role, "message": {"content": content}})
+        for role, content in [
+            ("user", f"past {cfg.tokens['chief']} sk-ant-oat01-abcdefghijklmn"),
+            ("assistant", [{"type": "tool_use", "name": "Read", "input": {"file": "/hidden"}},
+                           {"type": "thinking", "text": "private"}]),
+            ("user", [{"type": "tool_result", "content": "private"}]),
+            ("user", "📎 `note.txt`\n\nLocal attachment paths for Read:\n/hidden/sm-" + "0"*32 + "-note.txt"),
+            *[("assistant", f"{n}.") for n in range(8)],
+        ]))
+    ssh.send("stop")
+    ssh.read("ended")
+    assert first.wait(timeout=8) == 0
+    with running(tmp_path) as client:
+        phone, _ = grant(client)
+        end = client.get(CHAT, headers=phone).json()
+        assert not end["running"] and end["session"] == sid
+        assert not (tmp_path / "kicks").exists()
+        host = serve(mini)
+        bad = {"mode": "resume", "session": str(uuid4()), "stream": end["stream"]}
+        assert client.post(ATTACH, headers=phone, json=bad).json() == {"error": "stream_changed"}
+        assert not wire.query(home, "status")["running"]
+        with attach(client, phone, "resume", session=sid, stream=ssh.stream) as chat:
+            ready = chat.through("ready")[-1]
+            assert ready["session"] == sid and chat.stream != ssh.stream
+            assert ready["before"] == path.stat().st_size
+            cursor, frames = ready["before"], []
+            while cursor:
+                body = {**chat.control, "before": cursor}
+                page = client.post(CHAT + "/history", headers=phone, json=body).json()
+                assert page == client.post(CHAT + "/history", headers=phone, json=body).json()
+                assert 0 <= page["next_before"] < page["before"] == cursor
+                frames = page["frames"] + frames
+                cursor = page["next_before"]
+            assert frames[:3] == [{"type": "user", "text": "past [redacted] [redacted]"},
+                                  {"type": "tool", "tool": "Read"}, {"type": "user", "text": "📎 `note.txt`"}]
+            assert "".join(f["text"] for f in frames[3:]) == "0.1.2.3.4.5.6.7."
+            assert wire.query(home, "upgrade", sm_version="test-upgrade")["reason"] == "upgrade"
+            assert chat.read("ended")["reason"] == "upgrade"
+        assert host.wait(timeout=8) == 0
+        assert client.get(CHAT, headers=phone).json()["reason"] == "upgrade"
+        next_host = serve(mini)
+        with attach(client, phone, "resume", session=sid, stream=chat.stream) as live:
+            assert live.through("ready")[-1]["session"] == sid
+            assert client.post(CHAT + "/stop", headers=phone, json={**live.control, "request_id": "stop"}).json() == DELIVERED
+        assert next_host.wait(timeout=8) == 0
