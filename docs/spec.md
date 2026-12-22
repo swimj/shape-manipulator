@@ -10,7 +10,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in the main chat in Terminal or the Mac app, in review beside a proposal in Work and in a Codex sync. More interfaces may follow. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
-- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The Mac app uses SSH.
+- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The Mac app can use the service for reads and live updates. It uses SSH for changes and Chief chat.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -60,6 +60,7 @@ flowchart TB
   Device["Paired device"] -->|private HTTPS| Serve["Tailscale Serve"]
   Serve -->|loopback| Client
   App["Mac app · laptop"] -->|SSH| Decide
+  App -->|optional reads and updates| Serve
   App -->|SSH| Config
   App -->|SSH| Relay["chief-host relay"]
   Relay -->|private socket| Chief
@@ -104,7 +105,9 @@ headers confer any project access.
    and `{"code":"…"}` (up to 1 KiB). Consumption and issuance share a single
    SQLite write transaction. Invalid, expired and consumed codes all give 401.
    Success returns `{"device_id":"…","token":"…"}` once. If the response is
-   lost, check the list, revoke the orphan device and pair again.
+   lost, check the list, revoke the orphan device and pair again. The optional
+   `mini_id` is a random identifier shared by pairings in this registry. It gives
+   the app a stable way to recognize a mini when pairing again.
 3. Store the random 256-bit `sm-device.` bearer credential in the device's
    Keychain. Send it only in `Authorization: Bearer …` to the configured
    service, including on stream reconnect. Verify TLS and refuse redirects.
@@ -142,14 +145,18 @@ on temporary failures. Never send private parser or subprocess diagnostics.
 
 `GET /v1/projects` returns the latest observed `cursor` and ordered
 `projects` array. Each entry has `project` (the instance directory name),
-`status` and `through_seq`. Use the exact name as one percent-encoded path
+`status` and `through_seq`. An optional opaque `history_id` follows the project
+in baselines and changes. The observer preserves it across restarts, config
+edits and temporary unavailability. Assign a new one for a new discovery,
+a replaced database or a sequence regression. This lets a client recognize
+a reset even after the reset batch expires. Use the exact name as one percent-encoded path
 segment. Each row below is a GET under `/v1/projects/{project}/` and returns
 the same public document as its CLI read, with credential redaction.
 
 | Path | CLI read and options |
 | --- | --- |
 | `heartbeat` | `sm heartbeat` |
-| `snapshot` | Mac's slim `sm snapshot`, including packet briefs, activity and wiki sequence. Optional `selected_packet=pkt_…` retains a selected rejection. Use `view=full` to include wiki data instead. Both modes accept `revisions_after=N`. |
+| `snapshot` | Mac's slim `sm snapshot`, including packet briefs, activity and wiki sequence. Optional `selected_packet=pkt_…` retains a selected rejection. Use `view=full` to include wiki data instead. Both modes accept `revisions_after=N`. Optional `override_expires_at` gives the next active override expiry as an ISO 8601 timestamp. |
 | `wiki` | `sm snapshot --wiki` |
 | `notices` | `sm notices --json` with exclusive `after` (default 0), `limit` (default 200) and `waiting=true\|false` (default false) |
 | `merges` | `sm merges --json` with exclusive `after` (default 0), optional exclusive `before` and `limit` (default 50) |
@@ -2623,7 +2630,49 @@ Claude returns a JSON object with a `pages` array. Each entry contains a unique 
 
 Development and release builds copy the committed `macos/Tangram.icns` into `Contents/Resources/` and fail if the file is missing or empty. The icon contains PNGs for 16, 32, 128, 256 and 512 points at both 1x and 2x. Only `macos/make_icon.py` renders the artwork from `macos/Tangram.swift`.
 
-The laptop discovers projects on its configured SSH host with `sm instances`. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
+**Read transport.** Preferences (⌘,) shows the active read transport. The default is SSH.
+On the first sign-in Justin pairs the HTTPS address with the SSH host of the
+same mini. Keep each host's choice, canonical address, device ID and optional
+mini ID in preferences. Check the mini ID on later pairings. With an older
+service lacking that ID, keep the original address. Require a separate SSH
+host for another mini. Switching modes preserves the sign-in, project,
+navigation, saved views, Inbox history, cleared IDs and banner coverage.
+Sign Out removes the local credential and explicitly selects SSH.
+
+Accept only the Tailscale Serve HTTPS origin on port 443. Check v1 health
+before exchanging the code. Keep the token in a generic password item in
+the login Keychain scoped to the SSH host and exact origin. Use the default
+per-app access controls. An ad-hoc update can prompt for access again.
+Load once per session off the UI thread. On denial pause and offer Retry
+Keychain or a fresh sign-in. Use an ephemeral session without credential
+storage, cookies, URL caching or redirects. Keep credentials out of
+preferences, caches, URLs, arguments and logs. A 401 on an authenticated
+request stops all service reads, including across launches, until a fresh
+sign-in. Never fall back automatically. SSH still handles confirmed packet
+actions, hand-in reviews, settings saves and Chief chat. Keep the same
+freshness checks and explain the SSH requirement on transport failure.
+
+In service mode use the [read API](#read-api) for every project and one
+[update stream](#one-resumable-update-stream) even with the window closed.
+Take a project list baseline on connect. Resume with the last saved stream ID
+and collect resets through that baseline before starting reads. On `reload`
+take a new baseline. Reconnect on wake, network changes and stream failure,
+backing off up to 15 seconds. Each atomic checkpoint in ReadCache contains
+the opaque cursor, history IDs and the full list of projects to refresh on
+every reconnect. Refresh from each view's own saved state. On a reset,
+invalidate in-flight reads and clear only that project's snapshot, wiki,
+settings, Merges and Inbox archives before saving the checkpoint. Seed
+its new Inbox silently.
+
+Each batch triggers independent Inbox reads and, with the window open,
+snapshot reads for the affected projects. Refresh visible Merges and
+settings even at an equal sequence. If an update arrives mid-read, ensure
+another read follows. Retry failed reads. Skip the SSH heartbeat and
+interval polling. Refresh the selected snapshot and visible settings on
+activation. While visible, refresh active Work runs every 15 seconds, Work
+at override expiry and Project Settings every minute.
+
+The laptop discovers projects with `GET /v1/projects` or `sm instances` over SSH. The title-bar picker and the **Project** menu list those instances in discovery order and check the current selection. With two or more instances, Ctrl-Tab selects the next and Ctrl-Shift-Tab selects the previous, wrapping at either end. The app remembers the selection across launches.
 
 The workspace displays one full-width view. The toolbar and View menu offer Chief (⌘1), Work (⌘2) and Inbox (⌘3). More views and the View menu open Backlog (⌘4), Merges (⌘5), Wiki, Recent activity and Project Settings. Esc or the back arrow returns to the most recent primary view even after visiting several secondary destinations. The local key monitor leaves editable text and sheets alone. The app saves the destination and primary view per SSH host and instance across launches, defaulting to Work. Work saves the open packet ID with navigation and keeps list scroll and disclosures in memory.
 
@@ -2633,13 +2682,13 @@ Under Application Support/Shape Manipulator/ReadCache (0700), the app atomically
 
 A saved view shows a quiet “Updated” time with the date for another day. Keep it readable through new activity, wake, network changes and retries. [Normal Wiki](wiki-normal.png) and [Wiki when the mini is unreachable](wiki-unreachable.png) show the same saved pages.
 
-Track SSH contact separately for each host and instance. On the first failed contact start timing with the Mac’s awake clock. On a further failure after three minutes without contact, show “Can’t reach the mini” once alongside the update time. Any successful contact for that project clears it, including a changed heartbeat, a reply rejecting a command or a Chief relay frame. Cancellation, sleep and path changes alone provide no evidence of failure. Keep transport details in hover help or the SSH log. With no saved read, explain a failed load immediately and offer retry. Surface application errors and uncertain writes even with saved data.
+Track read transport contact separately for each host and instance. On the first failed contact start timing with the Mac’s awake clock. On a further failure after three minutes without contact, show “Can’t reach the mini” once alongside the update time. Successful service contact clears it in service mode. With SSH reads a changed heartbeat, a reply rejecting a command or a Chief relay frame also clears it. Cancellation, sleep and path changes alone provide no evidence of failure. Keep transport details in hover help or the SSH log. With no saved read, explain a failed load immediately and offer retry. Surface application errors and uncertain writes even with saved data.
 
 Explain unavailable decisions, hand-in reviews, saves and sends beside their controls. A successful contact alone cannot authorize a write. Only a successful selected refresh enables packet and queue actions. A switch, connection loss, changed heartbeat or failed read invalidates them. Confirmation rechecks the selected connection and sequence before submitting.
 
-Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R and system wake supersede the selected refresh and start a fresh request. A network path change checks the selected heartbeat and each project's notices, joining any such reads in progress. It leaves working reads and the refresh schedule alone. With no selection, try discovery if idle. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
+In SSH mode refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R and system wake supersede the selected refresh and start a fresh request. A network path change checks the selected heartbeat and each project's notices, joining any such reads in progress. It leaves working reads and the refresh schedule alone. With no selection, try discovery if idle. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
 
-While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
+With SSH reads and the window open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
 **Merges** combines projects on the current SSH host. Choose Current project to
 narrow the list. Order by merge event time, newest first, grouped by local calendar
@@ -2727,10 +2776,10 @@ For minis without the list, reconcile saved requests and actionable rows by
 sequence, fetching missing events separately without replaying arrivals. Use
 available attention and keep service failure arrivals as updates on those minis.
 
-The running app polls all discovered projects independently of the snapshot queue,
-including with the window closed or minimized. The window supplies discovery while open
-and the app polls for projects itself while closed. Each selected refresh also checks
-that project. Concurrent reads for one project share one task. A project without an archive
+Inbox follows all projects independently of the snapshot queue, including
+with the window closed or minimized. For SSH reads, the window supplies discovery
+while open and the app polls for projects itself while closed. In that mode,
+poll each project at the chosen interval and check the selected project on refresh. Concurrent reads for one project share one task. A project without an archive
 starts at zero with `--waiting` until its first complete fetch. Subsequent reads start at
 the saved sequence and include all arrivals. The app follows `has_more` immediately.
 The app atomically replaces one JSON file per host and instance under Application
@@ -2754,8 +2803,8 @@ fallback. Shaper questions expand in place as plain text for answering in Chief.
 Without `can_review`, a hand-in expands in place with its source, ID, a reminder
 to use Chief and a mini upgrade hint.
 
-When `can_review` is true, open one hand-in in a sheet. Fetch `sm -i <project> handin <id> show`
-over SSH. Show the full summary, body, source, refs, labels, PR and attachment
+When `can_review` is true, open one hand-in in a sheet. Fetch its detail from
+the service or use `sm -i <project> handin <id> show` over SSH. Show the full summary, body, source, refs, labels, PR and attachment
 names, MIME types and byte sizes as plain text. Never activate embedded links,
 interpret markup or open files. The separate source packet button opens Work
 in its project. Use the packet brief from the detail read as a read-only fallback
@@ -2782,8 +2831,8 @@ Keep the events for banner delivery. Arrivals leave navigation, focus, Chief and
 drafts alone.
 
 **Local banners** use the committed Inbox feed for every project on the current host.
-Allow one auto-refresh interval plus read time. The app has to be running. Closing
-the workspace leaves polling active and retains Chief and Settings drafts in memory.
+With SSH allow one auto-refresh interval plus read time. The app has to be running. Closing
+the workspace leaves Inbox updates active and retains Chief and Settings drafts in memory.
 The first complete read of a new project silently covers existing requests and
 problems. For a saved project, the first complete read after launch, wake or a
 failed feed read can post one **Still needs you on return** banner.
@@ -2839,8 +2888,8 @@ including PR openings and revisions, open Work by ID with its usual missing-pack
 fallback. Other ordinary banners open Inbox and reveal the event if
 still visible. Mark the opened event read. Never change SSH hosts from a notification.
 
-**Project Settings** reads `sm -i <instance> config --json` on opening, on project
-switch and on Reload settings. This separate SSH read uses the same public view as
+**Project Settings** reads the service's settings endpoint or `sm -i <instance> config --json`
+on opening, on project switch and on Reload settings. This separate read uses the same public view as
 `config_view`. It never queries the Codex catalog or writes pins. Missing pins appear as
 unpinned. Each row includes a timing note. The editable keys share their timing table
 with `sm config --help`. The response includes no role credentials, MCP configuration,
@@ -3052,7 +3101,7 @@ Work displays Needs you, Open questions, In progress, Queued, Deferred and Recen
 
 Each packet row is a compact summary. Clicking it opens the packet page within Work. The page shows the handle, size, title, state, execution, route and settings, parent and dependency status, decision note, question or failure, attach command, run activity, PR links and state, failed checks, check-fix stage and diagnosis, feedback stage, outcome and reply or failure, restack note and full Markdown brief as available. Packet decisions live on this page.
 
-Opening a packet by ID selects Work. Switching projects or views and returning restores that project’s open page. Each refresh resolves the ID against the current snapshot while keeping the page’s scroll position. The app passes the open packet ID as `SM_SNAPSHOT_PACKET` on slim reads. After a no-go the snapshot returns that packet as a read-only `selected_rejection` with its brief and decision note, outside the Work list. If the packet leaves the snapshot, the page says it is no longer available. Back to Work or Esc returns to the list at its previous position with the same sections and questions expanded.
+Opening a packet by ID selects Work. Switching projects or views and returning restores that project’s open page. Each refresh resolves the ID against the current snapshot while keeping the page’s scroll position. The app passes the open packet ID as `selected_packet` on service reads or `SM_SNAPSHOT_PACKET` on slim SSH reads. After a no-go the snapshot returns that packet as a read-only `selected_rejection` with its brief and decision note, outside the Work list. If the packet leaves the snapshot, the page says it is no longer available. Back to Work or Esc returns to the list at its previous position with the same sections and questions expanded.
 
 Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted packets offer Run next to mark a packet urgent. The snapshot omits Run next when the first such packet in queue order is ready, regardless of the hand-off lane count. If it is waiting on a parent, Run next stays available on the approvals behind it so you can interrupt the chain. Urgent approvals show an Urgent marker and always offer Clear urgent. An unjoined hand-off with a recorded open PR offers Rebase PR only when the packet is `merge_blocked`, restacking needs Justin’s attention, or harvest observed a conflict. A pending PR job hides the button. The snapshot reads the optional `pr_conflicting` flag from the packet index. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the page without decision buttons.
 
@@ -3091,15 +3140,15 @@ cache. Its presence, including an empty array, labels nonempty `follow_ups` as
 Missed requirements. Its absence keeps the Follow-ups label. Older apps ignore
 the additional field.
 
-The laptop app runs the pinned mini installation’s `sm -i <instance> snapshot` over SSH with `SM_SNAPSHOT_SLIM=1`. It receives compact version 1 JSON containing the live data and `wiki_seq`. This sequence is the latest `page_written`, `page_deleted`, `wiki_compacted` or `rebuild_diffed` event, or zero before the first such event. Plain `sm snapshot` returns the full version 1 snapshot. Older minis ignore the environment variable and the app uses the wiki included in their response.
+For SSH reads the laptop app runs the pinned mini installation’s `sm -i <instance> snapshot` over SSH with `SM_SNAPSHOT_SLIM=1`. It receives compact version 1 JSON containing the live data and `wiki_seq`. This sequence is the latest `page_written`, `page_deleted`, `wiki_compacted` or `rebuild_diffed` event, or zero before the first such event. Plain `sm snapshot` returns the full version 1 snapshot. Older minis ignore the environment variable and the app uses the wiki included in their response.
 
-While Wiki is visible, the app runs `sm -i <instance> snapshot --wiki` if its cached response for that SSH host and instance is missing or behind the live wiki sequence. The last copy stays readable while the app retries failed reads every 15 seconds. This separate, cancellable SSH read returns compact JSON with `wiki_seq`, `wiki`, `diffs` and `rebuild`. The marker and contents come from the same SQLite read transaction. A live refresh can proceed during the fetch. Leaving Wiki or switching projects cancels its in-flight read. Reopening Wiki reuses the cached response until the live snapshot observes a newer wiki event. Each snapshot reads SQLite in one read-only transaction, preserves role cursors and skips CLI command history.
+While Wiki is visible, the app fetches the service's wiki endpoint or runs `sm -i <instance> snapshot --wiki` if its cached response for that SSH host and instance is missing or behind the live wiki sequence. The last copy stays readable while the app retries failed reads every 15 seconds. This separate, cancellable read returns compact JSON with `wiki_seq`, `wiki`, `diffs` and `rebuild`. The marker and contents come from the same SQLite read transaction. A live refresh can proceed during the fetch. Leaving Wiki or switching projects cancels its in-flight read. Reopening Wiki reuses the cached response until the live snapshot observes a newer wiki event. Each snapshot reads SQLite in one read-only transaction, preserves role cursors and skips CLI command history.
 
 Work groups packets by who needs to act and shows open tensions. Recent activity shows recent events and run costs. Work and `sm status` display connected open PRs together in parent-first order, such as `k7 → m2 → q9`. Sibling branches have separate paths. A waiting packet names its parent. For open and recently merged packets, snapshot version 1 supplies optional `builds_on`, `parent_handle` and `parent_state` even when the parent is outside Work. Other optional fields include `waiting_on` (parent handle), `dependency_issue` (the stopped parent's state), `pr_stacks` (chain labels and ordered packet ids), `restack_note`, and `restack_attention`. Recent restack events include a readable `detail`.
 
 Wiki shows pages, the latest five compactions with their summaries when available, and the most recent independent comparison. Opening a compaction or comparison displays all its page diffs. Each page diff can be collapsed individually. Agent-written text renders as markdown. Diffs show raw text with additions in green, deletions in red, and hunk headers in blue.
 
-For the selected project, the app also polls `sm -i <instance> heartbeat` over SSH about every 15 seconds. The command returns one JSON object with `seq` (latest event sequence, zero on an empty instance), `needs_you` (a fixed-size digest of the IDs and states of packets needing Justin), and `open_tensions` (count). Indexed queries read these values in one read-only transaction. A sequence different from the displayed snapshot's `through_seq` triggers a live refresh if one is not already running. Heartbeats can run during a slow snapshot and leave the active refresh in place. An unchanged sequence preserves the live-refresh countdown.
+In SSH mode, for the selected project the app also polls `sm -i <instance> heartbeat` over SSH about every 15 seconds. The command returns one JSON object with `seq` (latest event sequence, zero on an empty instance), `needs_you` (a fixed-size digest of the IDs and states of packets needing Justin), and `open_tensions` (count). Indexed queries read these values in one read-only transaction. A sequence different from the displayed snapshot's `through_seq` triggers a live refresh if one is not already running. Heartbeats can run during a slow snapshot and leave the active refresh in place. An unchanged sequence preserves the live-refresh countdown.
 
 When Justin sends a packet back with `discuss`, Work shows it under Queued with “Waiting on shaper”. Its page includes his decision note, if any. The shaper's revision returns it to “Needs you” as a proposal. A fast-lane packet flagged by the shaper needs Justin's input on the review concern.
 
@@ -3626,7 +3675,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 ### Processes (launchd, in `ops/launchd/`)
 
 - `sm client install` registers a single optional `sm client serve` job for `SM_ROOT` with `RunAtLoad` and `KeepAlive`. Its private launcher uses the installed Python and tool path. `--render-only DIR` previews the job. `sm client restart` kickstarts it and `sm client status` checks loopback health and observer freshness. `sm upgrade --finish` refreshes and restarts it once when installed, independently of instance jobs.
-- `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
+- `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. `KeepAlive` and `RunAtLoad`.
 - The optional `service` LaunchAgent uses `KeepAlive.PathState` for `service/current`. Its launcher reads the selected release's saved runbook and execs the app in that directory. Installation and upgrade refresh the launcher independently of `sm serve` and its role locks. After the declaration is removed, the next refresh retires the installed job and keeps the service directory.
 - The per-instance `chief-host --serve` LaunchAgent has no schedule or automatic restart. A relay can kickstart the job in `gui/<uid>` without killing it. This gives Claude Code the desktop login's Keychain and keeps the conversation independent of SSH, `sm serve` and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
 - Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due, cleans up expired hand-in attachments and runs one packet worktree cleanup batch. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.

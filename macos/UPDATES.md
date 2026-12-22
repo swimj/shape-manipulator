@@ -1,6 +1,6 @@
 # Mac app updates: one-time setup
 
-The mini serves the Mac app ZIP and a signed Sparkle feed over private HTTPS (Tailscale Serve). SSH carries project snapshots. Publishing an app update is independent of installing a version of `sm` on the mini. The release procedure is in [AGENTS.md](../AGENTS.md#releasing). Everything below is already set up on the current mini.
+The mini serves the Mac app ZIP and a signed Sparkle feed over private HTTPS (Tailscale Serve). The app reads project snapshots through the private client service or SSH. Publishing an app update is independent of installing a version of `sm` on the mini. The release procedure is in [AGENTS.md](../AGENTS.md#releasing). Everything below is already set up on the current mini.
 
 ## Signing key
 

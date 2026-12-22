@@ -585,9 +585,31 @@ tests/                   # pytest + hypothesis
 skills/hand-to-sm/       # shared Claude Code and Codex skill for outside submissions
 ```
 
-The launchd installer, wiki compactor and weekly comparison are implemented. The SwiftUI client lives in `macos/` and uses the mini’s pinned `sm` over SSH. See README.md and ops/launchd/README.md.
+The launchd installer, wiki compactor and weekly comparison are implemented. The SwiftUI client lives in `macos/` and reads through the private client service or the mini’s pinned `sm` over SSH. See README.md and ops/launchd/README.md.
 
 ## Mac app
+
+Follow [the Mac read contract](docs/spec.md#native-mac-client). Use
+`macos/ClientService.swift` for pairing, login Keychain access and the read
+transport. SSH is the default. Bind a pairing to its SSH host, exact
+Tailscale HTTPS origin and optional `mini_id`. Use the same host and
+instance keys for both transports. Selecting SSH keeps the sign-in. Sign
+Out deletes it. Keep codes and credentials out of preferences, arguments,
+URLs, logs and saved reads. Refuse redirects. Keychain access can prompt
+after an ad-hoc update. On denial offer Retry Keychain. On 401 stop reads
+until another sign-in. Never switch automatically. Decisions, reviews,
+saves and Chief stay on SSH, including their stale-view and delivery checks.
+
+`macos/ClientUpdates.swift` follows one stream for every project, even
+with the window closed. Replay through a current baseline on wake or
+reconnect. Each saved cursor carries the full list to refresh on resume.
+Keep notice and merge cursors independent. On reload check `history_id`
+and sequence for resets. Clear affected reads before checkpointing the
+reset. Re-seed that Inbox silently. Catch changes arriving during reads.
+Refresh visible Work activity every 15 seconds and at override expiry,
+and settings every minute. Refresh both on activation. Skip the heartbeat
+and interval polling in service mode. Test with the disposable mini in
+`tests/test_mac_client.py`. Only its test build accepts HTTP loopback.
 
 The workspace shows one full-width view at a time. Chief (⌘1), Work (⌘2) and Inbox (⌘3)
 share the toolbar picker. More views opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity
@@ -598,7 +620,7 @@ Work keeps the open packet ID with navigation and the list scroll fraction and d
 in memory per connection. Each compact packet row opens its page. Use
 `ProjectViewState.openPacket(_:)` to navigate by ID. Resolve the packet from the current
 snapshot on each refresh. Keep Back to Work and Esc available if it disappears. Preferences (⌘,)
-holds the SSH host and auto-refresh interval. Snapshot errors and freshness
+shows the active transport and holds the SSH host, SSH auto-refresh interval and service sign-in. Snapshot errors and freshness
 belong to snapshot views. Chief, Inbox, Merges and Project Settings can open before any snapshot.
 
 For a blocked hand-off, match the resolved tension by packet and `blocked_seq`.
@@ -608,8 +630,8 @@ the shaper defers or a pass covering the answer ends without acting. Alert on
 a new stop even if a refresh missed the resume. Keep attached plans with Justin.
 Only a recorded amendment queues a reply for dispatch.
 
-`macos/Merges.swift` reads `sm -i <project> merges --json` independently for each
-visible project. Use exclusive `--after` for catch-up and `--before` for older pages.
+`macos/Merges.swift` reads the service's merges endpoint or
+`sm -i <project> merges --json` independently for each visible project. Use exclusive `--after` for catch-up and `--before` for older pages.
 Keep this read out of CLI history and leave role cursors alone. Save the complete
 catch-up with its sequence in ReadCache. Freeze the last visit's sequence per
 connection while reading. Sort across projects by time, group by local day and
@@ -622,11 +644,11 @@ even if empty, and Follow-ups for older records. Show a distinct
 Idea only for a suggestion. Cache it and its recorded PR links with the merge. Open Work by ID
 with the saved merge and PR link available when the packet is outside the snapshot.
 
-`macos/Inbox.swift` catches up for every discovered project via
-`sm -i <project> notices --after SEQ --json`. Add `--waiting` throughout a fresh
+`macos/Inbox.swift` catches up for every project via the service's notices
+endpoint or `sm -i <project> notices --after SEQ --json`. Use waiting mode throughout a fresh
 archive's first fetch. Page by `through_seq` while `has_more` is true. Keep the
 event selection in `chief_events.py` shared with the live channel.
-Only the feed supplies Inbox rows. Keep polling independent of the snapshot queue.
+Only the feed supplies Inbox rows. Keep notice reads independent of the snapshot queue.
 The feed skips CLI history and leaves all role cursors alone. Save notices, read
 state, cursor, first-fetch progress and `waiting_seqs` atomically per SSH host and
 instance in Application Support. Save the final page's `needs_you` and `attention`
@@ -635,7 +657,7 @@ minis use waiting and actionable sequences, recovering missing rows without repl
 Show stuck work first, decisions next and older shaper questions after a week.
 Combine a blocked stop and its tension. Answer shaper questions in Chief.
 Keep each hand-in separate. Only rows with `can_review` open a review sheet.
-Read `sm handin <id> show` on demand. Keep text inert, list file metadata only
+Read the hand-in endpoint or `sm handin <id> show` on demand. Keep text inert, list file metadata only
 and open the source packet in Work with a read-only fallback for finished packets.
 Discuss with Chief prepares a draft. Send `accept` or `dismiss` once with a JSON
 string on stdin. Reconcile lost replies with reads. Preserve loaded text offline.
@@ -655,18 +677,18 @@ Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either d
 Use `macos/ReadStore.swift` for separate atomic JSON files under Application Support/Shape
 Manipulator/ReadCache. Keep the directory 0700, files 0600 and host/instance hash like Inbox.
 Restore the project list for navigation only. Keep saved views readable with a quiet
-Updated time and a date for other days. Track SSH contact per host and instance in
+Updated time and a date for other days. Track read transport contact per host and instance in
 `MiniContact`, separately from read freshness. Use `SuspendingClock` to exclude sleep.
 Report an unreachable mini only on continued failure after three awake minutes.
-Any contact for the project clears the message, including a changed heartbeat or
-Chief frame. Keep transport details in hover help or logs. Explain failed first
+Contact clears the message. With SSH reads this includes a heartbeat or
+Chief frame. Keep SSH contact separate during service reads. Keep transport details in hover help or logs. Explain failed first
 loads with retry and keep application errors visible. Explain disabled decisions,
 hand-in reviews, saves and Send beside the controls.
 Discard unreadable files. Keep the last good read and time on failure or sequence regression.
 Only a successful selected snapshot enables decisions. Check the connection and sequence
 again at confirmation and pass `--seen-through`. Both Settings save buttons require a live
 read matching the draft revision. Only retry reads.
-While the window is open, the app refreshes the other discovered projects on the current
+For SSH reads while the window is open, refresh the other discovered projects on the current
 host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
 A switch shows the cached snapshot immediately and starts a fresh read.
@@ -684,13 +706,13 @@ entries identify the instance. Each command logs its kind, duration, outcome and
 remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
 
-**Project Settings** reads `sm -i <project> config --json` on demand. It shows the
+**Project Settings** reads the service's settings endpoint or `sm -i <project> config --json` on demand. It shows the
 chief’s redacted public settings, including unpinned defaults, without writing pins.
 Keep each public setting in one section of the ordered layout in `settings_view.py`.
 The app shows each section’s purpose and timing above its rows. Put models first
 and timers last with the part they serve. Check coverage against `inspection.public_settings`.
 
-Opening Project Settings also reads `config --json --catalog` separately. Reloads reuse those
+Read the service's two catalog endpoints or use the following SSH commands. Opening Project Settings reads `config --json --catalog` separately. Reloads reuse those
 public Codex choices. Read research models independently with
 `config --json --catalog policy.research_model`. Use each adapter’s choices for
 the draft model. Interactive research always uses the Codex entry with no
@@ -768,10 +790,10 @@ Use the paperclip, drop files on the field or paste files or images.
 bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
 20 MiB total before sending. Keep the draft until the host echoes an upload.
 
-The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. Pass the open
+Use the service's slim snapshot with `selected_packet` or set `SM_SNAPSHOT_SLIM=1` over SSH. Pass the open
 packet ID as `SM_SNAPSHOT_PACKET` so a no-go leaves a read-only
-`selected_rejection` on its page, outside the list. The Wiki view reads
-`sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
+`selected_rejection` on its page, outside the list. The Wiki view reads the wiki endpoint or
+`sm snapshot --wiki` over SSH and caches the pages, compactions and
 rebuild comparison on disk per host and instance. A newer live `wiki_seq` marks that
 copy stale. Wiki and Project Settings keep showing saved content while retrying failed
 reads every 15 seconds when visible. Plain `sm snapshot` returns the full version 1
@@ -800,9 +822,9 @@ The Hand-off steers group and `sm status` show the 20 most recently updated stee
 Work packet pages show all `guidance` entries with their text, author, state and any reason.
 Keep this optional snapshot field read-only in the app.
 
-Use `macos/Banners.swift` for kinds and destinations. Poll notices independently
-per project while the app runs, even with the window closed. Allow one refresh interval
-plus read time. Save all pages before considering banners. Seed new projects silently.
+Use `macos/Banners.swift` for kinds and destinations. Follow notices independently
+per project while the app runs, even with the window closed. With SSH allow one
+poll interval plus read time. Save all pages before considering banners. Seed new projects silently.
 On launch, wake or feed failure recovery, summarize uncovered outstanding
 work once per project. Use the final `waiting_seqs`, `actionable_seqs` and `attention`.
 Recheck before posting. Save coverage after successful delivery in the Inbox archive
@@ -919,7 +941,7 @@ leaves the timers unchanged.
 Follow the [v1 contract](docs/spec.md#private-client-service). `sm client install`
 opts the mini into one LaunchAgent per `SM_ROOT`. Upgrade refreshes it once.
 Use `sm client status` to check loopback health and `sm client restart`
-after editing `.client/server.toml`. The Mac app still uses SSH.
+after editing `.client/server.toml`. The Mac app needs only a read-only pairing.
 
 Bind only 127.0.0.1. Allow just the loopback authority and the configured
 Tailscale Serve hostname. Reject browser origins. Neither Tailscale headers

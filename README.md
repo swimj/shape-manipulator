@@ -24,7 +24,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) lets paired devices read every project. You can grant Chief chat and confirmed changes independently. The Mac app continues to use SSH.
+The optional [private client service](#private-client-service) lets paired devices read every project. You can grant Chief chat and confirmed changes independently. The Mac app can use the service for reads and live updates. Changes and Chief chat use SSH.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -895,7 +895,35 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. The app remembers the project list so you can switch projects offline.
 
-Short reads and actions across projects share one SSH connection to that host. The app manages its own private socket and closes it on quit or host change. You don't need to edit your SSH settings. If sharing is unavailable, commands can connect separately. Chief chat keeps its own connection.
+For live reads, set up the [private client service](#private-client-service) and
+Tailscale Serve on the **same mini**. Keep the SSH host in Preferences. The
+first sign-in associates that host's saved projects and SSH actions with the
+mini you pair. Use a different host or alias for a different mini.
+
+1. Run `sm client pair Laptop` in a private terminal on that mini.
+2. In **Preferences**, enter the service address, such as
+   `https://mini.example-tailnet.ts.net`. Paste the one-use code within five
+   minutes and choose **Sign In**. The address takes no path or query.
+3. Check **Reading via client service** and the project menu. The service
+   supplies all projects, saved views, hand-in details and model choices.
+   A read-only pairing is enough. Decisions, hand-in reviews, settings saves
+   and Chief chat still need SSH.
+
+Use **Read using** and **Apply** to switch between the client service and
+SSH without losing the sign-in, selection, saved views or Inbox history.
+The app never switches automatically. **Sign Out** deletes the Keychain
+item and selects SSH. To invalidate a device on the mini, find its ID with
+`sm client devices` and run `sm client revoke DEVICE_ID`. The app pauses
+service reads and asks you to sign in again. If a code was consumed without
+a usable sign-in, revoke that device and pair with a new code.
+
+The credential stays in the login Keychain. Because the app is ad-hoc
+signed, macOS may [ask for Keychain access again after an update](https://support.apple.com/guide/keychain-access/if-a-trusted-app-asks-for-keychain-access-kyca1331/mac).
+Allow access only for an update you trust. If you deny access or the
+Keychain is locked, saved views stay available. Unlock it and choose
+**Retry Keychain** in Preferences, or pair again.
+
+Short SSH commands across projects share one connection to that host. The app manages its own private socket and closes it on quit or host change. You don't need to edit your SSH settings. If sharing is unavailable, commands can connect separately. Chief chat keeps its own connection.
 
 Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Hover over the time for details. If there’s no saved copy, you can retry a failed load immediately.
 
@@ -941,9 +969,9 @@ These actions are local to this Mac. Waiting work stays visible even when it
 ages out of the saved history of 200 events per project.
 
 **Banners** arrive only while Shape Manipulator is running, even with its window closed
-or minimized. Every project on the current host gets checked independently. Allow one
-**Auto-refresh** interval (5 minutes by default) plus SSH read time. The selected project
-can update sooner. Quit with ⌘Q to stop polling.
+or minimized. The client service reports changes across all projects within a few seconds.
+For SSH reads, allow one **SSH auto-refresh** interval (5 minutes by default)
+plus read time. The selected project can update sooner. Quit with ⌘Q to stop updates.
 
 - By default, banners name the project for blocked questions, proposal decisions
   (including flags and fresh decisions after go), attached plans, run or service failures,
@@ -976,9 +1004,15 @@ Add `--waiting` to see only outstanding requests.
 Pass the returned `through_seq` as the next `--after` while `has_more` is true.
 Use `--limit` to request 1–500 notices per page (default 200).
 
-While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **Auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background snapshot reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
+With the client service selected, the app follows one update stream. It
+catches up on launch, wake, a network change or a service restart. A change
+refreshes the affected projects, including their background snapshots while
+the window is open. Work refreshes active runs every 15 seconds and Project
+Settings refreshes every minute while visible.
 
-Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake. When the network changes, the app checks the heartbeat and Inbox while working reads continue. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
+With SSH selected and the window open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **SSH auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background snapshot reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
+
+Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake. When the network changes in SSH mode, the app checks the heartbeat and Inbox while working reads continue. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change [shaper and hold rules](#shaper-and-hold-rules),
