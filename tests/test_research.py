@@ -70,7 +70,7 @@ def test_research_instructions_match_grants(instance, configured):
     ):
         names = mentioned_handles(guidance)
         granted = {tool.removeprefix("mcp__sm__") for tool in tools}
-        assert {"status", "reference_list", "handin_get", "pr_read", "packet_get"} <= names <= granted
+        assert {"status", "reference_list", "handin_get", "pr_read", "pr_checks", "packet_get"} <= names <= granted
         assert "status(peek=true)" in guidance and "head SHA" in guidance and "worktree" in guidance
         assert ("service_logs" in names) == ("service/logs/service.log" in guidance) == configured
         assert ("next_offset" in guidance) == configured

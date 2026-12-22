@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import (
-    command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons, project_context, replies,
+    command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
+    pr_checks, project_context, replies,
 )
 from .chief_events import APP_ACTION_BY_EVENT
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
@@ -931,11 +932,18 @@ class Core:
 
     @handle("chief", "research")
     def pr_read(self, caller: Caller, id: str, path: str | None = None, diff: bool = True) -> dict[str, Any]:
+        _require(type(diff) is bool, "diff must be a boolean")
+        return self._read_pr(id, inspection.pr_read, path=path, diff=diff, paged=caller.paged)
+
+    @handle("chief", "research")
+    def pr_checks(self, caller: Caller, id: str, check_id: str | None = None) -> dict[str, Any]:
+        return self._read_pr(id, pr_checks.read, check_id=check_id)
+
+    def _read_pr(self, id: str, reader: Callable, **kwargs: Any) -> dict:
         packet = self._packet(id)
         _require(packet["pr_url"], "This packet has no recorded PR")
-        _require(type(diff) is bool, "diff must be a boolean")
         try:
-            return inspection.pr_read(self.instance_dir, packet["pr_url"], path, diff, paged=caller.paged)
+            return reader(self.instance_dir, packet["pr_url"], **kwargs)
         except inspection.PRReadError as exc:
             raise HandleError(str(exc)) from None
         except (OSError, KeyError, TypeError, ValueError, SystemExit):

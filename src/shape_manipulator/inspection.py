@@ -14,7 +14,7 @@ from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any
+from typing import Any, BinaryIO, Iterator
 
 from . import config
 from .read_limits import ARTIFACT_BYTES, MAX_LINES, PAYLOAD_BYTES
@@ -274,25 +274,56 @@ class PRReadError(ValueError):
     """Safe to return to an investigator or print at the CLI."""
 
 
-def _gh_read(args: list[str], *, cwd: Path | None = None, limit: int = -1) -> bytes:
+class GitHubHTTPError(PRReadError):
+    def __init__(self, status: int):
+        self.status = status
+        if status in (401, 403):
+            super().__init__("Missing GitHub permission for this read. Check the server's gh login and repository access.")
+        else:
+            super().__init__(f"GitHub read failed (HTTP {status}).")
+
+
+@contextmanager
+def gh_output(args: list[str], *, cwd: Path | None = None, include_status: bool = False) -> Iterator[BinaryIO]:
     # gh authenticates itself. Its diagnostics can contain headers or remote response bodies.
     operation = " ".join(args[:2]) if args[0] != "api" else "api"
     env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
-    try:
-        with TemporaryFile() as output:
+    if include_status:
+        args = [*args, "--include", "--allow-escape-sequences"]
+    with TemporaryFile() as output:
+        try:
             result = subprocess.run(["gh", *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                     stdout=output, stderr=subprocess.DEVNULL, timeout=45)
-            if result.returncode:
-                raise PRReadError(f"gh {operation} failed (exit {result.returncode})")
-            output.seek(0)
-            return output.read(limit)
-    except subprocess.TimeoutExpired:
-        raise PRReadError(f"gh {operation} timed out") from None
-    except OSError:
-        raise PRReadError("Could not start gh for the project") from None
+        except subprocess.TimeoutExpired:
+            raise PRReadError(f"gh {operation} timed out") from None
+        except OSError:
+            raise PRReadError("Could not start gh for the project") from None
+        output.seek(0)
+        if include_status:
+            # gh api --include writes the final HTTP response, including after a log redirect.
+            match = re.match(rb"HTTP/[0-9.]+ ([0-9]{3})\b", output.readline(1024))
+            if not match:
+                raise PRReadError("Could not read GitHub HTTP status. Check the server's gh login.")
+            status = int(match[1])
+            if status != 200:
+                raise GitHubHTTPError(status)
+            while True:
+                line = output.readline(65536)
+                if line in (b"\n", b"\r\n"):
+                    break
+                if not line.endswith(b"\n"):
+                    raise PRReadError("Invalid GitHub response headers")
+        if result.returncode:
+            raise PRReadError(f"gh {operation} failed (exit {result.returncode})")
+        yield output
 
 
-def _project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
+def _gh_read(args: list[str], *, cwd: Path | None = None, limit: int = -1) -> bytes:
+    with gh_output(args, cwd=cwd) as output:
+        return output.read(limit)
+
+
+def project_pr(cfg: config.Config, url: str) -> tuple[str, str, str, str]:
     pr = re.fullmatch(r"https://([\w.-]+)/([\w.-]+)/([\w.-]+)/pull/([1-9][0-9]*)", url, re.ASCII)
     if not pr or any(part in (".", "..") for part in pr.groups()):
         raise PRReadError("Invalid recorded PR URL")
@@ -340,12 +371,27 @@ def _file_excerpt(content: bytes, truncated: bool) -> dict:
                 "content_truncated": truncated or len(content) > raw_limit}
 
 
+def pr_secrets(cfg: config.Config) -> list[bytes]:
+    gh_tokens = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+    return sorted((s.encode() for s in (*cfg.tokens.values(), *(os.getenv(k) for k in gh_tokens)) if s),
+                  key=len, reverse=True)
+
+
+def redact_pr(secrets: list[bytes], data: bytes) -> bytes:
+    data = re.sub(rb"(?i)(Bearer[ \t]+)[A-Za-z0-9._~+/=-]+", rb"\1[redacted]", data)
+    for secret in secrets:
+        data = data.replace(secret, b"[redacted]")
+    data = re.sub(rb"(?:sm-(?:thread|research|implementer)\.|gh[pousr]_|github_pat_)[A-Za-z0-9_-]+",
+                  b"[redacted]", data)
+    return re.sub(TOKEN_PATTERN.encode(), b"[redacted]", data)
+
+
 def pr_read(home: Path, url: str, path: str | None, diff: bool, *, paged: bool = False) -> dict:
     if path is not None and (not isinstance(path, str) or any(p in ("", ".", "..") for p in path.split("/"))
                              or len(path.encode()) > 4096 or "\\" in path or any(ord(c) < 32 for c in path)):
         raise PRReadError("path must be a repository-relative file path without traversal")
     cfg = config.load(home / "config.toml")
-    host, owner, repo, number = _project_pr(cfg, url)
+    host, owner, repo, number = project_pr(cfg, url)
     view = ["pr", "view", number, "--repo", f"{host}/{owner}/{repo}", "--json"]
     meta = json.loads(_gh_read([*view, "url,title,body,state,headRefOid,baseRefName,baseRefOid,changedFiles,files"]))
     if not isinstance(meta["url"], str) or meta["url"].casefold() != url.casefold():
@@ -354,14 +400,8 @@ def pr_read(home: Path, url: str, path: str | None, diff: bool, *, paged: bool =
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
         raise PRReadError("GitHub returned no valid PR head SHA")
 
-    gh_tokens = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-    secrets = [s.encode() for s in (*cfg.tokens.values(), *(os.getenv(k) for k in gh_tokens)) if s]
-
-    def redact(data: bytes) -> bytes:
-        for secret in secrets:
-            data = data.replace(secret, b"[redacted]")
-        data = re.sub(TOKEN_PATTERN.encode(), b"[redacted]", data)
-        return re.sub(rb"(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]+", rb"\1[redacted]", data)
+    secrets = pr_secrets(cfg)
+    redact = partial(redact_pr, secrets)
 
     def clean(value: str) -> str:
         return redact(value.encode()).decode()

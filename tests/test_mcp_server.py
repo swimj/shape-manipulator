@@ -839,7 +839,8 @@ def test_chief_inspection_over_mcp(tmp_path, monkeypatch):
         missing = call(cfg, "chief", "pr_read", {"id": packet["handle"]})
         assert missing.is_error and "no recorded PR" in missing.content[0].text
         for tool, args in [("config_view", {}), ("command_history", {}), ("event_query", {}),
-                           ("handoff_run", {"id": packet["id"]}), ("pr_read", {"id": packet["id"]})]:
+                           ("handoff_run", {"id": packet["id"]}), ("pr_read", {"id": packet["id"]}),
+                           ("pr_checks", {"id": packet["id"]})]:
             result = call(cfg, "shaper", tool, args)
             assert result.is_error and "refused" in result.content[0].text
     assert core.store.max_seq() == before and core.store.query("SELECT * FROM cursors") == []

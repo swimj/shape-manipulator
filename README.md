@@ -107,8 +107,10 @@ this command. In the Mac app, reopen Chief (⌘1) after the host stops when idle
 
 Ask the chief a focused question about code, a public source or the history of a packet.
 It can send a read-only investigator and bring the answer and its sources back into the
-conversation. It uses the investigator for independent PR reviews and active packet
-worktree reads. Questions about an unjoined Codex hand-off go to its implementer, even after merge.
+conversation. Ask why a recorded PR failed checks and the chief can read the current
+results and failed GitHub Actions steps directly, using the server's `gh` login.
+It uses the investigator for independent PR reviews and active packet worktree reads.
+Questions for an unjoined Codex hand-off's implementer can reach it even after merge.
 With `project.repo_path` set, the chief and shaper use the wiki for orientation and project context for intent
 and read the published base for precise details. The chief reads `current/` and the shaper
 gets a checkout pinned for each pass. Both report missing project facts for the wiki.
