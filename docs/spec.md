@@ -348,11 +348,12 @@ mini's login and installation. Never fall back to launching Claude in the
 HTTP process.
 
 The host assigns the writer and a fresh `lease` in one event-loop turn.
-Attach and user activity protect control for 60 seconds. The active device
+A foreground open or user input protects control for 60 seconds. The active device
 can send `POST /chat/renew` during interaction such as typing. Avoid timer
 renewals while inactive. Messages, approval answers, turn controls and
-history requests count as activity. SSH keepalives, status, replay and Chief
-output leave the deadline unchanged. Expiry alone leaves the reader
+history requests count as activity. Automatic reconnects rotate the lease
+without extending the deadline. SSH keepalives, status, replay and Chief
+output leave it unchanged. Expiry alone leaves the reader
 connected. The next foreground open can take over immediately. A deliberate SSH attachment always takes
 over. SSH's `--if-detached` still requires a free writer. The displaced client
 receives `taken_over` and disconnects. Suppress automatic retries until Justin

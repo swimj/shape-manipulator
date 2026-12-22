@@ -64,10 +64,15 @@ class Devices:
             return 0
         return max(0, math.ceil(self.active_until - self.host.loop.time()))
 
-    def assign(self, grant: str | None):
+    def assign(self, grant: str | None, *, automatic: bool):
+        # A transport retry rotates the lease but is not user activity. A
+        # different grant never inherits the former owner's protection.
+        if not automatic:
+            self.activity()
+        elif grant != self.grant:
+            self.active_until = 0
         self.grant = grant
         self.lease = str(uuid4()) if grant else None
-        self.activity()
 
     def handshake(self, frame: dict) -> dict | None:
         """Translate to a protocol 3 attachment and check an observed launch under the host lock."""

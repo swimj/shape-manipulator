@@ -220,8 +220,13 @@ raise SystemExit(cli.main())
             assert post(tablet, "attach", mode="follow", stream=stream) == {"error": "occupied"}
             wait_for(lambda: client.get(CHAT, headers=tablet).json()["protected_seconds"] == 0)
             assert post(tablet, "attach", mode="reconnect", stream=stream) == {"error": "occupied"}
-            with attach(client, tablet, "follow", stream=stream) as second:
+            # Even a fresh socket on the original device cannot renew an idle
+            # lease as a side effect of automatic network recovery.
+            with (attach(client, phone, "reconnect", stream=stream, after=prompt["seq"]) as restored,
+                  attach(client, tablet, "follow", stream=stream) as second):
                 first.read("taken_over")
+                assert restored.control["lease"] != first.control["lease"]
+                restored.through("taken_over")
                 frames = second.through("caught_up")
                 assert [f["text"] for f in frames if f["type"] == "user"] == ["fixture"]
                 assert prompt in frames

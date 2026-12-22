@@ -941,8 +941,8 @@ Discovery and reconnect never launch. Only start or resume can kickstart.
 Match a resume to the last hosted conversation. Keep the device stream
 separate from updates and poll its original grant each second. A 60-second
 activity lease protects the host writer against ordinary foreground opens.
-Keepalive and output never renew it. Automatic reconnect never displaces
-another owner. Check the grant identity, stream and lease on every command.
+Keepalive and output never renew it. Automatic reconnects never extend
+the lease or displace another owner. Check the grant identity, stream and lease on every command.
 Use a new request ID for each message or answer. Reserve it before forwarding
 and recover an unrecorded outcome only by querying the host. On uncertainty
 report `delivery_unknown`. Never send again automatically. Receive complete

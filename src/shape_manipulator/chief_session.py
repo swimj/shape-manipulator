@@ -313,12 +313,15 @@ class Session:
                     writer.write(wire.encode({"type": "ended", **self.end}))
                 return
             grant = None
+            automatic = hello.get("if_detached", False)
             if hello.get("type") == "client_attach":
-                grant = hello.get("grant")
-                hello = self.devices.handshake(hello)
-                if not hello or "outcome" in hello:
-                    writer.write(wire.encode(hello or {"outcome": "stream_changed"}))
+                attach = self.devices.handshake(hello)
+                if not attach or "outcome" in attach:
+                    writer.write(wire.encode(attach or {"outcome": "stream_changed"}))
                     return
+                grant = hello["grant"]
+                automatic = hello["open"]["mode"] == "reconnect"
+                hello = attach
             if not wire.valid_attach(hello):
                 return
             if self.stopped.is_set():
@@ -350,7 +353,7 @@ class Session:
                     old.write(wire.encode({"type": "taken_over", "text": "Another client took over this chief host session."}))
                 old.close()
             self.writer, self.live = writer, False
-            self.devices.assign(grant)
+            self.devices.assign(grant, automatic=automatic)
             self.check_idle()
             await self.catch_up(writer, after, known_stream=stream == self.stream)
             if grant:
