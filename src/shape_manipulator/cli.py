@@ -969,35 +969,30 @@ def cmd_handin(args: argparse.Namespace) -> int:
     cfg = config.load()
     caller = Caller("chief", "human:app")
     kwargs = {"id": args.id}
-    if args.action != "show":
-        # Require a complete JSON string. Truncated input must never become a default decision.
-        value = json.load(sys.stdin)
-        if not isinstance(value, str):
-            raise ValueError("expected a JSON string")
-        if args.action == "accept":
-            if value:
-                kwargs["text"] = value
-        else:
-            kwargs["reason"] = value if value.strip() else ""
+    if args.action == "show":
+        _store(cfg).close()  # Bring an older index up to date, as for sm snapshot.
+        detail = handins.app_detail(cfg, args.id)
+        if detail is None:
+            raise HandleError(f"no hand-in {args.id!r}")
+        _print(detail)
+        return 0
+    # Require a complete JSON string. Truncated input must never become a default decision.
+    value = json.load(sys.stdin)
+    if not isinstance(value, str):
+        raise ValueError("expected a JSON string")
+    if args.action == "accept":
+        if value:
+            kwargs["text"] = value
+    else:
+        kwargs["reason"] = value if value.strip() else ""
     core = _core(cfg)
     with closing(core.store):
-        if args.action == "show":
-            brief = core.handin_get(caller, args.id)
-            detail = {key: brief[key] for key in ("id", "state", "summary", "source", "body", "refs", "labels")}
-            if packet := brief.get("source_packet"):
-                # Finished packets can outlive Work's ten most recent merges.
-                extra = core.store.query_one(
-                    "SELECT state, execution, size, body_md, go_on_clear FROM packets WHERE id=?", (packet["id"],))
-                detail["source_packet"] = {**packet, **dict(extra)}
-            detail["attachments"] = [{k: f[k] for k in ("name", "type", "size")} for f in brief["attachments"]]
-            _print(detail)
+        try:
+            call_and_wake(core, cfg, caller, "handin_" + args.action, kwargs)
+        except HandinReviewed as exc:
+            _print({"state": exc.state, "applied": False})
         else:
-            try:
-                call_and_wake(core, cfg, caller, "handin_" + args.action, kwargs)
-            except HandinReviewed as exc:
-                _print({"state": exc.state, "applied": False})
-            else:
-                _print({"state": "accepted" if args.action == "accept" else "dismissed", "applied": True})
+            _print({"state": "accepted" if args.action == "accept" else "dismissed", "applied": True})
     return 0
 
 
