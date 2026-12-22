@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-import os
 import re
+from itertools import chain
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import BinaryIO
 
 from . import config
-from .inspection import GitHubHTTPError, PRReadError, gh_output, pr_secrets, project_pr, redact_pr
+from .inspection import (
+    GitHubHTTPError, PRReadError, gh_output, pr_secrets, project_pr, redact_pr, redacted_pr_chunks,
+)
 from .read_limits import ARTIFACT_BYTES
 
 EXPIRED = "The Actions log has expired or was deleted."
@@ -17,47 +20,70 @@ RUNNING = "The Actions job is still running or queued. Retry after it finishes."
 STALE = "This check is not on the current PR head or latest attempt. List pr_checks again."
 
 
-def _excerpt(stream: BinaryIO, secrets: list[bytes], budget: int) -> tuple[str, bool]:
-    """Keep the first Actions error with context, even with a long postamble."""
-    start = stream.tell()
-    end = stream.seek(0, os.SEEK_END)
-    right = end
-    if end - start > budget:
-        stream.seek(start)
-        marker = b"##[error]"
-        carry = b""
-        while chunk := stream.read(64 * 1024):
-            data = carry + chunk
-            offset = data.find(marker)
-            if offset >= 0:
-                error = stream.tell() - len(data) + offset
-                right = min(end, max(start + budget, error + budget // 3))
-                break
-            carry = data[1 - len(marker):]
+_SIGNAL = re.compile(
+    rb"(?P<marker>##\[error\])|(?<!##\[)\b(?:fail(?:ed|ure)?|error|fatal|panic|traceback)\b"
+    rb"|(?:error|exception):|not found|permission denied|no such file or directory",
+    re.IGNORECASE,
+)
+_GAP = b"\n[... omitted ...]\n"
 
-    # Protect literal credentials that cross either cut. If the right edge
-    # bisects a known secret, include its end in the input to redaction.
-    guard = max([512, *map(len, secrets)])
-    left = max(start, right - budget - guard)
-    stream.seek(left)
-    raw = stream.read(right - left + guard)
-    cut = right - left
-    for secret in secrets:
-        pos = raw.find(secret, max(0, cut - len(secret) + 1))
-        if 0 <= pos < cut:
-            cut = pos + len(secret)
-    clean = redact_pr(secrets, raw[:cut])
-    if left > start:
-        # A bearer of arbitrary length can start before the lookbehind.
-        # Discard the ambiguous leading token, including a partial scheme.
-        clean = re.sub(rb"^(?:[A-Za-z]{0,6}[ \t]+)?[A-Za-z0-9._~+/=-]+", b"[redacted]", clean)
-    truncated = end - start > budget or len(clean) > budget
-    if len(clean) > budget:
-        marker_at = clean.find(b"##[error]")
-        if marker_at >= 0:
-            clean = clean[:max(budget, marker_at + budget // 3)]
-        clean = clean[-budget:]
-    return clean.decode("utf-8", "ignore"), truncated
+
+def _windows(points: list[int], size: int, budget: int) -> list[tuple[int, int]]:
+    """Share space across distant signals, favoring context before each one."""
+    if size <= budget or not points:
+        return [(max(0, size - budget), size)]
+    # Group nearby matches before dividing the budget. Each group spans
+    # at most an eighth of the budget and there are at most four groups.
+    groups = []
+    for point in points:
+        if groups and point - groups[-1][0] <= budget // 8:
+            groups[-1] = (groups[-1][0], point)
+        else:
+            groups.append((point, point))
+    # Prefer later evidence if a small per-step share cannot fit all groups.
+    while len(groups) > 1 and budget < len(groups) * (64 + len(_GAP)):
+        groups.pop(0)
+    width = (budget - (len(groups) - 1) * len(_GAP)) // len(groups)
+    windows = []
+    for first, last in groups:
+        before = (width - (last - first)) * 2 // 3
+        left = min(size - width, max(0, first - before))
+        if windows and left <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], left + width)
+        else:
+            windows.append((left, left + width))
+    return windows
+
+
+def _excerpt(stream: BinaryIO, secrets: list[bytes], budget: int) -> tuple[str, bool]:
+    """Choose context only after redacting the entire stream in bounded reads."""
+    start = stream.tell()
+    first, last = {}, {}
+    carry = b""
+    with TemporaryFile() as clean:
+        for chunk in chain(redacted_pr_chunks(stream, secrets), [b""]):
+            data = carry + chunk
+            base = clean.tell() - len(carry)
+            clean.write(chunk)
+            # The first four bytes of a full overlap supply lookbehind.
+            for match in _SIGNAL.finditer(data, 4 if base else 0):
+                # A word break at the end of a chunk needs the next byte or EOF.
+                if match.end() == len(data) and chunk:
+                    continue
+                point = base + match.start()
+                first.setdefault(match.lastgroup, point)
+                last[match.lastgroup] = point
+            carry = data[-32:]  # longest signal plus lookbehind
+
+        size = clean.tell()
+        points = sorted(set(first.values()) | set(last.values()))
+        windows = _windows(points, size, budget)
+        parts = []
+        for left, right in windows:
+            clean.seek(left)
+            parts.append(clean.read(right - left))
+        text = _GAP.join(parts).decode("utf-8", "ignore")
+        return text, size > budget or stream.tell() - start > budget
 
 
 class _GitHub:

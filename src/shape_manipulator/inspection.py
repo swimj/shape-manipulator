@@ -377,13 +377,105 @@ def pr_secrets(cfg: config.Config) -> list[bytes]:
                   key=len, reverse=True)
 
 
+_BEARER_SCHEME = rb"(?i:Bearer[ \t]+)"
+_BEARER_VALUE = re.compile(rb"[A-Za-z0-9._~+/=-]+")
+_HORIZONTAL_SPACE = re.compile(rb"[ \t]*")
+_TOKEN_TAIL = re.compile(rb"[A-Za-z0-9_-]*")
+_SM_TOKEN = rb"sm-(?:thread|research|implementer)\.[A-Za-z0-9_-]+"
+_GITHUB_TOKEN = rb"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_-]+"
+
+
 def redact_pr(secrets: list[bytes], data: bytes) -> bytes:
-    data = re.sub(rb"(?i)(Bearer[ \t]+)[A-Za-z0-9._~+/=-]+", rb"\1[redacted]", data)
+    data = re.sub(rb"(" + _BEARER_SCHEME + rb")" + _BEARER_VALUE.pattern, rb"\1[redacted]", data)
     for secret in secrets:
         data = data.replace(secret, b"[redacted]")
-    data = re.sub(rb"(?:sm-(?:thread|research|implementer)\.|gh[pousr]_|github_pat_)[A-Za-z0-9_-]+",
-                  b"[redacted]", data)
+    data = re.sub(_SM_TOKEN + b"|" + _GITHUB_TOKEN, b"[redacted]", data)
     return re.sub(TOKEN_PATTERN.encode(), b"[redacted]", data)
+
+
+# Group 1 is the credential. An sm prefix can start inside another token
+# and extend beyond its terminating dot. Look ahead only for sm, where
+# dots bound each run even on a line full of repeated prefixes.
+_LOG_TOKENS = (
+    re.compile(rb"(?=(" + _SM_TOKEN + rb"))"),
+    re.compile(rb"(" + _GITHUB_TOKEN + rb")"),
+    re.compile(rb"(" + TOKEN_PATTERN.encode() + rb")"),
+)
+
+
+def redacted_pr_chunks(stream: BinaryIO, secrets: list[bytes]) -> Iterator[bytes]:
+    """Match on the original bytes, including overlaps between credential types."""
+    # Delay emission until every literal and the minimum match of every
+    # token prefix is visible. Only whitespace and token bodies are unbounded.
+    overlap = max(32, max(map(len, secrets), default=0))
+    carry = b""
+    mask = bytearray()
+    in_spaces = in_bearer = in_token = False
+    masked = False
+    emitted = 0
+    while True:
+        chunk = stream.read(64 * 1024)
+        data = carry + chunk
+        mask.extend(bytes(len(chunk)))
+
+        def hide(start: int, end: int) -> None:
+            mask[start:end] = b"\x01" * (end - start)
+
+        # Continue runs from the end of the previous read, even if their
+        # scheme or prefix has already fallen out of the overlap.
+        pos = len(carry)
+        if in_spaces:
+            pos = _HORIZONTAL_SPACE.match(data, pos).end()
+        if in_bearer or in_spaces:
+            value = _BEARER_VALUE.match(data, pos)
+            if value:
+                hide(pos, value.end())
+            in_spaces = pos == len(data)
+            in_bearer = bool(value and value.end() == len(data))
+        if in_token:
+            end = _TOKEN_TAIL.match(data, len(carry)).end()
+            hide(len(carry), end)
+            in_token = end == len(data)
+
+        for secret in secrets:
+            start = data.find(secret)
+            while start >= 0:
+                hide(start, start + len(secret))
+                start = data.find(secret, start + 1)
+        for pattern in _LOG_TOKENS:
+            # Reserve a byte of overlap for TOKEN_PATTERN's word boundary.
+            for match in pattern.finditer(data, 1 if emitted else 0):
+                start, end = match.span(1)
+                hide(start, end)
+                if end == len(data):
+                    in_token = True
+        for scheme in re.finditer(_BEARER_SCHEME, data):
+            value = _BEARER_VALUE.match(data, scheme.end())
+            if value:
+                hide(*value.span())
+                if value.end() == len(data):
+                    in_bearer = True
+            elif scheme.end() == len(data):
+                in_spaces = True
+
+        cut = max(0, len(data) - overlap) if chunk else len(data)
+        # Emit a single placeholder even when a masked run spans many reads.
+        clean = bytearray()
+        pos = 0
+        for match in re.finditer(rb"\x01+", mask[:cut]):
+            clean.extend(data[pos:match.start()])
+            if match.start() or not masked:
+                clean.extend(b"[redacted]")
+            pos = match.end()
+        clean.extend(data[pos:cut])
+        if cut:
+            masked = bool(mask[cut - 1])
+        if clean:
+            yield bytes(clean)
+        if not chunk:
+            return
+        emitted += cut
+        carry, mask = data[cut:], mask[cut:]
 
 
 def pr_read(home: Path, url: str, path: str | None, diff: bool, *, paged: bool = False) -> dict:
