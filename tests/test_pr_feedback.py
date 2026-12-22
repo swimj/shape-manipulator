@@ -33,6 +33,8 @@ def report(outcome, reply):
 class FeedbackServer:
     """Keep the receipt and terminal message across independent app-server connections."""
 
+    outcomes = {"answered", "fixed", "needs_decision"}
+
     def __init__(self, packet, archive, on_start, last_message, disconnect):
         self.packet = packet
         self.archive = archive / "archived" / packet["thread_id"]
@@ -83,7 +85,7 @@ class FeedbackServer:
             schema = params["outputSchema"]
             assert schema["additionalProperties"] is False
             assert set(schema["required"]) == {"outcome", "reply"}
-            assert set(schema["properties"]["outcome"]["enum"]) == {"answered", "fixed", "needs_decision"}
+            assert set(schema["properties"]["outcome"]["enum"]) == self.outcomes
             assert self.receipt is None, "feedback was sent twice"
             self.receipt = params["clientUserMessageId"]
             self.turn = {"id": "revision", "itemsView": "full", "status": "inProgress",
