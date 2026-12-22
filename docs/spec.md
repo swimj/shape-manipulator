@@ -2384,7 +2384,7 @@ Track SSH contact separately for each host and instance. On the first failed con
 
 Explain unavailable decisions, hand-in reviews, saves and sends beside their controls. A successful contact alone cannot authorize a write. Only a successful selected refresh enables packet and queue actions. A switch, connection loss, changed heartbeat or failed read invalidates them. Confirmation rechecks the selected connection and sequence before submitting.
 
-Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
+Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R and system wake supersede the selected refresh and start a fresh request. A network path change checks the selected heartbeat and each project's notices, joining any such reads in progress. It leaves working reads and the refresh schedule alone. With no selection, try discovery if idle. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
 
 While the window is open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.
 
@@ -2532,8 +2532,8 @@ drafts alone.
 Allow one auto-refresh interval plus read time. The app has to be running. Closing
 the workspace leaves polling active and retains Chief and Settings drafts in memory.
 The first complete read of a new project silently covers existing requests and
-problems. For a saved project, the first complete read after launch, wake, network
-change or a failed feed read can post one **Still needs you on return** banner.
+problems. For a saved project, the first complete read after launch, wake or a
+failed feed read can post one **Still needs you on return** banner.
 A selection change keeps the session live. Save each page before considering
 banners. Use the final waiting set, current updates and Work problems across all
 pages. Subsequent reads announce new arrivals normally.
@@ -2787,7 +2787,11 @@ The app sends a blank line every 15 seconds with `--keepalive`. The relay consum
 those lines and detaches after 60 seconds of silence from the app, even if sshd
 still has the laptop's connection open. There is no chat turn deadline.
 
-Each SSH read has a 30-second wall-clock deadline that includes sleep. On cancellation or timeout the app drops the result and sends SIGTERM to ssh, followed one second later by SIGKILL if it is still running. Completion follows the SSH process exit and can proceed while a helper still holds its output descriptor. Each command logs its kind, start, elapsed time and outcome in the laptop’s unified log. A marker on stderr records whether the remote shell reached the command invocation.
+Short commands across projects share a foreground OpenSSH control master on the configured host. Chief uses its own connection. Pass the sharing options on the command line, with strict host key checks, batch mode, forwarding disabled and host key updates off. Create a fresh mode-0700 directory under `/private/tmp` for the socket. Never use a socket from another launch or the user's SSH configuration. One idle session runs `exec /bin/cat >/dev/null` on the mini so that closing the app's pipe on a crash ends the master. On quit or host change, stop the app's clients and master and remove its directory.
+
+Concurrent callers share at most eight seconds of startup. The master uses a three-second server alive interval and a count of two. Replace an exited master on demand. If sharing is unavailable, including a refused session at the server limit, use a direct connection. A shared read that exits with SSH status 255 can try once directly within the original deadline. Never repeat a write. OpenSSH can itself fall back after giving the master the request. Send the write verb as the first line of a single unlinked input file. The master and client share its file offset. Require that complete line before invoking `sm`, leaving the hand-in JSON on stdin. If the reply is lost, report uncertainty and check the result with reads.
+
+Each SSH read has a 30-second wall-clock deadline that includes startup, fallback and sleep. On cancellation or timeout the app drops the result and sends SIGTERM to that command's SSH client, followed one second later by SIGKILL if it is still running. Other clients keep running. Completion follows the SSH process exit and can proceed while a helper still holds its output descriptor. Each command logs its kind, start, elapsed time and outcome in the laptop’s unified log. A marker on stderr records whether the remote shell reached the command invocation. Master startup alone supplies no evidence of project contact.
 
 Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
 

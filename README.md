@@ -831,6 +831,8 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. The app remembers the project list so you can switch projects offline.
 
+Short reads and actions across projects share one SSH connection to that host. The app manages its own private socket and closes it on quit or host change. You don't need to edit your SSH settings. If sharing is unavailable, commands can connect separately. Chief chat keeps its own connection.
+
 Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Hover over the time for details. If there’s no saved copy, you can retry a failed load immediately.
 
 Packet decisions, hand-in reviews and Settings saves wait for a current read. Look beside a disabled action for the reason. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
@@ -890,7 +892,7 @@ can update sooner. Quit with ⌘Q to stop polling.
 - Change these choices in **Preferences** (⌘,) and click **Apply**. The first banner
   requests macOS permission. Preferences indicates if permission is denied.
   The app saves Inbox entries even if notifications fail or are off.
-- A new project starts quietly. On launch, wake or reconnect, each project can
+- A new project starts quietly. On launch, wake or recovery from a failed Inbox read, each project can
   send one **Still needs you on return** banner. It counts outstanding requests,
   blocked merges, due syncs, runs that are still failed and other Work problems.
   It skips kinds you turned off, things already announced and news such as merges
@@ -912,7 +914,7 @@ Use `--limit` to request 1–500 notices per page (default 200).
 
 While the window is open, the app discovers projects and refreshes every project's snapshot on the current host. The default interval is 5 minutes. Use **Auto-refresh** in Preferences to choose 15 seconds, 1 minute, 5 minutes or 20 minutes. The app remembers your project and interval. Background snapshot reads run one at a time. A failed background read keeps the last snapshot and retries at the chosen interval.
 
-Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
+Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake. When the network changes, the app checks the heartbeat and Inbox while working reads continue. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
 reads it again from the mini. Choose **Edit…** to change [shaper and hold rules](#shaper-and-hold-rules),
