@@ -1708,6 +1708,7 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     else:
         cursor = os.environ.get("SM_SNAPSHOT_REVISIONS_AFTER")
         result = snapshot(cfg, view="live" if slim else "full",
+                          selected_packet=os.environ.get("SM_SNAPSHOT_PACKET"),
                           revisions_after=int(cursor) if cursor is not None else None)
     if args.wiki or slim:
         print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))

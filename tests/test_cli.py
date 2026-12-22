@@ -1731,3 +1731,24 @@ def test_handin_read_scope(sm_home, tmp_path, agent):
     _, argv, _ = cli.chief_command(config.load(), sm_home, prepare_uploads=True)
     settings = json.loads(argv[argv.index("--settings") + 1])
     assert str(root) not in settings["permissions"]["additionalDirectories"]
+
+
+def test_slim_snapshot_keeps_selected_no_go_outside_work(capsys, monkeypatch):
+    from shape_manipulator import config
+    from shape_manipulator.store import Store
+
+    store = Store(config.load().db_path)
+    store.append("packet_proposed", actor="shaper", subject="pkt_review",
+                 payload={"handle": "k7", "title": "Export", "body_md": "Include the date."})
+    store.close()
+    monkeypatch.setenv("SM_SNAPSHOT_SLIM", "1")
+    monkeypatch.setenv("SM_SNAPSHOT_PACKET", "pkt_review")
+    assert "selected_rejection" not in json.loads(run(capsys, "snapshot")[1])
+    assert run(capsys, "call", "packet_decide", "id=k7", "decision=no_go", "note=Out of scope")[0] == 0
+    view = json.loads(run(capsys, "snapshot")[1])
+    assert view["packets"] == []
+    packet = view["selected_rejection"]
+    assert (packet["id"], packet["state"], packet["decision_note"]) == ("pkt_review", "rejected", "Out of scope")
+    assert packet["body_md"] == "Include the date." and "app_actions" not in packet
+    monkeypatch.setenv("SM_SNAPSHOT_PACKET", "pkt_other")
+    assert "selected_rejection" not in json.loads(run(capsys, "snapshot")[1])

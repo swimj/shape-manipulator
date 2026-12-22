@@ -58,7 +58,7 @@ func waitFor(_ description: String, _ condition: () -> Bool) async throws {
 var finishBackground: CheckedContinuation<Void, Never>?
 var stopping = false
 var started: [Connection] = []
-let refreshes = SnapshotRefresh { connection in
+let refreshes = SnapshotRefresh { connection, _ in
     started.append(connection)
     if connection == b && started.count == 1 {
         await withTaskCancellationHandler {

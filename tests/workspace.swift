@@ -42,9 +42,10 @@ precondition(Workspace.cycle("a", in: [], by: 1) == "a")
 precondition(Workspace.cycle("a", in: ["a"], by: 1) == "a")
 
 // A packet address survives navigation, but never holds on to an old brief or actions.
-func workSnapshot(_ packets: [[String: Any]], seq: Int) throws -> Snapshot {
-    let view: [String: Any] = ["version": 1, "project": "a", "through_seq": seq, "wiki_seq": 0,
+func workSnapshot(_ packets: [[String: Any]], seq: Int, rejection: [String: Any]? = nil) throws -> Snapshot {
+    var view: [String: Any] = ["version": 1, "project": "a", "through_seq": seq, "wiki_seq": 0,
                               "packets": packets, "events": [], "runs": [], "tensions": []]
+    view["selected_rejection"] = rejection
     return try Snapshot.decode(JSONSerialization.data(withJSONObject: view))
 }
 let list: [[String: Any]] = (0..<200).map { index in
@@ -126,3 +127,43 @@ precondition(abs(workspace[a].workScroll * (listHeight - visible.height) - visib
 precondition(workspace[a].expanded == ["question1", "section:Deferred", "section:Queued"])
 precondition(workspace[b].packetID == "p2")
 precondition(Workspace(defaults: defaults)[a].packetID == nil)
+
+// The review belongs to this project's Work view, independent of live packet state.
+workspace[a].openPacket("p120")
+precondition(!workspace[a].showsChief && selected.canDiscuss)
+workspace[a].reviewOpen = true
+precondition(workspace[a].showsChief && !workspace[b].showsChief)
+precondition(workspace[a].selectedPacket(in: update)?.canDiscuss == false)
+precondition(workspace[a].showsChief && workspace[a].packetID == "p120")
+workspace[a].show(.chief)
+precondition(workspace[a].showsChief)
+workspace[a].show(.work)
+workspace[a].backToList()
+precondition(workspace[a].showsChief)
+workspace[a].openPacket("p121")
+precondition(workspace[a].showsChief && workspace[a].packetID == "p121")
+workspace[a].show(.activity)
+precondition(!workspace[a].showsChief)
+workspace[a].show(.work)
+precondition(workspace[a].showsChief && !Workspace(defaults: defaults)[a].showsChief)
+workspace[a].reviewOpen = false
+precondition(!workspace[a].showsChief)
+
+for state in ["proposed", "discuss", "deferred", "approved", "running", "pr_open", "merged"] {
+    child["state"] = state
+    let packet = try workSnapshot([child], seq: 4).packets[0]
+    precondition(packet.canDiscuss == ["proposed", "discuss", "deferred"].contains(state))
+}
+
+child["state"] = "rejected"
+child["decision_note"] = "Out of scope"
+let rejected = try workSnapshot([], seq: 5, rejection: child)
+precondition(rejected.workUnits.isEmpty && workspace[a].selectedPacket(in: rejected) == nil)
+workspace[a].openPacket("p120")
+precondition(workspace[a].selectedPacket(in: rejected)?.decision_note == "Out of scope")
+let readSelected = try a.sshProcess("snapshot", selectedPacket: "pkt_later")
+precondition(readSelected.arguments!.last!.contains("SM_SNAPSHOT_PACKET=pkt_later "))
+for invalid in ["pkt_x; date", "pkt_a\n", "pkt_$(date)"] {
+    let read = try a.sshProcess("snapshot", selectedPacket: invalid)
+    precondition(!read.arguments!.last!.contains("SM_SNAPSHOT_PACKET"))
+}

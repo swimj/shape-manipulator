@@ -142,6 +142,7 @@ struct Packet: Codable, Identifiable {
     let completion: Completion?
     let app_actions: [String]?
     var actions: [PacketAction] { (app_actions ?? []).compactMap(PacketAction.init(rawValue:)) }
+    var canDiscuss: Bool { ["proposed", "discuss", "deferred"].contains(state) }
     var waitingOnShaper: Bool { state == "discuss" && discussion_owner == "shaper" }
 
     var feedbackLabel: String? {
@@ -407,6 +408,7 @@ struct Snapshot: Codable {
     let version, through_seq: Int
     let project: String
     private(set) var packets: [Packet]
+    let selected_rejection: Packet?
     let pr_stacks: [PRStack]?
     let backlog: [BacklogItem]?
     let tensions: [Tension]
@@ -921,7 +923,8 @@ struct Connection: Hashable, Codable {
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
     var chiefSessionKey: String { "chiefSession/\(host)/\(instance)" }
 
-    func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil) throws -> Process {
+    func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil,
+                    selectedPacket: String? = nil) throws -> Process {
         guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
               !host.contains(where: { $0.isWhitespace }) else {
             throw ConnectionError.message("Enter an SSH host.")
@@ -941,7 +944,11 @@ struct Connection: Hashable, Codable {
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         let options = sshConfig.map { ["-F", $0.path] } ?? []
         // The environment lets a mini running an older sm accept the same snapshot command.
-        let slim = kind == "snapshot" && arguments.isEmpty ? "SM_SNAPSHOT_SLIM=1 " : ""
+        var slim = kind == "snapshot" && arguments.isEmpty ? "SM_SNAPSHOT_SLIM=1 " : ""
+        if !slim.isEmpty, let selectedPacket,
+           selectedPacket.range(of: #"\Apkt_[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil {
+            slim += "SM_SNAPSHOT_PACKET=\(selectedPacket) "
+        }
         let caller = kind == "config" || kind == "handin" ? "_SM_CALLER=app " : ""
         let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
         ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -951,9 +958,9 @@ struct Connection: Hashable, Codable {
     }
 
     private func command<T>(_ kind: String, arguments: [String] = [], sshConfig: URL?,
-                            timeout: TimeInterval? = 30,
+                            selectedPacket: String? = nil, timeout: TimeInterval? = 30,
                             decode: (Data) throws -> T) async throws -> T {
-        let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig)
+        let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig, selectedPacket: selectedPacket)
         let logKind = kind == "snapshot" ? ([kind] + arguments + ["-i", instance]).joined(separator: " ") : kind
         return try await SSHRead(kind: logKind).run(ssh, timeout: timeout, decode: decode)
     }
@@ -1026,8 +1033,8 @@ struct Connection: Hashable, Codable {
         return try await command("heartbeat", sshConfig: sshConfig) { try JSONDecoder().decode(Heartbeat.self, from: $0).seq }
     }
 
-    func read(sshConfig: URL? = nil) async throws -> Snapshot {
-        try await command("snapshot", sshConfig: sshConfig, decode: Snapshot.decode)
+    func read(sshConfig: URL? = nil, selectedPacket: String? = nil) async throws -> Snapshot {
+        try await command("snapshot", sshConfig: sshConfig, selectedPacket: selectedPacket, decode: Snapshot.decode)
     }
 
     func readWiki(sshConfig: URL? = nil) async throws -> WikiSnapshot {
