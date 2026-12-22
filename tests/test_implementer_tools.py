@@ -132,9 +132,12 @@ def test_limit_retries_and_simultaneous_writes(instance):
     pid = approve(core)
     start(core, pid)
     verifier = mcp_server.RoleTokenVerifier(cfg, core)
+    core.store.append("handin_received", subject="hin_review", actor="harvester:run", payload={
+        "packet_id": pid, "summary": "One", "body": "a", "source": "Merge review"})
     with grant(cfg, pid) as key:
         first = verifier.caller(key)
         original = core.handin_submit(first, "One", "a")
+        assert original["id"] != "hin_review"
         core.handin_dismiss(CHIEF, original["id"], "Duplicate")
         core.handin_submit(first, "One", "a ")
     assert verifier.caller(key) is None
@@ -163,7 +166,7 @@ def test_limit_retries_and_simultaneous_writes(instance):
         with pytest.raises(HandleError, match="limit of three"):
             core.handin_submit(resumed, "Another", "a")
         events = core.store.events(kinds=["handin_received"])
-        assert len(events) == 3 and events[-1].payload["run_id"] == "run_2"
+        assert len(events) == 4 and events[-1].payload["run_id"] == "run_2"
         assert core.store.verify() == []
 
 
@@ -262,7 +265,7 @@ def test_installed_codex_handoff_and_resume(instance, provider, tool_calls, fake
             packet = core._packet(pid)
             log = (cfg.instance_dir / "runs" / f"{packet['run_id']}.log").read_text()
             assert packet["state"] == "blocked" and packet["question"] == "Findings789", (result, log)
-            assert "sm inbox unavailable" not in log
+            assert "sm Hand-ins unavailable" not in log
             assert len(keys) == i + 1 and mcp_server.RoleTokenVerifier(cfg, core).caller(keys[i]) is None
             assert not list(cfg.instance_dir.glob("mcp-implementer-*.json"))
             receipts = core.store.events(kinds=["handin_received"])

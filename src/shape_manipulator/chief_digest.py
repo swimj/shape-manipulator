@@ -29,7 +29,6 @@ class Notice:
     ref: str = ""
     text: str = ""
     needs_justin: bool = False
-    attention_reason: str = ""
     source: str = ""
     detail: str = ""
     sync: bool = False
@@ -40,8 +39,7 @@ class Notice:
         line = f"#{self.seq} {self.label}"
         if self.ref and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.ref):
             line += f" {self.ref}"
-        for prefix, text in ((" ", self.text), (" — ", self.detail), (" From ", self.source),
-                             (" Attention ", self.attention_reason)):
+        for prefix, text in ((" ", self.text), (" — ", self.detail), (" From ", self.source)):
             if not text:
                 continue
             value = " ".join(text[:180].split())
@@ -136,8 +134,6 @@ def _outcomes(db: sqlite3.Connection, after: int):
                coalesce(h.summary, p.title) AS title, p.execution,
                CASE WHEN e.kind='packet_merged' THEN substr(json_extract(e.payload,'$.completion.summary'),1,181)
                     WHEN e.kind='research_finished' THEN json_extract(e.payload,'$.state') END AS summary,
-               CASE WHEN e.kind='packet_merged'
-                    THEN substr(json_extract(e.payload,'$.completion.attention_reason'),1,181) END AS attention_reason,
                CASE WHEN e.kind IN ('pr_feedback_finished','research_thread_finished') OR e.kind LIKE 'service_%'
                     THEN e.payload END AS detail,
                CASE WHEN e.kind='pr_feedback_finished' AND p.feedback_question IS NOT NULL AND p.joined=0
@@ -156,9 +152,7 @@ def _outcomes(db: sqlite3.Connection, after: int):
         seq, kind, subject = row["seq"], row["kind"], row["subject"]
         handle, title = row["handle"], row["title"]
         if kind == "packet_merged":
-            reason = row["attention_reason"] or ""
-            yield Notice(seq, "Merged", handle, row["summary"] or title, needs_justin=bool(reason),
-                         attention_reason=reason)
+            yield Notice(seq, "Merged", handle, row["summary"] or title)
         elif kind == "item_revisit_due":
             yield Notice(seq, "Hold came due", subject, needs_justin=bool(row["pending"]))
         elif kind == "lesson_issue_failed":

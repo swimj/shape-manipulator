@@ -54,9 +54,9 @@ def _checkpoint(store: Store, model: str) -> dict:
     last = store.query_one("SELECT seq, payload FROM events WHERE kind='packet_merged' ORDER BY seq DESC LIMIT 1")
     payload = json.loads(last["payload"]) if last else {}
     # Codex can replay the original developer instructions on the first resume
-    # even with the new turn schema. Seed once for threads that mixed follow-ups.
+    # even with the new turn schema. Seed once for threads without structured concerns.
     record = payload.get("completion")
-    if not isinstance(record, dict) or "hand_checks" not in record:
+    if not isinstance(record, dict) or "concerns" not in record:
         return {}
     prior = payload.get("completion_thread")
     if not isinstance(prior, dict) or prior.get("model") != model:

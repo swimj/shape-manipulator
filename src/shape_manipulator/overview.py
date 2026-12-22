@@ -120,12 +120,34 @@ def merge_page(cfg: Config, after: int, before: int | None, limit: int) -> dict:
                     entry[key] = record[key]
             if "hand_checks" in record:
                 entry["hand_checks"] = _strings(record, "hand_checks")
+            if links := record.get("concerns"):
+                entry["concerns"] = links
             idea = payload.get("idea")
             if isinstance(idea, dict) and isinstance(idea.get("text"), str) and idea["text"].strip():
                 entry["idea"] = idea
             entry["pr_url"] = payload.get("pr_url")
             entries.append(entry)
-        return {"through_seq": through, "entries": entries, "has_more": len(rows) > limit}
+        links = [link for entry in entries for link in entry.get("concerns", [])]
+        if links:
+            ids = [link["handin_id"] for link in links]
+            states = dict(db.execute("SELECT id, state FROM handins WHERE id IN (SELECT value FROM json_each(?))",
+                                     (json.dumps(ids),)))
+            for link in links:
+                link["state"] = states[link["handin_id"]]
+        result = {"through_seq": through, "entries": entries, "has_more": len(rows) > limit}
+        if after and before is None:
+            # The app keeps previously read merges. Send later reviews even
+            # when no new merge landed, using the same snapshot and cursor.
+            reviews = db.execute("""
+                SELECT h.id, h.state FROM events e
+                JOIN handins h ON h.id=CASE WHEN e.kind='item_added'
+                    THEN json_extract(e.payload,'$.handin_id') ELSE e.subject END
+                JOIN events receipt ON receipt.seq=h.created_seq
+                WHERE e.seq>? AND e.kind IN ('item_added','handin_dismissed','handin_referenced')
+                    AND json_extract(receipt.payload,'$.packet_id') IS NOT NULL
+            """, (after,))
+            result["handin_reviews"] = dict(reviews)
+        return result
 
 
 def _completion(merge: dict, harvested_at: str, wiki_pending: bool) -> dict:

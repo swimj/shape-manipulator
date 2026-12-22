@@ -45,6 +45,7 @@ HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
     (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
 ITEM_STATES = ("open", "held", "in_packet", "subsumed", "dropped")
+HANDIN_SUMMARY_CHARS = 280
 HANDIN_BODY_BYTES = 32 * 1024
 RESEARCH_REPORT_BYTES = 16 * 1024
 ITEMS_WITH_BRIEFS = f"""(SELECT i.*, h.id AS handin_id, h.body, {handins.SOURCE_PACKET} FROM items i
@@ -295,10 +296,7 @@ def _completion_notice(event: Event) -> dict:
     completion = event.payload.get("completion")
     if not isinstance(completion, dict):
         completion = {}
-    notice = {"packet_id": event.subject, "summary": completion.get("summary")}
-    if reason := completion.get("attention_reason"):
-        notice["attention_reason"] = reason
-    return notice
+    return {"packet_id": event.subject, "summary": completion.get("summary")}
 
 
 def _item_preview(item: dict) -> dict:
@@ -363,7 +361,7 @@ SM_ID = re.compile(r"\b(?:" + "|".join(PREFIXES) + r")_[0-9A-HJKMNP-TV-Z]{26}\b"
 
 
 def _handin_payload(summary: str, source: str, body: bytes, refs: list[str], labels: list[str]) -> dict:
-    for value, field, limit in ((summary, "summary", 280), (source, "source", 160)):
+    for value, field, limit in ((summary, "summary", HANDIN_SUMMARY_CHARS), (source, "source", 160)):
         _nonempty(value, field)
         _require(value.isprintable() and len(value) <= limit,
                  f"{field} must be a single printable line of at most {limit} characters")
@@ -1454,7 +1452,6 @@ class Core:
         completions = [
             {"seq": e.seq, "pr_url": e.payload.get("pr_url"), **_completion_notice(e)} for e in merges
         ]
-        completions.sort(key=lambda entry: "attention_reason" not in entry)
 
         def count(state: str) -> int:
             return int(self.store.query_one("SELECT COUNT(*) FROM items WHERE state = ?", (state,))[0])  # type: ignore[index]
@@ -1516,7 +1513,7 @@ class Core:
         }
         if compact:
             for entry in completions:
-                if "truncated" in _preview(entry, "summary", "attention_reason"):
+                if "truncated" in _preview(entry, "summary"):
                     entry["notice_seq"] = entry["seq"]
             for entry in result["open_tensions"] + dependencies:
                 _preview(entry, "title")
@@ -1583,7 +1580,7 @@ class Core:
                 "SELECT payload FROM events WHERE subject=? AND kind='packet_merged' ORDER BY seq DESC LIMIT 1",
                 (p["id"],))
             record = json.loads(row[0]).get("completion") if row else None
-            fields = ("summary", "changes", "decisions", "hand_checks", "follow_ups", "attention_reason")
+            fields = ("summary", "changes", "decisions", "hand_checks", "follow_ups", "attention_reason", "concerns")
             entry["completion"] = {k: v for k, v in record.items() if k in fields} if isinstance(record, dict) else {}
         entry["more"] = ("Use packet_get(id, full=true) for unshortened text, brief, rationale, source items, "
                          "notes, amendments, guidance, steers and PR feedback.")

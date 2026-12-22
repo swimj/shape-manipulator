@@ -282,7 +282,8 @@ def test_harvest_on_codex(world, codex, mode):
     core.store.append("pr_opened", actor="dispatcher:test", subject=pid, payload={"branch": "feature", "pr_url": pr["url"]})
     codex.mode = mode
     expected = {**COMPLETION, "blurb": "You can now see which readings you finished.",
-                "attention_reason": "The required export check failed."}
+                "concerns": [dict(summary="The required export check failed.", body="Export returned no data.",
+                                  missed_requirement=False, handin_id="")]}
     codex.output = {"ok": json.dumps(expected), "malformed": "bad json", "incomplete": '{"summary":"missing fields"}',
                     "surrogate": json.dumps({**COMPLETION, "summary": "\ud800"}),
                     "wrong-type": json.dumps({**COMPLETION, "wiki_delta": 1})}.get(mode, codex.output)
@@ -294,9 +295,13 @@ def test_harvest_on_codex(world, codex, mode):
     assert all(r.payload["agent"] == "codex" and (r.payload["exit_code"] == 0) == (mode == "ok") for r in runs)
     record = merge.payload["completion"]
     if mode == "ok":
-        assert {**{key: record[key] for key in expected if key != "wiki_delta"},
-                "wiki_delta": merge.payload["wiki_delta"]} == expected
+        receipt, = core.store.events(kinds=["handin_received"])
+        assert record["attention_reason"] == expected["concerns"][0]["summary"]
+        assert record["concerns"] == [dict(summary=record["attention_reason"], handin_id=receipt.subject)]
+        assert record["follow_ups"] == [] and record["blurb"] == expected["blurb"]
+        assert merge.payload["wiki_delta"] == expected["wiki_delta"]
     else:
+        assert not core.store.events(kinds=["handin_received"])
         assert record["summary"].startswith(pr["title"]) and not record["follow_ups"] and not merge.payload["wiki_delta"]
         assert "completion run" in record["summary"] and "attention_reason" not in record
         assert record["hand_checks"] == []
@@ -356,9 +361,10 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
                  payload={"packet_id": pid, "run_id": "run_test", "summary": "Missing export", "body": "No CSV."})
     codex.mode = "no-replay"  # A resumed thread can omit the previous usage notification.
     idea = "Try filtering by reading group."
-    gap = "Required CSV export is missing (hin_export)."
+    gap = "Required CSV export is missing."
     codex.output = json.dumps({**COMPLETION, "blurb": "Now compare your finished books.",
-                               "attention_reason": gap, "follow_ups": [gap],
+                               "concerns": [dict(summary=gap, body="No CSV.", handin_id="hin_export",
+                                                 missed_requirement=True)],
                                "idea": idea, "related_handles": ["cc", first, first, "invented"]})
     harvest_once(cfg, store, home, cmd=gh)
     _, resumed = codex.turns
@@ -379,6 +385,7 @@ def test_completion_publishes_once_and_only_feed_gets_idea(world, codex):
     entry, prior = page["entries"]
     assert entry["hand_checks"] == COMPLETION["hand_checks"] and prior["hand_checks"] == []
     assert entry["attention_reason"] == gap
+    assert entry["concerns"] == [dict(summary=gap, handin_id="hin_export", state="pending")]
     assert core.followup_list(Caller.for_role("chief"))[0]["follow_ups"] == [gap]
     assert entry["idea"] == {"text": idea, "related": [{"handle": first, "pr_url": prior["pr_url"]}]}
     merge = store.events(kinds=["packet_merged"])[-1].payload
@@ -451,11 +458,12 @@ def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, mo
     assert store.events(kinds=["packet_merged"])[-1].payload["completion_thread"]["id"] == replacement.thread
 
 
-def test_completion_seeds_after_a_thread_with_mixed_follow_ups(world, codex):
+@pytest.mark.parametrize("extra", [{}, {"hand_checks": []}])
+def test_completion_seeds_after_a_thread_without_concerns(world, codex, extra):
     cfg, core, home, _ = world
     store, gh = core.store, FakeGh()
     cfg.policy["completion_agent"] = "codex"
-    old = {"summary": "Saved readings.", "follow_ups": ["Consider badges.", "Test on a Mac."]}
+    old = {**extra, "summary": "Saved readings.", "follow_ups": ["Consider badges.", "Test on a Mac."]}
     store.append("packet_proposed", actor="test", subject="pkt_old", payload={"title": "Reading"})
     store.append("packet_merged", actor="test", subject="pkt_old", payload={
         "completion": old, "completion_thread": {
