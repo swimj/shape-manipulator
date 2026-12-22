@@ -10,7 +10,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in the main chat in Terminal or the Mac app, in review beside a proposal in Work and in a Codex sync. More interfaces may follow. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
-- **One private client service.** A paired device can read every instance. A separate grant allows confirmed decisions, hand-in reviews and public settings saves. The Mac app uses SSH.
+- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The Mac app uses SSH.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -36,7 +36,7 @@ flowchart TB
   subgraph CP["Control plane · Mac mini"]
     Decide["Mini CLI · sm decide and sm handin"] -->|human:app| Store
     Outside["Outside thread · sm handoff"] -->|handin_received| Store
-    Chief["Chief<br/>Terminal and Mac chats · Claude"] --> MCP
+    Chief["Chief<br/>Terminal and hosted chats · Claude"] --> MCP
     Sync["Chief<br/>Sync · Codex"] -->|sync role| MCP
     Chief -->|shell enabled| CLI["Sandboxed sm CLI"]
     CLI -->|reads| Launcher["Chief launcher"] --> Store
@@ -48,6 +48,7 @@ flowchart TB
     Compactor -->|Codex via local sm handles| Store
     Client["sm client serve · one per mini"] -->|reads and confirmed app actions| Store
     Client -->|confirmed public batch| Settings
+    Client -->|granted chat via private host socket| Chief
     MCP["MCP server<br/>sm serve · scoped access · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
@@ -111,8 +112,10 @@ headers confer any project access.
    The service disables access logs and sends `Cache-Control: no-store`.
 4. `sm client devices` lists IDs, names, permissions, creation, last use and
    revocation. On the mini, `sm client grant-write ID` enables confirmed changes.
-   `sm client remove-write ID` restores read-only access and leaves streams open.
-   `sm client revoke ID` invalidates that device immediately. The stream
+   `sm client remove-write ID` blocks those changes and leaves streams open.
+   `sm client grant-chat ID` enables Chief chat independently.
+   `sm client remove-chat ID` blocks chat and closes the device's chat streams.
+   `sm client revoke ID` invalidates that device immediately. The update stream
    rechecks access every second and between batches, with a three-second
    deadline for a blocked send. Long-lived streams update last use every minute.
 
@@ -121,7 +124,7 @@ The mini keeps only SHA-256 hashes of the high-entropy codes and tokens in
 update history are operational state outside the project logs. A device grants
 read access to **all current and future projects**. The service accepts no
 role credentials and exposes no agent tools, provider accounts, raw configs,
-attachment bytes or general command interface. The only unauthenticated operations are
+attachment downloads or general command interface. The only unauthenticated operations are
 pairing and `GET /v1/health`, a fixed service and protocol check with no
 project information.
 
@@ -296,12 +299,143 @@ save before releasing the lock and attempting notifications or a restart.
 Until those effects have a recorded result, report them as `unknown`.
 Never replace the file, notify or restart during recovery.
 
-#### Later Chief chat
+#### Chief chat over HTTPS
 
-Use a separately authorized, resumable session through the existing host
-with message IDs, explicit permission replies and disconnect handling.
-Reuse the device admission and retry rules. Keep chat and attachments
-outside the project update stream.
+A chat grant lets a device read and control the [hosted Chief](#chief-host-sessions)
+in **every project**. This includes sending files and answering permissions.
+Chief can run commands and act on Justin's word even when the device has no
+direct write grant. Use the same device authentication and exact project names
+as for reads. A missing grant returns 403 `chat_forbidden`. Recheck the grant
+after waiting for launchd, at command admission and before returning data.
+The stream checks every second, including while idle. Removing and restoring
+access creates a different grant, so the old stream still closes. Revocation
+invalidates both grants. Work already admitted can finish.
+
+The paths below are relative to `/v1/projects/{project}` and accept no
+query parameters. Send UTF-8 JSON objects with `application/json`
+except for file batches. Reject duplicate and unknown keys. Control requests
+have a 1 KiB limit. Use canonical lowercase UUIDs for sessions, streams,
+leases and permission IDs. None of the chat protocol travels on `/v1/updates`.
+
+**Find and open a conversation**
+
+`GET /chat` returns `running` and the current `session` and `stream` UUIDs,
+or the last hosted pair when stopped, if known. The session can be null
+during startup. A live response includes `busy`, `pending` (count), `attached`
+and `protected_seconds` remaining. A clean reload reports `reason:"upgrade"`
+while stopped. Discovery never starts Chief, renews a lease or attaches.
+A crash can leave just the launch identity in private `chief-current.json`.
+It permits a deliberate resume and never authorizes automatic handover.
+Ignore terminal transcript timestamps and arbitrary conversation selectors.
+
+`POST /chat/attach` opens a dedicated `text/event-stream` response. Choose
+one `mode` in the JSON body.
+
+| Mode | Other fields | Effect |
+| --- | --- | --- |
+| `start` | None | Start fresh only while stopped, on Justin's request. |
+| `resume` | `stream`, `session` | Explicitly reopen the last stopped conversation. Match both UUIDs under the host lock. |
+| `follow` | `stream`, optional `after` | Open the running stream in the foreground. Claim control if free, already yours or inactive. |
+| `takeover` | Same as follow | On explicit request, take control immediately. |
+| `reconnect` | Same as follow | Recover a dropped connection. Never replace another device or SSH writer, even if inactive. |
+
+Only start and resume can kickstart the project's on-demand job in
+`gui/<uid>`. Claude uses the desktop login and the host's usual launch and
+permission checks. On 409 `stream_changed`, refresh discovery. An invalid
+cursor returns 409 `invalid_cursor`. On 409 `occupied`, offer takeover.
+A missing or incompatible host can return 503 `host_unavailable`. Check the
+mini's login and installation. Never fall back to launching Claude in the
+HTTP process.
+
+The host assigns the writer and a fresh `lease` in one event-loop turn.
+Attach and user activity protect control for 60 seconds. The active device
+can send `POST /chat/renew` during interaction such as typing. Avoid timer
+renewals while inactive. Messages, approval answers, turn controls and
+history requests count as activity. SSH keepalives, status, replay and Chief
+output leave the deadline unchanged. Expiry alone leaves the reader
+connected. The next foreground open can take over immediately. A deliberate SSH attachment always takes
+over. SSH's `--if-detached` still requires a free writer. The displaced client
+receives `taken_over` and disconnects. Suppress automatic retries until Justin
+returns to that device. A stale lease cannot control a later attachment,
+even on the same device.
+
+**Follow and recover output**
+
+Each SSE event name equals the JSON data's `type`. Keep complete frames only.
+
+* `attached` supplies `stream`, `lease`, `lease_seconds`, `session` and
+  `continued_from`. Wait for `caught_up` with `ready:true` or a subsequent
+  `ready` before sending. `caught_up` includes `through`, `session` and `busy`.
+* Apply numbered `ready`, `user`, `init`, `text`, `tool`, `permission`,
+  `resolved`, `error` and `end` events in `seq` order. Append text deltas.
+  `end` finishes a turn. Store the rendered transcript, outstanding approvals
+  and last complete sequence together. Resume the same stream with that
+  exclusive `after` (default zero). The host can replay from disk beyond its
+  memory window. A new stream starts at zero, even for the same conversation.
+* Track permissions by `id`. Show only the supplied tool name, summary
+  (`text`) and `reason`. Wait until caught up before offering decisions.
+  Merge unnumbered pending reminders by ID. Remove on `resolved`. A dropped
+  connection never answers a request. If the summary is insufficient, inspect
+  it in the Mac app before deciding.
+* `ended` closes the host. On transport loss reconnect to the existing
+  stream. Refresh discovery if it has changed. For a new stream, rebuild from
+  replay and history. Only keep a prefix across a confirmed upgrade when the
+  old end, conversation and `continued_from` agree. Follow the Mac history
+  cursor rules to avoid duplicating that prefix.
+* Forward only public host fields. Exclude account details, role tokens,
+  upload paths, raw tool input and results, thinking and private diagnostics.
+  Apply credential and local path filtering to display strings, including
+  permission summaries and history. Keep possible sensitive values together
+  across SDK deltas. Use socket backpressure and a three-second HTTP send
+  deadline. Slow devices can reconnect from their cursor.
+
+**Control the attached chat**
+
+Every POST below includes `stream` and `lease` from `attached`. The host
+checks both and the service's internal grant identity against the current
+writer. The device cannot supply that identity. Use a separate short
+connection to the private socket for each command. Only the attachment
+carries output. A lost lease returns 409 `lease_lost`.
+
+| POST | Additional fields | Result |
+| --- | --- | --- |
+| `/chat/renew` | None | `{"renewed":true}` |
+| `/chat/history` | Positive integer `before` from `ready` or the last page | `before`, `next_before` and chronological `frames`. Prepend the page and save the decreasing cursor together. Continue to zero, including through empty pages. |
+| `/chat/message` | `request_id`, nonblank `text` or the file batch below | `{"delivered":true}` after the SDK accepts the input. An echoed user frame alone cannot confirm this. |
+| `/chat/permission` | `request_id`, pending `id`, boolean `allow` | Delivered when the host resolves that exact pending request. |
+| `/chat/interrupt` | `request_id` | Interrupt the turn and deny pending permissions. |
+| `/chat/stop` | `request_id` | Initiate shutdown, denying pending permissions. Confirm with Justin during a turn. Wait for `ended` or check discovery. |
+
+A text message body fits in 1 MiB. Reserve 4 KiB of the private frame for
+the envelope. For attachments send `application/octet-stream`. Begin with a
+single UTF-8 JSON line ending in LF, shorter than 1 MiB minus 4 KiB. Include
+the usual message fields (`text` may be empty) and ordered `files` such as
+`[{"name":"note.md","size":3}]`. Append exactly the declared bytes in order
+with no separators. Use 1–10 files, each up to 10 MiB and 20 MiB total.
+Buffer one upload per project for at most 60 seconds. A competing upload
+gets 429 `upload_busy`. Reject partial and oversized bodies before admission.
+The host checks the complete batch and current writer before saving into the
+launch-granted session folder. Use the same exclusive copies, validation,
+image blocks, labels, Read paths and expiry as SSH. Never accept paths or
+existing file references as attachment selectors.
+
+Use the [request ID rules](#retry-and-recovery) for every send, answer,
+interrupt and stop. Save the request before sending it. Under the registry
+writer bind its ID to the device, project, operation, stream and contents,
+including ordered names, sizes and a digest of the bytes. Exclude the
+replaceable lease from the fingerprint. Replay known outcomes for 30 days
+even when the stream has ended. Reject conflicts and keep expired IDs reserved.
+
+The host reserves the hashed key in the live stream before acting and
+retains the outcome through disconnects and HTTP service restarts. Record
+only the outcome code alongside the binding in the private registry. When
+the reply is lost, repeat the same request with the same device and ID.
+For an existing binding with no recorded result, query only the original
+host stream for its receipt. Never reissue the action. Return 409
+`delivery_unknown` when neither side can confirm delivery, including an
+interrupted admission or host crash. Reconcile with Justin before sending
+anything further. A 409 `busy`, `not_ready`, `invalid_attachments` or
+`permission_gone` reports a refused request. A new action needs a new ID.
 
 ## Data model
 
@@ -3479,7 +3613,8 @@ runs `policy.notify_command`. Project output stays in the service log.
 
 ### Chief host sessions
 
-The chief host runs Claude on the mini and owns the Mac app's live conversation for this instance.
+The chief host runs Claude on the mini and owns one live conversation for
+the Mac app and [authorized devices](#chief-chat-over-https) in this instance.
 `sm -i <project> chief-host --attach` connects to the chief host or asks launchd to
 start it. The first valid attachment selects a new conversation or supplies a resume
 UUID. The job exits after 30 seconds if no attachment arrives. A request to resume
@@ -3489,7 +3624,8 @@ the running state, host's launch-time `sm_version`, conversation and stream UUID
 attachment state, turn activity, pending request count and seconds on the detached
 idle clock. For a host without a version field the relay looks up the session's
 launch diagnostics. With no host the SSH relay reports `running: false` and
-includes the last end record from `chief-end.json` if present.
+includes the last end record from `chief-end.json` if present, falling back
+to the UUIDs left in `chief-current.json` after a crash.
 Status never starts a conversation, takes over or extends the deadline.
 A running host can advertise `if_detached: true`. The optional `--if-detached`
 flag on `--reattach` adds that field to the protocol 3 request. The host checks
@@ -3502,7 +3638,12 @@ flag and uses ordinary protocol 3 reattachment.
 The host holds the instance's `chief-host` lock and the shared launcher's conversation
 lock. It binds `<instance>/chief.sock` with mode 0600 in the private, owner-only
 instance directory. Both sides check the kernel's peer UID. The listener accepts a
-status query, reconcile or upgrade request, or attachment handshake within five seconds. Each line is a UTF-8
+status query, reconcile or upgrade request, attachment handshake or device
+command header within five seconds. Device requests use separate
+`client_status`, `client_attach`, `client_command` and `client_receipt` frames.
+The service uses the same protocol 3 attachment and replay, adding lease
+fields only for devices. Only a device message with a validated `files` array
+can append a length-delimited binary batch to a private command header. Each line is a UTF-8
 JSON object of at most 1 MiB. The host rejects duplicate keys, unexpected fields,
 invalid IDs and wrong value types. A malformed request disconnects only its sender.
 The handshake passes no executable, path, tool input, settings or credentials.
@@ -3520,7 +3661,7 @@ from its status. It writes each file exclusively with mode 0600 under the
 launch-created, owner-only `~/.claude/uploads/<session-id>/` directory. Names
 use `sm-<32 random hex digits>-` followed by a sanitised basename.
 
-The socket receives only a `message` with text and optional `attachments`
+For SSH the socket receives only a `message` with text and optional `attachments`
 listing those relative names. The host requires its launch grant and checks
 the names, count, actual sizes and combined limit independently. It opens each
 file relative to the pinned directory without following links. Missing files,
@@ -3614,7 +3755,7 @@ changes turn or approval state, or advances `--after`. A reset keeps the loaded
 prefix. A confirmed handover continues from the app's existing back cursor so
 the previous host's live turns cannot also arrive as history.
 
-EOF or loss of the relay detaches. A detached host starts the idle clock when
+EOF or loss of the relay or device stream detaches. A detached host starts the idle clock when
 no turn is running or a permission is waiting. Reattaching cancels that deadline.
 A working turn has no timeout. A `stop` frame, Claude exit or error, or idle expiry
 ends the host. It denies pending approvals, closes the SDK, releases the conversation
