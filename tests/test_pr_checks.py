@@ -243,3 +243,106 @@ def test_paged_log_keeps_head_and_redaction(linked, github):
     github[STEP] += b"changed"
     with pytest.raises(HandleError, match="changed"):
         read(after)
+
+
+@pytest.mark.parametrize("failure", [
+    b"E       AssertionError: wrong colour\nFAILED tests/test_paint.py::test_colour",
+    b"src/paint.c:19:4: error: undeclared identifier 'blue'",
+    b"build.sh: line 28: pigment: command not found",
+])
+def test_failure_before_long_cleanup(failure):
+    data = b"setup\n" * 4000 + failure + b"\n" + b"cleanup\n" * 4000
+    text, truncated = pr_checks._excerpt(io.BytesIO(data), [], 512)
+    assert truncated and failure.decode() in text and len(text.encode()) <= 512
+
+
+@pytest.mark.parametrize("later", [b"##[error]bad result", b"FAILED tests/test_real.py::test_result"])
+def test_unrelated_first_marker(later):
+    data = b"##[error]optional cache miss\n" + b"running\n" * 5000 + later + b"\ncleanup" * 5000
+    text, truncated = pr_checks._excerpt(io.BytesIO(data), [], 512)
+    assert truncated and len(text.encode()) <= 512
+    assert "cache miss" in text and "omitted" in text and later.decode() in text
+
+
+def test_single_error_context_and_plain_tail():
+    context = b"expected blue, got green\n##[error]mismatch\nsee line 42\n"
+    data = b"running\n" * 1000 + context + b"cleanup\n" * 1000
+    text, truncated = pr_checks._excerpt(io.BytesIO(data), [], 256)
+    assert truncated and context.decode() in text and "omitted" not in text
+    data = b"running\n" * 1000 + b"final output"
+    assert pr_checks._excerpt(io.BytesIO(data), [], 256) == (data[-256:].decode(), True)
+    assert pr_checks._excerpt(io.BytesIO(data), [], 0) == ("", True)
+
+
+@pytest.mark.parametrize("scheme,secret", [
+    (b"bEaReR \t ", b"QQQQ.QQ~QQ+/=-"),
+    (b"Bearer" + b" \t" * 800, b"Q" * 40),
+    (b"", b"Q" * 40),
+])
+def test_credentials_across_every_excerpt_edge(scheme, secret):
+    # Compare against the same log sanitized before selection. Move the
+    # credential through both edges of each section and the fallback tail.
+    secrets = [] if scheme else [secret]
+    budget = 531
+    template = bytearray(b"." * 7000)
+    for pos in (2000, 5000):
+        template[pos:pos + 9] = b"##[error]"
+    for edge in (2000 - 170, 2000 + 86, 5000 - 170, 5000 + 86, len(template) - budget):
+        if edge == len(template) - budget:
+            template[:] = b"." * len(template)
+        for split in (-len(scheme), -len(scheme) // 2, *range(-7, len(secret) + 1)):
+            start = edge - split
+            prefix = template[:start - len(scheme)] + scheme
+            suffix = b"!" + template[start + len(secret) + 1:]
+            raw = prefix + secret + suffix
+            clean = prefix + b"[redacted]" + suffix
+            result = pr_checks._excerpt(io.BytesIO(raw), secrets, budget)
+            assert result == pr_checks._excerpt(io.BytesIO(clean), [], budget)
+            assert result[1] and "Q" not in result[0] and len(result[0].encode()) <= budget
+
+
+@pytest.mark.parametrize("scheme,value", [
+    (b"BeArEr \t ", b"Q.Q~Q+Q/Q=Q-Q"),
+    (b"", b"Q" * 64),
+    (b"", b"github_pat_" + b"Q" * 50),
+    (b"", b"sm-thread.Qsm-research." + b"Q" * 50),
+    (b"", b"sk-" + b"Q" * 50),
+])
+def test_credentials_split_at_every_read_position(scheme, value):
+    secrets = [value] if value.startswith(b"QQ") else []
+    for split in range(len(scheme + value) + 1):
+        prefix = b"!" * (65536 - split)
+        data = prefix + scheme + value + b"!done"
+        text, truncated = pr_checks._excerpt(io.BytesIO(data), secrets, 128)
+        assert truncated and text.endswith((scheme + b"[redacted]!done").decode())
+        assert "Q" not in text
+
+
+def test_unbounded_whitespace_and_value_across_short_reads():
+    class ShortReads(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 65536
+            return super().read(min(size, 8191))
+
+    data = b"Bearer" + b"\t " * 100000 + b"Q" * 200000 + b"!done"
+    text, truncated = pr_checks._excerpt(ShortReads(data), [], 256)
+    assert truncated and text.endswith("[redacted]!done") and "Q" not in text
+
+
+def test_failure_signal_straddles_sanitized_chunks():
+    failure = b"paint.c:42: error: unknown colour"
+    for split in range(len(failure)):
+        prefix = b"!" * (65536 - 32 - split)
+        data = prefix + failure + b"\n" + b"cleanup\n" * 100
+        text, truncated = pr_checks._excerpt(io.BytesIO(data), [], 256)
+        assert truncated and failure.decode() in text
+
+
+def test_nearby_signals_share_context_and_tiny_shares_are_bounded():
+    data = b"!" * 1000 + b"##[error]FAILED test_blue\n" + b"!" * 1000
+    text, truncated = pr_checks._excerpt(io.BytesIO(data), [], 256)
+    assert truncated and text.count("test_blue") == 1 and len(text.encode()) == 256
+    data += b"##[error]bad result\n" + b"!" * 1000
+    for budget in (0, 1, 64, 128, 200):
+        text, truncated = pr_checks._excerpt(io.BytesIO(data), [], budget)
+        assert truncated and len(text.encode()) <= budget

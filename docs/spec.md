@@ -3602,11 +3602,14 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   checks and verify the Actions job's head and check run before reading logs.
   Treat names, links and output as untrusted evidence. Cite the head and check link.
   Share 16 KiB across failed step logs, falling back to the job log when necessary.
-  Spool to disk and scan in bounded chunks. Retain error context or the tail and
-  flag `log_truncated`. Redact sm and GitHub credentials and bearer values before
-  trimming or paging. Distinguish absent checks, external checks, unfinished jobs,
-  expired or deleted logs and permission refusals. Keep HTTP headers and error
-  bodies private.
+  Spool to disk and scan in bounded chunks. Redact sm and GitHub credentials
+  and bearer values across reads before choosing excerpts or paging. For both
+  inspection and check fixes, keep context around early and late Actions error
+  markers and diagnostic text such as test failures and compiler errors. Mark gaps
+  between sections within the byte budget. Use the tail when no signal matches
+  and flag shortened logs with `log_truncated`. Distinguish absent checks,
+  external checks, unfinished jobs, expired or deleted logs and permission
+  refusals. Keep HTTP headers and error bodies private.
   For a hand-off or attached PR, the
   investigator uses `pr_read` to inspect the description, changed paths, diff or a named
   file at the head commit. The main agent's tool list and read hook reserve this handle
