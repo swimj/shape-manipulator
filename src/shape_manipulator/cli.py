@@ -1188,7 +1188,8 @@ def cmd_client(args: argparse.Namespace) -> int:
                 print(store.pair(args.name))
             elif action == "devices":
                 for device in store.devices():
-                    state = "active, can write" if device["can_write"] else "active, read-only"
+                    grants = [name for name in ("write", "chat") if device[f"can_{name}"]]
+                    state = "active, can " + " and ".join(grants) if grants else "active, read-only"
                     if device["revoked"]:
                         state = f"revoked {device['revoked']}"
                     print(f"{device['id']}  {device['name']}  {state}  created {device['created']}"
@@ -1197,7 +1198,12 @@ def cmd_client(args: argparse.Namespace) -> int:
                 enabled = action == "grant-write"
                 if not store.set_write(args.device_id, enabled):
                     return _failure(args, 2, "No active device with that ID")
-                print("Device can change all projects." if enabled else "Device is read-only.")
+                print("Device can change all projects." if enabled else "Device write access removed.")
+            elif action in ("grant-chat", "remove-chat"):
+                enabled = action == "grant-chat"
+                if not store.set_chat(args.device_id, enabled):
+                    return _failure(args, 2, "No active device with that ID")
+                print("Device can chat with Chief in all projects." if enabled else "Device chat access removed.")
             elif action == "revoke":
                 if not store.revoke(args.device_id):
                     return _failure(args, 2, "No active device with that ID")
@@ -2066,7 +2072,9 @@ def build_parser() -> argparse.ArgumentParser:
     client.add_parser("pair", help="print a one-use sign-in code valid for five minutes").add_argument("name")
     client.add_parser("devices", help="list device IDs, names, permissions and last use")
     client.add_parser("grant-write", help="allow changes to all projects, including go").add_argument("device_id")
-    client.add_parser("remove-write", help="return a device to read-only access").add_argument("device_id")
+    client.add_parser("remove-write", help="remove device write access").add_argument("device_id")
+    client.add_parser("grant-chat", help="allow Chief chat and approvals in all projects").add_argument("device_id")
+    client.add_parser("remove-chat", help="disconnect and block Chief chat").add_argument("device_id")
     client.add_parser("revoke", help="sign out one device").add_argument("device_id")
 
     p = command("init", "no instance required", "create an instance for the named project",

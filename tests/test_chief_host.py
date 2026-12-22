@@ -1079,7 +1079,9 @@ def test_crash_recovery_and_resume(detached, instance, monkeypatch):
     sid = first.read("ready")["session"]
     host.kill()
     host.wait(timeout=5)
-    assert (home / chief_attach.SOCKET).is_socket() and not status()["running"]
+    assert (home / chief_attach.SOCKET).is_socket()
+    assert status() == {"type": "status", "running": False, "stream": first.stream, "session": sid}
+    assert not chief_attach.last_end(home)
 
     # Substitute the scheduler only. Exercise actual connection retries on the stale inode.
     jobs = []

@@ -425,7 +425,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   MCP and the Codex compactor both use the same role-checked handles. Outside threads
   submit briefs through the CLI.
 - **Agents are roles, not processes.** The MCP server stays running. The chief host keeps a
-  conversation live when the Mac app disconnects. Each headless process does one job
+  conversation live across SSH and client-service disconnects. Each headless process does one job
   and exits. The Codex completion writer resumes its conversation at the next merge.
 - **Learn formats by building.** Packet, completion-record and wiki formats are minimal on purpose.
 - **Self-contained briefs.** Project context gives agents shared background. State every
@@ -503,6 +503,7 @@ src/shape_manipulator/
   read_limits.py         # response budgets
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   client_service.py      # mini-wide HTTP API, device exchange and SSE
+  client_chat.py         # device chat requests, upload framing and the private host bridge
   client_store.py        # device grants, request bindings and bounded update history
   client_writes.py       # typed decisions and hand-in reviews with transactional receipts
   client_settings.py     # recoverable file saves and restart outcomes
@@ -555,6 +556,7 @@ src/shape_manipulator/
   chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
   chief_history.py       # bounded pages from a resumed chief's Claude transcript
   chief_attach.py        # private socket protocol and the Mac app's SSH relay
+  chief_devices.py       # device lease, host receipt lookup and command admission
   chief_uploads.py       # hosted chat copies, attachment validation, image blocks and expiry
   chief_guidance.py      # versioned chief prompt and MCP instructions for launch and reload
   chief_memory.py        # Claude Code file-write guard for Chief chats
@@ -914,10 +916,12 @@ Tailscale Serve hostname. Reject browser origins. Neither Tailscale headers
 nor agent tokens grant device access. Keep device management local to the
 mini. Only Justin creates a one-use code with `sm client pair NAME`, lists
 devices with `sm client devices`, changes grants or revokes an ID.
-Every device starts read-only. Use `sm client grant-write ID` for all
-projects and `sm client remove-write ID` to keep just read access.
-Go can launch code on the mini. Keep codes and tokens out of arguments, URLs,
-logs, project events and hand-ins. Store only hashes under `$SM_ROOT/.client`.
+Every device starts read-only. Use `sm client grant-write ID` and
+`sm client remove-write ID` for confirmed changes. Use `grant-chat` and
+`remove-chat` independently for Chief conversations, files and permissions.
+Each grant covers every project. Both Go and Chief can run code on the mini.
+Keep codes and tokens out of arguments, URLs, logs, project events and
+hand-ins. Store only hashes under `$SM_ROOT/.client`.
 
 Follow [confirmed changes](docs/spec.md#confirmed-changes) and
 [retry and recovery](docs/spec.md#retry-and-recovery). Require explicit
@@ -930,6 +934,19 @@ Share the app calls and `human:app` events. Commit the device receipt with
 the event. Wake workers only after commit. Record the rebase request before
 Git work. Journal the staged file before replacement and the saved outcome
 before any restart. Recovery must never repeat a save or restart.
+
+Follow [Chief chat over HTTPS](docs/spec.md#chief-chat-over-https).
+Use the existing GUI host for both transports. Keep SSH protocol 3.
+Discovery and reconnect never launch. Only start or resume can kickstart.
+Match a resume to the last hosted conversation. Keep the device stream
+separate from updates and poll its original grant each second. A 60-second
+activity lease protects the host writer against ordinary foreground opens.
+Keepalive and output never renew it. Automatic reconnects never extend
+the lease or displace another owner. Check the grant identity, stream and lease on every command.
+Use a new request ID for each message or answer. Reserve it before forwarding
+and recover an unrecorded outcome only by querying the host. On uncertainty
+report `delivery_unknown`. Never send again automatically. Receive complete
+uploads before publishing copies. Test with a disposable root and fake Claude.
 
 For reads reuse the CLI's public projections with exact instance names, read-only
 connections and no role cursor changes. Keep project failures local.
@@ -1165,7 +1182,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   instance's private `chief.sock` or kickstarts its `chief-host --serve` LaunchAgent
   in `gui/<uid>`. The chief host runs Claude and keeps the conversation live across
   SSH disconnects and server restarts. `--status` includes the chief host's launch-time
-  `sm_version`. With no chief host, the SSH relay reports the last end record if present.
+  `sm_version`. With no chief host, the SSH relay reports the last end record or the hosted UUIDs left after a crash.
   The Mac app ignores transcript modification times. The terminal chief uses them
   for `sm chief --continue`.
   `--reattach --stream <uuid> --after <seq>` never launches Claude. It can reach
@@ -1199,7 +1216,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   share the chat SSH process. The relay uses the attached stream's conversation
   UUID from host status and writes unique `sm-<random hex>-<safe name>` files
   with exclusive creation and mode 0600 in `~/.claude/uploads/<session-id>/`.
-  Only relative names travel in the socket message's `attachments` list.
+  Only relative names travel in the SSH relay's socket message. For devices,
+  the host receives a validated batch from the service and saves the copies
+  itself. The device cannot supply relative references or choose a directory.
   The host checks its launch grant, names, actual sizes and regular files
   without links. It sends supported images as SDK image blocks and other
   files by path for Read. The hourly `sm record-chief` job removes these copies

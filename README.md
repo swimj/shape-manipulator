@@ -24,7 +24,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) lets paired devices read every project. You can separately allow a device to make decisions, review hand-ins and save settings. The Mac app continues to use SSH.
+The optional [private client service](#private-client-service) lets paired devices read every project. You can grant Chief chat and confirmed changes independently. The Mac app continues to use SSH.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -808,7 +808,7 @@ Revoke a lost credential before pairing again.
 Start with `GET /v1/projects`. Send its `cursor` as `Last-Event-ID` on
 `GET /v1/updates` to follow changes while fetching views. The
 [v1 contract](docs/spec.md#private-client-service) covers the read paths,
-resuming and recovery. Chief chat and file downloads stay outside this API.
+resuming and recovery. Chat has its own grant and stream. The service offers no file downloads.
 
 ### Allow changes from a device
 
@@ -821,9 +821,9 @@ sm client devices
 sm client grant-write DEVICE_ID
 ```
 
-Use `sm client remove-write DEVICE_ID` to restore read-only access without
-signing the device out. This blocks the next change and access to past
-results. Work the service already accepted can finish.
+Use `sm client remove-write DEVICE_ID` to block new confirmed changes and
+access to past results. Work the service already accepted can finish. This
+leaves sign-in and any Chief chat access in place.
 
 After confirmation a client can send a [packet decision, hand-in review
 or settings batch](docs/spec.md#confirmed-changes). Send the reviewed
@@ -837,6 +837,39 @@ available for 30 days. An expired ID returns `410 request_expired` and can
 never trigger the change again. Check `saved` and `restart` separately.
 If a restart failed or the outcome is uncertain, check the project on the
 mini before taking further action. See [retry and recovery](docs/spec.md#retry-and-recovery).
+
+### Allow Chief chat from a device
+
+**Chief can run commands, change settings and act on your word.** Only
+grant chat to a device you trust with the full conversation and approvals
+for every project. On the mini, check the pairing ID and run
+
+```sh
+sm client devices
+sm client grant-chat DEVICE_ID
+```
+
+Use `sm client remove-chat DEVICE_ID` to disconnect that device from chat
+and keep its other access. To return a device to read-only access, remove
+both grants. To block all access use `sm client revoke DEVICE_ID`.
+
+Keep the mini signed in to the desktop and Claude Code signed in to your
+subscription. Install the project's on-demand Chief host with
+`sm -i <project> install-launchd`. The [chat API](docs/spec.md#chief-chat-over-https)
+uses that same host and conversation as the Mac app. Checking
+`GET /v1/projects/{project}/chat` never launches Claude.
+
+Only one device controls each project's chat. After 60 seconds without
+input, opening the running chat on another device can take over without a
+prompt. You can also take over immediately. The previous device sees the
+takeover and can take it back. The Mac app still takes over on a deliberate
+SSH connection. Disconnecting leaves Chief working and any approval pending.
+
+A client saves the stream and last displayed sequence to recover missed
+output. After a lost send or approval reply, repeat the same request ID and
+contents. If the service returns `delivery_unknown`, check the conversation
+before deciding whether to try again. A device can send up to 10 files in
+one message, 10 MiB each and 20 MiB total.
 
 ## On the laptop
 
