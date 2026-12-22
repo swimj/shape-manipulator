@@ -58,14 +58,14 @@ def mini():
 
 
 @contextmanager
-def running(tmp_path):
+def running(tmp_path, *, launcher=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     (client_store.prepare() / "server.toml").write_text(f'port = {port}\nserve_host = "mini.tail.ts.net"\n')
     bind = client_service.settings()
     with (tmp_path / "logs").open("ab") as log:
-        proc = subprocess.Popen([sys.executable, "-m", "shape_manipulator.cli", "client", "serve"],
+        proc = subprocess.Popen([sys.executable, *(launcher or ["-m", "shape_manipulator.cli", "client", "serve"])],
                                 stdout=log, stderr=log)
         try:
             for _ in range(200):
