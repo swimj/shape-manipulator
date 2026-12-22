@@ -277,7 +277,9 @@ class Session:
                 writer.write(wire.encode(self.status()))
                 return
             if hello == {"type": "client_status"}:
-                writer.write(wire.encode({**self.status(), "protected_seconds": self.devices.remaining()}))
+                owner = ("device" if self.devices.grant else "mac") if self.writer else None
+                writer.write(wire.encode({**self.status(), "protected_seconds": self.devices.remaining(),
+                                          "owner": owner}))
                 return
             if hello.get("type") in ("client_command", "client_receipt"):
                 reply = await self.devices.command(hello, reader)
@@ -350,7 +352,8 @@ class Session:
                     writer.write(wire.encode({"type": "absent", "running": True, "reason": "attached"}))
                     return
                 with suppress(OSError):
-                    old.write(wire.encode({"type": "taken_over", "text": "Another client took over this chief host session."}))
+                    old.write(wire.encode({"type": "taken_over", "owner": "device" if grant else "mac",
+                                           "text": "Another client took over this chief host session."}))
                 old.close()
             self.writer, self.live = writer, False
             self.devices.assign(grant, automatic=automatic)

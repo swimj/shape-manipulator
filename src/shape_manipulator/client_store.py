@@ -181,10 +181,11 @@ class ClientStore:
         with self._connect() as db:
             if touch:
                 db.execute("UPDATE devices SET last_used=? WHERE digest=?", (utc_iso(datetime.now(UTC)), digest))
-            row = db.execute("SELECT id,device FROM devices LEFT JOIN writers ON id=device"
+            row = db.execute("SELECT id,writers.device AS writer,chat_grants.device AS chat FROM devices"
+                             " LEFT JOIN writers ON id=writers.device LEFT JOIN chat_grants ON id=chat_grants.device"
                              " WHERE digest=? AND revoked IS NULL", (digest,)).fetchone()
             if row:
-                return {"device_id": row["id"], "can_write": bool(row["device"])}
+                return {"device_id": row["id"], "can_write": bool(row["writer"]), "can_chat": bool(row["chat"])}
             return None
 
     def set_write(self, device: str, enabled: bool) -> bool:

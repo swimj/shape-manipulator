@@ -29,7 +29,7 @@ LOCAL_PATH = re.compile(
 )
 # Never proxy arbitrary host fields (login details, arguments, paths, etc.) to a device.
 FIELDS = {
-    "status": ("running", "session", "stream", "busy", "attached", "protected_seconds", "pending"),
+    "status": ("running", "session", "stream", "busy", "attached", "protected_seconds", "pending", "owner"),
     "attached": ("stream", "session", "continued_from", "lease", "lease_seconds"),
     "caught_up": ("through", "ready", "busy", "session"),
     "ready": ("session", "before"),
@@ -41,7 +41,7 @@ FIELDS = {
     "resolved": ("id",),
     "error": ("text", "busy"),
     "end": (),
-    "taken_over": ("text",),
+    "taken_over": ("text", "owner"),
     "ended": ("stream", "session", "reason", "text"),
 }
 
@@ -221,7 +221,7 @@ class Chat:
                         await writer.drain()
                 return wire.decode(await reader.readline())
 
-    async def command(self, kind: str, data: dict, payload: bytearray | None) -> dict:
+    async def command(self, kind: str, data: dict, payload: bytearray | None, *, replay_only: bool = False) -> dict:
         try:
             item = _command(kind, data, payload)
         except (ValueError, RecursionError):
@@ -248,6 +248,11 @@ class Chat:
         req = WriteRequest.create(self.device, self.project, "chat." + kind, fingerprint)
         prior = await asyncio.to_thread(self.store.request, self.digest, req, admit=True, chat_grant=self.grant)
         outcome = prior["outcome"] if prior else None
+        if not prior and replay_only:
+            # The original may still be in flight. Reserve its ID under the
+            # same send lock so a late arrival cannot initiate work either.
+            outcome = "request_not_received"
+            await asyncio.to_thread(self.store.record_chat, req, outcome)
         if not outcome:
             frame["key"] = req.key.hex()
             if prior:
@@ -261,6 +266,8 @@ class Chat:
                     await asyncio.to_thread(self.store.record_chat, req, outcome)
             except Exception:
                 outcome = UNKNOWN
+        if outcome == "request_not_received":
+            raise WriteRefused(409, outcome)
         if outcome != "delivered":
             raise WriteRefused(409, outcome if outcome in REPLIES else UNKNOWN)
         return {"delivered": True}

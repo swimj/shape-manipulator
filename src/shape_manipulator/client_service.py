@@ -293,13 +293,17 @@ def application(bind: Settings) -> Router:
             return _error(400, "invalid_parameters")
         if request.method != ("POST" if action else "GET"):
             return _error(405, "method_not_allowed")
+        replay = "x-sm-phone" in request.headers and "x-sm-replay" in request.headers
+        if replay and action not in ("message", "permission", "interrupt", "stop"):
+            return _error(400, "invalid_request")
         bridge = client_chat.Chat(store, digest, project)
         await bridge.authorize()
         if not action:
             body = await run_in_threadpool(bridge.status)
         elif action == "attach":
             events = await bridge.attach(await _json(request, 1024))
-            return EventSourceResponse(events, headers=NO_STORE, ping=10, send_timeout=SEND_TIMEOUT)
+            return EventSourceResponse(events, headers=NO_STORE, ping=3 if "x-sm-phone" in request.headers else 10,
+                                       send_timeout=SEND_TIMEOUT)
         elif action == "message" and request.headers.getlist("content-type") == ["application/octet-stream"]:
             # Bound buffered uploads per project. Never queue a permission or a
             # takeover behind a device that's still sending the body.
@@ -309,14 +313,14 @@ def application(bind: Settings) -> Router:
             async with slot:
                 data, payload = await client_chat.upload(request)
                 async with sends.setdefault(project, asyncio.Lock()):
-                    body = await bridge.command(action, data, payload)
+                    body = await bridge.command(action, data, payload, replay_only=replay)
         else:
             data = await _json(request, 1024 * 1024 if action == "message" else 1024)
             if action in ("history", "renew"):
                 body = await bridge.command(action, data, None)
             else:
                 async with sends.setdefault(project, asyncio.Lock()):
-                    body = await bridge.command(action, data, None)
+                    body = await bridge.command(action, data, None, replay_only=replay)
         await bridge.check()
         return JSONResponse(body, headers=NO_STORE)
 
@@ -366,7 +370,7 @@ def application(bind: Settings) -> Router:
             digest = bearer_hash(headers[0]) if len(headers) == 1 else None
             if not digest or not await asyncio.to_thread(store.authorize, digest):
                 return _error(401, "unauthorized")
-        if not phone and (match := client_chat.PATH.fullmatch(path)):
+        if match := client_chat.PATH.fullmatch(path):
             return await chat(request, digest, *match.groups())
         if request.method == "POST" and (match := client_writes.PATH.fullmatch(path)):
             if query:
