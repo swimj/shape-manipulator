@@ -13,6 +13,13 @@ const icons = {
   stuck: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v6 M12 16v.1",
   check: "M5 13l4 4L19 7",
   clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2",
+  chat: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4z M8 8h8 M8 12h5",
+  clip: "M20 11l-8 8a5.5 5.5 0 0 1-8-8l8-8a4 4 0 0 1 6 6l-8 8a2 2 0 0 1-3-3l8-8",
+  send: "M12 20V4 M5 11l7-7 7 7",
+  close: "M6 6l12 12 M6 18L18 6",
+  more: "M5 12h.1m6.9 0h.1m6.9 0h.1",
+  stop: "M5 5h14v14H5z",
+  terminal: "M4 6l6 6-6 6 M12 18h8",
 };
 
 function icon(name) {
@@ -29,7 +36,7 @@ function icon(name) {
 function el(tag, cls, ...content) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
-  node.append(...content.filter(c => c != null));
+  node.append(...content.filter(c => c != null && c !== false));
   return node;
 }
 
@@ -177,6 +184,8 @@ function stateName(state) {
 function packetList(p) {
   const packets = p?.work?.packets;
   return el("section", "", el("h1", "", route.project),
+    p && el("div", "list", row("chat", () => navigate("chief", p.project), null, "Chief",
+      device.can_chat ? "Open conversation" : "How to enable chat")),
     el("h2", "group", "Current packets", packets && el("span", "", packets.length)),
     packets?.length ? el("div", "list", ...packets.map(packet => row("packet",
       () => navigate("packet", p.project, packet.id), stateName(packet.state), packet.title,
@@ -188,7 +197,8 @@ const elsewhere = () => el("p", "hint", "Continue with Chief or on the Mac.");
 function packetPage(packet, item) {
   const page = el("section", "detail",
     el("p", "meta", [route.project, packet.handle, packet.size, packet.execution === "attached" ? "Attached" : "Hand-off"].filter(Boolean).join("  ·  ")),
-    el("h1", "", packet.title), el("span", "state", stateName(packet.state)));
+    el("h1", "", packet.title), el("div", "detail-actions", el("span", "state", stateName(packet.state)),
+      discuss("Packet " + packet.handle + " (" + packet.id + ")")));
   const problem = item && (item.type !== "packet" || item.problem);
   if (problem) page.append(el("h2", "", item.line));
   if (packet.waiting_on) page.append(el("p", "", "Waiting on packet ", packet.waiting_on,
@@ -208,7 +218,8 @@ function packetPage(packet, item) {
 function handinPage(detail) {
   const page = el("section", "detail",
     el("p", "meta", route.project, "  ·  Hand-in"), el("h1", "", detail.summary),
-    el("span", "state", stateName(detail.state)), el("p", "meta", detail.source),
+    el("div", "detail-actions", el("span", "state", stateName(detail.state)), discuss("Hand-in " + route.id)),
+    el("p", "meta", detail.source),
     el("hr"), prose(detail.body));
   if (detail.labels.length) page.append(el("p", "meta", detail.labels.join(" · ")));
   if (detail.refs.length) page.append(el("h2", "", "References"),
@@ -234,7 +245,8 @@ const actions = {
 
 function actionBar(list) {
   if (!list.length) return [];
-  if (!device.can_write) return [button("readonly", account, "Read-only · How to enable changes", icon("next"))];
+  if (!device.can_write) return [button("readonly", account,
+    device.can_chat ? "How to enable decisions and reviews" : "Read-only · How to enable changes", icon("next"))];
   return list.map(action => {
     const style = ["go", "accept", "undefer"].includes(action) ? "primary" :
       ["no-go", "dismiss"].includes(action) ? "destructive" : "secondary";
@@ -253,10 +265,12 @@ function showSheet(title, ...content) {
 
 function account() {
   const grant = device.can_write ? el("p", "", "You can review hand-ins and decide on packets.") :
-    el("div", "", el("p", "", "Read-only. To allow changes across all projects, run this on the mini."),
+    el("div", "", el("p", "", device.can_chat ? "" : "Read-only. ",
+      "To allow decisions and reviews across all projects, run this on the mini."),
       el("code", "", "sm client grant-write " + device.device_id),
       el("p", "", "Go can start agents that run code on the mini."));
   showSheet("This device", el("p", "meta", device.device_id), grant,
+    device.can_chat ? el("p", "", "Chief chat enabled across all projects.") : chatAccess(),
     button("destructive", signOut, "Sign out"), button("secondary", () => sheet.close(), "Done"));
 }
 

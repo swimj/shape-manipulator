@@ -65,7 +65,8 @@ class App:
 
     def __init__(self):
         style = (FILES / "style.css").read_text()
-        script = "\n".join((FILES / name).read_text() for name in ("transport.js", "views.js", "app.js"))
+        modules = ("transport.js", "views.js", "transcript.js", "chat.js", "app.js")
+        script = "\n".join((FILES / name).read_text() for name in modules)
         page = (FILES / "index.html").read_text().replace("/* STYLE */", style).replace("/* SCRIPT */", script)
         self.build = hashlib.sha256(page.encode()).hexdigest()[:24]
         policy = (f"default-src 'none'; script-src {_hash(script)}; style-src {_hash(style)}; "

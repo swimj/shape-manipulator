@@ -288,12 +288,12 @@ def application(bind: Settings) -> Router:
             with suppress(asyncio.CancelledError):
                 await watcher
 
-    async def chat(request: Request, digest: bytes, project: str, action: str | None) -> Response:
+    async def chat(request: Request, digest: bytes, project: str, action: str | None, *, phone: bool) -> Response:
         if request.query_params:
             return _error(400, "invalid_parameters")
         if request.method != ("POST" if action else "GET"):
             return _error(405, "method_not_allowed")
-        replay = "x-sm-phone" in request.headers and "x-sm-replay" in request.headers
+        replay = phone and "x-sm-replay" in request.headers
         if replay and action not in ("message", "permission", "interrupt", "stop"):
             return _error(400, "invalid_request")
         bridge = client_chat.Chat(store, digest, project)
@@ -302,8 +302,7 @@ def application(bind: Settings) -> Router:
             body = await run_in_threadpool(bridge.status)
         elif action == "attach":
             events = await bridge.attach(await _json(request, 1024))
-            return EventSourceResponse(events, headers=NO_STORE, ping=3 if "x-sm-phone" in request.headers else 10,
-                                       send_timeout=SEND_TIMEOUT)
+            return EventSourceResponse(events, headers=NO_STORE, ping=3 if phone else 10, send_timeout=SEND_TIMEOUT)
         elif action == "message" and request.headers.getlist("content-type") == ["application/octet-stream"]:
             # Bound buffered uploads per project. Never queue a permission or a
             # takeover behind a device that's still sending the body.
@@ -371,7 +370,7 @@ def application(bind: Settings) -> Router:
             if not digest or not await asyncio.to_thread(store.authorize, digest):
                 return _error(401, "unauthorized")
         if match := client_chat.PATH.fullmatch(path):
-            return await chat(request, digest, *match.groups())
+            return await chat(request, digest, *match.groups(), phone=phone)
         if request.method == "POST" and (match := client_writes.PATH.fullmatch(path)):
             if query:
                 return _error(400, "invalid_parameters")

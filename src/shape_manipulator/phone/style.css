@@ -257,3 +257,157 @@ textarea { min-height: 5rem; }
 .login input { background: var(--paper); }
 .login .meta { margin-top: 2rem; }
 .error { color: var(--red); }
+
+/* Hosted Chief. The keyboard can shrink and pan the visual viewport without
+   resizing the page. Keep scrolling inside the transcript and the tray. */
+.detail-actions, .working, .speaker, .tool, .choices, .composer, .warning, .file {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+.detail-actions { flex-wrap: wrap; justify-content: space-between; }
+.discuss, .older, .attach { color: var(--action); font-size: .94rem; }
+.grant code { user-select: all; -webkit-user-select: all; }
+[hidden] { display: none !important; }
+body.talking {
+  position: fixed;
+  inset: var(--chat-top, 0px) 0 auto;
+  height: var(--chat-height, 100dvh);
+  padding-bottom: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.talking header {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr) 4rem;
+  padding: .5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.chat-title { text-align: center; line-height: 1.2; }
+.chat-title h1 { font-size: 1.12rem; letter-spacing: -.02em; margin: 0; }
+.chat-title span { display: block; margin-top: .15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more { width: 2.75rem; justify-self: end; color: var(--action); margin-right: -.5rem; }
+.more svg { stroke-width: 3.5; }
+.talking main { position: relative; min-height: 0; }
+.chat-card, .transcript {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+.chat-card {
+  text-align: center;
+  padding: min(13dvh, 6rem) 1rem 1rem;
+  max-width: 24rem;
+  margin: auto;
+}
+.chat-card h2 { margin-top: 1rem; font-size: 1.5rem; }
+.chat-card .logo { width: 4.3rem; margin: 0; }
+.chat-card p, .gate p { color: var(--muted); }
+.chat-card button, .gate button { width: 100%; margin-top: .65rem; }
+.older { margin: .6rem auto 0; }
+.messages { padding: 1.25rem 0; }
+.messages > * + * { margin-top: 1.3rem; }
+.mine {
+  background: var(--soft);
+  color: var(--ink);
+  width: fit-content;
+  max-width: 88%;
+  margin-left: auto;
+  padding: .7rem .95rem;
+  font-size: 1rem;
+  line-height: 1.48;
+  border-radius: 1.15rem 1.15rem .28rem 1.15rem;
+}
+.speaker { font-size: .93rem; color: var(--action); gap: .35rem; margin-bottom: .35rem; }
+.speaker .logo { width: 1.5rem; margin: 0; }
+.answer .prose { font-size: 1.02rem; }
+.answer .prose > :last-child { margin-bottom: 0; }
+.answer pre { margin: .65rem 0; padding: .8rem; }
+.tool { gap: .45rem; }
+.tool svg { width: 1.1rem; }
+.tool + .tool { margin-top: .4rem; }
+.latest {
+  position: absolute;
+  bottom: .7rem;
+  right: .25rem;
+  padding: .5rem .9rem;
+  background: var(--paper);
+  color: var(--action);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 10px #0001;
+  border-radius: 2rem;
+  font-size: .9rem;
+}
+.talking footer {
+  position: static;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  max-height: calc(var(--chat-height, 100dvh) - env(safe-area-inset-top) - 4rem);
+  margin: 0;
+  background: var(--canvas);
+  padding: .5rem 0 max(.7rem, env(safe-area-inset-bottom));
+}
+.talking footer button { flex: none; }
+.tray { max-height: calc(var(--chat-height, 100dvh) * .46); overflow-y: auto; overscroll-behavior: contain; }
+.tray p { margin: .4rem 0; }
+.tray > :last-child { margin-bottom: .6rem; }
+.gate h2 { margin: .3rem 0; }
+.gate, .warning, .file { font-size: .92rem; }
+.working { justify-content: space-between; }
+.interrupt { color: var(--red); font-size: .9rem; }
+.interrupt svg { width: 1rem; }
+.approval {
+  background: var(--paper);
+  border-radius: 1rem;
+  border: 1px solid var(--line);
+  padding: 1rem;
+}
+.approval .eyebrow { color: var(--sand); margin-bottom: .25rem; font-size: .9rem; }
+.approval strong { font-size: 1.1rem; }
+.approval pre {
+  font: .94rem/1.5 ui-monospace, "SF Mono", monospace;
+  white-space: pre-wrap;
+  padding: .7rem;
+  background: var(--canvas);
+  margin: .55rem 0;
+}
+.approval p { color: var(--muted); font-size: .95rem; white-space: pre-wrap; }
+.choices { margin-top: .85rem; }
+.talking .choices button { flex: 1; }
+.warning { color: var(--sand); }
+.close { margin-left: auto; width: 2.75rem; }
+.close svg { width: 1.1rem; }
+.files { padding: 0 .4rem; border: 1px solid var(--line); border-radius: .8rem; }
+.file + .file { border-top: 1px solid var(--line); }
+.file .meta { white-space: nowrap; }
+.composer {
+  flex: none;
+  gap: .15rem;
+  align-items: flex-end;
+  padding: .3rem;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 1.6rem;
+}
+.composer:focus-within { border-color: var(--action); }
+.composer textarea {
+  resize: none;
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  max-height: min(9rem, calc(var(--chat-height, 100dvh) * .22));
+  border: none;
+  padding: .65rem .3rem;
+  margin: 0;
+  background: none;
+  line-height: 1.4;
+  outline: none;
+}
+.attach, .send { width: 2.75rem; border-radius: 50%; }
+.send { background: var(--action); color: var(--on-action); }
+.send svg { stroke-width: 2.3; }

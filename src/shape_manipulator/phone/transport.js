@@ -34,12 +34,12 @@ async function streamEvents(path, options, receive) {
   const abort = () => controller.abort();
   options.signal.addEventListener("abort", abort, { once: true });
   let deadline;
-  function reset() {
+  function reset(ms = 10000) {
     clearTimeout(deadline);
-    deadline = setTimeout(abort, 10000);
+    deadline = setTimeout(abort, ms);
   }
   try {
-    reset();
+    reset(options.openTimeout);
     const reader = await request(path, { ...options, signal: controller.signal, stream: true });
     const decoder = new TextDecoder();
     let buffer = "";
