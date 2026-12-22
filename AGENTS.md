@@ -655,10 +655,16 @@ While the window is open, the app refreshes the other discovered projects on the
 host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
 A switch shows the cached snapshot immediately and starts a fresh read.
-Refresh and ⌘R replace an in-flight live refresh immediately. The app also refreshes on wake
-and network path changes. Heartbeats can run during a slow snapshot. Reads have a
-30-second wall-clock timeout. The app timestamps errors for the selected project.
-Decisions run once on a separate SSH process. Rebase PR has no timeout. Snapshot log
+Refresh, ⌘R and wake replace an in-flight live refresh immediately. On network path
+changes, check the heartbeat and notices without cancelling working reads.
+Heartbeats can run during a slow snapshot. The app timestamps errors for the selected project.
+Use `SharedSSH` in `macos/Snapshot.swift` for short commands across projects on
+one host. Keep Chief separate. Own the foreground master and private socket.
+Stop clients and master on quit or host change. Each command has its own SSH
+process. Keep startup and any direct read retry within one 30-second wall deadline.
+Send the verb for decisions, hand-in reviews and saves once on stdin. OpenSSH
+can reconnect after passing the command to the master. Keep the shared file
+offset and require the verb before invoking sm. Rebase PR has no timeout. Snapshot log
 entries identify the instance. Each command logs its kind, duration, outcome and
 remote shell acknowledgement to the laptop’s unified log
 under subsystem `local.shape-manipulator.monitor` and category `ssh`.
@@ -782,7 +788,7 @@ Keep this optional snapshot field read-only in the app.
 Use `macos/Banners.swift` for kinds and destinations. Poll notices independently
 per project while the app runs, even with the window closed. Allow one refresh interval
 plus read time. Save all pages before considering banners. Seed new projects silently.
-On launch, wake, reconnect or feed failure recovery, summarize uncovered outstanding
+On launch, wake or feed failure recovery, summarize uncovered outstanding
 work once per project. Use the final `waiting_seqs`, `actionable_seqs` and `attention`.
 Recheck before posting. Save coverage after successful delivery in the Inbox archive
 and forget cleared problems. Respect the return and individual kind switches.
@@ -808,7 +814,7 @@ Use the first rule that matches the diff.
    `lipo -archs 'dist/Shape Manipulator.app/Contents/MacOS/ShapeMonitor'` lists both arm64 and x86_64.
 2. If the diff changes what `sm snapshot` or `sm heartbeat` returns, run only `macos/check.sh`.
    It type-checks the app's Swift sources for the host architecture and exercises settings commands, wiki loading,
-   cache reuse, background refresh scheduling, Inbox, workspace navigation and Chief chat.
+   cache reuse, SSH sharing, refresh recovery, background scheduling, Inbox, workspace navigation and Chief chat.
 3. For all other diffs, skip Mac app checks.
 
 Stick to these commands. Skip ad hoc builds for extra architectures and throwaway test windows.

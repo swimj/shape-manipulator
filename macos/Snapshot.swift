@@ -969,12 +969,24 @@ struct Connection: Hashable, Codable {
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
     var chiefSessionKey: String { "chiefSession/\(host)/\(instance)" }
 
-    func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil,
-                    selectedPacket: String? = nil) throws -> Process {
+    func ssh(_ remote: String, config: URL?, socket: String? = nil, master: Bool = false) throws -> Process {
         guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
               !host.contains(where: { $0.isWhitespace }) else {
             throw ConnectionError.message("Enter an SSH host.")
         }
+        let ssh = Process()
+        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        let options = config.map { ["-F", $0.path] } ?? []
+        ssh.arguments = options + ["-T", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=\(master ? 3 : 15)", "-o", "ServerAliveCountMax=2",
+            "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "UpdateHostKeys=no",
+            "-o", "ForkAfterAuthentication=no", "-o", "StdinNull=no", "-o", "ControlPersist=no",
+            "-o", "ControlMaster=\(master ? "yes" : "no")", "-S", socket ?? "none", "--", host, remote]
+        return ssh
+    }
+
+    func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil,
+                    selectedPacket: String? = nil, socket: String? = nil, write: Bool = false) throws -> Process {
         var words = [kind] + arguments
         if kind != "instances" {
             guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
@@ -985,10 +997,7 @@ struct Connection: Hashable, Codable {
         guard words.allSatisfy({ !$0.utf8.contains(0) }) else {
             throw ConnectionError.message("A command argument contains a null character.")
         }
-        let quoted = words.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let ssh = Process()
-        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        let options = sshConfig.map { ["-F", $0.path] } ?? []
+        var quoted = words.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         // The environment lets a mini running an older sm accept the same snapshot command.
         var slim = kind == "snapshot" && arguments.isEmpty ? "SM_SNAPSHOT_SLIM=1 " : ""
         if !slim.isEmpty, let selectedPacket,
@@ -996,19 +1005,32 @@ struct Connection: Hashable, Codable {
             slim += "SM_SNAPSHOT_PACKET=\(selectedPacket) "
         }
         let caller = kind == "config" || kind == "handin" ? "_SM_CALLER=app " : ""
-        let remote = "echo \(SSHRead.remoteMarker) >&2; " + slim + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
-        ssh.arguments = options + ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-                         "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "--", host, remote]
-        return ssh
+        // OpenSSH can reconnect even after passing the command to the master. Both
+        // transports read the same file offset. Only one can get the verb on stdin.
+        var once = ""
+        if write {
+            once = #"IFS= read -r sm_action && [ "$sm_action" = \#(quoted[2]) ] || exit 255; "#
+            quoted[2] = #""$sm_action""#
+        }
+        let remote = once + "echo \(SSHRead.remoteMarker) >&2; " + slim + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
+        return try ssh(remote, config: sshConfig, socket: socket)
     }
 
     private func command<T>(_ kind: String, arguments: [String] = [], sshConfig: URL?,
-                            selectedPacket: String? = nil, timeout: TimeInterval? = 30,
+                            selectedPacket: String? = nil, timeout: TimeInterval? = 30, write: Bool = false,
+                            input: Data = Data(),
                             decode: (Data) throws -> T) async throws -> T {
-        let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig, selectedPacket: selectedPacket)
         let logKind = kind == "snapshot" ? ([kind] + arguments + ["-i", instance]).joined(separator: " ") : kind
-        return try await SSHRead(kind: logKind, connection: self).run(ssh, timeout: timeout, decode: decode)
+        let request = SSHRead(kind: logKind, connection: self)
+        let socket = try await SharedSSH.app.socket(for: self, config: sshConfig)
+        func send(_ path: String?) async throws -> T {
+            let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig,
+                                     selectedPacket: selectedPacket, socket: path, write: write)
+            return try await request.run(ssh, timeout: timeout, input: write ? Data("\(kind)\n".utf8) + input : nil,
+                                         managed: true, canRetry: path != nil && !write, decode: decode)
+        }
+        do { return try await send(socket) }
+        catch is SSHRead.RetryDirect { return try await send(nil) }
     }
 
     func handin(_ id: String) async throws -> HandinDetail {
@@ -1020,8 +1042,8 @@ struct Connection: Hashable, Codable {
     }
 
     func reviewHandin(_ id: String, action: HandinAction, value: String) async throws -> HandinResult {
-        let ssh = try sshProcess("handin", arguments: [id, action.rawValue])
-        return try await SSHRead(kind: "handin", connection: self).run(ssh, timeout: 30, input: JSONEncoder().encode(value)) {
+        try await command("handin", arguments: [id, action.rawValue], sshConfig: nil,
+                          write: true, input: JSONEncoder().encode(value)) {
             let result = try JSONDecoder().decode(HandinResult.self, from: $0)
             guard result.state != .pending else { throw ConnectionError.message("Missing review outcome.") }
             return result
@@ -1032,7 +1054,8 @@ struct Connection: Hashable, Codable {
         var arguments = [packetID, action.rawValue, "--seen-through=\(seq)"]
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
         // Rebasing can wait for harvest, fetch and push before returning the result.
-        try await command("decide", arguments: arguments, sshConfig: sshConfig, timeout: action == .rebase ? nil : 30) { _ in () }
+        try await command("decide", arguments: arguments, sshConfig: sshConfig,
+                          timeout: action == .rebase ? nil : 30, write: true) { _ in () }
     }
 
     func settings() async throws -> InstanceSettings {
@@ -1055,7 +1078,7 @@ struct Connection: Hashable, Codable {
 
     func save(_ draft: SettingsDraft, restart: Bool) async throws {
         try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
-                          timeout: restart ? nil : 30) { _ in () }
+                          timeout: restart ? nil : 30, write: true) { _ in () }
     }
 
     func merges(after: Int, before: Int?) async throws -> MergePage {
@@ -1109,6 +1132,98 @@ struct Connection: Hashable, Codable {
     }
 }
 
+// The app has one selected host. Callers share startup, then run independently.
+@MainActor
+final class SharedSSH {
+    static let app = SharedSSH()
+    private let makeMaster: (Connection, URL?, String) throws -> Process
+    private var host: String?
+    private let clients = NSHashTable<Process>.weakObjects()
+    private var master: (process: Process, path: String, config: URL?, openingUntil: Date?)?
+
+    init(makeMaster: @escaping (Connection, URL?, String) throws -> Process = {
+        // This session reads an empty pipe. EOF on app death ends the master
+        // even without a quit callback. No sm command owns its lifetime.
+        try $0.ssh("exec /bin/cat >/dev/null", config: $1, socket: $2, master: true)
+    }) {
+        self.makeMaster = makeMaster
+    }
+
+    func select(_ host: String) {
+        guard self.host != host else { return }
+        self.host = host
+        // Stop the clients first, including any that fell back to a direct connection.
+        let active = clients.allObjects.filter(\.isRunning)
+        for process in active { kill(process.processIdentifier, SIGKILL) }
+        for process in active { process.waitUntilExit() }
+        clients.removeAllObjects()
+        discard()
+    }
+
+    func launch(_ process: Process, on host: String) throws {
+        guard self.host == host else { throw CancellationError() }
+        try Task.checkCancellation()
+        try process.run()
+        clients.add(process)
+    }
+
+    private func discard() {
+        guard let master else { return }
+        self.master = nil
+        if master.process.isRunning {
+            kill(master.process.processIdentifier, SIGKILL)
+            master.process.waitUntilExit()
+        }
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: master.path).deletingLastPathComponent())
+    }
+
+    func socket(for connection: Connection, config: URL?) async throws -> String? {
+        try Task.checkCancellation()
+        if host == nil { select(connection.host) }
+        guard host == connection.host else { throw CancellationError() }
+        if let master {
+            if !master.process.isRunning {
+                discard()
+            } else if master.openingUntil == nil && !FileManager.default.fileExists(atPath: master.path) {
+                // Losing the local pathname doesn't invalidate existing sessions.
+                if clients.allObjects.contains(where: \.isRunning) { return nil }
+                discard()
+            }
+        }
+        if master == nil {
+            // macOS has 104 bytes for sun_path and ssh appends a temporary suffix.
+            // mkdtemp gives this launch its own 0700 directory even after a crash.
+            var directory = Array("/private/tmp/sm-ssh.XXXXXX".utf8CString)
+            guard mkdtemp(&directory) != nil else { return nil }
+            let path = String(cString: directory) + "/c"
+            do {
+                let ssh = try makeMaster(connection, config, path)
+                ssh.standardInput = Pipe()
+                ssh.standardOutput = FileHandle.nullDevice
+                ssh.standardError = FileHandle.nullDevice
+                try ssh.run()
+                master = (ssh, path, config, Date().addingTimeInterval(8))
+            } catch {
+                rmdir(directory)
+                return nil
+            }
+        }
+        guard let opening = master, opening.config == config else { return nil }
+        while opening.process.isRunning, !FileManager.default.fileExists(atPath: opening.path),
+              let deadline = opening.openingUntil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard host == connection.host else { throw CancellationError() }
+        guard master?.process === opening.process else { return nil }
+        if opening.process.isRunning && FileManager.default.fileExists(atPath: opening.path) {
+            master?.openingUntil = nil
+            return opening.path
+        }
+        discard()
+        return nil
+    }
+}
+
 // A regular file lets ssh or its helpers keep a descriptor open without holding the
 // reader at EOF. Unlink before launch and keep independent offsets for each side.
 private struct SSHOutput {
@@ -1133,6 +1248,7 @@ private struct SSHOutput {
 }
 
 struct SSHRead {
+    struct RetryDirect: Error {}
     private enum Stop { case exited, timeout }
     static let remoteMarker = "sm-monitor-remote-start"
     private static let logger = Logger(subsystem: "local.shape-manipulator.monitor", category: "ssh")
@@ -1155,7 +1271,8 @@ struct SSHRead {
         }
     }
 
-    func run<T>(_ process: Process, timeout: TimeInterval?, input: Data? = nil, decode: (Data) throws -> T) async throws -> T {
+    func run<T>(_ process: Process, timeout: TimeInterval?, input: Data? = nil,
+                managed: Bool = false, canRetry: Bool = false, decode: (Data) throws -> T) async throws -> T {
         log("start")
         var phase = "awaiting remote shell"
         var stderr = ""
@@ -1164,7 +1281,7 @@ struct SSHRead {
             let output = try SSHOutput()
             let errors = try SSHOutput()
             if let input {
-                // Stage private JSON in an unlinked file. No command arguments or blocking pipe writes.
+                // Keep one file offset for the write verb and any private JSON.
                 let file = try SSHOutput()
                 try file.writer.write(contentsOf: input)
                 try file.writer.seek(toOffset: 0)
@@ -1177,6 +1294,9 @@ struct SSHRead {
             let (events, signal) = AsyncStream<Stop>.makeStream()
             process.terminationHandler = { _ in signal.yield(.exited) }
             let deadline = timeout.map { start.addingTimeInterval($0) }
+            if let deadline, Date() >= deadline {
+                throw TransportFailure(detail: "SSH \(kind) timed out (\(phase)).")
+            }
             let timer = deadline.map { end in
                 let timer = DispatchSource.makeTimerSource()
                 timer.schedule(wallDeadline: .now() + max(0, end.timeIntervalSinceNow))
@@ -1188,7 +1308,11 @@ struct SSHRead {
                 timer?.cancel()
                 signal.finish()
             }
-            try process.run()
+            if managed, let connection {
+                try await SharedSSH.app.launch(process, on: connection.host)
+            } else {
+                try process.run()
+            }
             var iterator = events.makeAsyncIterator()
             let stop = await iterator.next() // Task cancellation also wakes the iterator.
             let timedOut = stop == .timeout || deadline.map { Date() >= $0 } == true
@@ -1205,9 +1329,12 @@ struct SSHRead {
                 }
             }
 
-            let lines = String(decoding: try errors.contents(limit: 8192), as: UTF8.self).components(separatedBy: .newlines)
-            if lines.contains(Self.remoteMarker) {
+            var lines = String(decoding: try errors.contents(limit: 8192), as: UTF8.self).components(separatedBy: .newlines)
+            if let marker = lines.firstIndex(of: Self.remoteMarker) {
                 phase = "remote shell reached"
+                // A successful fallback can leave local mux warnings before the
+                // marker. Keep those out of the mini's rejection message.
+                lines.removeFirst(marker + 1)
             }
             stderr = lines.filter { $0 != Self.remoteMarker }.joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1216,9 +1343,11 @@ struct SSHRead {
             // request says nothing about the connection that replaced it.
             let reached = phase == "remote shell reached" ||
                 (!timedOut && process.terminationReason == .exit && process.terminationStatus == 0)
-            if let connection {
+            let retry = canRetry && !timedOut && process.terminationStatus == 255
+            if let connection, reached || !retry {
                 await MiniContact.shared.record(connection, reached: reached)
             }
+            if retry { throw RetryDirect() }
             if timedOut { throw TransportFailure(detail: "SSH \(kind) timed out (\(phase)).") }
             try Task.checkCancellation()
             if process.terminationReason == .uncaughtSignal {
@@ -1236,6 +1365,9 @@ struct SSHRead {
             try Task.checkCancellation()
             log("ok · " + phase)
             return value
+        } catch is RetryDirect {
+            log("\(phase) · SSH exited with status 255, retrying read directly")
+            throw RetryDirect()
         } catch {
             let outcome = error is CancellationError ? "abandoned" : error.localizedDescription
             if kind == "config" {

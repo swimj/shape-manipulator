@@ -80,6 +80,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     func applicationWillTerminate(_ notification: Notification) {
         network.cancel()
         reset()
+        SharedSSH.app.select("")
         ReadStore.shared.flush()
     }
 
@@ -93,7 +94,8 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
             Task { @MainActor in
                 guard let self else { return }
                 if let path = self.path, path != next {
-                    self.reconnect()
+                    // Inbox joins an existing fetch for each project.
+                    for project in self.projects { self.inbox.refresh(project) }
                     if !self.host.isEmpty { self.networkChange += 1 }
                 }
                 self.path = next
@@ -120,6 +122,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         if self.host != host {
             reset()
             projects.removeAll()
+            SharedSSH.app.select(host)
             self.host = host
         }
         self.interval = interval
@@ -496,40 +499,45 @@ private struct Overview: View {
         .task(id: nextBackground) { [nextBackground] in await refreshBackground(nextBackground) }
         .task(id: connection) { [connection] in
             guard !connection.host.isEmpty, !connection.instance.isEmpty else { return }
-            await refreshes.pollHeartbeats {
-                do {
-                    let seq = try await connection.heartbeat()
-                    guard !Task.isCancelled, connection == self.connection else { return }
-                    heartbeatError = nil
-                    snapshots.heartbeat(seq, for: connection)
-                    if !refreshes.loading, !snapshotLive { refresh() }
-                } catch {
-                    guard !Task.isCancelled, connection == self.connection else { return }
-                    if heartbeatError == nil { connectionChange += 1 }
-                    snapshots.invalidate()
-                    heartbeatError = ReadFailure(error, operation: "Heartbeat")
-                }
-            }
+            await refreshes.pollHeartbeats { await heartbeat(connection) }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
             snapshots.invalidate()
             chiefs.existing(connection)?.sleep()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
-            connectionChanged()
+            snapshots.invalidate()
+            connectionChange += 1
+            chiefs.existing(connection)?.wake()
+            if !host.isEmpty { refresh() }
         }
-        .onChange(of: monitor.networkChange) { connectionChanged() }
+        .onChange(of: monitor.networkChange) {
+            chiefs.existing(connection)?.wake()
+            if !instance.isEmpty {
+                refreshes.checkHeartbeat { [connection] in await heartbeat(connection) }
+            } else if !host.isEmpty, !refreshes.loading {
+                refresh()
+            }
+        }
         .onChange(of: monitor.pending, initial: true) { openBanner() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
             DispatchQueue.main.async { openBanner() }
         }
     }
 
-    private func connectionChanged() {
-        snapshots.invalidate()
-        connectionChange += 1
-        chiefs.existing(connection)?.wake()
-        if !host.isEmpty { refresh() }
+    private func heartbeat(_ selected: Connection) async {
+        do {
+            let seq = try await selected.heartbeat()
+            guard !Task.isCancelled, selected == connection else { return }
+            heartbeatError = nil
+            snapshots.heartbeat(seq, for: selected)
+            if !refreshes.loading, !snapshotLive { refresh() }
+        } catch {
+            guard !Task.isCancelled, selected == connection else { return }
+            if heartbeatError == nil { connectionChange += 1 }
+            snapshots.invalidate()
+            heartbeatError = ReadFailure(error, operation: "Heartbeat")
+        }
     }
 
     private func openBanner() {
