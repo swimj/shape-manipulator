@@ -77,7 +77,7 @@ project codebases ("codelines") and manages the work that flows into them:
   The shaper has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
-  For a hand-off, the rationale names the route and explains why. Use `default` for everyday
+  For both modes, the rationale names the route and explains why. Use `default` for everyday
   work, when in doubt or when the appropriate named route is unavailable. If configured,
   choose `complex` when design choices affect invariants such as permissions or event replay,
   correctness requires investigating behavior during the run, a failed or reworked run needs
@@ -449,7 +449,7 @@ Both chief launch paths use the same settings. Include only the chief’s own
 selection in its launch fingerprint. Workers read settings at launch. Record
 reported models when available and requested values otherwise. Match chief
 transcript usage to the launch for that session and time. Keep replay compatible
-with records without settings. Hand-off routes and their shared service tier are separate from role settings.
+with records without settings. Packet routes and their shared service tier are separate from role settings.
 
 ## Repo layout
 
@@ -797,7 +797,7 @@ datetime. Each read checks expiry. An active override appears as `fast (until 23
 Use `sm config <key> --clear-override` to restore the pin early, or set a new pin to replace
 the override. Both forms accept `--all-instances`.
 
-`sm config routes` lists hand-off models and efforts, with `default` first.
+`sm config routes` lists packet models and efforts, with `default` first.
 Use `sm config routes.default MODEL --effort high` for any route, substituting its name.
 Omit the effort to store the catalog default. An offline set requires both values.
 Read a route with its key alone. Use `--clear` to remove a route. The default route
@@ -893,18 +893,20 @@ use `human:service` and automatic recovery uses `system:service`.
 ## Execution modes
 
 The shaper chooses `handoff` or `attached` unless any item has the `attached` label.
-Then the server requires an attached proposal with the default route. Only attached
+Then the server requires an attached proposal on any route. Only attached
 packets can take new items with that label on revision. Editing labels leaves existing
 packets unchanged. Justin can always override execution on go.
-Hand-off packets carry a route name from `shaper_context.routes`.
+Choose a route from `shaper_context.routes` in either mode. Changing execution at go
+keeps the route or pin unless the same decision overrides it.
 At dispatch each route supplies one model and effort. Store additional routes in `[routes.NAME]` tables.
 The built-in `default` uses the effective instance settings. On Justin's word the chief can
 select a route by name or pin model or effort with `packet_route` or the go decision.
 An empty `implementer` object restores the default.
 The Mac Work list marks named routes and pinned packets. Open a waiting packet to see what
-its route currently resolves to or which keys the chief pinned. The page shows actual settings
-for a running packet. Dispatch logs a missing named route or a failed catalog check and uses
-instance defaults. Replies and PR resumes on named or pinned packets use the recorded
+its route currently resolves to or which keys the chief pinned. After kickoff the page shows
+recorded settings. For attached work the list and page label these as Planning.
+Dispatch logs a missing named route or a failed catalog check and uses instance defaults.
+Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
 This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase conflict.
 Set `policy.handoff_lanes` to a positive integer (default 1).
@@ -924,7 +926,9 @@ positions. Run next or a `before` move after the parent starts can interrupt the
 adopts the target’s urgency.
 Use `urgent` or `not-urgent` to change only urgency. These decisions preserve approval history.
 Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
-thread reads the code and stops with its plan and questions.
+thread reads the code and stops with its plan and questions. Record the route,
+request and effective settings through the same kickoff path as a hand-off. Keep
+steering and the implementer Inbox grant off for planning.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
 
@@ -1303,7 +1307,7 @@ This repo is for working on the framework itself. **Live instances never run fro
 uv sync                          # install deps (Python 3.12)
 uv run pytest                    # run all tests
 sm -i <project> dispatch --once  # send eligible approved packets out
-sm -i <project> config           # show effective hand-off settings and their Codex catalog choices
+sm -i <project> config           # show effective implementer settings and their Codex catalog choices
 sm -i <project> config policy.handoff_lanes 3  # allow three concurrent review hand-offs
 sm -i <project> config policy.chief_live_notices true  # opt in on the next terminal launch or resume
 sm -i <project> config policy.chief_permission_mode manual  # start the chief in manual on launch or resume
@@ -1510,9 +1514,9 @@ Codex app-server (the default implementer):
   totals. `tests/test_headless_codex.py` checks resumed compaction with a local
   provider. Run `uv run --frozen python ops/test-completion-memory.py --gap-seconds 1200`
   for four live synthetic merges, a cache check and a forced compaction.
-- **Hand-off settings (0.167.2).** The instance's `[implementer]` table holds `model`,
+- **Packet settings (0.167.2).** The instance's `[implementer]` table holds `model`,
   `reasoning_effort` and `service_tier`. `sm upgrade`, `sm config` or the first app-server
-  hand-off pins missing values using an ephemeral `thread/start` in the project, without a
+  packet kickoff pins missing values using an ephemeral `thread/start` in the project, without a
   model turn. When `reasoningEffort` is null, `model/list` supplies the model's
   `defaultReasoningEffort`. A null `serviceTier` uses standard speed, pinned as `default`.
   `sm -i <project> config` shows the catalog's model IDs and the effective model's supported
@@ -1647,9 +1651,15 @@ codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
 
 sm resolves both absolute Git directories the same way as dispatch. The common directory
 holds objects and refs. The linked worktree's directory holds its index and HEAD.
-The packet's latest `run_started` supplies the model, reasoning effort and service tier.
-If it recorded none of them, sm reads the instance's effective implementer settings,
-including active overrides. sm omits missing values and the `default` service tier.
+Use the latest `run_started` model, reasoning effort and service tier for every hand-off join
+and the first attached join. If the event has no settings, use effective implementer settings,
+including active overrides. Omit missing keys. Pass `default` for a recorded attached tier
+and omit that value for a hand-off or legacy fallback.
+
+Check `joined` under the join lock. On attached rejoins omit all three model overrides and
+keep the network and Git options. With Codex CLI 0.179.0 and a disposable local provider,
+`tests/test_attached_routes.py` checks that resume keeps a `/model` change and restores
+the plan settings if the first terminal failed to open after `run_joined`.
 
 **Joining from the Codex desktop or phone app**
 
