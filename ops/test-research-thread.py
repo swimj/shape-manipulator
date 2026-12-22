@@ -103,7 +103,7 @@ For later requests, 'later file' means {later} and 'outside file' means {outside
         result = core.close_research_thread(ACTOR, thread)
         if warning := result.get("archive_warning"):
             print(warning)
-        codex_trust.forget_test_worktree(checkout)
+        codex_trust.forget_worktree(checkout)
 
 
 def main() -> None:

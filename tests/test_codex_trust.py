@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator.codex_trust import forget_test_worktree, trust_worktree
+from shape_manipulator.codex_trust import forget_worktree, trust_worktree
 
 
 def test_remove_only_test_project_trust(codex_config, tmp_path):
@@ -14,12 +14,12 @@ def test_remove_only_test_project_trust(codex_config, tmp_path):
     codex_config.parent.mkdir()
     codex_config.write_bytes(original)
     trust_worktree(project)
-    forget_test_worktree(project)
+    forget_worktree(project)
     assert codex_config.read_bytes() == original
     trust_worktree(project)
     changed = codex_config.read_bytes() + b"another_setting = true\n"
     codex_config.write_bytes(changed)
-    forget_test_worktree(project)
+    forget_worktree(project)
     assert codex_config.read_bytes() == changed
 
 

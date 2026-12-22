@@ -39,6 +39,16 @@ def join_lock(instance_dir: Path, packet_id: str, *, worktree: bool = True, wait
         yield
 
 
+@contextmanager
+def exclusive_thread(home: Path, pid: str):
+    # Take the terminal session lock first, in the same order as attach and link.
+    with (locked(home, f"attach-{pid}") as terminal,
+          thread_lock(home, pid, wait=False) as thread,
+          join_lock(home, pid, worktree=False, wait=False),
+          locked(home, f"implementer-{pid}") as worker):
+        yield (terminal.f.fileno(), thread.f.fileno(), worker.f.fileno())
+
+
 def archive_finished_thread(cfg: Config, store: Store, instance_dir: Path, packet_id: str) -> None:
     try:
         with join_lock(instance_dir, packet_id):

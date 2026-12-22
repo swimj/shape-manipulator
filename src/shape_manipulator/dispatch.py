@@ -271,7 +271,8 @@ def commits_ahead(proj: Project, path: Path, cmd: Cmd) -> int:
         return 0
 
 
-def worktree_branches(proj: Project, path: Path, cmd: Cmd, base_commit: str | None = None) -> list[str]:
+def worktree_branches(proj: Project, path: Path, cmd: Cmd, base_commit: str | None = None,
+                      *, strict: bool = False) -> list[str]:
     """Branches made in a worktree: its current branch and every local branch whose tip is in
     its history but not in the base branch (a stack built there)."""
     if not path.exists():
@@ -281,6 +282,8 @@ def worktree_branches(proj: Project, path: Path, cmd: Cmd, base_commit: str | No
         out = cmd(["git", "-C", str(path), "for-each-ref", "--format=%(refname:short)%00%(worktreepath)",
                    "--merged", "HEAD", "--no-merged", base_commit or f"origin/{proj.base}", "refs/heads"])
     except CommandError:
+        if strict:
+            raise
         return []
     # Another packet can reach the same commit in its own checkout. Include
     # earlier branches of this stack only when they are not checked out elsewhere.
