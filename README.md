@@ -24,7 +24,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) lets paired devices read every project. You can grant Chief chat and confirmed changes independently. The Mac app can use the service for reads and live updates. Changes and Chief chat use SSH.
+The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. Mac changes and Chief chat use SSH.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -790,12 +790,59 @@ serve_host = "mini.example-tailnet.ts.net"
 port = 8736
 ```
 
-Run `sm client restart` and `sm client status`. From another tailnet device,
+Run `sm client restart` and `sm client status`. From a terminal on another tailnet device,
 check that `GET https://<serve-host>/v1/health` succeeds and
 `GET https://<serve-host>/v1/projects` returns 401 without signing in.
 Use the HTTPS URL for remote requests. Keep the mini's listener on loopback.
 
-### Sign in a device
+### iPhone Home Screen app
+
+Use the private HTTPS root above. Reserve that hostname for sm. A browser
+can send its cookie to other HTTPS services on the same hostname, even on
+different ports. Keep the phone connected to the tailnet.
+
+1. In Safari, open `https://<serve-host>/`. Tap **Share → Add to Home Screen**,
+   leave **Open as Web App** on if offered, then tap **Add**.
+2. Open **sm** from the Home Screen. Pair here so the installed app has its
+   own sign-in. [WebKit copies cookies when you add the app on iOS 17.2 and
+   later](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/).
+   Safari and the installed app use separate storage after that.
+3. In a private terminal on the mini, run `sm client pair iPhone`. Paste the
+   one-use code into **Pairing code** and tap **Sign in** within five minutes.
+   If the code expires, generate a new one. If the reply gets lost, check
+   `sm client devices` and revoke any unused pairing before trying again.
+4. Tap the account icon at the top right. Match the device ID with
+   `sm client devices` on the mini. The phone starts read-only. To allow
+   decisions and reviews across **all projects**, run `sm client grant-write DEVICE_ID`.
+   **Go can start agents that run code on the mini.**
+
+**Inbox** opens to **Needs you** across projects. Tap a row to read it or
+**Projects** to see each project's current packets. Go approves a packet,
+No-go rejects it, Defer parks it, and Bring back returns it for a decision.
+Read the effect and confirm. You can add a note to No-go or Defer.
+Accept adds a hand-in to intake with the original or edited summary.
+Dismiss needs a reason. Use Chief or the Mac for questions and other stuck work.
+
+The phone refreshes on return and pauses actions when disconnected. Leave
+an uncertain decision to the app to check on reconnect or reload. It can
+recover the original result without starting work that never reached the mini.
+Open from the Home Screen after an sm upgrade to load the current app.
+There is no separate app update.
+
+Use `sm client remove-write DEVICE_ID` to go back to read-only. **Sign out**
+in the account menu revokes this pairing. For a lost phone, revoke it from
+the mini with `sm client revoke DEVICE_ID`. Pair again to restore access.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/phone-inbox-dark.png">
+  <img src="docs/phone-inbox-light.png" width="270" alt="Needs you across projects on an iPhone-sized screen">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/phone-packet-dark.png">
+  <img src="docs/phone-packet-light.png" width="270" alt="A proposed packet with its acceptance checklist and decision buttons">
+</picture>
+
+### Sign in a native device
 
 In a private terminal on the mini run `sm client pair "Laptop"`. Give the
 one-use code to that device. Within five minutes it sends `POST /v1/pair`

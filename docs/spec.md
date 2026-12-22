@@ -10,7 +10,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in the main chat in Terminal or the Mac app, in review beside a proposal in Work and in a Codex sync. More interfaces may follow. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
-- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The Mac app can use the service for reads and live updates. It uses SSH for changes and Chief chat.
+- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. It uses SSH for changes and Chief chat.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -58,6 +58,7 @@ flowchart TB
   end
   Impl -->|check work and submit hand-ins| MCP
   Device["Paired device"] -->|private HTTPS| Serve["Tailscale Serve"]
+  Phone["Home Screen app"] -->|private HTTPS| Serve
   Serve -->|loopback| Client
   App["Mac app · laptop"] -->|SSH| Decide
   App -->|optional reads and updates| Serve
@@ -91,8 +92,10 @@ Bind only `127.0.0.1`, by default on 8736. The optional
 `$SM_ROOT/.client/server.toml` accepts `port`, `host` (only that address)
 and `serve_host` (one exact lowercase DNS name under `.ts.net`).
 Accept a single Host header matching the loopback address and port or
-the configured Serve name with optional `:443`. Refuse requests with
-`Origin` or `Sec-Fetch-Site` and disable proxy header interpretation.
+the configured Serve name with optional `:443`. Disable proxy header
+interpretation. The native API refuses requests with `Origin`, `Sec-Fetch-Site`
+or the phone build header. Only the [phone app](#phone-web-app) accepts
+browser requests, on the configured Serve name.
 Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 for private HTTPS from other devices. The trusted local user controls the
 service, the pairing terminal and the Serve configuration. Restrict tailnet
@@ -127,9 +130,79 @@ The mini keeps only SHA-256 hashes of the high-entropy codes and tokens in
 update history are operational state outside the project logs. A device grants
 read access to **all current and future projects**. The service accepts no
 role credentials and exposes no agent tools, provider accounts, raw configs,
-attachment downloads or general command interface. The only unauthenticated operations are
-pairing and `GET /v1/health`, a fixed service and protocol check with no
-project information.
+attachment downloads or general command interface. Pairing, static app files
+and the fixed `GET /v1/health` service and protocol check need no sign-in.
+They contain no project information.
+
+#### Phone web app
+
+Use a dedicated Tailscale Serve hostname. Keep other HTTPS services off
+that hostname because cookies span ports. Follow the [iPhone setup](../README.md#iphone-home-screen-app).
+Add the HTTPS root to the Home Screen in Safari. Open the installed app
+and enter the code from `sm client pair iPhone` there. Verify its account ID
+with `sm client devices` before granting writes. Each pairing starts read-only.
+
+Serve only `/`, `/icon.png` and `/app.webmanifest` as public files. The
+standalone manifest and Apple touch icon use the packaged Tangram artwork.
+Load the package's HTML, styles and scripts together at process start.
+Serve one no-store document. Its content security policy allows the exact
+script and style hashes, same-origin connections, images and manifest,
+and denies framing, form submission and base changes. No external resources,
+service worker, build tool or Node installation is needed. Identify the
+document by a content digest. A stale app receives `409 app_updated` before
+any operation and reloads the whole document.
+
+The browser API lives under `/v1/phone/`. Require a single
+`Sec-Fetch-Site: same-origin` and a custom `X-Sm-Phone` header containing
+the build digest. Refuse query strings, Authorization headers, preflights
+and cross-origin requests, including same-site siblings. Never opt into CORS.
+Require exactly one `Origin: https://<serve_host>` on **every POST**, including
+pairing and sign-out. A GET may omit Origin. If present it must match exactly.
+Static GETs also allow direct navigation with absent or `none` Fetch Metadata.
+Never infer the origin or identity from proxy headers.
+
+* `POST pair` consumes the same code with the native JSON size and expiry
+  rules. Return only `device_id`. Set the host-only `__Host-sm` cookie
+  with `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/` and a one-year
+  maximum age. The random credential has a distinct format rejected as a
+  native bearer. Keep only its hash in the device registry. Authenticated
+  POSTs also carry the paired ID in `X-Sm-Device`. `POST sign-out` with
+  `{}` revokes that device and clears the cookie. A 401 ends the session.
+* `GET projects` includes the [baseline](#read-api), `device_id` and
+  `can_write`. Follow `GET updates` via streaming fetch with the baseline
+  cursor in `Last-Event-ID`. The [update stream](#one-resumable-update-stream)
+  adds an `access` event at connection and on grant changes. Monitor idle
+  streams, close on backgrounding and take a fresh baseline on foreground,
+  disconnect or reload. Apply resets, additions and removals. Refetch
+  affected projects and open details even for changes during a read.
+  Preserve last good views in memory on temporary failures. Show missing
+  projects and suppress an all-clear result until the reads succeed.
+* `GET projects/{project}/work` reads current packets in Work order and
+  the final Inbox page's `needs_you` and `attention` sets in one read-only
+  transaction. Include complete shaper questions. Match the Mac's stop
+  replacement, grouping by packet and ordering across projects. Keep each
+  hand-in separate. Show the full question, plan or problem on opening a
+  row and direct unsupported work to Chief or the Mac.
+* Under the same project, `GET packets/{id}` includes the full brief,
+  rationale, state, questions, available actions, `updated_seq` and the
+  snapshot's `through_seq`. `GET handins/{id}` includes the brief, source,
+  references, labels and attachment metadata. Redact before parsing Markdown.
+  Build text nodes and allow only fixed formatting elements, inert checkboxes
+  and deliberate HTTP(S) link opens with no referrer or opener. Never interpret
+  supplied HTML or load embedded images.
+* Use the [confirmed changes](#confirmed-changes) JSON, grant checks and
+  receipts for packet Go, No-go, Defer and Bring back (`undefer`), plus
+  hand-in acceptance and dismissal. Show the target and effect before
+  confirming. Show the local grant command for readers. Disable actions on
+  disconnect and during refresh. Invalidate a confirmation when the packet
+  changes. After a stale response reload and require a new decision.
+* Keep reads, navigation and drafts in memory. Persist only an unfinished
+  confirmed request's path and serialized body under its device ID. After
+  a lost reply, including across reloads, repeat that POST with the same
+  ID and body and `X-Sm-Replay: 1`. Return the committed receipt. If it
+  never arrived, reserve the ID and record `409 request_not_received` under
+  the writer so even a delayed original cannot run it. Clear recovery data
+  on a known outcome or end of access. Never queue offline decisions.
 
 #### Read API
 
@@ -4182,6 +4255,8 @@ shape-manipulator/
     implementer_tools.py # temporary hand-off keys and local hand-in adapter
     mcp_server.py      # thin MCP layer over core.py
     client_service.py  # private HTTP API and live updates
+    client_phone.py    # Home Screen app, same-origin checks and phone views
+    phone/             # packaged HTML, scripts, styles, icon and manifest
     client_store.py    # device grants, request bindings and bounded update history
     client_writes.py   # confirmed app actions and atomic project receipts
     client_settings.py # recoverable settings saves and restart outcomes

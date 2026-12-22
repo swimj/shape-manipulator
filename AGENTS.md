@@ -513,6 +513,8 @@ src/shape_manipulator/
   read_limits.py         # response budgets
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   client_service.py      # mini-wide HTTP API, device exchange and SSE
+  client_phone.py        # browser origin checks, packaged app and phone reads
+  phone/                 # Home Screen app, CSS, icon and manifest
   client_chat.py         # device chat requests, upload framing and the private host bridge
   client_store.py        # device grants, request bindings and bounded update history
   client_writes.py       # typed decisions and hand-in reviews with transactional receipts
@@ -944,7 +946,7 @@ Use `sm client status` to check loopback health and `sm client restart`
 after editing `.client/server.toml`. The Mac app needs only a read-only pairing.
 
 Bind only 127.0.0.1. Allow just the loopback authority and the configured
-Tailscale Serve hostname. Reject browser origins. Neither Tailscale headers
+Tailscale Serve hostname. Reject browser headers on native routes. Neither Tailscale headers
 nor agent tokens grant device access. Keep device management local to the
 mini. Only Justin creates a one-use code with `sm client pair NAME`, lists
 devices with `sm client devices`, changes grants or revokes an ID.
@@ -988,6 +990,30 @@ the changed set and positions together before sending, resume exclusively
 and require a reload outside retention. Check revocation even when idle.
 Test with a disposable `SM_ROOT` and a loopback port. Leave real Tailscale
 and login checks to Justin.
+
+### Phone web app
+
+Follow the [phone contract](docs/spec.md#phone-web-app) and
+[Home Screen setup](README.md#iphone-home-screen-app). Reserve the Serve
+hostname for sm. In Safari add its HTTPS root to the Home Screen, open the
+installed app and pair there using `sm client pair iPhone`. Match the account
+ID against `sm client devices` before granting write access. Sign out revokes it.
+
+Keep browser traffic on the exact Serve host. Serve the no-store shell at
+`/` with hash-based CSP. Keep scripts, styles and images local and ship them
+in the wheel. Require same-origin Fetch Metadata and the app build header
+under `/v1/phone/`, plus the exact HTTPS Origin on every POST. Use only the
+Secure, HttpOnly, SameSite=Strict host cookie there. Never return it in JSON.
+Keep the native bearer exchange separate. Share the Mac Inbox selection,
+device grants and confirmed write receipts. Render redacted Markdown as inert
+nodes. Store only an unfinished request. Retry it with the same body, ID,
+device and path and the replay-only header. Refresh from a baseline on wake
+and disable changes until current.
+
+Use `uv run playwright install chromium --only-shell` for the phone browser
+test. Run `uv run pytest tests/test_client_phone.py tests/test_phone_browser.py`
+with disposable projects. Set `SM_PHONE_SCREENSHOTS=output/playwright` for
+phone-sized light and dark captures.
 
 ## Managed project service
 
