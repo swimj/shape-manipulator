@@ -30,6 +30,7 @@ EDITABLE = {
     "service.runbook": ("Path from the repository root. The server reads it on next use. "
                         "Reopen Chief after the host stops when idle. Relaunch terminal chiefs. "
                         "Run sm install-launchd to add or retire the job."),
+    "policy.worktree_limit": "Keep this many recent unarchived worktrees. Enter off to disable all automatic removal.",
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
     "policy.chief_permission_mode": CHIEF_LAUNCH + " If auto is unavailable, Claude Code starts in manual.",
     "policy.chief_shell": CHIEF_LAUNCH,
@@ -179,7 +180,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
             result["editable"] = True
             result["restart"] = (managed and key not in config.THREAD_KEYS and key not in SHAPER_RULES
-                                 and key not in ("service.runbook", "project.context_path")
+                                 and key not in ("service.runbook", "project.context_path", "policy.worktree_limit")
                                  and not key.startswith("policy.chief_"))
         return result
 
@@ -218,6 +219,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             row("agents.implementer", "Implementer tool"),
             row("project.merge_policy", "Merge policy", choices=["review", "auto"]),
             row("policy.handoff_lanes", "Hand-off lanes"),
+            row("policy.worktree_limit", "Recent packet worktrees to keep"),
             row("timer_seconds.dispatcher", "Dispatch interval (seconds)", LAUNCHD),
         ),
         group(

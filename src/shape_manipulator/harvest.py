@@ -13,7 +13,7 @@ import json
 import re
 import subprocess
 import tarfile
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -71,7 +71,12 @@ def link_pr(cfg: Config, store: Store, instance_dir: Path, packet_ref: str, pr_r
             except LockBusy as exc:
                 raise ValueError(f"packet {packet['handle']}'s thread is in use. Retry after the dispatcher "
                                  "or PR turn finishes and any sm attach session closes.") from exc
-        elif packet["state"] not in ("blocked", "failed"):
+        elif packet["state"] == "failed":
+            try:
+                locks.enter_context(implementer.thread_lock(instance_dir, packet["id"], wait=False))
+            except LockBusy:
+                raise ValueError("Packet worktree busy. Retry linking after cleanup.") from None
+        elif packet["state"] != "blocked":
             raise ValueError(f"packet {packet['handle']} is {packet['state']} (link requires a blocked, failed, "
                              "or idle running attached or joined packet)")
         proj = Project.from_config(cfg, instance_dir)
@@ -238,8 +243,13 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
         try:
             target = replace(proj, base=packet["base_branch"] or proj.base)
             worktree = None if packet["restack_job"] else packet.get("worktree")
-            prs = find_prs(target, pid, worktree, [packet["branch"]] if packet.get("branch") else [],
-                           cmd, base_commit=packet["base_commit"])
+            known = [packet["branch"]] if packet.get("branch") else []
+            if packet["state"] == "failed" or (worktree and not Path(worktree).exists()):
+                snapshot = store.query_one("SELECT payload FROM events WHERE subject=? AND kind='worktree_snapshot'"
+                                           " ORDER BY seq DESC LIMIT 1", (pid,))
+                if snapshot:
+                    known.extend(json.loads(snapshot[0])["branches"])
+            prs = find_prs(target, pid, worktree, known, cmd, base_commit=packet["base_commit"])
         except CommandError as exc:
             notes.append(f"{pid}: could not read PRs: {exc}")
             continue
@@ -309,7 +319,14 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             continue
         if feedback and stage == "queued" and not packet["joined"] and kind in ("packet_merged", "run_failed"):
             pr_feedback.finish(stacks, packet, job, reason="The PR closed before dispatch delivered the feedback")
-        recorded, wake = _record_pr_outcome(store, packet, kind, actor, payload, cfg.handoff_lanes)
+        # A later PR can recover a failed hand-off. Serialize that transition
+        # with worktree retirement without waiting on cleanup or another packet.
+        try:
+            with (implementer.thread_lock(instance_dir, pid, wait=False)
+                  if packet["state"] == "failed" else nullcontext()):
+                recorded, wake = _record_pr_outcome(store, packet, kind, actor, payload, cfg.handoff_lanes)
+        except LockBusy:
+            continue
         if recorded:
             notes.append(note)
             if packet["state"] in ("blocked", "running"):

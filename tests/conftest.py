@@ -62,8 +62,15 @@ for line in sys.stdin:
         continue
     reply = {"id": req["id"], "result": {}}
     if req["method"] == "thread/list":
-        assert req["params"]["archived"] and req["params"]["cwd"] == os.getcwd()
-        reply["result"] = {"data": [{"id": p.name} for p in archived.iterdir()], "nextCursor": None}
+        params = req["params"]
+        if "includedThreadIds" in params:
+            ids = [tid for tid in params["includedThreadIds"] if (archived / tid).exists() == params["archived"]]
+        else:
+            assert params["archived"] and params["cwd"] == os.getcwd()
+            ids = [p.name for p in archived.iterdir()]
+        reply["result"] = {"data": [{"id": t, "status": {"type": "notLoaded"}} for t in ids], "nextCursor": None}
+    elif req["method"] == "thread/turns/list":
+        reply["result"] = {"data": [{"status": "completed"}]}
     elif req["method"] != "initialize":
         method, thread = req["method"], req["params"]["threadId"]
         with (root / "calls").open("a") as calls:

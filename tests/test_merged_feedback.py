@@ -123,7 +123,9 @@ stream_max_retries = 0
             gh.squash(gh.prs[0])
             harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
             packet = core._packet(pid)
-            git("worktree", "remove", packet["worktree"], cwd=gh.repo)
+            from shape_manipulator.worktree_cleanup import cleanup
+            notes = cleanup(cfg, core.store)
+            assert not Path(packet["worktree"]).exists(), notes
             archive = codex_config.parent / "archived_sessions"
             assert list(archive.glob(f"*{packet['thread_id']}*"))
             local = git("show-ref", cwd=gh.repo)

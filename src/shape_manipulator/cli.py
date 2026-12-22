@@ -791,6 +791,27 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     return launch, cfg
 
 
+def _clean_worktrees(cfg: config.Config, store: Store, *, preview: bool = False) -> int:
+    from . import worktree_cleanup
+
+    try:
+        notes = worktree_cleanup.cleanup(cfg, store, preview=preview)
+    except worktree_cleanup.ERRORS as exc:
+        print(f"Worktree cleanup failed: {exc}", file=sys.stderr)
+        return 1
+    for note in notes:
+        print(note)
+    if not notes and preview:
+        print("No packet worktrees due for cleanup.")
+    return int(any("cleanup failed:" in note for note in notes))
+
+
+def cmd_worktree_cleanup(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with closing(Store(cfg.db_path, initialize=False)) as store:
+        return _clean_worktrees(cfg, store, preview=args.preview)
+
+
 def cmd_check_shaper(args: argparse.Namespace) -> int:
     from . import agents
     from .research_threads import list_threads
@@ -805,7 +826,7 @@ def cmd_check_shaper(args: argparse.Namespace) -> int:
             handin_files.cleanup(store, cfg.instance_dir or config.home(), now)
         except (OSError, ValueError) as exc:
             return _failure(args, 1, exc, "cannot clean up expired hand-in attachments: ")
-    return 0
+        return _clean_worktrees(cfg, store)
 
 
 def cmd_tick(args: argparse.Namespace) -> int:
@@ -1721,6 +1742,7 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[s
     from . import codex_app, implementer
     from .core import holds_handoff_lane
     from .dispatch import Project
+    from .worktree_cleanup import restore_if_needed
 
     if not packet["thread_id"]:
         if packet["state"] in ("proposed", "discuss", "deferred", "approved", "queued", "rejected"):
@@ -1737,13 +1759,15 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[s
     thread_id = packet["thread_id"]
     if not shutil.which("codex"):
         raise ValueError("could not find the resume command 'codex' on PATH")
-    roots = Project.from_config(cfg, instance_dir).git_writable_roots(worktree)
-    resume_argv = ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-                   "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}"]
-    os.chdir(worktree)
-    with ExitStack() as locks:
+
+    with implementer.join_lock(instance_dir, packet["id"]):
+        project = Project.from_config(cfg, instance_dir)
+        restore_if_needed(project, store, packet)
+        roots = project.git_writable_roots(worktree)
+        resume_argv = ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+                       "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}"]
+        os.chdir(worktree)
         if packet["execution"] == "handoff":
-            locks.enter_context(implementer.join_lock(instance_dir, packet["id"]))
             argv = implementer.app_server_argv(cfg)
             codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
         with store.transaction():
@@ -2106,6 +2130,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="finish active runs and exit when no eligible work remains (default)")
     p.set_defaults(func=cmd_dispatch)
 
+    p = command("worktree-cleanup", "one instance", "remove one batch of finished packet worktrees")
+    p.add_argument("--preview", action="store_true", help="list the next batch and checkout sizes without removing anything")
+    p.set_defaults(func=cmd_worktree_cleanup)
     p = command("harvest", "one instance", "record PR outcomes, restack review children and check hand-off PRs for conflicts after merges")
     p.add_argument("--once", action="store_true", help="one pass (the only mode for now)")
     p.set_defaults(func=cmd_harvest)
@@ -2183,7 +2210,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--by", choices=("day", "week"), default="day", help="group by day (default) or Monday-start week")
     p.set_defaults(func=cmd_spend)
 
-    command("check-shaper", "one instance", "wake the shaper if due and clean up expired hand-in attachments"
+    command("check-shaper", "one instance", "wake the shaper if due and clean up expired attachments and finished packet worktrees"
             ).set_defaults(func=cmd_check_shaper)
 
     tick_help = "Run a shaper, wiki compactor, research or weekly lesson reviewer pass when work is due."
@@ -2301,6 +2328,8 @@ def main(argv: list[str] | None = None) -> int:
         _select_instance(args)
     except config.InstanceError as exc:
         return _failure(args, 2, exc, "error: ")
+    if args.command == "worktree-cleanup" and args.preview:
+        return _run(args)
     if args.command == "config" and args.key == "cleanup" and not args.remove:
         return _run(args)
     if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):
