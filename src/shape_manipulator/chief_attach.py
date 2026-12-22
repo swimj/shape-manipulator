@@ -324,7 +324,7 @@ def run(args) -> int:
         if args.status:
             reply = query(home, "status")
             if reply is None:
-                reply = {"type": "status", "running": False, **last_end(home)}
+                reply = {"type": "status", "running": False, **last_conversation(home)}
             if reply.get("type") != "status":
                 raise ConnectionError
             if reply.get("running") and "sm_version" not in reply and is_uuid(reply.get("session")):

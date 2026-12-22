@@ -18,7 +18,7 @@ from PIL import Image
 
 from shape_manipulator import chief_attach as wire, chief_reads, chief_uploads, cli, client_service, client_store, launchd
 from test_chief_host import Client, binary, detached, instance, wait_for
-from test_client_service import command, event, login, running
+from test_client_service import command, login, running
 from test_client_writes import unread_reply
 
 
@@ -28,7 +28,7 @@ def test_chat_grant_is_independent_and_does_not_revive_old_connections(capsys):
     key = client_store.bearer_hash("Bearer " + device["token"])
     ident = device["device_id"]
     with store._connect() as db:
-        db.executescript("DROP TABLE chatters; DROP TABLE chat_results;")
+        db.executescript("DROP TABLE chat_grants; DROP TABLE chat_results;")
     store = client_store.ClientStore()
     command(capsys, "client", "grant-write", ident)
     with pytest.raises(client_store.WriteRefused):
@@ -117,7 +117,7 @@ def serve(mini):
 
 
 def test_client_launch_drop_resume_and_answer(mini, tmp_path, binary):
-    _, home, spawn = mini
+    _, home, _ = mini
     store = client_store.ClientStore()
     kicks = tmp_path / "kicks"
 
@@ -288,7 +288,7 @@ client_service.serve(client_service.settings())
 
 @pytest.mark.parametrize("lose_host", [False, True])
 def test_crash_between_host_acceptance_and_durable_ack(mini, tmp_path, binary, lose_host):
-    _, home, spawn = mini
+    _, home, _ = mini
     host = serve(mini)
     with running(tmp_path, launcher=["-c", CRASH]) as client:
         auth, _ = grant(client)
@@ -429,3 +429,165 @@ def test_resume_only_last_conversation_and_read_redacted_history(mini, tmp_path,
             assert live.through("ready")[-1]["session"] == sid
             assert client.post(CHAT + "/stop", headers=phone, json={**live.control, "request_id": "stop"}).json() == DELIVERED
         assert next_host.wait(timeout=8) == 0
+
+
+def test_public_frames_redact_split_values_and_ignore_private_fields(mini):
+    from shape_manipulator import chief_host, client_chat
+
+    cfg, _, _ = mini
+    bridge = client_chat.Chat(client_store.ClientStore(), b"", "demo")
+    bridge.cfg = cfg
+    text = []
+    def delta(kind, **fields):
+        frame = bridge.public({"type": kind, "input": "secret", **fields})
+        assert set(frame) == {"type", "text"}
+        text.append(frame["text"])
+
+    chat = chief_host.Conversation(cfg.tokens.values(), delta)
+    for c in ("reply " + cfg.tokens["chief"] + " sk-ant-oat01-synthetic-abcdef sm-device.never-send "
+              "Bearer private-credential /Users/private/file ~/secret file:///tmp/path "
+              "src/shape_manipulator/cli.py https://example.org/docs"):
+        chat.text(c)
+    chat.text("", flush=True)
+    assert "".join(text) == ("reply [redacted] [redacted] [redacted] Bearer [redacted] "
+                             "[local path] [local path] [local path] src/shape_manipulator/cli.py https://example.org/docs")
+    assert bridge.public({"type": "permission", "text": "cat /private/data", "input": "secret",
+                          "reason": "Read /tmp/key", "result": "hidden"}) == {
+        "type": "permission", "text": "cat [local path]", "reason": "Read [local path]"}
+
+
+def test_stalled_attachment_does_not_block_host_or_http(mini, monkeypatch):
+    """Block the actual ASGI write while the host receives input and the service serves other requests."""
+    from sse_starlette.sse import SendTimeoutError
+    from test_client_service import project
+
+    _, home, _ = mini
+    host = serve(mini)
+    project("other")
+    store = client_store.ClientStore()
+    device = store.exchange(store.pair("Laptop"))
+    store.set_chat(device["device_id"], True)
+    auth = "Bearer " + device["token"]
+    monkeypatch.setattr(client_service, "SEND_TIMEOUT", 2)
+    app = client_service.application(client_service.Settings())
+
+    async def exercise():
+        blocked = asyncio.Event()
+        updated = asyncio.Event()
+        control = {}
+        body = wire.encode({"mode": "start"})
+
+        async def receive():
+            nonlocal body
+            if body:
+                part, body = body, None
+                return {"type": "http.request", "body": part, "more_body": False}
+            await asyncio.Future()
+
+        async def send(message):
+            if message["type"] == "http.response.body" and message["body"]:
+                frame = json.loads(message["body"].decode().split("data: ", 1)[-1])
+                if frame["type"] == "attached":
+                    control.update(stream=frame["stream"], lease=frame["lease"])
+                if frame["type"] == "ready":
+                    blocked.set()
+                    await asyncio.Future()
+
+        async def updates(message):
+            if message["type"] == "http.response.body" and b"event: ready" in message["body"]:
+                updated.set()
+
+        scope = {"type": "http", "method": "POST", "path": "/v1/" + ATTACH, "query_string": b"",
+                 "headers": [(b"host", b"127.0.0.1:8736"), (b"content-type", b"application/json"),
+                             (b"authorization", auth.encode())]}
+        async with app.lifespan_context(app):
+            task = asyncio.create_task(app(scope, receive, send))
+            await asyncio.wait_for(blocked.wait(), timeout=6)
+            events = asyncio.create_task(app({**scope, "method": "GET", "path": "/v1/updates"}, receive, updates))
+            await asyncio.wait_for(updated.wait(), timeout=1)
+            events.cancel()
+            await asyncio.gather(events, return_exceptions=True)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8736/v1/",
+                                         headers={"Authorization": auth}) as client:
+                message = {**control, "text": "fixture", "request_id": "stalled"}
+                assert (await client.post(CHAT + "/message", json=message)).json() == DELIVERED
+                assert (await client.get("projects/other/heartbeat")).status_code == 200
+                assert (await client.get("projects/other/chat")).json()["running"] is False
+                await asyncio.to_thread(wait_for, lambda: wire.query(home, "status")["pending"] == 1)
+                assert not task.done()
+                with pytest.raises(SendTimeoutError):
+                    await asyncio.wait_for(task, timeout=4)
+                await asyncio.to_thread(wait_for, lambda: not wire.query(home, "status")["attached"])
+                assert (await client.get(CHAT)).json()["pending"] == 1
+
+    asyncio.run(exercise())
+    assert host.poll() is None
+
+
+def test_dropped_mid_reply_replays_only_missing_deltas_beyond_memory(mini, tmp_path):
+    _, home, _ = mini
+    host = serve(mini)
+    with running(tmp_path) as client:
+        phone, _ = grant(client)
+        with attach(client, phone, "start") as chat:
+            chat.through("ready")
+            data = {**chat.control, "request_id": "overflow", "text": "overflow"}
+            assert client.post(CHAT + "/message", json=data, headers=phone).json() == DELIVERED
+            start = chat.through("text")[-1]
+        wait_for(lambda: wire.query(home, "status")["pending"] == 1)
+        with attach(client, phone, "reconnect", stream=chat.stream, after=start["seq"]) as resumed:
+            frames = resumed.through("caught_up")
+            assert [f["seq"] for f in frames[:-1]] == list(range(start["seq"] + 1, frames[-1]["through"] + 1))
+            assert start["text"] + "".join(f["text"] for f in frames if f["type"] == "text") == "word " * 2050 + "checking."
+            assert sum(f["type"] == "permission" for f in frames) == 1
+            stop = {**resumed.control, "request_id": "stop"}
+            assert client.post(CHAT + "/stop", json=stop, headers=phone).json() == DELIVERED
+            resumed.through("ended")
+    assert host.wait(timeout=8) == 0
+
+
+def test_validate_before_admission_and_recheck_grant_at_end_of_upload(mini, tmp_path):
+    host = serve(mini)
+    store = client_store.ClientStore()
+    with running(tmp_path) as client:
+        auth, ident = grant(client)
+        with attach(client, auth, "start") as chat:
+            sid = chat.through("ready")[-1]["session"]
+            request = {**chat.control, "text": "fixture", "request_id": "one"}
+            path = CHAT + "/message"
+            for invalid in ({"type": "stop"}, {"text": "  "}, {"request_id": "../abc"}, {"lease": False},
+                            {"path": "/tmp/test"}, {"attachments": ["sm-" + "0"*32 + "-note.md"]}):
+                result = client.post(path, json={**request, **invalid}, headers=auth)
+                assert result.status_code == 400
+            assert client.post(path + "?stream=x", json=request, headers=auth).status_code == 400
+            assert client.post(ATTACH, json={"mode": "resume", "session": sid}, headers=auth).status_code == 400
+            assert client.post(ATTACH, headers=auth, json={
+                "mode": "follow", "stream": chat.stream, "after": 100}).json() == {"error": "invalid_cursor"}
+
+            def upload():
+                yield wire.encode({**request, "files": [{"name": "one.md", "size": 3}]})
+                assert store.set_chat(ident, False)
+                yield b"abc"
+
+            assert client.post(path, content=upload(), headers={
+                **auth, "Content-Type": "application/octet-stream"}).status_code == 403
+            assert not list(chief_reads.session_uploads(sid).iterdir())
+            with store._connect() as db:
+                assert db.execute("SELECT count(*) FROM requests").fetchone()[0] == 0
+        assert store.set_chat(ident, True)
+        with attach(client, auth, "takeover", stream=chat.stream) as fresh:
+            fresh.through("caught_up")
+            data = {**request, **fresh.control}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: client.post(path, json=data, headers=auth).json(), range(2)))
+            assert results == [DELIVERED, DELIVERED]
+            frames = fresh.through("permission")
+            assert [f["type"] for f in frames].count("user") == 1
+            assert all(f["type"] != "error" for f in frames)
+            with store._connect() as db:
+                db.execute("UPDATE requests SET created='2000-01-01'")
+            assert client.post(path, json=data, headers=auth).status_code == 410
+            stop = {**fresh.control, "request_id": "stop"}
+            assert client.post(CHAT + "/stop", json=stop, headers=auth).json() == DELIVERED
+            fresh.through("ended")
+    assert host.wait(timeout=8) == 0

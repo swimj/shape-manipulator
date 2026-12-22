@@ -110,7 +110,7 @@ class ClientStore:
                     created TEXT NOT NULL, last_used TEXT, revoked TEXT
                 );
                 CREATE TABLE IF NOT EXISTS writers (device TEXT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS chatters (device TEXT PRIMARY KEY, grant_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS chat_grants (device TEXT PRIMARY KEY, grant_id TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS requests (
                     key BLOB PRIMARY KEY, device TEXT NOT NULL, project TEXT NOT NULL,
                     operation TEXT NOT NULL, fingerprint BLOB NOT NULL, created TEXT NOT NULL,
@@ -163,8 +163,8 @@ class ClientStore:
         with self._connect() as db:
             return [dict(row) for row in db.execute(
                 "SELECT id,name,created,last_used,revoked,writers.device IS NOT NULL AS can_write,"
-                " chatters.device IS NOT NULL AS can_chat FROM devices LEFT JOIN writers ON id=writers.device"
-                " LEFT JOIN chatters ON id=chatters.device ORDER BY created")]
+                " chat_grants.device IS NOT NULL AS can_chat FROM devices LEFT JOIN writers ON id=writers.device"
+                " LEFT JOIN chat_grants ON id=chat_grants.device ORDER BY created")]
 
     def set_write(self, device: str, enabled: bool) -> bool:
         return self._grant(device, enabled, chat=False)
@@ -179,9 +179,9 @@ class ClientStore:
                 return False
             if chat and enabled:
                 # A remove + re-grant between polls must still disconnect old attachments.
-                db.execute("INSERT OR IGNORE INTO chatters VALUES (?,?)", (device, str(uuid4())))
+                db.execute("INSERT OR IGNORE INTO chat_grants VALUES (?,?)", (device, str(uuid4())))
             elif chat:
-                db.execute("DELETE FROM chatters WHERE device=?", (device,))
+                db.execute("DELETE FROM chat_grants WHERE device=?", (device,))
             elif enabled:
                 db.execute("INSERT OR IGNORE INTO writers VALUES (?)", (device,))
             else:
@@ -190,7 +190,7 @@ class ClientStore:
 
     def revoke(self, device: str) -> bool:
         with self._connect() as db:
-            db.execute("DELETE FROM chatters WHERE device=?", (device,))
+            db.execute("DELETE FROM chat_grants WHERE device=?", (device,))
             db.execute("DELETE FROM writers WHERE device=?", (device,))
             return bool(db.execute("UPDATE devices SET digest=NULL,revoked=? WHERE id=? AND revoked IS NULL",
                                    (utc_iso(datetime.now(UTC)), device)).rowcount)
@@ -211,7 +211,7 @@ class ClientStore:
 
     @staticmethod
     def _chat(db: sqlite3.Connection, digest: bytes, grant: str | None) -> tuple[str, str]:
-        row = db.execute("SELECT id,grant_id FROM devices LEFT JOIN chatters ON id=device"
+        row = db.execute("SELECT id,grant_id FROM devices LEFT JOIN chat_grants ON id=device"
                          " WHERE digest=? AND revoked IS NULL", (digest,)).fetchone()
         if not row:
             raise WriteRefused(401, "unauthorized")

@@ -30,6 +30,14 @@ if TYPE_CHECKING:
     from .cli import ChiefLaunch
 
 
+# Keep possible credentials and absolute paths in one sequenced frame so
+# a device can filter them even on replay starting halfway through a turn.
+_OPEN_VALUE = re.compile(
+    r"(?i:Bearer[ \t]+[A-Za-z0-9._~+/=-]*)\Z|sm-(?:device|thread|research|implementer)\.[\w-]*\Z"
+    r"""|(?:^|(?<=[\s=(`'"<:]))(?:~|(?:file:|~?/)[^\s=(`'"<>:]*)\Z"""
+)
+
+
 class HostError(Exception):
     """Only fixed, public diagnostics belong here."""
 
@@ -138,7 +146,7 @@ class Conversation:
         return text
 
     def clean(self, text: str) -> str:
-        return re.sub(inspection.TOKEN_PATTERN, "[redacted]", self.redact_roles(text))
+        return inspection.redact_pr([], self.redact_roles(text).encode()).decode()
 
     def text(self, delta: str, *, flush=False) -> None:
         # Keep any partial bearer prefix off the wire across SDK chunks.
@@ -148,9 +156,12 @@ class Conversation:
             # Keep a possible key together until its delimiter arrives so that
             # redaction also covers a key split across several text deltas.
             word = re.search(r"(?<![\w-])[\w-]+$", text)
-            if word and any(prefix.startswith(word[0]) or word[0].startswith(prefix)
-                            for prefix in ("gh", "github_pat_", "sk", "xo", "AK")):
+            if word and (any(prefix.startswith(word[0]) or word[0].startswith(prefix)
+                             for prefix in ("gh", "github_pat_", "sk", "xo", "AK", "sm-"))
+                         or "bearer".startswith(word[0].lower()) or "file".startswith(word[0])):
                 self.tail = word[0]
+            if value := _OPEN_VALUE.search(text):
+                self.tail = value[0]
             for token in self.tokens:
                 for length in range(min(len(token) - 1, len(text)), len(self.tail), -1):
                     if text.endswith(token[:length]):

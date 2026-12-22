@@ -1,4 +1,4 @@
-"""Device side of the Chief host bridge. No subprocess or model runs in the HTTP service."""
+"""Device side of the Chief host bridge. Only the GUI host runs Claude."""
 
 from __future__ import annotations
 
@@ -21,6 +21,12 @@ from .client_store import ClientStore, WriteRefused, WriteRequest
 PATH = re.compile(r"/v1/projects/([^/]+)/chat(?:/(attach|message|permission|interrupt|stop|history|renew))?")
 UNKNOWN = chief_devices.UNKNOWN
 REPLIES = {"delivered", "busy", "permission_gone", "not_ready", "invalid_attachments", "lease_lost"}
+# An SDK delta can also start in the middle of a relative code reference
+# or an HTTPS URL. Only match local roots.
+LOCAL_PATH = re.compile(
+    r"""(?<![\w./])(?:file://|~|/(?:Users|Volumes|private|tmp|home|var|etc|Library|Applications|System|opt|usr|bin|sbin))"""
+    r"""/[^\s`'"<>]*"""
+)
 # Never proxy arbitrary host fields (login details, arguments, paths, etc.) to a device.
 FIELDS = {
     "status": ("running", "session", "stream", "busy", "attached", "protected_seconds", "pending"),
@@ -121,8 +127,15 @@ class Chat:
         result = {"type": kind}
         for key in (*FIELDS[kind], "seq"):
             if key in frame:
-                result[key] = frame[key]
-        return inspection.client_public(result, self.cfg)
+                value = frame[key]
+                if not isinstance(value, (str, bool, int, type(None))):
+                    raise ValueError
+                result[key] = value
+        result = inspection.client_public(result, self.cfg)
+        for key in ("text", "reason", "tool"):
+            if key in result:
+                result[key] = LOCAL_PATH.sub("[local path]", result[key])
+        return result
 
     def status(self) -> dict:
         reply = wire.query(self.home, "client_status", timeout=3)
@@ -184,6 +197,7 @@ class Chat:
                     if frame["type"] in ("ended", "taken_over"):
                         return
                     frame = None
+                    await asyncio.sleep(0)  # Both socket reads and HTTP sends can complete synchronously.
                 try:
                     async with asyncio.timeout(max(.01, checked + 1 - time.monotonic())):
                         line = await reader.readline()
