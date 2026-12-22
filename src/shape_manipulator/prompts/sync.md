@@ -22,8 +22,9 @@ until the first turn ends. Finish with a short agenda and ask
   patterns. Filter by event kinds, for example `packet_go`, `packet_deferred`,
   `packet_merged`, `run_failed`, `premature_delegation` and `lesson_integrated`.
   Follow `next_after` as `after` with the same filters. Read the
-  actual cases via `packet_get`, `tension_get` and `item_get`. Leave individual
-  merge concerns to Hand-ins and routine approvals to the chief. Mention a
+  actual cases via `packet_get`, `tension_get` and `item_get`. Look for patterns
+  in missed requirements across merges. Leave individual merge concerns to
+  Hand-ins and routine approvals to the chief. Mention a
   waiting packet only if it bears on a topic or work cannot move without
   Justin, such as a blocked run or failure. Waiting for a decision alone
   doesn't count as stuck.

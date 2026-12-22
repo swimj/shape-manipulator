@@ -1476,7 +1476,8 @@ Follow `prompts/sync.md` as a flexible order.
    topic at a time. Start with [context candidates](#context-candidates),
    including kept ones, then design questions, patterns across recent work
    and due experiments. Recheck anything potentially stale and dismiss it
-   quickly. Leave individual merge concerns to Hand-ins. Mention a packet
+   quickly. Look for patterns in missed requirements across merges. Leave
+   individual merge concerns to Hand-ins. Mention a packet
    only when relevant or stuck waiting for Justin to unblock a failure or
    stop. Routine proposals stay in the chief's decision flow.
 3. Review the remaining due holds as one short keep, drop or do batch. Exclude
