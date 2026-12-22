@@ -30,8 +30,10 @@ Project events leave an idle chief alone by default. When you next write in
 Terminal or Mac Chief, even with an attachment, sm gives Claude a private
 [catch-up](docs/spec.md#chief-catch-up) if anything changed. It takes no
 separate model turn. Each conversation keeps its place through resume and
-compaction. The catch-up lists what needs you first, includes one-line merge
-summaries and counts anything left out of its 4 KiB or 20 entries. Ask for
+compaction. When you decide something in either chat, the other picks up
+the decision and your reason the next time you write there. The catch-up
+lists what needs you first, includes one-line merge summaries and counts
+anything left out of its 4 KiB or 20 entries. Ask for
 status whenever you want more. The chief keeps routine news quiet, checks
 whether questions still need you and can schedule a check for a PR reply
 or deployment you're waiting for.
@@ -40,7 +42,8 @@ To let project events start turns in the terminal, choose **Project Settings →
 Chief → Live notices in the terminal** or run
 `sm -i <project> config policy.chief_live_notices true`. Relaunch or resume
 the terminal chief and accept Claude Code's channel prompt. Set it to `false`
-to restore catch-ups. Mac Chief always uses catch-ups. Mac banners and Inbox
+to restore full catch-ups. Decisions from the other chat always wait for your
+next message. Mac Chief always uses full catch-ups. Mac banners and Inbox
 work independently.
 
 Both chiefs start in Claude Code's auto mode on every launch and resume.

@@ -542,6 +542,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
                         read_socket: str | None = None, scratch: Path | None = None, hosted: bool = False) -> ChiefLaunch:
     """One launch definition shared by the terminal and Agent SDK."""
     from . import agents, chief_copy, chief_guidance, chief_launch, chief_memory, chief_reads, chief_shell, research
+    from .chief_catchup import POST_TOOL_MATCHER
 
     instance = instance_dir.name
     instance_dir = instance_dir.resolve()
@@ -639,7 +640,7 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     catchup = {"type": "command", "timeout": 1,
                "command": shlex.join([sys.executable, "-I", "-m", "shape_manipulator.chief_catchup", db])}
     settings["hooks"]["PostToolUse"] = [{
-        "matcher": "^(mcp__sm__status|mcp__sm__packet_get|mcp__sm__service_status|ScheduleWakeup)$",
+        "matcher": POST_TOOL_MATCHER,
         "hooks": [catchup],
     }]
     if not hosted:
@@ -649,8 +650,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     if not hosted and cfg.policy["chief_live_notices"]:
         flags["dangerously-load-development-channels"] = "server:sm"
         facts.append("Live sm notices are enabled for this terminal launch.")
-    else:
-        settings["hooks"]["UserPromptSubmit"] = [{"hooks": [catchup]}]
+        catchup = catchup | {"command": catchup["command"] + " --actions-only"}
+    settings["hooks"]["UserPromptSubmit"] = [{"hooks": [catchup]}]
     allowed = ["Agent(investigator)", "mcp__sm", *research.FILE_TOOLS, *research.WEB_TOOLS]
     guidance = chief_guidance.build(cfg.project, cfg, hosted=hosted)
     # Hash the actual grants, hooks, sandbox and agent definitions before binding

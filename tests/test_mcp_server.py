@@ -234,7 +234,8 @@ def test_chief_reads_its_own_boot_after_other_launches(tmp_path, monkeypatch):
         client = json.loads((home / "mcp-chief.json").read_text())
         headers = client["mcpServers"]["sm"]["headers"]
         assert headers["X-SM-Channel"] == "chief" and headers["X-SM-Conversation"] == other["session_id"]
-        assert "UserPromptSubmit" not in json.loads(commands[-1][commands[-1].index("--settings") + 1])["hooks"]
+        hooks = json.loads(commands[-1][commands[-1].index("--settings") + 1])["hooks"]
+        assert hooks["UserPromptSubmit"][0]["hooks"][0]["command"].endswith(" --actions-only")
         assert other["allow_bash"] is False
         assert other["previous_session_launch_id"] is None and other["session_id"] != sid
         third = launch("--resume", sid, "--allow-bash")
