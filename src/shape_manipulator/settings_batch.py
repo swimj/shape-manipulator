@@ -1,12 +1,50 @@
 """Stage a public Settings draft in the caller's locked TOML document."""
 
 import json
+import sqlite3
+import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import tomlkit
 
 from . import adapters, agents, codex_app, config, implementer, inspection, research
-from .settings_view import SHAPER_RULES
+from .settings_view import SHAPER_RULES, settings_view
+from .store import Store
+
+
+class StaleRevision(ValueError):
+    pass
+
+
+def confirmed_view(cfg: config.Config, home: Path, revision: str | None) -> dict:
+    view = settings_view(cfg, home)
+    if revision is not None and view["revision"] != revision:
+        raise StaleRevision("Settings changed. Reload and review the new values.")
+    return view
+
+
+def finalize(doc: tomlkit.TOMLDocument, home: Path, edits: dict) -> tuple[list[str], config.Config | None]:
+    resets = [key for key, edit in edits.items() if key.startswith("policy.") and edit.get("clear")]
+    if resets:
+        return resets, config.from_document(home / "config.toml", doc.unwrap())
+    config.migrate_routes(doc)
+    return [], None
+
+
+def notify_change(home: Path, *, context: bool) -> bool:
+    """Notify the Chief and refresh a moved context publication after releasing the settings lock."""
+    from . import chief_attach, project_context
+
+    chief_attach.notify(home)
+    if context:
+        try:
+            cfg = config.load(home / "config.toml")
+            with closing(Store(cfg.db_path)) as store:
+                project_context.sync(store, home, cfg.project, "settings")
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, sqlite3.Error):
+            return False
+    return True
 
 
 def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:

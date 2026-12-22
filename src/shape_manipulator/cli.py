@@ -24,9 +24,9 @@ from uuid import UUID
 
 import tomlkit
 
-from . import chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context, upgrade_pending
+from . import app_actions, chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context, upgrade_pending
 from .core import (
-    APP_ACTION_BY_EVENT, HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, HandinReviewed, RoleError, available_handles,
+    HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, HandinReviewed, RoleError, available_handles,
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
@@ -977,8 +977,6 @@ def cmd_handin(args: argparse.Namespace) -> int:
     from .agents import call_and_wake
 
     cfg = config.load()
-    caller = Caller("chief", "human:app")
-    kwargs = {"id": args.id}
     if args.action == "show":
         _store(cfg).close()  # Bring an older index up to date, as for sm snapshot.
         detail = handins.app_detail(cfg, args.id)
@@ -990,15 +988,11 @@ def cmd_handin(args: argparse.Namespace) -> int:
     value = json.load(sys.stdin)
     if not isinstance(value, str):
         raise ValueError("expected a JSON string")
-    if args.action == "accept":
-        if value:
-            kwargs["text"] = value
-    else:
-        kwargs["reason"] = value if value.strip() else ""
+    name, kwargs = app_actions.review(args.id, args.action, value)
     core = _core(cfg)
     with closing(core.store):
         try:
-            call_and_wake(core, cfg, caller, "handin_" + args.action, kwargs)
+            call_and_wake(core, cfg, app_actions.CALLER, name, kwargs)
         except HandinReviewed as exc:
             _print({"state": exc.state, "applied": False})
         else:
@@ -1009,31 +1003,14 @@ def cmd_handin(args: argparse.Namespace) -> int:
 def cmd_decide(args: argparse.Namespace) -> int:
     from .agents import call_and_wake
 
-    kwargs: dict[str, Any] = {"id": args.packet, "seen_through": args.seen_through}
-    if args.note is not None and args.action not in ("no-go", "defer", "dismiss"):
-        return _failure(args, 2, "--note is available for no-go, defer and dismiss")
-    if args.other is not None and args.action != "before":
-        return _failure(args, 2, "only before takes a target packet")
-    if args.action == "before":
-        if args.other is None:
-            return _failure(args, 2, "before requires a target packet handle or id")
-        name = "packet_prioritize"
-        kwargs["before"] = args.other
-    elif args.action in ("urgent", "not-urgent"):
-        name = "packet_prioritize"
-        kwargs["urgent"] = args.action == "urgent"
-    elif args.action == "rebase":
-        name = "pr_rebase"
-    elif args.action == "dismiss":
-        name = "packet_dismiss"
-        kwargs["note"] = args.note
-    else:
-        name = "packet_decide"
-        kwargs.update(decision=args.action, note=args.note)
+    try:
+        name, kwargs = app_actions.decision(args.packet, args.action, args.seen_through, args.note, args.other)
+    except ValueError as exc:
+        return _failure(args, 2, str(exc))
     cfg = config.load()
     core = _core(cfg)
     with closing(core.store):
-        _print(call_and_wake(core, cfg, Caller("chief", "human:app"), name, kwargs))
+        _print(call_and_wake(core, cfg, app_actions.CALLER, name, kwargs))
     return 0
 
 
@@ -1392,20 +1369,15 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
 
 
 def _apply_config_changes(args: argparse.Namespace, homes: list[Path], changed: list[Path]) -> int:
-    from . import chief_attach
+    from .settings_batch import notify_change
 
     result = 0
     for home in changed:
-        chief_attach.notify(home)
-        if args.key == "project.context_path" or "project.context_path" in getattr(args, "_edits", {}):
-            try:
-                cfg = config.load(home / "config.toml")
-                with closing(_store(cfg)) as store:
-                    project_context.sync(store, home, cfg.project, "settings")
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, sqlite3.Error):
-                print(f"{home.name}: Settings saved. Could not publish project context or refresh the binding. "
-                      "Retry with sm context publish.", file=sys.stderr)
-                result = 1
+        context = args.key == "project.context_path" or "project.context_path" in getattr(args, "_edits", {})
+        if not notify_change(home, context=context):
+            print(f"{home.name}: Settings saved. Could not publish project context or refresh the binding. "
+                  "Retry with sm context publish.", file=sys.stderr)
+            result = 1
     if not args.restart:
         return result
 
@@ -1513,16 +1485,14 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     class RejectedEdit(ValueError):
         """A user-facing validation failure, safe to relay over SSH."""
 
+    from .settings_batch import StaleRevision, confirmed_view, finalize, parse_batch, stage_batch
+
     try:
         with config.edit_config(home / "config.toml", migrate=False) as doc:
             cfg = config.from_document(home / "config.toml", doc.unwrap())
-            view = settings_view(cfg, home)
-            if args.if_current is not None and view["revision"] != args.if_current:
-                raise RejectedEdit("Settings changed. Reload and review the new values.")
+            view = confirmed_view(cfg, home, args.if_current)
             try:
                 if args.batch is not None:
-                    from .settings_batch import parse_batch, stage_batch
-
                     args._edits = parse_batch(args.batch, cfg, view)
                     old = doc.as_string()
                     stage_batch(doc, cfg, home, args._edits)
@@ -1532,14 +1502,10 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
                 else:
                     old, new = _config_value(home, args, doc, until)
                 edits = getattr(args, "_edits", {args.key: {"clear": args.clear}})
-                resets = [key for key, edit in edits.items() if key.startswith("policy.") and edit.get("clear")]
-                if not resets:
-                    config.migrate_routes(doc)
-                else:
-                    staged = config.from_document(home / "config.toml", doc.unwrap())
+                resets, staged = finalize(doc, home, edits)
             except ValueError as exc:
                 raise RejectedEdit(validation_message(cfg, exc)) from None
-    except RejectedEdit:
+    except (RejectedEdit, StaleRevision):
         raise
     except (Exception, SystemExit):
         return _failure(args, 1, "Could not update settings. Check config.toml on the mini.")
@@ -2324,7 +2290,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = command("decide", "one instance", "Record a confirmed Mac app packet action as human:app.")
     p.add_argument("packet", help="packet handle or full id")
-    p.add_argument("action", choices=(*APP_ACTION_BY_EVENT.values(), "urgent", "not-urgent", "before"))
+    p.add_argument("action", choices=(*app_actions.PACKET_ACTIONS, "before"))
     p.add_argument("other", nargs="?", help="target packet handle or full id for before")
     p.add_argument("--note", help="reason for dismiss, or an optional note for no-go and defer")
     p.add_argument("--seen-through", type=int, help="refuse the action if the packet changed since this snapshot sequence")

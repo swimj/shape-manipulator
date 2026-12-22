@@ -82,18 +82,33 @@ def request_rebase(cfg: Config, store: Store, home: Path, ref: str, actor: str, 
     with agents.locked(home, "harvester", wait=True):
         with store.transaction():
             p = core._packet(ref, seen_through=seen_through)
-            if note := _existing_request(p):
+            stack, note = admit_rebase(cfg, store, home, p, actor, cmd)
+            if stack is None:
                 return note
-            stack = Restack(Project.from_config(cfg, home), store, home, cmd, actor)
-            stack.request(p)
-        note = stack.sync(p["id"])
-        p = core._packet(p["id"])
-        if p["restack_attention"]:
-            raise CommandError(p["restack_note"])
-        errors = stack.post_comments(p["id"])
-    if (p["restack_job"] or {}).get("stage") == "conflict":
+        note, conflict = finish_rebase(stack, p["id"])
+    if conflict:
         launchd.kick_dispatcher(home)
-    return "\n".join([note or p["restack_note"], *errors])
+    return note
+
+
+def admit_rebase(cfg: Config, store: Store, home: Path, p: dict, actor: str, cmd: Cmd) -> tuple[Restack | None, str]:
+    """With the harvester and project writer held, record the request before doing any Git work."""
+    if note := _existing_request(p):
+        return None, note
+    stack = Restack(Project.from_config(cfg, home), store, home, cmd, actor)
+    stack.request(p)
+    return stack, "Rebase requested"
+
+
+def finish_rebase(stack: Restack, pid: str) -> tuple[str, bool]:
+    """Keep the harvester lock, release the database writer. Harvest can resume a lost owner."""
+    note = stack.sync(pid)
+    p = Core(stack.store)._packet(pid)
+    if p["restack_attention"]:
+        raise CommandError(p["restack_note"])
+    errors = stack.post_comments(pid)
+    conflict = (p["restack_job"] or {}).get("stage") == "conflict"
+    return "\n".join([note or p["restack_note"], *errors]), conflict
 
 
 @dataclass

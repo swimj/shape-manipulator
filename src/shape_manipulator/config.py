@@ -22,7 +22,7 @@ import re
 import secrets
 import shlex
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -573,7 +573,8 @@ def lock_config_directory(path: Path, *, wait: bool = True) -> Iterator[None]:
 
 
 @contextmanager
-def edit_locked_config(path: Path, *, migrate: bool = True) -> Iterator[tomlkit.TOMLDocument]:
+def edit_locked_config(path: Path, *, migrate: bool = True,
+                       before_save: Callable[[Path], None] | None = None) -> Iterator[tomlkit.TOMLDocument]:
     """Stage an edit while its directory lock is held. Commit on successful exit."""
     source = path.read_bytes()
     doc = tomlkit.parse(source.decode())
@@ -591,9 +592,13 @@ def edit_locked_config(path: Path, *, migrate: bool = True) -> Iterator[tomlkit.
                 os.fsync(tmp.fileno())
                 if path.read_bytes() != source:
                     raise ValueError(f"{path} changed while updating settings. Retry the command.")
+                if before_save:
+                    before_save(Path(tmp.name))
                 os.replace(tmp.name, path)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
+    elif before_save:
+        before_save(path)  # An unchanged save can still request a restart.
 
 
 @contextmanager
