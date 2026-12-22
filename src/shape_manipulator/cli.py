@@ -969,35 +969,30 @@ def cmd_handin(args: argparse.Namespace) -> int:
     cfg = config.load()
     caller = Caller("chief", "human:app")
     kwargs = {"id": args.id}
-    if args.action != "show":
-        # Require a complete JSON string. Truncated input must never become a default decision.
-        value = json.load(sys.stdin)
-        if not isinstance(value, str):
-            raise ValueError("expected a JSON string")
-        if args.action == "accept":
-            if value:
-                kwargs["text"] = value
-        else:
-            kwargs["reason"] = value if value.strip() else ""
+    if args.action == "show":
+        _store(cfg).close()  # Bring an older index up to date, as for sm snapshot.
+        detail = handins.app_detail(cfg, args.id)
+        if detail is None:
+            raise HandleError(f"no hand-in {args.id!r}")
+        _print(detail)
+        return 0
+    # Require a complete JSON string. Truncated input must never become a default decision.
+    value = json.load(sys.stdin)
+    if not isinstance(value, str):
+        raise ValueError("expected a JSON string")
+    if args.action == "accept":
+        if value:
+            kwargs["text"] = value
+    else:
+        kwargs["reason"] = value if value.strip() else ""
     core = _core(cfg)
     with closing(core.store):
-        if args.action == "show":
-            brief = core.handin_get(caller, args.id)
-            detail = {key: brief[key] for key in ("id", "state", "summary", "source", "body", "refs", "labels")}
-            if packet := brief.get("source_packet"):
-                # Finished packets can outlive Work's ten most recent merges.
-                extra = core.store.query_one(
-                    "SELECT state, execution, size, body_md, go_on_clear FROM packets WHERE id=?", (packet["id"],))
-                detail["source_packet"] = {**packet, **dict(extra)}
-            detail["attachments"] = [{k: f[k] for k in ("name", "type", "size")} for f in brief["attachments"]]
-            _print(detail)
+        try:
+            call_and_wake(core, cfg, caller, "handin_" + args.action, kwargs)
+        except HandinReviewed as exc:
+            _print({"state": exc.state, "applied": False})
         else:
-            try:
-                call_and_wake(core, cfg, caller, "handin_" + args.action, kwargs)
-            except HandinReviewed as exc:
-                _print({"state": exc.state, "applied": False})
-            else:
-                _print({"state": "accepted" if args.action == "accept" else "dismissed", "applied": True})
+            _print({"state": "accepted" if args.action == "accept" else "dismissed", "applied": True})
     return 0
 
 
@@ -1174,6 +1169,44 @@ def cmd_service(args: argparse.Namespace) -> int:
                 print(f"{cfg.name}: {args.action} succeeded · {result['release']} · health check passed")
     except (config.LockBusy, ServiceError, OSError, subprocess.SubprocessError) as exc:
         return _failure(args, 1, exc, "service: ", "Service command failed")
+    return 0
+
+
+def cmd_client(args: argparse.Namespace) -> int:
+    from . import agents, client_service, client_store, launchd
+
+    action = args.client_command
+    try:
+        if action == "serve":
+            bind = client_service.settings(host=args.host, port=args.port)
+            with agents.locked(client_store.prepare(), "serve"):
+                client_service.serve(bind)
+        elif action == "install":
+            client_service.settings()
+            launchd.install_client(args.render_only)
+        elif action == "restart":
+            client_service.settings()
+            launchd.restart_client()
+        elif action == "status":
+            bind = client_service.settings()
+            if not client_service.healthy(bind):
+                return _failure(args, 1, f"Client service unavailable on {bind.host}:{bind.port}")
+            print(f"Client service v1 ready on {bind.host}:{bind.port}")
+        else:
+            store = client_store.ClientStore()
+            if action == "pair":
+                print(store.pair(args.name))
+            elif action == "devices":
+                for device in store.devices():
+                    state = f"revoked {device['revoked']}" if device["revoked"] else "active"
+                    print(f"{device['id']}  {device['name']}  {state}  created {device['created']}"
+                          f"  last used {device['last_used'] or 'never'}")
+            elif action == "revoke":
+                if not store.revoke(args.device_id):
+                    return _failure(args, 2, "No active device with that ID")
+                print("Device revoked.")
+    except (agents.LockBusy, OSError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+        return _failure(args, 1, exc, "Client service error: ")
     return 0
 
 
@@ -1973,6 +2006,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     command("instances", "all instances", "list all instances and their ports").set_defaults(func=cmd_instances)
 
+    p = command("client", "all instances", "run the private client service and manage signed-in devices")
+    p.set_defaults(func=cmd_client)
+    client = p.add_subparsers(dest="client_command", required=True)
+    serve = client.add_parser("serve", help="run on loopback in the foreground")
+    serve.add_argument("--host", help="listen address (only 127.0.0.1)")
+    serve.add_argument("--port", type=int, help="listen port (default 8736)")
+    install = client.add_parser("install", help="install one login LaunchAgent for all projects")
+    install.add_argument("--render-only", type=Path, metavar="DIR", help="preview the plist without installing")
+    client.add_parser("restart", help="restart the installed client LaunchAgent")
+    client.add_parser("status", help="check service health over loopback")
+    client.add_parser("pair", help="print a one-use sign-in code valid for five minutes").add_argument("name")
+    client.add_parser("devices", help="list device IDs, names and last use")
+    client.add_parser("revoke", help="sign out one device").add_argument("device_id")
+
     p = command("init", "no instance required", "create an instance for the named project",
                 description="Create the config, role tokens and database for the named project.")
     p.add_argument("--force", action="store_true", help="overwrite config and regenerate tokens")
@@ -2341,7 +2388,7 @@ def _log_homes(args: argparse.Namespace) -> list[Path]:
 def _select_instance(args: argparse.Namespace) -> None:
     if args.command == "init":
         config.select(args.project, creating=True)
-    elif args.command in {"instances", "upgrade"} or (getattr(args, "all_instances", False) and args.instance is None):
+    elif args.command in {"instances", "upgrade", "client"} or (getattr(args, "all_instances", False) and args.instance is None):
         config.select(None)
     else:
         config.select(args.instance if args.instance is not None else os.environ.get("SM_INSTANCE") or None)

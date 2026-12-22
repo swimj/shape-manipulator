@@ -105,7 +105,7 @@ def filesystem(home: Path, root: Path) -> dict[str, str]:
             if path != Path(os.devnull):
                 protect(path.parent, (path.name,))
     siblings = tuple(f"*/{name}" for name in _INSTANCE)
-    instances = locations("SM_ROOT", user / ".shape-manipulator", siblings)
+    instances = locations("SM_ROOT", user / ".shape-manipulator", (".client", *siblings))
     home = home.resolve()
     if home.parent != instances:
         protect(home.parent, siblings)

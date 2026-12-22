@@ -381,7 +381,7 @@ _BEARER_SCHEME = rb"(?i:Bearer[ \t]+)"
 _BEARER_VALUE = re.compile(rb"[A-Za-z0-9._~+/=-]+")
 _HORIZONTAL_SPACE = re.compile(rb"[ \t]*")
 _TOKEN_TAIL = re.compile(rb"[A-Za-z0-9_-]*")
-_SM_TOKEN = rb"sm-(?:thread|research|implementer)\.[A-Za-z0-9_-]+"
+_SM_TOKEN = rb"sm-(?:thread|research|implementer|device)\.[A-Za-z0-9_-]+"
 _GITHUB_TOKEN = rb"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_-]+"
 
 

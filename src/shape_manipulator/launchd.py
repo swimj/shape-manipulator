@@ -187,3 +187,48 @@ def install(cfg: Config, home: Path, render_only: Path | None = None, *, upgradi
                 if render_only is None and not loaded:
                     subprocess.run(["launchctl", "bootstrap", domain, str(path)], check=True)
             print(path)
+
+
+def restart_client() -> None:
+    from .config import root
+
+    label = job_label(root(), "client")
+    subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"], check=True)
+
+
+def install_client(render_only: Path | None = None, *, upgrading: bool = False) -> None:
+    """One opt-in LaunchAgent per SM_ROOT, independent of the instance jobs."""
+    from . import client_store, config
+
+    root = config.root().resolve()
+    home = client_store.directory()
+    label = job_label(root, "client")
+    log = str(home / "launchd.log")
+    content = plistlib.dumps({
+        "Label": label, "ProgramArguments": ["/bin/sh", str(home / _LAUNCHER), "client", "serve"],
+        "WorkingDirectory": str(home), "EnvironmentVariables": {"SM_ROOT": str(root)},
+        "RunAtLoad": True, "KeepAlive": True, "StandardOutPath": log, "StandardErrorPath": log,
+    })
+    directory = render_only if render_only is not None else Path.home() / "Library" / "LaunchAgents"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{label}.plist"
+    if render_only is not None:
+        _replace_file(path, content)
+    else:
+        client_store.prepare()
+        with agents.locked(home, "install-launchd"):
+            _install_launcher(home / _LAUNCHER, '-I -m shape_manipulator.cli "$@"')
+            domain = f"gui/{os.getuid()}"
+            target = f"{domain}/{label}"
+            loaded = subprocess.run(["launchctl", "print", target], stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL).returncode == 0
+            if not path.exists() or path.read_bytes() != content:
+                if loaded:
+                    subprocess.run(["launchctl", "bootout", target], check=True)
+                    loaded = False
+                _replace_file(path, content)
+            if not loaded:
+                subprocess.run(["launchctl", "bootstrap", domain, str(path)], check=True)
+            elif upgrading:
+                restart_client()
+    print(path)

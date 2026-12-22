@@ -1,5 +1,11 @@
 """Read a hand-in's origin from its receipt, with the packet's current PR."""
 
+import json
+import sqlite3
+from contextlib import closing
+
+from .config import Config
+
 # Keep this separate from an accepted item's own packet assignment. Historical
 # receipts and local or research submissions have no source_packet.
 SOURCE_PACKET = """(
@@ -31,3 +37,29 @@ def caption(packet: dict) -> str:
     # Keep both references even when the chief's digest clips a long title.
     parts = [packet["handle"], packet["pr_url"], packet["title"]]
     return " · ".join(part for part in parts if part)
+
+
+def app_detail(cfg: Config, handin_id: str) -> dict | None:
+    """One read transaction, including the brief for packets no longer in Work."""
+    from .store import open_reader
+
+    with closing(open_reader(cfg.db_path)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        row = db.execute(f"""
+            SELECT id, state, summary, source, body, refs, labels, attachments, source_packet
+            FROM {WITH_SOURCE} WHERE id=?
+        """, (handin_id,)).fetchone()
+        if row is None:
+            return None
+        detail = dict(row)
+        for key in ("refs", "labels"):
+            detail[key] = json.loads(detail[key])
+        if source := detail.pop("source_packet"):
+            packet = json.loads(source)
+            extra = db.execute("SELECT state, execution, size, body_md, go_on_clear FROM packets WHERE id=?",
+                               (packet["id"],)).fetchone()
+            detail["source_packet"] = {**packet, **dict(extra)}
+        detail["attachments"] = [{k: f[k] for k in ("name", "type", "size")}
+                                 for f in json.loads(detail["attachments"] or "[]")]
+        return detail

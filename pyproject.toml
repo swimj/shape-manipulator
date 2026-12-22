@@ -17,7 +17,10 @@ dependencies = [
     "mcp[cli]>=2.3.0",
     "pillow>=13.0.0",
     "playwright>=1.66.1,<1.67",
+    "sse-starlette>=3.7.1",
+    "starlette>=1.10",
     "tomlkit>=0.15.3",
+    "uvicorn>=0.54",
     "websockets>=15",
 ]
 

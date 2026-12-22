@@ -157,4 +157,11 @@ def finish(poll: float = 10.0) -> int:
     managed = managed_instances()
     preparations = {home: partial(_prepare, home, wait=False, shaper_locked=home in managed)
                     for home in configured_homes()}
-    return server_restart.restart_servers(managed, refresh_jobs=True, preparations=preparations, poll=poll)
+    result = 0
+    if launchd.job_installed(config.root(), "client"):
+        try:
+            launchd.install_client(upgrading=True)
+        except (agents.LockBusy, OSError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"Could not refresh client service: {exc}", file=sys.stderr)
+            result = 1
+    return result | server_restart.restart_servers(managed, refresh_jobs=True, preparations=preparations, poll=poll)

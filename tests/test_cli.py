@@ -35,7 +35,7 @@ def test_help_classifies_every_registered_command(monkeypatch):
     monkeypatch.setenv("COLUMNS", "100")
     parser = cli.build_parser()
     commands = next(action.choices for action in parser._actions if action.dest == "command")
-    exceptions = {"init": "no instance required", "instances": "all instances", "upgrade": "all instances"}
+    exceptions = {"client": "all instances", "init": "no instance required", "instances": "all instances", "upgrade": "all instances"}
     expected = {name: exceptions.get(name, "one instance") for name in commands}
     help_text = parser.format_help()
     labels = re.findall(r"^ +([\w-]+)\s+\[([^\]\n]+)\]", help_text, re.MULTILINE)

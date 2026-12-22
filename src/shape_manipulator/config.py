@@ -242,10 +242,21 @@ def root() -> Path:
     return Path(os.environ.get("SM_ROOT", Path.home() / ".shape-manipulator")).expanduser()
 
 
-def instances() -> list[str]:
+def instances(*, include_unreadable: bool = False) -> list[str]:
     if not root().is_dir():
         return []
-    return sorted(d.name for d in root().iterdir() if (d / "config.toml").is_file())
+    names = []
+    for folder in root().iterdir():
+        try:
+            if (folder / "config.toml").is_file():
+                names.append(folder.name)
+        except OSError:
+            if not include_unreadable:
+                raise
+            # A client can report an unavailable instance without losing its
+            # cached state or hiding other projects during a permissions issue.
+            names.append(folder.name)
+    return sorted(names)
 
 
 def _instance_matches(name: str, known: list[str]) -> list[str]:

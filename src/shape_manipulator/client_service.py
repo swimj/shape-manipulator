@@ -1,0 +1,335 @@
+"""Private, native-device HTTP reads. No agent server, command dispatch or project writers."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import stat
+import time
+import tomllib
+from collections.abc import Callable
+from contextlib import asynccontextmanager, closing, suppress
+from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+
+import uvicorn
+from sse_starlette import EventSourceResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route, Router
+
+from . import chief_events, config, handins, inspection, overview, settings_view
+from .client_store import BATCH, ClientStore, bearer_hash, directory
+from .store import open_reader
+
+LOOPBACK = "127.0.0.1"
+POLL_SECONDS = 1.0
+SEND_TIMEOUT = 3
+NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    host: str = LOOPBACK
+    port: int = 8736
+    serve_host: str = ""
+
+    def __post_init__(self):
+        if self.host != LOOPBACK:
+            raise ValueError(f"The client service can listen only on {LOOPBACK}")
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise ValueError("Expected a port from 1 to 65535")
+        if not isinstance(self.serve_host, str) or (self.serve_host and not re.fullmatch(
+                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net", self.serve_host)):
+            raise ValueError("Expected an exact lowercase Tailscale DNS name ending in .ts.net")
+
+    def accepts(self, request: Request) -> bool:
+        allowed = {f"{self.host}:{self.port}"}
+        if self.serve_host:
+            allowed.update((self.serve_host, f"{self.serve_host}:443"))
+        hosts = request.headers.getlist("host")
+        return (len(hosts) == 1 and hosts[0].lower() in allowed and "origin" not in request.headers
+                and "sec-fetch-site" not in request.headers)
+
+
+def settings(**overrides) -> Settings:
+    path = directory() / "server.toml"
+    data = tomllib.loads(path.read_text()) if path.exists() else {}
+    if data.keys() - {"host", "port", "serve_host"}:
+        raise ValueError("Unknown setting in client server.toml")
+    return Settings(**{**data, **{k: v for k, v in overrides.items() if v is not None}})
+
+
+def _database(cfg: config.Config) -> os.stat_result:
+    info = cfg.db_path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular database file")
+    return info
+
+
+def _observe(store: ClientStore) -> None:
+    positions = {}
+    for name in config.instances(include_unreadable=True):
+        path = config.root() / name / "config.toml"
+        try:
+            cfg = config.load(path)
+            info = _database(cfg)
+            with closing(open_reader(cfg.db_path)) as db:
+                db.execute("PRAGMA busy_timeout=100")
+                seq = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
+            positions[name] = {"database": [info.st_dev, info.st_ino], "config": path.stat().st_mtime_ns,
+                               "through_seq": seq, "status": "ready"}
+        except (Exception, SystemExit):
+            # Includes obsolete configurations. Do not serialize or log parser errors.
+            positions[name] = {"status": "unavailable", "through_seq": None}
+    store.observe(positions)
+
+
+def _error(status: int, error: str, **extra) -> Response:
+    return JSONResponse({"error": error, **extra}, status_code=status, headers=NO_STORE)
+
+
+class BadQuery(ValueError):
+    pass
+
+
+def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> dict | None:
+    def number(key: str, default=None, *, minimum=0, maximum=2**63 - 1):
+        if key not in query:
+            return default
+        value = query.pop(key)
+        if not re.fullmatch(r"[0-9]{1,19}", value) or not minimum <= int(value) <= maximum:
+            raise BadQuery
+        return int(value)
+
+    if view == "snapshot":
+        mode = query.pop("view", "live")
+        packet = query.pop("selected_packet", None)
+        after = number("revisions_after")
+        if (query or mode not in ("full", "live")
+                or (packet is not None and (mode != "live" or not re.fullmatch(r"pkt_[\w-]{1,128}", packet)))):
+            raise BadQuery
+        return overview.snapshot(cfg, view=mode, revisions_after=after, selected_packet=packet)
+    if view in ("notices", "merges"):
+        after = number("after", 0)
+        limit = number("limit", 200 if view == "notices" else 50, minimum=1, maximum=500)
+        if view == "notices":
+            waiting = query.pop("waiting", "false")
+            if query or waiting not in ("true", "false"):
+                raise BadQuery
+            return chief_events.notice_page(cfg, after, limit, waiting_only=waiting == "true")
+        before = number("before", minimum=1)
+        if query:
+            raise BadQuery
+        return overview.merge_page(cfg, after, before, limit)
+    if query:
+        raise BadQuery
+    if view == "heartbeat":
+        return overview.heartbeat(cfg)
+    if view == "wiki":
+        return overview.snapshot(cfg, view="wiki")
+    if view == "settings":
+        return settings_view.settings_view(cfg, home)
+    if view == "settings/catalog":
+        return settings_view.catalog_view(cfg, home)
+    if view == "settings/research-catalog":
+        return settings_view.research_catalog(cfg)
+    if match := re.fullmatch(r"handins/(hin_[\w-]{1,128})", view):
+        return handins.app_detail(cfg, match[1])
+    return None
+
+
+def _project(name: str, view: str, query: dict[str, str]) -> Response:
+    # Never resolve prefixes, use the process-wide instance selector or accept a path.
+    if name not in config.instances(include_unreadable=True):
+        return _error(404, "unknown_project")
+    home = config.root() / name
+    try:
+        cfg = config.load(home / "config.toml")
+        if view.split("/", 1)[0] != "settings":
+            _database(cfg)
+        data = _read(cfg, home, view, query)
+        if data is None:
+            return _error(404, "not_found")
+        return JSONResponse(_public(data, cfg), headers=NO_STORE)
+    except BadQuery:
+        return _error(400, "invalid_parameters")
+    except (Exception, SystemExit):
+        return _error(503, "project_unavailable")
+
+
+def _public(data: dict, cfg: config.Config) -> dict:
+    # Also protect credentials pasted into public text such as a wiki page or
+    # activity entry. JSON escaping would hide word boundaries and whitespace.
+    secrets = inspection.pr_secrets(cfg)
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                "CODEX_API_KEY", "OPENAI_API_KEY"):
+        if value := os.environ.get(key):
+            secrets.append(value.encode())
+    secrets.sort(key=len, reverse=True)
+
+    def clean(value):
+        if isinstance(value, str):
+            return inspection.redact_pr(secrets, value.encode()).decode()
+        if isinstance(value, dict):
+            return {clean(k): clean(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [clean(v) for v in value]
+        return value
+
+    return clean(data)
+
+
+async def _pair(request: Request, store: ClientStore) -> Response:
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        return _error(415, "expected_json")
+    body = bytearray()
+    try:
+        async with asyncio.timeout(5):
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 1024:
+                    return _error(413, "request_too_large")
+                body.extend(chunk)
+        data = json.loads(body)
+        if not isinstance(data, dict) or not isinstance(data.get("code"), str):
+            raise ValueError
+    except (ValueError, TimeoutError):
+        return _error(400, "invalid_request")
+    issued = await asyncio.to_thread(store.exchange, data["code"])
+    return JSONResponse(issued, headers=NO_STORE) if issued else _error(401, "invalid_code")
+
+
+async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: Callable[[], bool]):
+    if cursor is None:
+        baseline = await asyncio.to_thread(store.projects)
+        cursor = baseline["cursor"]
+        yield {"event": "ready", "id": cursor, "data": json.dumps(baseline)}
+    touched = time.monotonic()
+    while fresh():
+        checked = time.monotonic()
+        touch = time.monotonic() - touched >= 60
+        if not await asyncio.to_thread(store.authorize, digest, touch=touch):
+            return
+        if touch:
+            touched = time.monotonic()
+        rows = await asyncio.to_thread(store.after, cursor)
+        if rows is None:
+            yield {"event": "reload", "id": "", "data": '{"reason":"unknown_cursor"}'}
+            return
+        for cursor, changes in rows:
+            # A backlogged client can spend several seconds sending one batch.
+            if time.monotonic() - checked >= POLL_SECONDS:
+                if not await asyncio.to_thread(store.authorize, digest, touch=False):
+                    return
+                checked = time.monotonic()
+            yield {"event": "changes", "id": cursor, "data": changes}
+        if len(rows) < BATCH:
+            await asyncio.sleep(POLL_SECONDS)
+
+
+def application(bind: Settings) -> Router:
+    store = ClientStore()
+    last_scan = 0.0
+    # Reserve the default executor for discovery, authentication and stream checks.
+    # Catalog probes can start provider processes. Bound them separately.
+    reads = asyncio.Semaphore(6)
+    catalogs = asyncio.Semaphore(2)
+
+    def fresh() -> bool:
+        return time.monotonic() - last_scan < 10
+
+    async def scan():
+        nonlocal last_scan
+        await asyncio.to_thread(_observe, store)
+        last_scan = time.monotonic()
+
+    async def watch():
+        while True:
+            await asyncio.sleep(POLL_SECONDS)
+            with suppress(Exception):
+                await scan()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        await scan()
+        watcher = asyncio.create_task(watch())
+        try:
+            yield
+        finally:
+            watcher.cancel()
+            with suppress(asyncio.CancelledError):
+                await watcher
+
+    async def handle(request: Request) -> Response:
+        if not bind.accepts(request):
+            return _error(403, "forbidden")
+        path = request.scope["path"]
+        if not path.startswith("/v1/"):
+            return _error(404, "unsupported_version", supported=[1])
+        query = request.query_params
+        if len(query.multi_items()) != len(query):
+            return _error(400, "invalid_parameters")
+        if request.method == "POST" and path == "/v1/pair" and not query:
+            return await _pair(request, store)
+        if request.method == "GET" and path == "/v1/health" and not query:
+            if not fresh():
+                return _error(503, "unavailable")
+            return JSONResponse({"service": "sm-client", "version": 1}, headers=NO_STORE)
+        headers = request.headers.getlist("authorization")
+        digest = bearer_hash(headers[0]) if len(headers) == 1 else None
+        if not digest or not await asyncio.to_thread(store.authorize, digest):
+            return _error(401, "unauthorized")
+        if request.method != "GET":
+            return _error(405, "method_not_allowed")
+        if path in ("/v1/projects", "/v1/updates"):
+            if query:
+                return _error(400, "invalid_parameters")
+            if not fresh():
+                return _error(503, "unavailable")
+            if path == "/v1/projects":
+                return JSONResponse(await asyncio.to_thread(store.projects), headers=NO_STORE)
+            cursors = request.headers.getlist("last-event-id")
+            if len(cursors) > 1:
+                return _error(400, "invalid_cursor")
+            events = _events(store, digest, cursors[0] if cursors else None, fresh)
+            return EventSourceResponse(events, headers=NO_STORE, ping=10, send_timeout=SEND_TIMEOUT)
+        if match := re.fullmatch(r"/v1/projects/([^/]+)/(.+)", path):
+            name, view = match.groups()
+            async with (catalogs if view.startswith("settings/") else reads):
+                result = await run_in_threadpool(_project, name, view, dict(query))
+            if not await asyncio.to_thread(store.authorize, digest, touch=False):
+                return _error(401, "unauthorized")
+            return result
+        return _error(404, "not_found")
+
+    async def endpoint(request: Request) -> Response:
+        try:
+            return await handle(request)
+        except (Exception, SystemExit):
+            # Neither tracebacks nor framework diagnostics may echo a request.
+            return _error(503, "unavailable")
+
+    return Router([Route("/{path:path}", endpoint, methods=["GET", "POST"])],
+                  lifespan=lifespan, redirect_slashes=False)
+
+
+def serve(bind: Settings) -> None:
+    uvicorn.run(application(bind), host=bind.host, port=bind.port, workers=1, http="h11", ws="none",
+                proxy_headers=False, access_log=False, log_level="warning", timeout_graceful_shutdown=4)
+
+
+def healthy(bind: Settings) -> bool:
+    try:
+        with closing(HTTPConnection(bind.host, bind.port, timeout=3)) as conn:
+            conn.request("GET", "/v1/health")
+            response = conn.getresponse()
+            if response.status != 200:
+                return False
+            data = json.loads(response.read(1024))
+            return isinstance(data, dict) and data.get("service") == "sm-client" and data.get("version") == 1
+    except (OSError, ValueError, HTTPException):
+        return False
