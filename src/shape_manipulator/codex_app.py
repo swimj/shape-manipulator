@@ -240,6 +240,19 @@ def latest_completed_turn(argv: list[str], cwd: Path, thread_id: str) -> str:
         return turns[-1]["id"]
 
 
+def still_at_plan(argv: list[str], cwd: Path, thread_id: str, turn_id: str) -> bool:
+    """Check a short-lived terminal's exit without loading the conversation."""
+    try:
+        with closing(AppServer(argv, env={}, cwd=cwd)) as server:
+            server.initialize(timeout=2)
+            turns = server.request("thread/turns/list", {
+                "threadId": thread_id, "itemsView": "notLoaded", "sortDirection": "desc", "limit": 1,
+            }, timeout=2)["data"]
+            return len(turns) == 1 and turns[0]["id"] == turn_id and turns[0]["status"] == "completed"
+    except (AppServerError, OSError, KeyError, TypeError):
+        return False  # Unknown history must not undo a possible join.
+
+
 def _reply_turn(server: AppServer, reply: ReplyTurn) -> dict[str, Any] | None:
     """Recover the turn by its user-message receipt before considering another send."""
     turns = server.request("thread/turns/list", {"threadId": reply.thread_id, "itemsView": "full",

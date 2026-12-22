@@ -1,15 +1,151 @@
-"""Resume the attached plan with a disposable Codex home and local Responses provider."""
+"""Launch and retry attached plans in disposable instances."""
 
+import os
+import pty
+import shutil
 import subprocess
+import sys
 import time
+from pathlib import Path
 
+import pytest
 import tomlkit
 
-from shape_manipulator import config, dispatch
+from shape_manipulator import chief_events, cli, codex_app, config, dispatch, implementer
+from shape_manipulator.overview import snapshot
 
 from test_dispatch_harvest import CHIEF, FakeGh, propose
 from test_research_threads import instance
 from test_research_turn import CODEX, SM, provider, terminal, tool_calls, wait_for
+
+
+@pytest.fixture
+def waiting_plan(instance, archive_codex):
+    cfg, core = instance
+    pid = propose(core, "attached")
+    core.packet_decide(CHIEF, pid, "go")
+    core.store.append("run_started", actor="dispatcher", subject=pid, payload={
+        "run_id": "planning", "thread_id": "thread", "worktree": cfg.project["repo_path"],
+        "model": "planned", "reasoning_effort": "high", "service_tier": "priority",
+    })
+    core.store.append("run_blocked", actor="dispatcher", subject=pid, payload={
+        "stop_reason": "plan_ready", "turn_id": "plan", "question": "The plan. Which order?",
+    })
+    return core._packet(pid)
+
+
+def assert_waiting(cfg, core, plan, error):
+    retry = cfg.attach_command(plan["handle"])
+    assert "still waiting in Needs you" in error and retry in error
+    assert core._packet(plan["id"]) == plan
+    assert not core.store.events(kinds=["run_joined"])
+    assert core.status(CHIEF, peek=True)["ready_for_you"][0]["plan"] == plan["question"]
+    board = cli.board(cfg, core.store, cfg.instance_dir)
+    assert "Needs you · attached plan ready to join" in board and retry in board
+    packet, = snapshot(cfg)["packets"]
+    assert packet["question"] == plan["question"] and packet["attach_command"] == retry
+    seq = plan["blocked_seq"]
+    page = chief_events.notice_page(cfg, seq, 10)
+    assert page["waiting_seqs"] == [row["seq"] for row in page["needs_you"]] == [seq]
+    assert page["notices"] == [] and not chief_events.notices(core.store, seq, core.store.max_seq())
+    assert core.store.verify() == []
+
+
+def test_spawn_failure_keeps_the_same_plan_and_retry_settings(instance, waiting_plan, archive_codex):
+    cfg, core = instance
+    command = [*SM, "attach", waiting_plan["handle"]]
+    executable = archive_codex / "codex"
+    working = executable.read_text()
+    # Keep execvp from falling through to a real installation after ENOENT.
+    (archive_codex / "git").symlink_to(shutil.which("git"))
+    executable.write_text("#!/no/such/interpreter\n")  # Passes which(), fails in Popen.
+    failed = subprocess.run(command, env={**os.environ, "PATH": str(archive_codex)},
+                            capture_output=True, text=True, timeout=10)
+    assert failed.returncode == 2
+    assert_waiting(cfg, core, waiting_plan, failed.stderr)
+
+    core.store.rebuild_index()
+    executable.write_text(working)
+    retry = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+    assert retry.stdout.splitlines()[-7:] == [
+        "-c", 'model="planned"', "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="priority"', "thread"]
+    assert core._packet(waiting_plan["id"])["joined"]
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("latest", ["plan", "continued", None])
+def test_quick_error_in_terminal_checks_the_latest_turn(instance, waiting_plan, archive_codex, latest):
+    cfg, core = instance
+    executable = archive_codex / "codex"
+    executable.write_text(f"""#!{sys.executable}
+import json, sys
+if sys.argv[1] == "resume":
+    sys.exit(13)
+latest = {latest!r}
+if not latest:
+    sys.exit(1)  # History unavailable.
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    result = {{}}
+    if req["method"] == "thread/turns/list":
+        assert req["params"]["threadId"] == "thread"
+        result = {{"data": [{{"status": "completed", "id": latest}}]}}
+    print(json.dumps({{"id": req["id"], "result": result}}), flush=True)
+""")
+    master, slave = pty.openpty()
+    try:
+        failed = subprocess.run([*SM, "attach", waiting_plan["handle"]], stdin=slave, stdout=slave,
+                                stderr=subprocess.PIPE, text=True, timeout=10)
+    finally:
+        os.close(slave)
+        os.close(master)
+    assert failed.returncode == 13
+    if latest == "plan":
+        assert_waiting(cfg, core, waiting_plan, failed.stderr)
+    else:
+        assert core._packet(waiting_plan["id"])["joined"]
+        assert "still waiting" not in failed.stderr
+
+
+def test_competing_attach_and_late_error_leave_the_live_session_joined(instance, waiting_plan, archive_codex):
+    cfg, core = instance
+    command = [*SM, "attach", waiting_plan["handle"]]
+    (archive_codex / "codex").write_text('#!/bin/sh\necho "$@"\nread line\nexit 17\n')
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as first:
+        try:
+            assert 'model="planned"' in first.stdout.readline()
+            # A second terminal can open before the first exits. It must see
+            # the join under the lock and leave the thread settings alone.
+            second = subprocess.run(command, input="", capture_output=True, text=True, timeout=10)
+            assert second.returncode == 17 and "model=" not in second.stdout
+            assert "still waiting" not in second.stderr
+            assert first.poll() is None and core._packet(waiting_plan["id"])["joined"]
+        finally:
+            _, stderr = first.communicate("\n", timeout=10)
+    assert first.returncode == 17 and "still waiting" not in stderr
+    assert not core.status(CHIEF, peek=True)["ready_for_you"]
+    assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_harvest_during_failed_launch_keeps_its_outcome(instance, waiting_plan, archive_codex, merged):
+    _, core = instance
+    pid = waiting_plan["id"]
+    (archive_codex / "codex").write_text('#!/bin/sh\necho starting\nread line\nexit 1\n')
+    with subprocess.Popen([*SM, "attach", pid], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as client:
+        assert client.stdout.readline().strip() == "starting"
+        core.store.append("pr_opened", actor="harvester", subject=pid, payload={"pr_url": "https://gh/pr/1"})
+        if merged:
+            core.store.append("packet_merged", actor="harvester", subject=pid)
+        outcome = core._packet(pid)
+        _, stderr = client.communicate("\n", timeout=10)
+    assert client.returncode == 1 and "still waiting" not in stderr
+    assert core._packet(pid) == outcome and not core.store.events(kinds=["run_joined"])
+    assert core.store.verify() == []
 
 
 @CODEX
@@ -39,9 +175,12 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
     assert started.payload["service_tier"] == "default"
     assert requests[0]["model"] == plan["model"] and requests[0]["reasoning"]["effort"] == "high"
 
-    # No terminal. sm has already recorded run_joined when the client fails.
-    failed = subprocess.run([*SM, "attach", pid], stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-    assert failed.returncode != 0 and core._packet(pid)["joined"]
+    waiting = core._packet(pid)
+    failed = subprocess.run([*SM, "attach", pid], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    assert failed.returncode != 0
+    assert_waiting(cfg, core, waiting, failed.stderr)
+    lookup = (implementer.app_server_argv(cfg), Path(waiting["worktree"]), waiting["thread_id"], waiting["blocked_turn_id"])
+    assert codex_app.still_at_plan(*lookup)
     with config.edit_config(cfg.instance_dir / "config.toml") as doc:
         del doc["routes"]["complex"]
 
@@ -55,6 +194,12 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
 
     with terminal(f"sm attach {pid}") as (expect, send):
         expect(b"Findings789")
+        wait_for(lambda: core._packet(pid)["joined"])
+        joined = core._packet(pid)
+        assert joined["state"] == "running" and not joined["question"] and not joined["stop_reason"]
+        assert not core.status(CHIEF, peek=True)["ready_for_you"]
+        page = chief_events.notice_page(cfg, waiting["blocked_seq"], 10)
+        assert not page["needs_you"] and not page["waiting_seqs"] and not page["notices"]
         retry = ask(send, b"Continue123")
         assert retry["model"] == plan["model"] and retry["reasoning"]["effort"] == "high"
         assert retry.get("service_tier") is None
@@ -69,6 +214,7 @@ def test_attached_retry_and_rejoin_keep_thread_settings(instance, provider, code
         expect(b"gpt-")
         changed = ask(send, b"Change456")
         assert changed["model"] != plan["model"]
+    assert not codex_app.still_at_plan(*lookup)
 
     # Restore unrelated personal defaults even if the TUI saved the selection globally.
     personal = tomlkit.loads(codex_config.read_text())

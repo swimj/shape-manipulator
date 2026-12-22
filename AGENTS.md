@@ -1738,10 +1738,15 @@ and the first attached join. If the event has no settings, use effective impleme
 including active overrides. Omit missing keys. Pass `default` for a recorded attached tier
 and omit that value for a hand-off or legacy fallback.
 
-Check `joined` under the join lock. On attached rejoins omit all three model overrides and
-keep the network and Git options. With Codex CLI 0.179.0 and a disposable local provider,
-`tests/test_attached_routes.py` checks that resume keeps a `/model` change and restores
-the plan settings if the first terminal failed to open after `run_joined`.
+Check `joined` under the join lock. For a waiting attached plan, keep that lock
+through the [startup check](docs/spec.md#joining-implementation-work). Keep the
+database writer free. If the terminal cannot start or Codex refuses startup,
+leave the original stop and notice in place and print the retry command. Otherwise
+record `run_joined` only for the same waiting `blocked_seq`. Keep the join on
+uncertain history or a later error. Release the join lock before waiting for
+the session to end. On attached rejoins omit all three model overrides and
+keep the network and Git options. `tests/test_attached_routes.py` checks the
+retry and a later `/model` change with Codex CLI 0.179.0 and a disposable local provider.
 
 **Joining from the Codex desktop or phone app**
 

@@ -675,22 +675,32 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
                        ["Agent", *tools], allowed, guidance.prompt, flags, fingerprint, role, permission_mode)
 
 
-def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
+def _start_interactive(session: ExitStack, argv: list[str], pass_fds: tuple[int, ...]) -> subprocess.Popen:
     # The client shares the foreground terminal and handles its own Ctrl-C.
-    with subprocess.Popen(argv, restore_signals=False, pass_fds=pass_fds) as client, ExitStack() as handlers:
-        # A terminal hangup or a kill directed at sm must also reach its client.
-        def forward(signum: int, frame: Any) -> None:
-            client.send_signal(signum)
+    client = session.enter_context(subprocess.Popen(argv, restore_signals=False, pass_fds=pass_fds))
 
-        for signum in (signal.SIGHUP, signal.SIGTERM):
-            if signal.getsignal(signum) == signal.SIG_DFL:
-                signal.signal(signum, forward)
-                handlers.callback(signal.signal, signum, signal.SIG_DFL)
-        while True:
-            try:
-                return client.wait()
-            except KeyboardInterrupt:
-                continue
+    # A terminal hangup or a kill directed at sm must also reach its client.
+    def forward(signum: int, frame: Any) -> None:
+        client.send_signal(signum)
+
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        if signal.getsignal(signum) == signal.SIG_DFL:
+            signal.signal(signum, forward)
+            session.callback(signal.signal, signum, signal.SIG_DFL)
+    return client
+
+
+def _wait_interactive(client: subprocess.Popen) -> int:
+    while True:
+        try:
+            return client.wait()
+        except KeyboardInterrupt:
+            continue
+
+
+def _interactive(argv: list[str], *, pass_fds: tuple[int, ...] = ()) -> int:
+    with ExitStack() as session:
+        return _wait_interactive(_start_interactive(session, argv, pass_fds))
 
 
 def cmd_chief_host(args: argparse.Namespace) -> int:
@@ -1784,10 +1794,9 @@ def _codex_resume_settings(cfg: config.Config, store: Store, packet: dict) -> li
     from .implementer import recorded_settings
 
     attached = packet["execution"] == "attached"
-    # Read under the join lock in case another terminal joined while we waited.
-    # Codex also restores the planning settings if the first client failed to open
-    # after run_joined. Reapplying them here would undo a later /model choice.
-    if attached and store.query_one("SELECT 1 FROM packets WHERE id=? AND joined", (packet["id"],)):
+    # The packet was read under the join lock. Retry a waiting plan with its
+    # recorded settings, then leave later /model choices to Codex.
+    if attached and packet["joined"]:
         return []
     recorded = recorded_settings(store, packet["id"])
     settings = recorded or config.ImplementerSettings(cfg.implementer).values
@@ -1803,9 +1812,8 @@ def _codex_resume_settings(cfg: config.Config, store: Store, packet: dict) -> li
     return args
 
 
-def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[str], bool]:
+def _resume_command(cfg: config.Config, store: Store, packet: dict) -> list[str]:
     from . import codex_app, implementer
-    from .core import holds_handoff_lane
     from .dispatch import Project
     from .worktree_cleanup import restore_if_needed
 
@@ -1825,22 +1833,72 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[s
     if not shutil.which("codex"):
         raise ValueError("could not find the resume command 'codex' on PATH")
 
-    with implementer.join_lock(instance_dir, packet["id"]):
-        project = Project.from_config(cfg, instance_dir)
-        restore_if_needed(project, store, packet)
-        roots = project.git_writable_roots(worktree)
-        resume_argv = ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-                       "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}"]
-        os.chdir(worktree)
-        if packet["execution"] == "handoff":
-            argv = implementer.app_server_argv(cfg)
-            codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
+    project = Project.from_config(cfg, instance_dir)
+    restore_if_needed(project, store, packet)
+    roots = project.git_writable_roots(worktree)
+    os.chdir(worktree)
+    if packet["execution"] == "handoff":
+        argv = implementer.app_server_argv(cfg)
+        codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
+    return ["codex", "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+            "-c", f"sandbox_workspace_write.writable_roots={tomlkit.item(roots).as_string()}",
+            *_codex_resume_settings(cfg, store, packet), thread_id]
+
+
+def _plan_startup_failed(cfg: config.Config, packet: dict, client: subprocess.Popen) -> bool:
+    from . import codex_app, implementer
+
+    # Only investigate an immediate error. An interactive session can end with
+    # any exit status, even after the user has done real work.
+    try:
+        status = client.wait(timeout=1)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        return False
+    if status <= 0:
+        return False
+    # Codex requires terminal input and output. In a terminal, check for a
+    # new turn even if the client exited inside the startup window.
+    if not os.isatty(0) or not os.isatty(1):
+        return True
+    turn = packet["blocked_turn_id"]
+    return bool(turn) and codex_app.still_at_plan(
+        implementer.app_server_argv(cfg), Path(packet["worktree"]), packet["thread_id"], turn)
+
+
+def _record_join(store: Store, packet: dict) -> None:
+    store.append("run_joined", actor="human:attach", subject=packet["id"], payload={"thread_id": packet["thread_id"]})
+
+
+def _start_plan(cfg: config.Config, store: Store, packet: dict, session: ExitStack, lock_fd: int) -> subprocess.Popen:
+    from .dispatch import CommandError
+
+    def same_plan() -> bool:
+        return bool(store.query_one(
+            "SELECT 1 FROM packets WHERE id=? AND state='blocked' AND joined=0 AND blocked_seq=?",
+            (packet["id"], packet["blocked_seq"])))
+
+    def retry() -> None:
+        print(f"The plan is still waiting in Needs you. Retry in a terminal with `{cfg.attach_command(packet['handle'])}`.",
+              file=sys.stderr)
+
+    try:
+        argv = _resume_command(cfg, store, packet)
+        client = _start_interactive(session, argv, (lock_fd,))
+    except (OSError, ValueError, CommandError):
+        if same_plan():
+            retry()
+        raise
+
+    # Harvest can advance the packet while the terminal opens. Never hold
+    # the SQLite writer across startup or turn inspection.
+    if _plan_startup_failed(cfg, packet, client):
+        if same_plan():
+            retry()
+    else:
         with store.transaction():
-            resume_argv.extend(_codex_resume_settings(cfg, store, packet))
-            resume_argv.append(thread_id)
-            held_lane = holds_handoff_lane(store, packet["id"])
-            store.append("run_joined", actor="human:attach", subject=packet["id"], payload={"thread_id": thread_id})
-    return resume_argv, held_lane
+            if same_plan():
+                _record_join(store, packet)
+    return client
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
@@ -1930,8 +1988,10 @@ def cmd_research_thread(args: argparse.Namespace) -> int:
 
 
 def cmd_attach(args: argparse.Namespace) -> int:
+    from . import implementer
     from .agents import locked
     from .codex_app import AppServerError
+    from .core import holds_handoff_lane
     from .dispatch import CommandError, nudge_if_waiting
 
     try:
@@ -1946,13 +2006,25 @@ def cmd_attach(args: argparse.Namespace) -> int:
                                                         wait=packet["state"] != "merged", shared=True))
                 except config.LockBusy:
                     raise ValueError("The merged thread is busy. Retry after the current operation finishes.") from None
-                # A question can be queued or awaiting recovery between workers.
-                packet = Core(store)._packet(packet["id"])
-                if (packet["restack_job"] or {}).get("merged"):
-                    raise ValueError("A read-only question about this merge is pending. Retry after the reply.")
-                argv, held_lane = _join_thread(cfg, store, packet)
+                client = None
+                held_lane = False
+                with implementer.join_lock(instance_dir, packet["id"]):
+                    # Another terminal may have joined or a PR question may be pending.
+                    packet = Core(store)._packet(packet["id"])
+                    if (packet["restack_job"] or {}).get("merged"):
+                        raise ValueError("A read-only question about this merge is pending. Retry after the reply.")
+                    if (packet["execution"] == "attached" and packet["state"] == "blocked"
+                            and packet["stop_reason"] == "plan_ready" and not packet["joined"]):
+                        client = _start_plan(cfg, store, packet, session, lock.f.fileno())
+                    else:
+                        argv = _resume_command(cfg, store, packet)
+                        with store.transaction():
+                            held_lane = holds_handoff_lane(store, packet["id"])
+                            _record_join(store, packet)
                 if held_lane:
                     nudge_if_waiting(store, instance_dir)
+            if client is not None:
+                return _wait_interactive(client)
             return _interactive(argv, pass_fds=(lock.f.fileno(),))
     except (OSError, ValueError, AppServerError, CommandError) as exc:
         return _failure(args, 2, exc, "error: ", "Could not join the packet thread")

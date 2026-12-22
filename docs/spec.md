@@ -3091,7 +3091,27 @@ codex resume --no-daemon -c sandbox_workspace_write.network_access=true \
 
 For every hand-off join and the first attached join, sm uses the model, reasoning effort and service tier from the latest `run_started`. An attached plan keeps its recorded settings, including a `default` tier, even if the instance or route changes. If the event recorded no settings, sm uses the effective instance settings, including active overrides. It omits missing values and omits the `default` tier for hand-offs and this fallback.
 
-For an attached thread that already has a `run_joined`, sm passes only the network and Git overrides. Under the join lock it checks the current run’s projected `joined` flag before recording another join. Codex CLI 0.179.0 resumes the thread’s own model, effort and service tier. This preserves a change made with `/model`. If the first client failed to open after sm recorded the join, the thread still holds its planning settings.
+For a waiting attached plan, sm checks the stop and `joined` flag under the
+packet's join lock. It starts Codex and allows one second for a startup error.
+If the process cannot start, the plan stays in “Needs you”. Codex CLI 0.179.0
+requires terminal input and output. If the client exits with an error in that
+first second, sm keeps the plan waiting when either terminal stream is missing
+or `thread/turns/list` confirms that the latest turn is still the completed
+planning turn. In a terminal, a new turn or uncertain history counts as a join.
+Success, signals and errors after the first second also count as joins.
+
+Startup and turn inspection leave the database writer free. Before recording
+`run_joined`, sm checks under the write lock that the original `blocked_seq` is
+still waiting. It releases the join lock before waiting for the session to end,
+so a second terminal can join. If sm stops before the commit, the original plan
+remains available.
+
+On a failed launch sm prints the retry command if that plan is still waiting.
+Work retains the question and join action, status lists the plan and Inbox
+keeps the same request without another notice. The retry uses the planning
+settings. Once the attached run has a `run_joined`, sm passes only the network
+and Git overrides. Codex resumes the thread’s own model, effort and service
+tier, including changes made with `/model`.
 
 sm uses dispatch's lookup to supply the two absolute Git directories. This lets the resumed session commit, create branches and push. While a dispatcher still owns the thread, Codex can show it read-only. Press `R` when that turn releases the thread to continue.
 
