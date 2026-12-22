@@ -17,6 +17,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from . import config
 from .store import dumps, now_iso, utc_iso
@@ -109,6 +110,7 @@ class ClientStore:
                     created TEXT NOT NULL, last_used TEXT, revoked TEXT
                 );
                 CREATE TABLE IF NOT EXISTS writers (device TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS chatters (device TEXT PRIMARY KEY, grant_id TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS requests (
                     key BLOB PRIMARY KEY, device TEXT NOT NULL, project TEXT NOT NULL,
                     operation TEXT NOT NULL, fingerprint BLOB NOT NULL, created TEXT NOT NULL,
@@ -118,6 +120,7 @@ class ClientStore:
                     seq INTEGER PRIMARY KEY, cursor TEXT UNIQUE NOT NULL,
                     positions TEXT NOT NULL, changes TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS chat_results (key BLOB PRIMARY KEY, outcome TEXT NOT NULL);
             """)
 
     @contextmanager
@@ -159,15 +162,27 @@ class ClientStore:
     def devices(self) -> list[dict]:
         with self._connect() as db:
             return [dict(row) for row in db.execute(
-                "SELECT id,name,created,last_used,revoked,device IS NOT NULL AS can_write"
-                " FROM devices LEFT JOIN writers ON id=device ORDER BY created")]
+                "SELECT id,name,created,last_used,revoked,writers.device IS NOT NULL AS can_write,"
+                " chatters.device IS NOT NULL AS can_chat FROM devices LEFT JOIN writers ON id=writers.device"
+                " LEFT JOIN chatters ON id=chatters.device ORDER BY created")]
 
     def set_write(self, device: str, enabled: bool) -> bool:
+        return self._grant(device, enabled, chat=False)
+
+    def set_chat(self, device: str, enabled: bool) -> bool:
+        return self._grant(device, enabled, chat=True)
+
+    def _grant(self, device: str, enabled: bool, *, chat: bool) -> bool:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM devices WHERE id=? AND revoked IS NULL", (device,)).fetchone():
                 return False
-            if enabled:
+            if chat and enabled:
+                # A remove + re-grant between polls must still disconnect old attachments.
+                db.execute("INSERT OR IGNORE INTO chatters VALUES (?,?)", (device, str(uuid4())))
+            elif chat:
+                db.execute("DELETE FROM chatters WHERE device=?", (device,))
+            elif enabled:
                 db.execute("INSERT OR IGNORE INTO writers VALUES (?)", (device,))
             else:
                 db.execute("DELETE FROM writers WHERE device=?", (device,))
@@ -175,6 +190,7 @@ class ClientStore:
 
     def revoke(self, device: str) -> bool:
         with self._connect() as db:
+            db.execute("DELETE FROM chatters WHERE device=?", (device,))
             db.execute("DELETE FROM writers WHERE device=?", (device,))
             return bool(db.execute("UPDATE devices SET digest=NULL,revoked=? WHERE id=? AND revoked IS NULL",
                                    (utc_iso(datetime.now(UTC)), device)).rowcount)
@@ -193,8 +209,22 @@ class ClientStore:
         with self._connect() as db:
             return self._writer(db, digest)
 
+    @staticmethod
+    def _chat(db: sqlite3.Connection, digest: bytes, grant: str | None) -> tuple[str, str]:
+        row = db.execute("SELECT id,grant_id FROM devices LEFT JOIN chatters ON id=device"
+                         " WHERE digest=? AND revoked IS NULL", (digest,)).fetchone()
+        if not row:
+            raise WriteRefused(401, "unauthorized")
+        if not row["grant_id"] or (grant is not None and grant != row["grant_id"]):
+            raise WriteRefused(403, "chat_forbidden")
+        return row["id"], row["grant_id"]
+
+    def chat(self, digest: bytes, grant: str | None = None) -> tuple[str, str]:
+        with self._connect() as db:
+            return self._chat(db, digest, grant)
+
     def request(self, digest: bytes, req: WriteRequest, *, admit: bool = False,
-                settings: dict | None = None) -> sqlite3.Row | None:
+                settings: dict | None = None, chat_grant: str | None = None) -> sqlite3.Row | None:
         """Recheck permission and bind an ID at admission under the project lock.
 
         Never wait for a project with a registry transaction open. A binding
@@ -202,10 +232,15 @@ class ClientStore:
         """
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if self._writer(db, digest) != req.device:
+            if req.operation.startswith("chat."):
+                device, _ = self._chat(db, digest, chat_grant)
+            else:
+                device = self._writer(db, digest)
+            if device != req.device:
                 raise WriteRefused(401, "unauthorized")
             now = datetime.now(UTC)
-            row = db.execute("SELECT * FROM requests WHERE key=?", (req.key,)).fetchone()
+            row = db.execute("SELECT requests.*, outcome FROM requests LEFT JOIN chat_results USING(key)"
+                             " WHERE key=?", (req.key,)).fetchone()
             if row:
                 if row["device"] != req.device or row["fingerprint"] != req.fingerprint:
                     raise WriteRefused(409, "request_conflict")
@@ -216,6 +251,10 @@ class ClientStore:
                            (req.key, req.device, req.project, req.operation, req.fingerprint,
                             utc_iso(now), dumps(settings) if settings is not None else None))
             return row
+
+    def record_chat(self, req: WriteRequest, outcome: str) -> None:
+        with self._connect() as db:
+            db.execute("INSERT OR IGNORE INTO chat_results VALUES (?,?)", (req.key, outcome))
 
     def record_settings(self, req: WriteRequest, receipt: dict) -> None:
         """Finish already admitted work even if the device has since signed out."""
