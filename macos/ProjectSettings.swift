@@ -321,6 +321,12 @@ private struct EditSetting: View {
                 if !edit.clear {
                     if let values = selection?.values {
                         menu(row.isRoute ? "Model" : row.title, value: $edit.value, choices: values)
+                    } else if row.key == "policy.max_pending_proposals" {
+                        HStack {
+                            TextField("Proposal limit", text: $edit.value, prompt: Text("Number or none"))
+                            Button("No limit") { edit.value = "none" }
+                                .disabled(edit.value == "none")
+                        }
                     } else if row.isRunbook {
                         TextField("Runbook path", text: $edit.value, prompt: Text("ops/service.toml"))
                     } else if let choices = row.choices ?? (draft.usesCodex(row) ? nil : row.claudeEfforts) {

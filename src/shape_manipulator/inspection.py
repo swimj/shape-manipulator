@@ -50,6 +50,13 @@ def public_routes(cfg: config.Config, settings: config.ImplementerSettings, rout
                                   for name, pair in routes.items() if name != "default"}}
 
 
+def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | str:
+    value = cfg.policy[key]
+    if key == "max_pending_proposals" and value == "none":
+        return value
+    return value if type(value) in (int, float, bool) else "[redacted]"
+
+
 def public_settings(cfg: config.Config, home: Path) -> dict:
     from .launchd import job_templates
 
@@ -81,8 +88,7 @@ def public_settings(cfg: config.Config, home: Path) -> dict:
     policy = {}
     for key, default in config.DEFAULT_POLICY.items():
         if type(default) in (int, float, bool):
-            value = cfg.policy[key]
-            policy[key] = value if type(value) in (int, float, bool) else "[redacted]"
+            policy[key] = public_policy_value(cfg, key)
     policy["notify_command_configured"] = bool(cfg.policy.get("notify_command"))
     policy["lesson_issue_repo"] = public_text(cfg.policy["lesson_issue_repo"], repo_slug)
     policy["chief_permission_mode"] = public_text(cfg.policy["chief_permission_mode"])

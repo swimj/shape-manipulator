@@ -310,6 +310,39 @@ past days without readings stay unknown. sm never polls for limits. The hourly
 recorder can backfill calls from surviving transcripts. Run `sm -i <project> record-chief`
 to refresh those now. See [Chief context and cost](docs/spec.md#chief-context-and-cost).
 
+### Shaper and hold rules
+
+By default, the shaper can have five packets waiting for your decision. Proposals
+and discussions count. Deferred packets free a slot. Ask the chief to change the
+limit, edit **Proposal limit** under **Shaper** in Project Settings, or run one
+of these commands.
+
+```sh
+sm -i <project> config policy.max_pending_proposals 8
+sm -i <project> config policy.max_pending_proposals none
+```
+
+Use `none` for no limit. Any positive whole number restores a cap. Lowering the
+cap keeps every waiting packet and blocks new proposals until the count falls
+below it. Omit the value to read the current setting. Use `--all-instances`
+instead of `-i <project>` to read or set a rule across projects.
+
+The same controls work for these rules. Changes apply on next use without a restart.
+
+| Setting | Accepted value | Effect |
+| --- | --- | --- |
+| `policy.build_bias_hours` | Whole hours from 0 | Age at which small items with no open question should become proposals |
+| `policy.shaper_quiet_minutes` | Whole minutes from 0 | Minimum age for ordinary intake to trigger shaping |
+| `policy.shaper_min_spacing_minutes` | Whole minutes from 0 | Minimum time between ordinary shaping runs |
+| `policy.shape_on_request` | `true` or `false` | Check for shaping work after server writes. The minute check still runs. |
+| `policy.hold_revisit_days` | Positive whole days | Default duration for a time-based hold |
+| `policy.hold_safety_net_days` | Positive whole days | Default deadline when waiting on other work |
+
+The two hold settings are under **Chief**. They apply when placing or renewing
+a hold. Existing deadlines stay fixed.
+
+### Hand-off routes
+
 Use `sm -i <project> config routes` to list hand-off models and efforts, with `default` first.
 Set any route with `sm -i <project> config routes.default MODEL --effort high`, replacing
 `default` with a name such as `light` or `complex` as needed. Omit `--effort` to use the
@@ -684,7 +717,8 @@ While the window is open, the app discovers projects and refreshes every project
 Refresh and ⌘R start a fresh read for the selected project, including during a slow read. The app also refreshes it on wake and network path changes. While waiting for the first snapshot, the app shows elapsed time after five seconds. It retries a failed refresh after 15 seconds. Role tokens stay on the mini.
 
 Open **Project Settings** to see the selected instance’s public configuration. **Reload settings**
-reads it again from the mini. Choose **Edit…** to change merge policy, hand-off lanes, role agents, models and efforts,
+reads it again from the mini. Choose **Edit…** to change [shaper and hold rules](#shaper-and-hold-rules),
+merge policy, hand-off lanes, role agents, models and efforts,
 chief permission mode, shell access or idle timeout, the project context folder, the runbook path, a route or the service tier.
 Each route has one row with a model and effort. Use **Overrides** on the default route
 to set or clear a temporary model or effort. **Edit…** starts from the saved pair. Choose **Update draft**
@@ -707,7 +741,7 @@ still validates each save. A model without a tier list accepts a typed tier.
 Each row says when the change takes effect. A requested restart waits for active work
 to finish. To apply chief model, effort, shell or idle timeout changes, reopen Chief after
 the host stops when idle. Timers,
-sync frequency, hold defaults and other settings outside the `sm config` edit list
+sync frequency and other settings outside the `sm config` edit list
 are read-only. Run `sm -i <project> config --json` on the mini for the same public view.
 
 To diagnose a stall, run this on the laptop. Each SSH command has a request ID linking its start, result and any forced kill. A timeout marked “remote shell reached” means the laptop received the mini’s marker just before it invoked `sm`. Look for successful heartbeats during that snapshot read to help narrow down where it stalled.

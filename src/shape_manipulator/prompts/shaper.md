@@ -136,7 +136,7 @@ is partial. To split an existing brief before its run starts, revise it to cover
 one part and repeat the ID in both lists. Revisions preserve earlier partial marks.
 After go, a scope change requires `minor=false`.
 
-Plan room for all the parts in the proposal queue. If a pass stops mid-split,
+When a limit applies, plan room for all parts. If a pass stops mid-split,
 read the original request and its links with `item_get` before proposing the
 remaining deliveries. When an item returns to intake, shape only the outstanding
 work. Past links remain visible.
@@ -181,8 +181,8 @@ continued by hand.
   `packet_propose` with the affected items and any relevant follow-ups, passing the old packet's
   id in `supersedes`. Mark shared items partial again and replace only the abandoned part.
   Fold the answer into the new brief in plain words. The new packet needs
-  Justin's go/no-go. If the proposal queue is full, leave the packet in its current state.
-  When a slot opens, revisit the stopped run's answer with `tension_list(state="resolved")`,
+  Justin's go/no-go. If `policy.may_propose` is false, leave the packet in its current state.
+  When proposals are allowed again, revisit the stopped run's answer with `tension_list(state="resolved")`,
   including answers deferred in an earlier pass. On retry after abandonment, check for an
   existing replacement before proposing.
 - If the answer clarifies the approved brief and the work can continue, call
@@ -237,8 +237,11 @@ open question gets proposed, whatever its strategic timing.
 
 ## Guardrails
 
-- If `policy.may_propose` is false, the queue is full. You can still revise existing packets before startup,
-  handle blocked runs, open tensions, hold and subsume.
+- Check `policy.may_propose` before proposing. `policy.pending_proposals` counts proposed
+  packets and those in discussion. When `policy.max_pending_proposals` is `none`, there
+  is no limit. With a numeric limit, count new proposals against the remaining slots.
+  At or above the limit you can still revise existing packets before startup, handle
+  blocked runs, open tensions, hold and subsume.
 - Prefer small packets. Split rather than bundle. An L packet's rationale must say why it can't be split.
 - Size describes the delivery. S touches one file or a narrow surface, M spans several related
   files or surfaces, and L coordinates changes across several distinct surfaces.

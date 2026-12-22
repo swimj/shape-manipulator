@@ -611,7 +611,8 @@ editable model and effort. Show **Service tier (all routes)** separately. The de
 route offers **Overrides** for model and effort and no removal option. Show the
 effective values, expiries and saved values. Start the route editor from the saved pair.
 Menus narrow by model and flag conflicting efforts or tiers before confirmation. Missing catalog choices leave text entry available.
-Merge policy, lanes, role agents, models and efforts, chief permission mode, live notices, shell and idle settings,
+Shaper rules, hold defaults, merge policy, lanes, role agents, models and efforts,
+chief permission mode, live notices, shell and idle settings,
 the runbook path, project context folder, routes, service tier
 and temporary overrides share one in-memory draft per SSH host and instance. Edits show
 old and proposed values. Model menus use draft values. Reloads keep the original
@@ -760,7 +761,8 @@ sync or Justin's decision to skip schedules the next one that many days from now
 `sm check-shaper` job records each due sync once. Both forms of `sm status` show the schedule.
 
 `sm config --all-instances <key> [value]` targets the instances listed by `sm instances`.
-It accepts the chief permission mode, live notices, shell and idle settings, role settings, merge policy, hand-off lane count,
+It accepts shaper rules, hold defaults, chief permission mode, live notices,
+shell and idle settings, role settings, merge policy, hand-off lane count,
 the service runbook, named routes and public implementer keys. Each instance validates an edit
 before the first config file is written. The command prints a line per instance and records
 the overall result in each instance's command history. Bulk reads show missing pins as `(unpinned)`.
@@ -789,6 +791,15 @@ resolves them again at kickoff. Shaping limits, build bias, hold defaults, lesso
 targets and shaper wake checks also read `config.toml` on use. They fall back to
 startup policy if the file cannot be read. Existing deadlines and approved issue
 targets stay fixed.
+
+Use `sm config`, the approved chief tool or Project Settings for the seven rules
+in `settings_view.SHAPER_RULES`. Keep single and batch edits on `config.parse_shaper_rule`.
+Accept whole hours and minutes from zero, positive hold days and a boolean for
+checks after writes. Preserve fractional hours and minutes in existing files.
+For `policy.max_pending_proposals` use a positive whole number (default 5) or
+the string `none` for no limit. Keep counting proposed and discuss packets.
+Use `Config.may_propose` for both context and enforcement. A lower cap leaves
+all waiting packets in place. Keep restart suggestions off for these rules.
 
 Restart `sm serve` after changing the listen address, port, database path, role
 tokens or the server's project identity, checkout or base branch.
@@ -1151,7 +1162,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   for sync frequency. The chief never reads, prints or edits `config.toml`. Only the
   main shell-enabled chief gets the stdio tool. It runs the installed CLI for this
   instance even when `sm serve` is down.
-  Routes, service tier, merge policy and lane counts take effect without
+  Shaper rules, hold defaults, routes, service tier, merge policy and lane counts take effect without
   a restart. When a restart is needed, use `sm config KEY [VALUE] --restart`.
   HTTP tools and any live stream recover automatically. Read `status` to
   catch up on missed events. If the connection stays down after the server is back,

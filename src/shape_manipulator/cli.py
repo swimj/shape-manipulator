@@ -30,8 +30,8 @@ from .core import (
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
-from .inspection import public_identifier, public_routes
-from .settings_view import (EDITABLE, catalog_view, research_catalog, research_choices, runbook_warning,
+from .inspection import public_identifier, public_policy_value, public_routes
+from .settings_view import (EDITABLE, SHAPER_RULES, catalog_view, research_catalog, research_choices, runbook_warning,
                             settings_view, validation_message)
 from .store import Store, dumps
 
@@ -1269,6 +1269,14 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
             return (f"{before['model']} (effort: {before['effort'] or 'not available'})",
                     f"{after['model']} (effort: {after['effort'] or 'not available'})")
         return old, value
+    if key in SHAPER_RULES:
+        name = key.removeprefix("policy.")
+        old = str(public_policy_value(config.load(path), name)).lower()
+        if doc is None:
+            return old, old
+        parsed = config.parse_shaper_rule(key, value)
+        doc.setdefault("policy", {})[name] = parsed
+        return old, str(parsed).lower()
     if key == "policy.chief_permission_mode":
         old = config.load(path).policy["chief_permission_mode"]
         if doc is None:
@@ -1551,6 +1559,8 @@ def cmd_config(args: argparse.Namespace) -> int:
                 print(f"policy.research_thread_{field} = {value}")
             print(f"policy.research_thread_timeout_seconds = {cfg.policy['research_thread_timeout_seconds']}")
             print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
+            for rule in SHAPER_RULES:
+                print(f"{rule} = {str(public_policy_value(cfg, rule.removeprefix('policy.'))).lower()}")
             print(f"routes = {json.dumps(public_routes(cfg, settings, routes))}")
             for field in config.PACKET_IMPLEMENTER_KEYS:
                 if field in choices:
@@ -1952,7 +1962,8 @@ def build_parser() -> argparse.ArgumentParser:
                    'e.g. {"policy.handoff_lanes":{"value":"2"}}')
     p.add_argument("--if-current", metavar="REVISION", help="edit only if the public settings still match --json")
     p.add_argument("key", nargs="?", type=_config_key,
-                   help="project.merge_policy, policy.handoff_lanes, policy.chief_permission_mode (auto or manual), "
+                   help="shaper and hold rules listed below, project.merge_policy, policy.handoff_lanes, "
+                        "policy.chief_permission_mode (auto or manual), "
                         "policy.chief_shell and policy.chief_live_notices (true or false), "
                         "policy.chief_idle_seconds, policy.research_thread_timeout_seconds, policy.ROLE_agent/model/effort, project.context_path, "
                         "service.runbook, implementer.KEY, routes or routes.NAME")

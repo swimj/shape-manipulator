@@ -12,7 +12,18 @@ from . import adapters, config, inspection, research
 CHIEF = "The host stops when idle. Reopen Chief to apply changes."
 CHIEF_LAUNCH = CHIEF + " Terminal chiefs pick up changes at launch or resume."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
+SHAPER_RULES = {
+    "policy.max_pending_proposals": ("Enter a positive whole number or none for no limit. "
+                                     "Applies to the next proposal. Waiting packets stay in place."),
+    "policy.build_bias_hours": "Whole hours, 0 or more. Applies on the next shaping pass.",
+    "policy.shape_on_request": "Use true or false. Applies on the next server write.",
+    "policy.shaper_quiet_minutes": "Whole minutes, 0 or more. Applies on the next shaping check.",
+    "policy.shaper_min_spacing_minutes": "Whole minutes, 0 or more. Applies on the next shaping check.",
+    "policy.hold_revisit_days": "Positive whole days. Applies on the next hold or re-hold.",
+    "policy.hold_safety_net_days": "Positive whole days. Applies on the next hold or re-hold with prerequisites.",
+}
 EDITABLE = {
+    **SHAPER_RULES,
     "project.merge_policy": "At the next hand-off kickoff.",
     "project.context_path": ("Absolute path outside the instance and checkout. Defaults to <repo_path>-context. "
                              "Saving publishes there and updates an existing binding immediately."),
@@ -167,7 +178,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         pins = [entry["pinned"] for entry in fields.get("overrides", {}).values()]
         if canonical in EDITABLE and "[redacted]" not in (name, value, fields.get("effort"), fields.get("pinned"), *pins):
             result["editable"] = True
-            result["restart"] = (managed and key not in config.THREAD_KEYS
+            result["restart"] = (managed and key not in config.THREAD_KEYS and key not in SHAPER_RULES
                                  and key not in ("service.runbook", "project.context_path")
                                  and not key.startswith("policy.chief_"))
         return result
@@ -218,20 +229,19 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             row("policy.chief_live_notices", "Live notices in the terminal", choices=["true", "false"]),
             row("policy.chief_idle_seconds", "Idle timeout (seconds)"),
             row("policy.sync_interval_days", "Time between syncs (days)", "When a sync is next held or skipped."),
-            row("policy.hold_revisit_days", "Time until hold review (days)", "On the next hold or re-hold."),
-            row("policy.hold_safety_net_days", "Safety net for holds waiting on work (days)",
-                "On the next hold or re-hold with prerequisites."),
+            row("policy.hold_revisit_days", "Time until hold review (days)"),
+            row("policy.hold_safety_net_days", "Safety net for holds waiting on work (days)"),
             row("timer_seconds.chief-usage", "Usage recording interval (seconds)", LAUNCHD),
         ),
         group(
             "Shaper",
             "The shaper turns intake into proposals. It reads the rules at each check or run.",
             *role_rows("shaper", "Shaper"),
-            row("policy.max_pending_proposals", "Proposal limit", "On the next shaping pass or proposal."),
-            row("policy.build_bias_hours", "Build bias (hours)", "On the next shaping pass."),
-            row("policy.shape_on_request", "Check after writes", "On the next server write."),
-            row("policy.shaper_quiet_minutes", "Intake age before shaping (minutes)", "On the next shaping check."),
-            row("policy.shaper_min_spacing_minutes", "Minimum time between runs (minutes)", "On the next shaping check."),
+            row("policy.max_pending_proposals", "Proposal limit"),
+            row("policy.build_bias_hours", "Build bias (hours)"),
+            row("policy.shape_on_request", "Check after writes", choices=["true", "false"]),
+            row("policy.shaper_quiet_minutes", "Intake age before shaping (minutes)"),
+            row("policy.shaper_min_spacing_minutes", "Minimum time between runs (minutes)"),
             row("policy.shaper_custodial_interval_hours", "Custodial run interval (hours)", LAUNCHD),
             row("timer_seconds.shaper-check", "Shaping check interval (seconds)", LAUNCHD),
         ),

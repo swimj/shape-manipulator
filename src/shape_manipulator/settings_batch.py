@@ -6,6 +6,7 @@ from pathlib import Path
 import tomlkit
 
 from . import adapters, agents, codex_app, config, implementer, inspection, research
+from .settings_view import SHAPER_RULES
 
 
 def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
@@ -129,7 +130,9 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
             implementer.set_override(doc, name, value, until)
             pin_defaults |= value is not None
         else:
-            if name in ("chief_shell", "chief_live_notices"):
+            if key in SHAPER_RULES:
+                value = config.parse_shaper_rule(key, value)
+            elif name in ("chief_shell", "chief_live_notices"):
                 if value not in ("true", "false"):
                     raise ValueError(f"{key} must be true or false")
                 value = value == "true"
@@ -162,7 +165,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
                 headless_codex.probe(wiki.CODEX if role == "compactor" else completion.CODEX, selection)
             except ValueError as exc:
                 raise ValueError(f"Cannot use Codex for {role}. {exc}") from None
-    check_implementer = bool(settings.values or routes or staged.routes) and bool(other_edits)
+    check_implementer = bool(settings.values or routes or staged.routes) and bool(other_edits - SHAPER_RULES.keys())
     if not check_implementer:
         return
     if routes and not agents.is_app_server(cfg):

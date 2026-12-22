@@ -2067,7 +2067,7 @@ class Core:
                 "hold_safety_net_days": policy["hold_safety_net_days"],
                 "max_pending_proposals": policy["max_pending_proposals"],
                 "pending_proposals": awaiting,
-                "may_propose": awaiting < policy["max_pending_proposals"],
+                "may_propose": settings.may_propose(awaiting),
             },
         }
         if hold_review:
@@ -2137,7 +2137,7 @@ class Core:
             awaiting = self._awaiting_count()
             limit = cfg.policy["max_pending_proposals"]
             _require(
-                awaiting < limit,
+                cfg.may_propose(awaiting),
                 f"{awaiting} packets already await a decision (max_pending_proposals={limit}); "
                 "revise a fitting pending packet, open a tension, hold or subsume",
             )
