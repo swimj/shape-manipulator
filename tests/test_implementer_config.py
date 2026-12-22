@@ -819,7 +819,7 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
     # Derive coverage independently of the layout so an unplaced public setting fails here.
     # Overrides decorate pins and these two launchd intervals already have policy rows.
     expected = {f"{section}.{key}" for section, values in public.items()
-                if section != "implementer_overrides" for key in values}
+                if section not in ("implementer_overrides", "policy_sources") for key in values}
     expected -= {"timer_seconds.shaper", "timer_seconds.harvester"}
     for role in config.ROLE_DEFAULTS:
         assert set(public["agents"][role]) == {"agent", "model", "effort"}
@@ -1010,7 +1010,7 @@ def test_shaper_rules_across_instances(catalog, capsys):
         capsys.readouterr()
         for name in ("demo", "other"):
             assert cli.main(["-i", name, "config", key]) == 0
-            assert capsys.readouterr().out == f"{key} = {value}\n"
+            assert capsys.readouterr().out == f"{key} = {value} (saved)\n"
     assert config.load(other).policy["shape_on_request"] is False
 
 
@@ -1045,8 +1045,6 @@ def test_invalid_shaper_edits_match_and_leave_config_untouched(catalog, capsys, 
 def test_batch_terminal_live_notices(catalog, capsys):
     path, _, _ = catalog
     key = "policy.chief_live_notices"
-    with config.edit_config(path) as doc:
-        del doc["policy"]["chief_live_notices"]
     revision, rows = public_rows(capsys)
     assert rows[key]["value"] == "false" and rows[key]["choices"] == ["true", "false"]
     assert rows[key]["editable"] and not rows[key]["restart"]
@@ -1203,7 +1201,7 @@ def test_batch_route_tier_and_override_expiries(catalog, capsys):
     {}, [], '{"policy.chief_shell":{"value":"true"},"policy.chief_shell":{"value":"false"}}',
     {"roles.chief": {"value": "secret"}}, {"policy.sync_interval_days": {"value": "1"}},
     {"routes.pinned": {"value": "first"}}, {"routes.NAME": {"value": "first"}},
-    {"policy.chief_shell": {"clear": True}}, {"policy.handoff_lanes": {"value": "1", "until": "22:00"}},
+    {"policy.research_thread_model": {"clear": True}}, {"policy.handoff_lanes": {"value": "1", "until": "22:00"}},
     {"implementer.model": {"value": "second", "effort": "low"}}, {"routes.quick": {"value": 42}},
 ])
 def test_batch_rejects_malformed_or_private_edits(catalog, capsys, edits):

@@ -427,8 +427,6 @@ def test_idle_clock_notifies_connected_chief_once(tmp_path, monkeypatch, capsys)
 def test_chief_schedules_holds_skips_and_moves_syncs(tmp_path):
     path = tmp_path / "config.toml"
     cfg, _ = config.init(path, project_name="demo", port=free_port())
-    with config.edit_config(path) as doc:
-        del doc["policy"]["sync_interval_days"]  # An existing instance.
     assert config.load(path).policy["sync_interval_days"] == 7
     core = cli._core(cfg)
     now = datetime(2026, 12, 10, 18, tzinfo=UTC)
@@ -1123,7 +1121,7 @@ def test_running_server_tracks_proposal_limit_edits(tmp_path, monkeypatch, capsy
         assert cli.main(["config", key, value]) == 0
         capsys.readouterr()
         assert cli.main(["config", key]) == 0
-        assert capsys.readouterr().out == f"{key} = {value}\n"
+        assert capsys.readouterr().out == f"{key} = {value} (saved)\n"
 
     def propose():
         item = payload(call(cfg, "chief", "intake_add", {"text": "Label"}))["id"]

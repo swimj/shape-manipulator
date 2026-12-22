@@ -46,7 +46,7 @@ def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
         if not isinstance(edit, dict):
             raise ValueError(f"{key} requires an edit object")
         if edit.get("clear") is True and len(edit) == 1:
-            if (key in ("service.runbook", "project.context_path") or row.get("until")
+            if ("defaultValue" in row or key in ("service.runbook", "project.context_path") or row.get("until")
                     or (section == "routes" and name in cfg.routes)):
                 continue
             raise ValueError(f"{key} has no route or override to clear")
@@ -64,27 +64,41 @@ def parse_batch(raw: str, cfg: config.Config, view: dict) -> dict[str, dict]:
     return edits
 
 
-def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str, dict]) -> dict[str, dict[str, str]]:
-    """Resolve switches before applying explicit values, regardless of JSON key order."""
+def _remove(policy, name: str) -> None:
+    if name in policy:
+        comment = policy.item(name).trivia.comment
+        del policy[name]
+        if comment:
+            note = tomlkit.comment("")
+            note.trivia.comment = comment
+            policy.add(note)
+
+
+def _stage_roles(doc: tomlkit.TOMLDocument, cfg: config.Config, edits: dict[str, dict]) -> dict[str, dict]:
+    """An explicit switch starts a new pair. A reset removes only the requested key."""
     changes = {}
     for key, edit in edits.items():
         if key in config.ROLE_KEYS:
             role, field = config.ROLE_KEYS[key]
             if cfg.custom(role):
                 raise ValueError(f"{role} uses a custom command. Its role settings cannot be edited.")
-            changes.setdefault(role, {})[field] = edit["value"]
+            changes.setdefault(role, {})[field] = edit.get("value")
     for role, fields in changes.items():
-        policy = doc.setdefault("policy", {})
         previous = cfg.role_settings(role)
+        agent = fields.get("agent")
         if role == research.FLOW.role:
-            research.FLOW.adapter(fields.get("agent", previous.agent))
+            if agent is not None:
+                research.FLOW.adapter(agent)
             if fields.get("effort") == "":
                 raise ValueError("Supply a research effort or omit it to use the model default.")
-        if "agent" in fields and fields["agent"] != previous.agent:
+        if agent is not None and agent != previous.agent:
             for field in ("model", "effort"):
-                policy.pop(f"{role}_{field}", None)
+                _remove(doc.get("policy", {}), f"{role}_{field}")
         for field, value in fields.items():
-            policy[f"{role}_{field}"] = value
+            if value is None:
+                _remove(doc.get("policy", {}), f"{role}_{field}")
+            else:
+                doc.setdefault("policy", {})[f"{role}_{field}"] = value
     return changes
 
 
@@ -105,7 +119,9 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
             continue
         section, name = key.split(".", 1)
         value = edit.get("value")
-        if key in ("service.runbook", "project.context_path"):
+        if section == "policy" and edit.get("clear"):
+            _remove(doc.get("policy", {}), name)
+        elif key in ("service.runbook", "project.context_path"):
             if key == "service.runbook":
                 config.set_service_runbook(doc, value)
             else:
@@ -147,13 +163,18 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     table = staged.implementer
     settings = config.ImplementerSettings(table)
     flow = research.FLOW
+    # Releasing an equal pin needs no live provider. Validate every changed combination.
+    for role, fields in list(roles.items()):
+        if all(value is None for value in fields.values()) and staged.role_settings(role) == cfg.role_settings(role):
+            del roles[role]
     if fields := roles.get(flow.role):
         selection = staged.role_settings(flow.role)
         previous = cfg.role_settings(flow.role)
-        changed = "model" in fields and (selection.agent, selection.model) != (previous.agent, previous.model)
+        changed = fields.get("model") is not None and (selection.agent, selection.model) != (
+            previous.agent, previous.model)
         selected = adapters.resolve(flow.models(staged, selection.agent), selection,
                                     use_default=changed and "effort" not in fields)
-        if changed:
+        if changed and "effort" not in fields:
             # Persist the resolved value so offline reads and queued runs agree.
             doc["policy"]["research_effort"] = selected.effort or ""
 
@@ -165,7 +186,8 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
                 headless_codex.probe(wiki.CODEX if role == "compactor" else completion.CODEX, selection)
             except ValueError as exc:
                 raise ValueError(f"Cannot use Codex for {role}. {exc}") from None
-    check_implementer = bool(settings.values or routes or staged.routes) and bool(other_edits - SHAPER_RULES.keys())
+    check_implementer = bool(settings.values or routes or staged.routes) and any(
+        not key.startswith("policy.") for key in other_edits)
     if not check_implementer:
         return
     if routes and not agents.is_app_server(cfg):

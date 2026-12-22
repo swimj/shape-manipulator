@@ -30,8 +30,8 @@ from .core import (
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
 )
 from .ids import is_handle
-from .inspection import public_identifier, public_policy_value, public_routes
-from .settings_view import (EDITABLE, SHAPER_RULES, catalog_view, research_catalog, research_choices, runbook_warning,
+from .inspection import public_identifier, public_routes
+from .settings_view import (EDITABLE, policy_label, catalog_view, research_catalog, research_choices, runbook_warning,
                             settings_view, validation_message)
 from .store import Store, dumps
 
@@ -1153,7 +1153,10 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
 
 def _config_key(key: str) -> str:
-    if key in ("merge_policy", "routes", "routes.default") or key in config.DEFAULT_ROUTE_ALIASES:
+    if key in ("cleanup", "merge_policy", "routes", "routes.default") or key in config.DEFAULT_ROUTE_ALIASES:
+        return key
+    if key == "policy.notify_command_configured" or (
+            key.startswith("policy.") and key[7:] in config.DEFAULT_POLICY and key != "policy.notify_command"):
         return key
     if key in EDITABLE and key != "routes.NAME":
         return key
@@ -1246,62 +1249,31 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
         if warning := runbook_warning(cfg, value):
             print(f"{home.name}: {warning}", file=sys.stderr)
         return old, value or "(unset)"
-    if key in config.ROLE_KEYS or key in config.THREAD_KEYS:
+    if key.startswith("policy."):
         from .settings_batch import stage_batch
 
         cfg = config.load(path)
-        if key in config.THREAD_KEYS:
-            role, field = "research_thread", config.THREAD_KEYS[key]
-            before = _thread_labels(cfg)
-        else:
-            role, field = config.ROLE_KEYS[key]
-            before = vars(cfg.role_settings(role))
-        old = before[field] or "(no effort)"
+
+        def label(current):
+            if key in config.THREAD_KEYS:
+                pair = _thread_labels(current)
+                result = pair[config.THREAD_KEYS[key]]
+            else:
+                result = policy_label(current, key)
+                if key == "policy.research_model":
+                    pair = vars(current.role_settings("research"))
+            if doc is not None and key in RESEARCH_MODELS:
+                return f"{result} (effort: {pair['effort'] or 'not available'})"
+            return result
+
+        old = label(cfg)
         if doc is None:
             return old, old
-        edits = {key: {"value": value}}
+        edits = {key: {"clear": True} if args.clear else {"value": value}}
         if args.effort is not None:
-            edits[f"policy.{role}_effort"] = {"value": args.effort}
+            edits[key.removesuffix("model") + "effort"] = {"value": args.effort}
         stage_batch(doc, cfg, home, edits)
-        if key in RESEARCH_MODELS:
-            staged = config.from_document(path, doc.unwrap())
-            after = _thread_labels(staged) if key in config.THREAD_KEYS else vars(staged.role_settings(role))
-            return (f"{before['model']} (effort: {before['effort'] or 'not available'})",
-                    f"{after['model']} (effort: {after['effort'] or 'not available'})")
-        return old, value
-    if key in SHAPER_RULES:
-        name = key.removeprefix("policy.")
-        old = str(public_policy_value(config.load(path), name)).lower()
-        if doc is None:
-            return old, old
-        parsed = config.parse_shaper_rule(key, value)
-        doc.setdefault("policy", {})[name] = parsed
-        return old, str(parsed).lower()
-    if key == "policy.chief_permission_mode":
-        old = config.load(path).policy["chief_permission_mode"]
-        if doc is None:
-            return old, old
-        doc.setdefault("policy", {})["chief_permission_mode"] = config.validate_chief_permission_mode(value)
-        return old, value
-    if key in ("policy.chief_idle_seconds", "policy.research_thread_timeout_seconds"):
-        name = key.removeprefix("policy.")
-        old = str(config.load(path).policy[name])
-        if doc is None:
-            return old, old
-        if not value.isdecimal() or int(value) <= 0:
-            raise ValueError(f"{key} must be a positive whole number")
-        doc.setdefault("policy", {})[name] = int(value)
-        return old, str(int(value))
-    if key in ("policy.chief_shell", "policy.chief_live_notices"):
-        name = key.removeprefix("policy.")
-        old = str(config.load(path).policy[name]).lower()
-        if doc is None:
-            return old, old
-        if value not in ("true", "false"):
-            raise ValueError(f"{key} must be true or false")
-        doc.setdefault("policy", {})[name] = value == "true"
-        return old, value
-    merge_policy = key in ("project.merge_policy", "merge_policy")
+        return old, label(config.from_document(path, doc.unwrap()))
     if key.startswith("implementer."):
         cfg = config.load(path)
         pin = key.removeprefix("implementer.")
@@ -1312,20 +1284,12 @@ def _config_value(home: Path, args: argparse.Namespace, doc: tomlkit.TOMLDocumen
         return old, settings.label(pin, cfg)
     if doc is None:
         cfg = config.load(path)
-        current = cfg.merge_policy if merge_policy else str(cfg.handoff_lanes)
+        current = cfg.merge_policy
         return current, current
 
     assert value is not None
     old_policy = doc.get("project", {}).get("merge_policy", config.DEFAULT_MERGE_POLICY)
-    old_lanes = doc.get("policy", {}).get("handoff_lanes", 1)
-    if key == "policy.handoff_lanes":
-        try:
-            lanes = int(value)
-        except ValueError:
-            raise ValueError("policy.handoff_lanes must be a positive integer") from None
-        config.validate_handoff_lanes(lanes, config.validate_merge_policy(old_policy))
-        doc.setdefault("policy", {})["handoff_lanes"] = lanes
-        return str(old_lanes), str(lanes)
+    old_lanes = doc.get("policy", {}).get("handoff_lanes", config.DEFAULT_POLICY["handoff_lanes"])
     policy = config.validate_merge_policy(value)
     config.validate_handoff_lanes(old_lanes, policy)
     if old_policy != policy:
@@ -1398,7 +1362,8 @@ def _config_all(args: argparse.Namespace, until: datetime | None) -> int:
                     if path.parent not in locked_dirs:
                         edits.enter_context(config.lock_config_directory(path.parent))
                         locked_dirs.add(path.parent)
-                    documents[path] = edits.enter_context(config.edit_locked_config(path))
+                    reset = args.clear and args.key.startswith("policy.")
+                    documents[path] = edits.enter_context(config.edit_locked_config(path, migrate=not reset))
                 labels = _config_value(home, args, documents.get(path), until)
                 if path in reports and reports[path][1] != labels[1]:
                     raise ValueError(f"shared config {path} would receive different values")
@@ -1455,10 +1420,10 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
         """A user-facing validation failure, safe to relay over SSH."""
 
     try:
-        with config.edit_config(home / "config.toml") as doc:
-            cfg = config.load(home / "config.toml")
+        with config.edit_config(home / "config.toml", migrate=False) as doc:
+            cfg = config.from_document(home / "config.toml", doc.unwrap())
             view = settings_view(cfg, home)
-            if view["revision"] != args.if_current:
+            if args.if_current is not None and view["revision"] != args.if_current:
                 raise RejectedEdit("Settings changed. Reload and review the new values.")
             try:
                 if args.batch is not None:
@@ -1472,14 +1437,79 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
                     new = doc.as_string()
                 else:
                     old, new = _config_value(home, args, doc, until)
+                edits = getattr(args, "_edits", {args.key: {"clear": args.clear}})
+                resets = [key for key, edit in edits.items() if key.startswith("policy.") and edit.get("clear")]
+                if not resets:
+                    config.migrate_routes(doc)
+                else:
+                    staged = config.from_document(home / "config.toml", doc.unwrap())
             except ValueError as exc:
                 raise RejectedEdit(validation_message(cfg, exc)) from None
     except RejectedEdit:
         raise
     except (Exception, SystemExit):
         return _failure(args, 1, "Could not update settings. Check config.toml on the mini.")
+    for key in resets:
+        print(f"{key} = {policy_label(staged, key)}")
     # Do not echo unfiltered CLI labels, including pins exposed by clearing an override.
     return _apply_config_changes(args, [home], [home] if old != new else [])
+
+
+def _cleanup(args: argparse.Namespace, home: Path) -> int:
+    from . import policy_cleanup
+    from .settings_batch import stage_batch
+
+    if (args.value is not None or args.all_instances or args.json or args.batch is not None
+            or args.restart or args.offline or args.clear or args.clear_override
+            or args.until is not None or args.effort is not None
+            or bool(args.remove) != (args.if_current is not None)):
+        return _failure(args, 2, "Use sm config cleanup alone or with --if-current REVISION and --remove KEY.")
+    class CleanupError(ValueError):
+        """Safe to show without including private TOML parser diagnostics."""
+
+    path = home / "config.toml"
+    try:
+        if not args.remove:
+            rows = policy_cleanup.candidates(config.load(path))
+            if not rows:
+                print("No saved policy settings match known defaults.")
+                return 0
+            width = max(map(len, rows))
+            saved_width = max(len("Saved"), *(len(saved) for saved, _ in rows.values()))
+            print(f"{'Setting':<{width}}   {'Saved':<{saved_width}}   Current default")
+            for key, (saved, default) in rows.items():
+                print(f"{key:<{width}}   {saved:<{saved_width}}   {default}")
+            print("Repeat --remove for each key you want to clear.")
+            command = "sm" if os.environ.get("SM_HOME") else f"sm -i {shlex.quote(home.name)}"
+            print(f"{command} config cleanup --if-current {policy_cleanup.revision(home, rows)} --remove KEY")
+            return 0
+        with config.edit_config(path, migrate=False) as doc:
+            cfg = config.from_document(path, doc.unwrap())
+            rows = policy_cleanup.candidates(cfg)
+            if args.if_current != policy_cleanup.revision(home, rows):
+                raise CleanupError("The list changed. Review sm config cleanup again.")
+            if not set(args.remove) <= rows.keys():
+                raise CleanupError("Only keys listed by sm config cleanup can be removed.")
+            args._edits = edits = {key: {"clear": True} for key in args.remove}
+            try:
+                stage_batch(doc, cfg, home, edits)
+                staged = config.from_document(path, doc.unwrap())
+            except ValueError as exc:
+                raise CleanupError(validation_message(cfg, exc)) from None
+    except CleanupError as exc:
+        return _failure(args, 1, exc, "instance settings: ")
+    except (Exception, SystemExit):
+        return _failure(args, 1, "Could not review or clear policy settings. Check config.toml on the mini.")
+    for key in edits:
+        name = key[7:]
+        if name in policy_cleanup.EARLIER_DEFAULTS and name not in config.DEFAULT_POLICY:
+            print(f"{key} removed (retired)")
+        else:
+            public = "policy.notify_command_configured" if name == "notify_command" else key
+            print(f"{public} = {policy_label(staged, public)}")
+    if policy_cleanup.LAUNCHD_KEYS.intersection(edits):
+        print("Refresh the schedule with sm install-launchd.")
+    return _apply_config_changes(args, [home], [home])
 
 
 def cmd_config(args: argparse.Namespace) -> int:
@@ -1488,6 +1518,12 @@ def cmd_config(args: argparse.Namespace) -> int:
     chief = command_log.from_chief()
     if chief and args.all_instances:
         return _failure(args, 2, "The chief shell can only use its own instance")
+    if args.key == "cleanup":
+        return _cleanup(args, config.home())
+    if args.remove:
+        return _failure(args, 2, "--remove requires config cleanup")
+    if args.key and args.key.startswith("policy.") and args.key not in EDITABLE and (args.value is not None or args.clear):
+        return _failure(args, 2, "Read-only policy setting. Review matching defaults with sm config cleanup.")
     implementer_key = args.key and args.key.startswith("implementer.")
     route_key = args.key == "routes" or bool(args.key and args.key.startswith("routes."))
     if args.catalog and not args.json:
@@ -1498,8 +1534,10 @@ def cmd_config(args: argparse.Namespace) -> int:
             return _failure(args, 2, "--batch requires --if-current and accepts only --restart", "error: ")
     elif args.restart and args.key is None:
         return _failure(args, 2, "--restart requires a config key", "error: ")
-    if args.clear and (args.value is not None or not (route_key or args.key in ("service.runbook", "project.context_path"))):
-        return _failure(args, 2, "--clear requires routes.NAME, service.runbook or project.context_path without a value", "error: ")
+    reset = args.clear and args.key in EDITABLE and args.key.startswith("policy.") and args.key not in config.THREAD_KEYS
+    if args.clear and (args.value is not None or not (
+            reset or route_key or args.key in ("service.runbook", "project.context_path"))):
+        return _failure(args, 2, "--clear requires an editable policy default, routes.NAME, service.runbook or project.context_path without a value", "error: ")
     if args.key == "routes.default" and args.clear:
         return _failure(args, 2, config.DEFAULT_ROUTE_REQUIRED, "error: ")
     if args.key == "routes" and (args.value is not None or args.clear):
@@ -1516,7 +1554,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     cfg = None
     try:
         until = config.parse_until(args.until) if args.until is not None else None
-        if args.json or args.if_current is not None:
+        if args.json or args.if_current is not None or (reset and not args.all_instances):
             if args.all_instances or args.offline:
                 return _failure(args, 2, "Public settings require a single instance and online validation", "error: ")
             return _public_config(args, config.home(), until)
@@ -1543,24 +1581,21 @@ def cmd_config(args: argparse.Namespace) -> int:
                                                               until=until, show_choices=key is None, offline=args.offline)
         if key is None:
             print(f"project.merge_policy = {cfg.merge_policy}")
-            print(f"policy.chief_permission_mode = {cfg.policy['chief_permission_mode']}")
-            print(f"policy.chief_shell = {str(cfg.policy['chief_shell']).lower()}")
-            print(f"policy.chief_live_notices = {str(cfg.policy['chief_live_notices']).lower()}")
-            print(f"policy.chief_idle_seconds = {cfg.policy['chief_idle_seconds']}")
+            for name in config.DEFAULT_POLICY:
+                if "policy." + name not in config.ROLE_KEYS:
+                    policy_key = "policy.notify_command_configured" if name == "notify_command" else "policy." + name
+                    print(f"{policy_key} = {policy_label(cfg, policy_key)}")
             for role in config.ROLE_DEFAULTS:
                 if cfg.custom(role):
                     print(f"agents.{role} = custom")
                 else:
-                    for field, value in vars(cfg.role_settings(role)).items():
-                        print(f"policy.{role}_{field} = {value or '(no effort)'}")
+                    for field in vars(cfg.role_settings(role)):
+                        policy_key = f"policy.{role}_{field}"
+                        print(f"{policy_key} = {policy_label(cfg, policy_key)}")
                     if role == "research" and not chief:
                         print(f"  {research_choices(cfg)}")
             for field, value in _thread_labels(cfg).items():
                 print(f"policy.research_thread_{field} = {value}")
-            print(f"policy.research_thread_timeout_seconds = {cfg.policy['research_thread_timeout_seconds']}")
-            print(f"policy.handoff_lanes = {cfg.handoff_lanes}")
-            for rule in SHAPER_RULES:
-                print(f"{rule} = {str(public_policy_value(cfg, rule.removeprefix('policy.'))).lower()}")
             print(f"routes = {json.dumps(public_routes(cfg, settings, routes))}")
             for field in config.PACKET_IMPLEMENTER_KEYS:
                 if field in choices:
@@ -1954,6 +1989,12 @@ def build_parser() -> argparse.ArgumentParser:
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
+    p.epilog += ("\n\nPolicy values show (default) or (saved), even when equal. Use KEY --clear to inherit again.\n"
+                 "Setting policy.max_pending_proposals to none removes the limit. Clearing restores the default.\n"
+                 "sm config cleanup lists saved current and earlier defaults, including read-only settings.\n"
+                 "sm config cleanup --if-current REVISION --remove KEY [--remove KEY ...] clears only your picks.\n"
+                 "Run sm install-launchd after clearing a launchd interval.")
+    p.add_argument("--remove", action="append", metavar="KEY", help="clear a listed config cleanup key (repeatable)")
     p.epilog += "\n\nWhen changes take effect\n" + "\n".join(
         f"  {key}  {note}" for key, note in EDITABLE.items())
     p.add_argument("--json", action="store_true", help="read public settings and their revision without changing pins")
@@ -1978,7 +2019,7 @@ def build_parser() -> argparse.ArgumentParser:
                           help="override an implementer pin until local HH:MM today or an ISO datetime")
     override.add_argument("--clear-override", action="store_true",
                           help="cancel the named implementer override and restore its pin")
-    override.add_argument("--clear", action="store_true", help="remove a named route, service declaration or context path setting")
+    override.add_argument("--clear", action="store_true", help="reset an editable policy default or remove a named route, service declaration or context path setting")
     p.add_argument("--effort", metavar="EFFORT",
                    help="effort for a route or research model (required for offline routes)")
     p.add_argument("--restart", action="store_true",
@@ -2260,6 +2301,8 @@ def main(argv: list[str] | None = None) -> int:
         _select_instance(args)
     except config.InstanceError as exc:
         return _failure(args, 2, exc, "error: ")
+    if args.command == "config" and args.key == "cleanup" and not args.remove:
+        return _run(args)
     if args.command in command_log.UNLOGGED_COMMANDS or getattr(args, "scheduled", False):
         return _run(args)
 

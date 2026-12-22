@@ -300,4 +300,28 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             row("policy.notify_command_configured", "Notifications configured", "When a worker next starts."),
         ),
     ]
+    defaults = cfg.policy_defaults()
+    for section in groups:
+        for entry in section["rows"]:
+            key = entry["key"]
+            name = key.removeprefix("policy.")
+            if key.startswith("policy.") and name in public["policy_sources"]:
+                entry["source"] = public["policy_sources"][name]
+                if entry.get("editable"):
+                    entry["defaultValue"] = display(defaults[name])
     return {"revision": revision, "groups": groups}
+
+
+def display(value) -> str:
+    if value is None:
+        return "(no effort)"
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def policy_label(cfg: config.Config, key: str) -> str:
+    name = key.removeprefix("policy.")
+    value = inspection.public_policy_value(cfg, name)
+    if value == "custom":
+        return value
+    raw = "notify_command" if name == "notify_command_configured" else name
+    return f"{display(value)} ({cfg.policy_source(raw)})"
