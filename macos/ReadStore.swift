@@ -15,7 +15,7 @@ struct SavedRead<Value: Codable>: Codable {
 // One replacement per view and connection. Serialize writes off the main thread.
 // A cold read or deletion waits for prior writes, including a closing chat's last save.
 final class ReadStore: Sendable {
-    enum Kind: String { case projects, snapshot, merges, wiki, settings, chief }
+    enum Kind: String { case updates, projects, snapshot, merges, wiki, settings, chief }
     static let shared = ReadStore(directory: URL.applicationSupportDirectory
         .appending(path: "Shape Manipulator/ReadCache", directoryHint: .isDirectory))
 
@@ -80,15 +80,18 @@ final class ReadStore: Sendable {
 struct ReadFailure {
     let detail: String
     let transport: Bool
+    private let service: Bool
 
     init(_ error: Error, operation: String? = nil) {
         transport = error is TransportFailure
+        service = (error as? TransportFailure)?.serviceRead == true
         let prefix = operation.map { "\($0) failed at \(Date().formatted(date: .omitted, time: .standard)). " }
         detail = (prefix ?? "") + error.localizedDescription
     }
 
     func message(saved: Bool) -> String? {
         if !transport { return detail }
+        if service { return saved ? nil : detail }
         return saved ? nil : "Couldn’t load data from the mini. Check the SSH connection and try again."
     }
 }

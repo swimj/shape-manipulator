@@ -153,7 +153,7 @@ actor NoticeStore {
         let archive: NoticeArchive
         do {
             archive = try JSONDecoder().decode(NoticeArchive.self, from: Data(contentsOf: path(connection)))
-        } catch CocoaError.fileReadNoSuchFile {
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
             archive = NoticeArchive()
         }
         archives[connection] = archive
@@ -165,6 +165,10 @@ actor NoticeStore {
         try write(JSONEncoder().encode(archive), path(connection))
         archives[connection] = archive
         return archive
+    }
+
+    func reset(_ connection: Connection) throws {
+        _ = try save(NoticeArchive(), for: connection)
     }
 
     func append(_ page: NoticePage, for connection: Connection, readStart: Int? = nil,
@@ -255,6 +259,8 @@ final class InboxModel: ObservableObject {
     @Published private(set) var errors: [Connection: ReadFailure] = [:]
     @Published private var complete: Set<Connection> = []
     private var fetching: [Connection: Task<Void, Never>] = [:]
+    private var pending: Set<Connection> = []
+    private var retries: [Connection: Task<Void, Never>] = [:]
     private var reviews: [InboxItem.ID: HandinReview] = [:]
     private var sessions: [Connection: BannerSession] = [:]
     var deliver: ([Banner]) -> Void = { _ in }
@@ -335,6 +341,11 @@ final class InboxModel: ObservableObject {
 
     func keep(_ connections: Set<Connection>) {
         complete.formIntersection(connections)
+        pending.formIntersection(connections)
+        for (connection, task) in retries where !connections.contains(connection) {
+            task.cancel()
+            retries[connection] = nil
+        }
         for (connection, task) in fetching where !connections.contains(connection) {
             task.cancel()
             fetching[connection] = nil
@@ -343,6 +354,38 @@ final class InboxModel: ObservableObject {
     }
 
     func stop() { keep([]) }
+
+    func reset(_ connection: Connection) async throws {
+        fetching.removeValue(forKey: connection)?.cancel()
+        retries.removeValue(forKey: connection)?.cancel()
+        pending.remove(connection)
+        complete.remove(connection)
+        sessions[connection] = nil
+        reviews = reviews.filter { $0.key.connection != connection }
+        try await store.reset(connection)
+        archives[connection] = NoticeArchive()
+    }
+
+    // A change that arrives during a page read may have committed after that
+    // read's transaction began. Coalesce a burst into one *subsequent* fetch.
+    func changed(_ connection: Connection) {
+        if fetching[connection] != nil { pending.insert(connection) }
+        else { refresh(connection) }
+    }
+
+    private func finished(_ connection: Connection) {
+        fetching[connection] = nil
+        if pending.remove(connection) != nil {
+            refresh(connection)
+        } else if errors[connection] != nil, ReadTransport.shared.active {
+            retries[connection] = Task {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard ReadTransport.shared.active else { return }
+                retries[connection] = nil
+                refresh(connection)
+            }
+        }
+    }
 
     func ready(_ banner: Banner) -> Banner? {
         let connection = banner.target.connection
@@ -392,8 +435,9 @@ final class InboxModel: ObservableObject {
     @discardableResult
     func refresh(_ connection: Connection) -> Task<Void, Never> {
         if let active = fetching[connection] { return active }
+        retries.removeValue(forKey: connection)?.cancel()
         let task = Task {
-            defer { if !Task.isCancelled { fetching[connection] = nil } }
+            defer { if !Task.isCancelled { finished(connection) } }
             do {
                 let cached = try await store.load(connection)
                 try Task.checkCancellation()
@@ -464,6 +508,7 @@ final class HandinReview: ObservableObject, Identifiable {
     @Published private(set) var sending = false
     @Published private(set) var uncertain = false
     @Published private(set) var stillPending = false
+    @Published private(set) var sshFailure = false
     @Published private(set) var readFailed = false
     @Published private(set) var outcome: HandinResult?
     @Published var wording = ""
@@ -514,10 +559,12 @@ final class HandinReview: ObservableObject, Identifiable {
         guard canSubmit, inbox.canReview(connection, id: id) else { return }
         sending = true
         stillPending = false
+        sshFailure = false
         do {
             let value = action == .accept ? (wording == detail?.summary ? "" : wording) : reason
             outcome = try await write(action, value)
         } catch {
+            sshFailure = error is TransportFailure && ReadTransport.shared.enabled
             uncertain = true
         }
         sending = false

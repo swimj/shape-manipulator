@@ -89,11 +89,15 @@ final class MergesModel: ObservableObject {
         return page
     }
 
-    func refresh(_ connection: Connection, older: Bool = false, reveal: Int? = nil) async {
+    func restore(_ connection: Connection) {
         if saved[connection] == nil {
             saved[connection] = store.load(.merges, for: connection)
             previous[connection] = saved[connection]?.value.through
         }
+    }
+
+    func refresh(_ connection: Connection, older: Bool = false, reveal: Int? = nil) async {
+        restore(connection)
         let prior = saved[connection]
         loading.insert(connection)
         defer { loading.remove(connection) }

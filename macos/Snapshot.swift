@@ -433,9 +433,14 @@ struct Snapshot: Codable {
     let recent_steers: [Steer]?
     let runs: [Run]
     let wiki_seq: Int?
+    let override_expires_at: String?
     private let wiki: [Page]?
     private let diffs: [WikiDiff]?
     private let rebuild: WikiDiff?
+
+    var hasActiveRun: Bool {
+        packets.contains { $0.state == "running" || $0.feedback_stage == "agent" || $0.check_fix?.stage == "agent" }
+    }
 
     var includedWiki: WikiSnapshot? {
         guard let wiki, let diffs else { return nil }
@@ -526,11 +531,13 @@ struct WorkProblem: Codable, Equatable {
     }
 }
 
-// Only completed SSH attempts count. SuspendingClock advances while the Mac is awake.
+// Only completed contact attempts count. SuspendingClock advances while the Mac is awake.
 // Require another failure at the threshold so one missed poll can never report an outage.
 @MainActor
 final class MiniContact: ObservableObject {
     static let shared = MiniContact()
+    private static let separateSSH = MiniContact()
+    static var ssh: MiniContact { ReadTransport.shared.enabled ? separateSSH : shared }
     private var firstFailure: [Connection: SuspendingClock.Instant] = [:]
     @Published private(set) var unreachable: Set<Connection> = []
 
@@ -551,6 +558,7 @@ final class MiniContact: ObservableObject {
 
 struct TransportFailure: LocalizedError {
     let detail: String
+    var serviceRead = false
     var errorDescription: String? { detail }
 }
 
@@ -969,11 +977,12 @@ struct Connection: Hashable, Codable {
     // SSH host names cannot contain a slash. Each instance has its own event sequence.
     var chiefSessionKey: String { "chiefSession/\(host)/\(instance)" }
 
+    static func validHost(_ host: String) -> Bool {
+        host.range(of: #"\A[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*\z"#, options: .regularExpression) != nil
+    }
+
     func ssh(_ remote: String, config: URL?, socket: String? = nil, master: Bool = false) throws -> Process {
-        guard host.range(of: #"^[A-Za-z0-9_][A-Za-z0-9._@:\[\]-]*$"#, options: .regularExpression) != nil,
-              !host.contains(where: { $0.isWhitespace }) else {
-            throw ConnectionError.message("Enter an SSH host.")
-        }
+        guard Self.validHost(host) else { throw ConnectionError.message("Enter an SSH host.") }
         let ssh = Process()
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         let options = config.map { ["-F", $0.path] } ?? []
@@ -1033,8 +1042,19 @@ struct Connection: Hashable, Codable {
         catch is SSHRead.RetryDirect { return try await send(nil) }
     }
 
+    private func query<T>(_ path: [String], parameters: [String: String] = [:],
+                          ssh kind: String, arguments: [String] = [], sshConfig: URL? = nil,
+                          selectedPacket: String? = nil, decode: (Data) throws -> T) async throws -> T {
+        let segments = kind == "instances" ? ["projects"] : ["projects", instance] + path
+        let data = try await ReadTransport.shared.read(self, path: segments, query: parameters) {
+            try await command(kind, arguments: arguments, sshConfig: sshConfig, selectedPacket: selectedPacket) { $0 }
+        }
+        try Task.checkCancellation()
+        return try decode(data)
+    }
+
     func handin(_ id: String) async throws -> HandinDetail {
-        try await command("handin", arguments: [id, "show"], sshConfig: nil) {
+        try await query(["handins", id], ssh: "handin", arguments: [id, "show"]) {
             let detail = try JSONDecoder().decode(HandinDetail.self, from: $0)
             guard detail.id == id else { throw ConnectionError.message("Unexpected hand-in ID.") }
             return detail
@@ -1059,19 +1079,19 @@ struct Connection: Hashable, Codable {
     }
 
     func settings() async throws -> InstanceSettings {
-        try await command("config", arguments: ["--json"], sshConfig: nil) {
+        try await query(["settings"], ssh: "config", arguments: ["--json"]) {
             try JSONDecoder().decode(InstanceSettings.self, from: $0)
         }
     }
 
     func modelCatalog() async throws -> ModelCatalog {
-        try await command("config", arguments: ["--json", "--catalog"], sshConfig: nil) {
+        try await query(["settings", "catalog"], ssh: "config", arguments: ["--json", "--catalog"]) {
             try JSONDecoder().decode(ModelCatalog.self, from: $0)
         }
     }
 
     func researchCatalog() async throws -> [String: ModelCatalog] {
-        try await command("config", arguments: ["--json", "--catalog", "policy.research_model"], sshConfig: nil) {
+        try await query(["settings", "research-catalog"], ssh: "config", arguments: ["--json", "--catalog", "policy.research_model"]) {
             try JSONDecoder().decode([String: ModelCatalog].self, from: $0)
         }
     }
@@ -1084,7 +1104,9 @@ struct Connection: Hashable, Codable {
     func merges(after: Int, before: Int?) async throws -> MergePage {
         var arguments = ["--json", "--after", String(after)]
         if let before { arguments += ["--before", String(before)] }
-        return try await command("merges", arguments: arguments, sshConfig: nil) {
+        var parameters = ["after": String(after)]
+        if let before { parameters["before"] = String(before) }
+        return try await query(["merges"], parameters: parameters, ssh: "merges", arguments: arguments) {
             try JSONDecoder().decode(MergePage.self, from: $0)
         }
     }
@@ -1092,28 +1114,34 @@ struct Connection: Hashable, Codable {
     func notices(after cursor: Int, waitingOnly: Bool) async throws -> NoticePage {
         var arguments = ["--after", String(cursor), "--json"]
         if waitingOnly { arguments.append("--waiting") }
-        return try await command("notices", arguments: arguments, sshConfig: nil) {
+        return try await query(["notices"], parameters: ["after": String(cursor), "waiting": String(waitingOnly)],
+                               ssh: "notices", arguments: arguments) {
             try JSONDecoder().decode(NoticePage.self, from: $0)
         }
     }
 
     func heartbeat(sshConfig: URL? = nil) async throws -> Int {
         struct Heartbeat: Decodable { let seq: Int }
-        return try await command("heartbeat", sshConfig: sshConfig) { try JSONDecoder().decode(Heartbeat.self, from: $0).seq }
+        return try await query(["heartbeat"], ssh: "heartbeat", sshConfig: sshConfig) { try JSONDecoder().decode(Heartbeat.self, from: $0).seq }
     }
 
     func read(sshConfig: URL? = nil, selectedPacket: String? = nil) async throws -> Snapshot {
-        try await command("snapshot", sshConfig: sshConfig, selectedPacket: selectedPacket, decode: Snapshot.decode)
+        let parameters = selectedPacket.map { ["selected_packet": $0] } ?? [:]
+        return try await query(["snapshot"], parameters: parameters, ssh: "snapshot", sshConfig: sshConfig,
+                               selectedPacket: selectedPacket, decode: Snapshot.decode)
     }
 
     func readWiki(sshConfig: URL? = nil) async throws -> WikiSnapshot {
-        try await command("snapshot", arguments: ["--wiki"], sshConfig: sshConfig) {
+        try await query(["wiki"], ssh: "snapshot", arguments: ["--wiki"], sshConfig: sshConfig) {
             try JSONDecoder().decode(WikiSnapshot.self, from: $0)
         }
     }
 
     func instances(sshConfig: URL? = nil) async throws -> [String] {
-        try await command("instances", sshConfig: sshConfig, decode: Self.parseInstances)
+        try await query([], ssh: "instances", sshConfig: sshConfig) { data in
+            if let list = try? JSONDecoder().decode(ProjectList.self, from: data) { return list.names }
+            return try Self.parseInstances(data)
+        }
     }
 
     private static func parseInstances(_ data: Data) throws -> [String] {
@@ -1345,7 +1373,7 @@ struct SSHRead {
                 (!timedOut && process.terminationReason == .exit && process.terminationStatus == 0)
             let retry = canRetry && !timedOut && process.terminationStatus == 255
             if let connection, reached || !retry {
-                await MiniContact.shared.record(connection, reached: reached)
+                await MiniContact.ssh.record(connection, reached: reached)
             }
             if retry { throw RetryDirect() }
             if timedOut { throw TransportFailure(detail: "SSH \(kind) timed out (\(phase)).") }

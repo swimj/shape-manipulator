@@ -1,9 +1,9 @@
 import SwiftUI
+import Combine
 import UserNotifications
 import Network
 import Carbon.HIToolbox
 #if SM_UPDATES
-import Combine
 import Sparkle
 
 @MainActor
@@ -69,6 +69,10 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     private var interval = RefreshInterval.fiveMinutes
     private var projects: Set<Connection> = []
     private var polling: Task<Void, Never>?
+    let batches = PassthroughSubject<UpdateCheckpoint.Batch, Never>()
+    let disconnections = PassthroughSubject<ReadFailure, Never>()
+    @Published private(set) var connected = false
+    private var transport: ReadTransport { .shared }
     private var deliveries: [Connection: Task<Void, Never>] = [:]
     private var generation = UUID()
     private var merges: [Connection: [Banner]] = [:]
@@ -85,6 +89,11 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        if let initial = UserDefaults.standard.string(forKey: "sshHost") {
+            host = initial
+            SharedSSH.app.select(initial)
+            transport.select(initial, account: ServiceAccount.load(initial))
+        }
         UNUserNotificationCenter.current().delegate = self
         inbox.deliver = { [weak self] banners in self?.enqueue(banners) }
         let center = NSWorkspace.shared.notificationCenter
@@ -94,8 +103,11 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
             Task { @MainActor in
                 guard let self else { return }
                 if let path = self.path, path != next {
-                    // Inbox joins an existing fetch for each project.
-                    for project in self.projects { self.inbox.refresh(project) }
+                    if self.transport.enabled {
+                        self.reconnect()
+                    } else {
+                        for project in self.projects { self.inbox.refresh(project) }
+                    }
                     if !self.host.isEmpty { self.networkChange += 1 }
                 }
                 self.path = next
@@ -106,6 +118,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
 
     @objc private func reset() {
         polling?.cancel()
+        connected = false
         inbox.stop()
         for timer in timers.values { timer.cancel() }
         timers.removeAll()
@@ -113,13 +126,19 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         generation = UUID()
     }
 
-    @objc private func reconnect() {
+    @objc func reconnect() {
         reset()
         poll()
     }
 
-    func configure(host: String, interval: RefreshInterval) {
-        if self.host != host {
+    func configure(host: String, interval: RefreshInterval, account: ServiceAccount? = nil) {
+        let saved = ServiceAccount.load(host)
+        var choice = account ?? saved
+        // Revocation may arrive while Preferences is open.
+        if saved.revoked && choice.deviceID == saved.deviceID { choice.revoked = true }
+        if self.host != host || transport.account != choice || (account != nil && transport.problem != nil) {
+            if account != nil { choice.save(host) }
+            transport.select(host, account: choice)
             reset()
             projects.removeAll()
             SharedSSH.app.select(host)
@@ -142,6 +161,26 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     private func poll() {
         polling?.cancel()
         guard !host.isEmpty else { return }
+        if transport.enabled {
+            let stream = ClientUpdates(host: host, inbox: inbox, store: .shared, transport: transport)
+            stream.updated = { [weak self] batch in
+                guard let self else { return }
+                self.projects = Set(batch.names.map { Connection(host: self.host, instance: $0) })
+                for name in batch.resets {
+                    let project = Connection(host: self.host, instance: name)
+                    self.timers.removeValue(forKey: project)?.cancel()
+                    self.merges[project] = nil
+                }
+                self.connected = true
+                self.batches.send(batch)
+            }
+            stream.disconnected = { [weak self] failure in
+                self?.connected = false
+                self?.disconnections.send(failure)
+            }
+            polling = Task { await stream.follow() }
+            return
+        }
         polling = Task {
             while !Task.isCancelled {
                 for project in projects { inbox.refresh(project) }
@@ -173,11 +212,13 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     private func post(_ banner: Banner) {
         let connection = banner.target.connection
         let prior = deliveries[connection]
+        let history = transport.histories[connection]
         // Keep each chain across resets so an in-flight add can finish saving
         // its coverage before a replacement summary is considered.
         deliveries[connection] = Task { [generation] in
             await prior?.value
-            guard self.generation == generation, projects.contains(connection), inbox.ready(banner) != nil else { return }
+            guard self.generation == generation, history == transport.histories[connection],
+                  projects.contains(connection), inbox.ready(banner) != nil else { return }
             let center = UNUserNotificationCenter.current()
             do {
                 guard try await center.requestAuthorization(options: [.alert]),
@@ -185,8 +226,8 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
                 if banner.kind == .onReturn {
                     await inbox.refresh(connection).value
                 }
-                guard self.generation == generation, projects.contains(connection),
-                      let banner = inbox.ready(banner) else { return }
+                guard self.generation == generation, history == transport.histories[connection],
+                      projects.contains(connection), let banner = inbox.ready(banner) else { return }
                 let content = UNMutableNotificationContent()
                 content.title = banner.title
                 content.body = banner.body
@@ -194,7 +235,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
                 content.userInfo = ["target": try JSONEncoder().encode(banner.target)]
                 let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
                 try await center.add(request)
-                try await inbox.posted(banner)
+                if history == transport.histories[connection] { try await inbox.posted(banner) }
             } catch {
                 NSLog("Couldn't post banner: %@", error.localizedDescription)
             }
@@ -338,6 +379,13 @@ private struct Overview: View {
     @ViewState private var cachedProjects: [String] = []
     private var projects: [String] { discovered ?? cachedProjects }
     @ViewState private var connectionChange = 0
+    @ObservedObject private var transport = ReadTransport.shared
+    @ViewState private var resetViews: [Connection: Int] = [:]
+    @ViewState private var mergeChanges: [Connection: Int] = [:]
+    @ViewState private var pendingRefresh = false
+    @ViewState private var serviceBackground = PendingSnapshots()
+    private var service: Bool { transport.enabled }
+    private var ready: Bool { !service || (monitor.connected && transport.active) }
     @ViewState private var projectKeyMonitor: Any?
     @ViewState private var discoveryError: ReadFailure?
     @ViewState private var heartbeatError: ReadFailure?
@@ -362,7 +410,7 @@ private struct Overview: View {
     private var snapshot: Snapshot? { snapshots[connection]?.value }
 
     private var snapshotLive: Bool {
-        guard let snapshot, discovered?.contains(instance) == true, !hasReadError, !unreachable else { return false }
+        guard ready, !pendingRefresh, let snapshot, discovered?.contains(instance) == true, !hasReadError, !unreachable else { return false }
         return snapshots.canDecide(connection, through: snapshot.through_seq)
     }
 
@@ -374,7 +422,14 @@ private struct Overview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if instance.isEmpty || (view.usesSnapshot && (view != .wiki || snapshot?.includedWiki != nil)) {
+            if let problem = transport.problem {
+                HStack {
+                    Text(problem.localizedDescription).fixedSize(horizontal: false, vertical: true)
+                    Button("Preferences…") { settings = true }
+                }.padding(8)
+            }
+            if transport.problem == nil,
+               instance.isEmpty || (view.usesSnapshot && (view != .wiki || snapshot?.includedWiki != nil)) {
                 if unreachable, let saved = snapshots[connection] {
                     ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: readError).padding(.vertical, 4)
                 }
@@ -463,7 +518,7 @@ private struct Overview: View {
             }
         }
         .sheet(isPresented: $settings) {
-            PreferencesForm(host: host, interval: refreshInterval) { newHost, interval in
+            PreferencesForm(host: host, interval: refreshInterval) { newHost, interval, account in
                 refreshInterval = interval
                 if host != newHost {
                     discovered = nil
@@ -473,8 +528,9 @@ private struct Overview: View {
                     restoreProjects()
                 }
                 settings = false
-                monitor.configure(host: newHost, interval: interval)
-                refresh()
+                prepareForChange()
+                monitor.configure(host: newHost, interval: interval, account: account)
+                if !service { refresh() }
             }
         }
         .onAppear {
@@ -486,19 +542,27 @@ private struct Overview: View {
                 restoreProjects()
                 snapshots.invalidate()
                 snapshots.restore(connection)
-                refresh()
+                if !service { refresh() }
             }
         }
         .onDisappear {
             monitor.windowOpen = false
+            if service { refreshes.cancel() }
             chiefs.existing(connection)?.detach()
             if let projectKeyMonitor { NSEvent.removeMonitor(projectKeyMonitor) }
             projectKeyMonitor = nil
         }
+        .onReceive(monitor.batches) { apply($0) }
+        .onReceive(monitor.disconnections) { failure in
+            refreshes.cancel()
+            snapshots.invalidate()
+            discoveryError = transport.problem == nil ? failure : nil
+            pendingRefresh = false
+        }
         .task(id: nextRefresh) { [nextRefresh] in await autoRefresh(at: nextRefresh) }
         .task(id: nextBackground) { [nextBackground] in await refreshBackground(nextBackground) }
-        .task(id: connection) { [connection] in
-            guard !connection.host.isEmpty, !connection.instance.isEmpty else { return }
+        .task(id: service ? nil : connection) { [connection] in
+            guard !service, !connection.host.isEmpty, !connection.instance.isEmpty else { return }
             await refreshes.pollHeartbeats { await heartbeat(connection) }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
@@ -509,10 +573,22 @@ private struct Overview: View {
             snapshots.invalidate()
             connectionChange += 1
             chiefs.existing(connection)?.wake()
-            if !host.isEmpty { refresh() }
+            if !host.isEmpty && !service { refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard service, ready else { return }
+            connectionChange += 1
+            refresh(discoverProjects: false, views: false)
+        }
+        .onChange(of: refreshes.idleSince) {
+            if pendingRefresh, !refreshes.loading, ready {
+                pendingRefresh = false
+                refresh(discoverProjects: false, views: false)
+            }
         }
         .onChange(of: monitor.networkChange) {
             chiefs.existing(connection)?.wake()
+            guard !service else { return }
             if !instance.isEmpty {
                 refreshes.checkHeartbeat { [connection] in await heartbeat(connection) }
             } else if !host.isEmpty, !refreshes.loading {
@@ -523,6 +599,49 @@ private struct Overview: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)) { _ in
             DispatchQueue.main.async { openBanner() }
         }
+    }
+
+    private func prepareForChange() {
+        refreshes.cancel()
+        snapshots.invalidate()
+        pendingRefresh = false
+        serviceBackground = PendingSnapshots()
+        error = nil
+        heartbeatError = nil
+        discoveryError = nil
+        connectionChange += 1
+        mergesRefresh += 1
+    }
+
+    // Called only for the open workspace. Inbox and its stream outlive the window.
+    private func apply(_ batch: UpdateCheckpoint.Batch) {
+        discoveryError = nil
+        discovered = batch.names
+        snapshots.keepProjects(batch.names, on: host)
+        serviceBackground.keep(batch.names)
+        for name in batch.resets {
+            let project = Connection(host: host, instance: name)
+            serviceBackground.remove(project)
+            snapshots.remove(project)
+            wikiCache.remove(project)
+            workspace[project].backToList()
+            if openedMerge?.connection == project { openedMerge = nil }
+            if project == connection { refreshes.cancel() }
+            resetViews[project, default: 0] += 1
+        }
+        let switchProject = !batch.names.contains(instance)
+        if switchProject { select(batch.names.first ?? "") }
+        for name in batch.changed where name != instance {
+            serviceBackground.enqueue(Connection(host: host, instance: name))
+        }
+        if view == .merges {
+            for name in batch.changed { mergeChanges[Connection(host: host, instance: name), default: 0] += 1 }
+        }
+        guard !instance.isEmpty, switchProject || batch.changed.contains(instance) else { return }
+        snapshots.invalidate()
+        connectionChange += 1
+        if refreshes.loading { pendingRefresh = true }
+        else { refresh(discoverProjects: false, views: false) }
     }
 
     private func heartbeat(_ selected: Connection) async {
@@ -559,6 +678,15 @@ private struct Overview: View {
 
     private var nextRefresh: ContinuousClock.Instant? {
         guard !host.isEmpty else { return nil }
+        if service {
+            guard ready, let idle = refreshes.idleSince else { return nil }
+            if hasReadError || (view == .work && snapshot?.hasActiveRun == true) { return idle + .seconds(15) }
+            if view == .work, let saved = snapshots[connection],
+               let expiry = saved.value.override_expires_at.flatMap(snapshotDate) {
+                return idle + .seconds(max(15, expiry.timeIntervalSince(saved.fetchedAt) + 1))
+            }
+            return nil
+        }
         return refreshes.idleSince?.advanced(by: .seconds(hasReadError ? 15 : refreshInterval.rawValue))
     }
 
@@ -566,11 +694,12 @@ private struct Overview: View {
         guard let deadline else { return }
         do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
         guard deadline == nextRefresh else { return }
-        refresh()
+        refresh(discoverProjects: !service, views: !service)
     }
 
     private var nextBackground: BackgroundSnapshot? {
-        snapshots.nextBackground(for: connection, projects: discovered ?? [], interval: .seconds(refreshInterval.rawValue))
+        if service { return ready ? serviceBackground.next : nil }
+        return snapshots.nextBackground(for: connection, projects: discovered ?? [], interval: .seconds(refreshInterval.rawValue))
     }
 
     @MainActor
@@ -580,11 +709,12 @@ private struct Overview: View {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
         }
         guard !Task.isCancelled, request == nextBackground else { return }
+        let revision = serviceBackground.revision(request.connection)
         let next = try? await refreshes.snapshot(for: request.connection, background: true,
                                                 selectedPacket: workspace[request.connection].packetID)
         guard !Task.isCancelled, request == nextBackground else { return }
-        // A failed attempt keeps the cached snapshot and uses the regular interval.
         let saved = snapshots.record(next, for: request.connection, background: true)
+        if let revision { serviceBackground.finish(request.connection, revision: revision, saved: saved) }
         inbox.snapshot(saved ? next : nil, for: request.connection)
     }
 
@@ -597,27 +727,32 @@ private struct Overview: View {
     @ViewBuilder
     private var content: some View {
         if view == .settings {
-            ProjectSettings(connection: connection, connectionChange: connectionChange, drafts: $settingsDrafts) { [connection] in
+            ProjectSettings(connection: connection, connectionChange: connectionChange, ready: ready,
+                            serviceFailure: service ? discoveryError : nil, reconnect: monitor.reconnect,
+                            drafts: $settingsDrafts) { [connection] in
                 if connection == self.connection {
                     snapshots.invalidate()
                     refresh(discoverProjects: false)
                 }
             }
+            .id(resetViews[connection])
         } else if view == .merges {
             MergesView(selected: connection, projects: projects, discoveryError: discoveryError,
-                       refresh: mergesRefresh, currentOnly: $mergesCurrentOnly, reveal: $mergeReveal) { item in
+                       ready: ready, reconnect: monitor.reconnect, refresh: mergesRefresh, changes: mergeChanges,
+                       currentOnly: $mergesCurrentOnly, reveal: $mergeReveal) { item in
                 openedMerge = item
                 item.open(in: &workspace)
                 if item.connection != connection { select(item.connection.instance) }
                 refresh(discoverProjects: false)
             }
+            .id(resetViews.values.reduce(0, +))
         } else if let id = missingPacket, let item = openedMerge, item.connection == connection,
                   id == item.entry.packet_id {
             ArchivedMerge(item: item) { workspace[connection].backToList() }
         } else if view == .inbox {
             InboxView(model: inbox, reveal: $reveal, currentOnly: $inboxCurrentOnly,
-                      selected: connection, projects: projects, discovered: discovered != nil,
-                      discoveryError: discoveryError) { target, id, source in
+                      selected: connection, projects: projects, discovered: ready && discovered != nil,
+                      discoveryError: discoveryError, ready: ready, reconnect: monitor.reconnect) { target, id, source in
                 workspace[target].openPacket(id, source: source)
                 if target != connection { select(target.instance) }
                 // The notice can arrive ahead of the snapshot, even on the selected project.
@@ -629,7 +764,7 @@ private struct Overview: View {
                 chat.discuss("Let’s discuss hand-in " + id + ".")
             }
         } else if view == .wiki, snapshot?.includedWiki == nil {
-            WikiTab(connection: connection, sequence: snapshot?.wiki_seq, unreachable: unreachable,
+            WikiTab(connection: connection, sequence: snapshot?.wiki_seq, ready: ready, unreachable: unreachable,
                     snapshotError: readError, retrySnapshot: { refresh() }, cache: wikiCache)
         } else if let snapshot {
             switch view {
@@ -658,8 +793,10 @@ private struct Overview: View {
 
     private var placeholder: some View {
         Group {
-            if refreshes.loading {
+            if refreshes.loading || (transport.active && !ready && readError == nil) {
                 ProgressView("Connecting…")
+            } else if transport.problem != nil {
+                Text("No saved view available.").foregroundStyle(.secondary)
             } else if readError != nil {
                 Button("Retry") { refresh() }
             } else {
@@ -674,7 +811,7 @@ private struct Overview: View {
             TimelineView(.periodic(from: start, by: 1)) { tick in
                 let seconds = Int(tick.date.timeIntervalSince(start))
                 if seconds >= 5 {
-                    Text("Waiting for SSH · \(seconds)s").foregroundStyle(.orange)
+                    Text("Waiting for \(service ? "the service" : "SSH") · \(seconds)s").foregroundStyle(.orange)
                 }
             }
             .font(.caption).monospacedDigit()
@@ -794,16 +931,23 @@ private struct Overview: View {
         error = nil
         heartbeatError = nil
         instance = project
+        serviceBackground.remove(connection)
         snapshots.invalidate()
         snapshots.restore(Connection(host: host, instance: project))
     }
 
     @MainActor
-    private func refresh(discoverProjects: Bool = true) {
-        if view == .merges { mergesRefresh += 1 }
+    private func refresh(discoverProjects: Bool = true, views: Bool = true) {
+        if service && !ready {
+            if discoverProjects && transport.active { monitor.reconnect() }
+            return
+        }
+        if views && view == .merges { mergesRefresh += 1 }
+        if service && discoverProjects { connectionChange += 1 }
+        pendingRefresh = false
         let discoveryHost = connection
         refreshes.run {
-            if discoverProjects || discovered == nil {
+            if !service && (discoverProjects || discovered == nil) {
                 do {
                     let names = try await discoveryHost.instances()
                     guard !Task.isCancelled else { return }
@@ -821,7 +965,7 @@ private struct Overview: View {
             }
             guard !instance.isEmpty else { return }
             let selected = connection
-            inbox.refresh(selected)
+            if !service || discoverProjects { inbox.refresh(selected) }
             do {
                 let next = try await refreshes.snapshot(for: selected, selectedPacket: workspace[selected].packetID)
                 guard !Task.isCancelled, selected == connection else { return }
@@ -909,7 +1053,7 @@ private struct DecisionConfirmation: View {
                 dismiss()
             } catch {
                 self.error = error is TransportFailure
-                    ? "The mini didn’t confirm the decision. Check the packet before trying again."
+                    ? ReadTransport.shared.actionWarning + "The mini didn’t confirm the decision. Check the packet before trying again."
                     : error.localizedDescription
             }
             submitting = false
@@ -923,20 +1067,62 @@ private struct PreferencesForm: View {
     @ViewState var interval: RefreshInterval
     @ViewState private var enabled = Set(BannerKind.allCases.filter { $0.enabled() })
     @ViewState private var denied = false
-    let save: (String, RefreshInterval) -> Void
+    @ObservedObject private var transport = ReadTransport.shared
+    @ViewState private var account = ServiceAccount()
+    @ViewState private var address = ""
+    @ViewState private var code = ""
+    @ViewState private var busy = false
+    @ViewState private var error: String?
+    private var selected: String { host.trimmingCharacters(in: .whitespaces) }
+    private var canPair: Bool {
+        account.deviceID == nil || account.revoked || (transport.host == selected && transport.problem != nil)
+    }
+    let save: (String, RefreshInterval, ServiceAccount) -> Void
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Preferences").font(.title2)
+            HStack {
+                Text("Preferences").font(.title2)
+                Spacer()
+                Text(transport.problem != nil ? "Service reads paused" :
+                     transport.enabled ? "Reading via client service" : "Reading via SSH").foregroundStyle(.secondary)
+            }
             Form {
                 TextField("SSH host", text: $host, prompt: Text("user@mini or SSH alias"))
-                Picker("Auto-refresh", selection: $interval) {
-                    ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
+                if account.deviceID != nil || account.revoked {
+                    Picker("Read using", selection: $account.enabled) {
+                        Text("Client service").tag(true)
+                        Text("SSH").tag(false)
+                    }.pickerStyle(.segmented)
                 }
+                if canPair {
+                    TextField("Service address", text: $address, prompt: Text("https://mini.example.ts.net"))
+                        .disabled(account.deviceID != nil || (!account.address.isEmpty && account.miniID == nil))
+                    SecureField("One-use code", text: $code)
+                }
+                if account.deviceID != nil {
+                    HStack {
+                        if !canPair { Text(verbatim: account.address).lineLimit(1).truncationMode(.middle) }
+                        if transport.host == selected, transport.problem == .keychain {
+                            Button("Retry Keychain") { account.enabled = true; apply(account) }
+                        }
+                        Button("Sign Out") { authenticate(pair: false) }
+                    }
+                }
+                Picker("SSH auto-refresh", selection: $interval) {
+                    ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
+                }.disabled(account.enabled)
+            }
+            Text(canPair ? "Run sm client pair Laptop on this SSH host. Signing in links its saved projects to this address. Changes and Chief still use SSH." :
+                 "Changes and Chief use SSH. Sign Out removes the Keychain item and switches reads to SSH.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let message = error ?? (transport.host == selected ? transport.problem?.errorDescription : nil) {
+                Text(message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             Text("Banners for all projects").font(.headline)
-            Text("Only while the app is running, even with the window closed. Allow one refresh interval (\(interval.label)) plus read time. Merges wait 20 seconds for grouping. Older minis need an open window for extra Work problems.")
+            Text(account.enabled ? "While the app runs, the update stream follows every project, even with the window closed. Merges wait 20 seconds for grouping." :
+                 "Only while the app is running, even with the window closed. Allow one refresh interval (\(interval.label)) plus read time. Merges wait 20 seconds for grouping. Older minis need an open window for extra Work problems.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if denied {
                 Label("Notifications denied. Allow Shape Manipulator in System Settings → Notifications.",
@@ -954,19 +1140,46 @@ private struct PreferencesForm: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Apply") {
-                    for kind in BannerKind.allCases {
-                        UserDefaults.standard.set(enabled.contains(kind), forKey: kind.preferenceKey)
-                    }
-                    save(host.trimmingCharacters(in: .whitespaces), interval)
-                }
-                    .keyboardShortcut(.defaultAction).disabled(host.trimmingCharacters(in: .whitespaces).isEmpty)
+                if busy { ProgressView().controlSize(.small) }
+                Button(code.isEmpty ? "Apply" : "Sign In") {
+                    if code.isEmpty { apply(account) } else { authenticate(pair: true) }
+                }.keyboardShortcut(.defaultAction).disabled(selected.isEmpty || (!code.isEmpty && address.isEmpty))
             }
         }.padding(24).frame(width: 525)
+            .disabled(busy).interactiveDismissDisabled(busy)
+            .onChange(of: selected, initial: true) {
+                account = ServiceAccount.load(selected)
+                address = account.address
+                code = ""
+                error = nil
+            }
             .task { await checkAuthorization() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await checkAuthorization() }
             }
+    }
+
+    private func apply(_ choice: ServiceAccount) {
+        for kind in BannerKind.allCases {
+            UserDefaults.standard.set(enabled.contains(kind), forKey: kind.preferenceKey)
+        }
+        save(selected, interval, choice)
+    }
+
+    private func authenticate(pair: Bool) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task { @MainActor in
+            defer { busy = false; code = "" }
+            do {
+                let choice = pair ? try await transport.signIn(host: selected, address: address, code: code)
+                                  : try await transport.signOut(host: selected)
+                apply(choice)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 
     private func checkAuthorization() async {
@@ -1660,14 +1873,17 @@ private struct MergesView: View {
     let selected: Connection
     let projects: [String]
     let discoveryError: ReadFailure?
+    let ready: Bool
+    let reconnect: () -> Void
     let refresh: Int
+    let changes: [Connection: Int]
     @Binding var currentOnly: Bool
     @Binding var reveal: MergeItem.ID?
     let open: (MergeItem) -> Void
     @StateObject private var model = MergesModel()
     @ViewState private var retry = 0
     @ViewState private var olderPage = 0
-    @ViewState private var lastRequest = 0
+    @ViewState private var lastRequest: [Connection: Int] = [:]
 
     var body: some View {
         let connections = InboxModel.connections(selected: selected, projects: projects, currentOnly: currentOnly)
@@ -1687,14 +1903,15 @@ private struct MergesView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if let discoveryError { ReadProblem(failure: discoveryError, saved: !projects.isEmpty) }
+                        if ready, let discoveryError { ReadProblem(failure: discoveryError, saved: !projects.isEmpty) }
                         ForEach(connections, id: \.self) { connection in
                             ProjectReadStatus(connection: connection, saved: model.saved[connection] != nil,
-                                              updated: model.saved[connection]?.fetchedAt, failure: model.errors[connection]) {
-                                retry += 1
+                                              updated: model.saved[connection]?.fetchedAt,
+                                              failure: ready ? model.errors[connection] : discoveryError) {
+                                if ready { retry += 1 } else { reconnect() }
                             }
                         }
-                        if days.isEmpty && connections.allSatisfy({ model.live.contains($0) }) {
+                        if ready && days.isEmpty && connections.allSatisfy({ model.live.contains($0) }) {
                             Text("No merges yet.").foregroundStyle(.secondary).padding(.vertical)
                         }
                         ForEach(days) { day in
@@ -1702,7 +1919,7 @@ private struct MergesView: View {
                                 ForEach(day.items) { item in
                                     VStack(alignment: .leading, spacing: 10) {
                                         Button { open(item) } label: {
-                                            MergeText(item: item, live: model.live.contains(item.connection))
+                                            MergeText(item: item, live: ready && model.live.contains(item.connection))
                                                 .contentShape(Rectangle())
                                         }.buttonStyle(.plain)
                                         MergeSuggestion(entry: item.entry)
@@ -1723,7 +1940,7 @@ private struct MergesView: View {
                         }
                         if connections.contains(where: { model.saved[$0]?.value.hasMore == true }) {
                             Button("Load older merges") { olderPage += 1 }
-                                .disabled(!model.loading.isEmpty).padding(.vertical, 16)
+                                .disabled(!ready || !model.loading.isEmpty).padding(.vertical, 16)
                         }
                     }
                     .frame(maxWidth: 740, alignment: .leading).padding(.horizontal, 20)
@@ -1736,25 +1953,23 @@ private struct MergesView: View {
                 }
             }
         }
-        .task(id: Request(connections: connections, refresh: refresh, retry: retry, olderPage: olderPage)) {
-            let loadOlder = olderPage != lastRequest
-            lastRequest = olderPage
-            await withTaskGroup(of: Void.self) { group in
-                for connection in connections {
+        // Keep reads active when their status rows scroll out of the lazy stack.
+        .background {
+            ForEach(connections, id: \.self) { connection in
+                Color.clear.task(id: [ready ? 1 : 0, changes[connection] ?? 0, refresh, retry, olderPage]) {
+                    model.restore(connection)
+                    guard ready else { return }
+                    let older = olderPage != (lastRequest[connection] ?? 0)
+                    lastRequest[connection] = olderPage
                     let target = reveal?.connection == connection ? reveal?.seq : nil
-                    group.addTask { [model, loadOlder] in
-                        await model.refresh(connection, older: loadOlder, reveal: target)
+                    await model.refresh(connection, older: older, reveal: target)
+                    while !Task.isCancelled, ReadTransport.shared.active, !older, model.errors[connection] != nil {
+                        do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                        await model.refresh(connection, reveal: target)
                     }
                 }
             }
         }
-    }
-
-    private struct Request: Equatable {
-        let connections: [Connection]
-        let refresh: Int
-        let retry: Int
-        let olderPage: Int
     }
 }
 
@@ -1822,6 +2037,8 @@ private struct InboxView: View {
     let projects: [String]
     let discovered: Bool
     let discoveryError: ReadFailure?
+    let ready: Bool
+    let reconnect: () -> Void
     let open: (Connection, String, Packet?) -> Void
     let discuss: (Connection, String) -> Void
     @ViewState private var reviewing: HandinReview?
@@ -1851,13 +2068,14 @@ private struct InboxView: View {
             }.padding(.horizontal)
             ScrollViewReader { proxy in
                 List(selection: $selection) {
-                    if let discoveryError {
+                    if ready, let discoveryError {
                         ReadProblem(failure: discoveryError, saved: !projects.isEmpty).selectionDisabled()
                     }
                     ForEach(connections, id: \.self) { connection in
                         ProjectReadStatus(connection: connection, saved: model.hasSavedRead(connection),
-                                          updated: model.fetchedAt(connection), failure: model.errors[connection]) {
-                            model.refresh(connection)
+                                          updated: model.fetchedAt(connection),
+                                          failure: ready ? model.errors[connection] : discoveryError) {
+                            if ready { model.refresh(connection) } else { reconnect() }
                         }.selectionDisabled()
                     }
                     if !waiting.isEmpty {
@@ -2047,6 +2265,9 @@ private struct HandinSheet: View {
             if let result = review.outcome {
                 Label(message(result), systemImage: "checkmark.circle")
             } else {
+                if review.sshFailure {
+                    Text("Changes still need SSH. Check the SSH host and connection.").foregroundStyle(.orange)
+                }
                 if review.uncertain {
                     Text("Result uncertain. The mini didn’t confirm the action. It won’t be sent again automatically.")
                         .foregroundStyle(.orange)
@@ -2271,6 +2492,7 @@ struct BacklogView: View {
 private struct WikiTab: View {
     let connection: Connection
     let sequence: Int?
+    let ready: Bool
     let unreachable: Bool
     let snapshotError: ReadFailure?
     let retrySnapshot: () -> Void
@@ -2287,16 +2509,16 @@ private struct WikiTab: View {
             } else if let detail = error ?? snapshotError {
                 ReadProblem(failure: detail)
                 Button("Retry Wiki") {
-                    if sequence == nil { retrySnapshot() } else { attempt += 1 }
+                    if !ready || sequence == nil { retrySnapshot() } else { attempt += 1 }
                 }
             } else {
                 ProgressView("Loading wiki…")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: [sequence, attempt]) {
+        .task(id: [sequence, attempt, ready ? 1 : 0]) {
             cache.restore(connection)
-            guard let sequence else { return }
+            guard ready, let sequence else { return }
             while !Task.isCancelled {
                 do {
                     try await cache.load(for: connection, at: sequence) { try await connection.readWiki() }
@@ -2305,6 +2527,7 @@ private struct WikiTab: View {
                 } catch {
                     guard !Task.isCancelled else { return }
                     self.error = ReadFailure(error, operation: "Wiki")
+                    if ReadTransport.shared.problem != nil { return }
                     try? await Task.sleep(for: .seconds(15))
                 }
             }

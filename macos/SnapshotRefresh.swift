@@ -6,6 +6,45 @@ struct BackgroundSnapshot: Equatable {
     let deadline: ContinuousClock.Instant?
 }
 
+// Keep a stable task ID while a background read runs. If another change
+// arrives, give that project one more turn behind the others.
+struct PendingSnapshots {
+    private struct Entry {
+        var due: ContinuousClock.Instant
+        var revision = 0
+    }
+    private var pending: [Connection: Entry] = [:]
+
+    mutating func keep(_ projects: [String]) {
+        let names = Set(projects)
+        pending = pending.filter { names.contains($0.key.instance) }
+    }
+
+    mutating func remove(_ connection: Connection) { pending[connection] = nil }
+
+    mutating func enqueue(_ connection: Connection, at now: ContinuousClock.Instant = .now) {
+        var entry = pending[connection] ?? Entry(due: now)
+        entry.due = min(now, entry.due)
+        entry.revision += 1
+        pending[connection] = entry
+    }
+
+    var next: BackgroundSnapshot? {
+        pending.min { $0.value.due < $1.value.due }.map {
+            BackgroundSnapshot(connection: $0.key, deadline: $0.value.due)
+        }
+    }
+
+    func revision(_ connection: Connection) -> Int? { pending[connection]?.revision }
+
+    mutating func finish(_ connection: Connection, revision: Int, saved: Bool, at now: ContinuousClock.Instant = .now) {
+        guard let entry = pending[connection] else { return }
+        if entry.revision != revision { pending[connection]?.due = now }
+        else if saved { remove(connection) }
+        else { pending[connection]?.due = now + .seconds(15) }
+    }
+}
+
 struct LiveSnapshotCache {
     private let store: ReadStore
     private var entries: [Connection: SavedRead<Snapshot>] = [:]
@@ -88,6 +127,8 @@ final class WikiCache: ObservableObject {
         guard entries[connection] == nil else { return }
         entries[connection] = store.load(.wiki, for: connection, valid: { $0.wiki_seq >= 0 })
     }
+
+    func remove(_ connection: Connection) { entries[connection] = nil }
 
     func latest(_ connection: Connection) -> SavedRead<WikiSnapshot>? { entries[connection] }
 
@@ -225,6 +266,16 @@ final class SnapshotRefresh: ObservableObject {
             guard !Task.isCancelled else { return }
             checkHeartbeat(poll)
         }
+    }
+
+    func cancel() {
+        current?.cancel()
+        current = nil
+        snapshotStarted = nil
+        idleSince = .now
+        heartbeat?.cancel()
+        heartbeat = nil
+        heartbeatStarted = nil
     }
 
     func run(_ read: @escaping @MainActor () async -> Void) {
