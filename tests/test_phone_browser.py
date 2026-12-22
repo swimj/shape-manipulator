@@ -80,10 +80,10 @@ def mini_https(tmp_path, monkeypatch):
 
         async def app(scope, receive, send):
             async def reply(message):
-                if (scope.get("path", "").endswith("/decision") and message["type"] == "http.response.body"
+                if (scope.get("path", "").endswith(("/decision", "/chat/message")) and message["type"] == "http.response.body"
                         and (tmp_path / "discard").exists()):
                     (tmp_path / "discard").unlink()
-                    # Lose the JSON after the transaction committed.
+                    # Lose the JSON after the request committed.
                     return await send({**message, "body": b" " * len(message["body"])})
                 await send(message)
 
