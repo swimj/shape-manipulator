@@ -1585,14 +1585,57 @@ def test_terminal_attach_uses_latest_run_settings(sm_home, tmp_path, archive_cod
     # A reply claim clears the packet projection before Codex reports the next turn's settings.
     store.append("run_resumed", actor="dispatcher", subject=pid, payload={"run_id": "reply"})
 
-    result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
-                            capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
     roots = json.dumps([str(repo / ".git")] * 2)
-    assert result.stdout.splitlines() == [
-        str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
-        "-c", f"sandbox_workspace_write.writable_roots={roots}", *expected, "thread",
-    ]
+    for _ in range(2):  # Hand-off rejoins keep the explicit overrides.
+        result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == [
+            str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+            "-c", f"sandbox_workspace_write.writable_roots={roots}", *expected, "thread",
+        ]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_attached_first_join_and_rejoin_after_replay(sm_home, tmp_path, archive_codex, legacy):
+    from shape_manipulator import config
+    from shape_manipulator.overview import snapshot
+    from shape_manipulator.store import Store
+
+    cfg = config.load()
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    cfg.project["repo_path"] = str(repo)
+    cfg.implementer = {"model": "instance", "reasoning_effort": "low", "service_tier": "fast"}
+    (sm_home / "config.toml").write_text(config.render(cfg))
+    store = Store(cfg.db_path)
+    pid = "pkt_a1"
+    store.append("packet_proposed", actor="shaper", subject=pid, payload={"route": "complex"})
+    go = {"execution": "attached"}
+    if legacy:
+        go["route"] = "default"  # An explicit reset written by an older chief.
+    store.append("packet_go", actor="human:chief", subject=pid, payload=go)
+    settings = {} if legacy else {"model": "planned", "reasoning_effort": "high", "service_tier": "default"}
+    store.append("run_started", actor="dispatcher", subject=pid,
+                 payload={"run_id": "plan", "thread_id": "thread", "worktree": str(repo), **settings})
+    store.append("run_blocked", actor="dispatcher", subject=pid, payload={"stop_reason": "plan_ready"})
+    store.rebuild_index()
+    packet, = snapshot(cfg)["packets"]
+    assert packet["route"] == ("default" if legacy else "complex")
+    assert packet["model"] == settings.get("model")
+
+    roots = json.dumps([str(repo / ".git")] * 2)
+    base = [str(repo), "resume", "--no-daemon", "-c", "sandbox_workspace_write.network_access=true",
+            "-c", f"sandbox_workspace_write.writable_roots={roots}"]
+    first = (["-c", 'model="instance"', "-c", 'model_reasoning_effort="low"', "-c", 'service_tier="fast"']
+             if legacy else ["-c", 'model="planned"', "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="default"'])
+    for flags in (first, []):
+        result = subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid],
+                                capture_output=True, text=True, check=True)
+        assert result.stdout.splitlines() == [*base, *flags, "thread"]
+        store.rebuild_index()
+    assert len(store.events(kinds=["run_joined"])) == 2
+    assert store.verify() == []
 
 
 def test_terminal_attach_rejects_git_dir_outside_project(sm_home, tmp_path, archive_codex):

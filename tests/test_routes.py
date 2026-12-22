@@ -96,8 +96,8 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     event("packet_proposed", "old", day="01")
     event("run_started", "old", day="01")
     event("run_started", "old", resumed=True)
-    event("packet_proposed", "attached", execution="attached")
-    event("run_started", "attached")
+    event("packet_proposed", "attached", execution="attached", route="light")
+    event("run_started", "attached", applied_route="light", requested_implementer=choice, **choice)
     event("packet_proposed", "unstarted")
 
     command = ["-i", "demo", "routes", "--since", "2026-12-02"]

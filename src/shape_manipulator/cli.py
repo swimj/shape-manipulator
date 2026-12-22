@@ -1744,15 +1744,23 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     return 0
 
 
-def _codex_resume_settings(cfg: config.Config, store: Store, packet_id: str) -> list[str]:
+def _codex_resume_settings(cfg: config.Config, store: Store, packet: dict) -> list[str]:
     from .implementer import recorded_settings
 
-    settings = recorded_settings(store, packet_id) or config.ImplementerSettings(cfg.implementer).values
+    attached = packet["execution"] == "attached"
+    # Read under the join lock in case another terminal joined while we waited.
+    # Codex also restores the planning settings if the first client failed to open
+    # after run_joined. Reapplying them here would undo a later /model choice.
+    if attached and store.query_one("SELECT 1 FROM packets WHERE id=? AND joined", (packet["id"],)):
+        return []
+    recorded = recorded_settings(store, packet["id"])
+    settings = recorded or config.ImplementerSettings(cfg.implementer).values
+    use_recorded_tier = attached and "service_tier" in recorded
 
     args = []
     for key in config.IMPLEMENTER_KEYS:
         value = settings.get(key)
-        if not value or (key == "service_tier" and value == "default"):
+        if not value or (key == "service_tier" and value == "default" and not use_recorded_tier):
             continue
         cli_key = "model_reasoning_effort" if key == "reasoning_effort" else key
         args.extend(["-c", f"{cli_key}={tomlkit.item(value).as_string()}"])
@@ -1792,7 +1800,7 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[s
             argv = implementer.app_server_argv(cfg)
             codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
         with store.transaction():
-            resume_argv.extend(_codex_resume_settings(cfg, store, packet["id"]))
+            resume_argv.extend(_codex_resume_settings(cfg, store, packet))
             resume_argv.append(thread_id)
             held_lane = holds_handoff_lane(store, packet["id"])
             store.append("run_joined", actor="human:attach", subject=packet["id"], payload={"thread_id": thread_id})
