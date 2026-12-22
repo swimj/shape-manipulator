@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from uuid import uuid4
 
 import pytest
 from starlette.testclient import TestClient
@@ -113,6 +114,7 @@ def test_cross_site_requests_cannot_read_pair_or_change(phone):
     registry = client_store.ClientStore()
     device, _, _ = pair(phone)
     assert registry.set_write(device, True)
+    assert registry.set_chat(device, True)
     code = registry.pair("Unused")
     base = dict(phone.headers)
     phone.headers.clear()
@@ -131,10 +133,11 @@ def test_cross_site_requests_cannot_read_pair_or_change(phone):
         [*same.items(), ("host", HOST), ("host", HOST)],
     ]
     for headers in bad:
-        for path in ("projects", "projects/alpha/work", "updates"):
+        for path in ("projects", "projects/alpha/work", "updates", "projects/alpha/chat"):
             response = phone.get(path, headers=headers)
             assert response.status_code == 403 and "access-control-allow-origin" not in response.headers
-    for path, body in (("pair", {"code": code}), ("sign-out", {}), (DECIDE, GO)):
+    for path, body in (("pair", {"code": code}), ("sign-out", {}), (DECIDE, GO),
+                       ("projects/alpha/chat/attach", {"mode": "start"})):
         for headers in [*bad, base]:  # Even a same-origin POST with missing Origin fails closed.
             assert phone.post(path, json=body, headers=headers).status_code == 403
         for mime in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data"):
@@ -150,6 +153,45 @@ def test_cross_site_requests_cannot_read_pair_or_change(phone):
     assert registry.exchange(code)
     assert phone.get("projects", headers=base).status_code == 200  # Browser GET without Origin.
     assert phone.get("projects/alpha/packets/pkt_open", headers=same).json()["state"] == "proposed"
+
+
+def test_phone_chat_grant_and_receipt_only_retry(phone, monkeypatch):
+    from shape_manipulator import client_chat
+
+    device, _, _ = pair(phone)
+    registry = client_store.ClientStore()
+    path = "projects/alpha/chat"
+    phone.headers["origin"] = ORIGIN
+    assert not phone.get("projects").json()["can_chat"]
+    assert phone.get(path).json() == {"error": "chat_forbidden"}
+    assert phone.post(path + "/attach", json={"mode": "start"}).status_code == 403
+    assert registry.set_chat(device, True)
+    access = phone.get("projects").json()
+    assert access["can_chat"] and not access["can_write"]
+    assert phone.get(path).json() == {"type": "status", "running": False}
+    assert phone.post(path + "/attach", json={}, headers={"X-Sm-Device": "other"}).status_code == 401
+    replay = {"X-Sm-Replay": "1"}
+    assert phone.post(path + "/attach", json={"mode": "start"}, headers=replay).status_code == 400
+    sent = []
+
+    async def deliver(self, frame, payload):
+        sent.append(frame)
+        return {"outcome": "delivered"}
+
+    monkeypatch.setattr(client_chat.Chat, "exchange", deliver)
+    data = {"stream": str(uuid4()), "lease": str(uuid4()), "request_id": "missed", "text": "hello"}
+    send = path + "/message"
+    missed = phone.post(send, json=data, headers=replay)
+    assert missed.status_code == 409 and missed.json() == {"error": "request_not_received"}
+    assert phone.post(send, json=data).json() == missed.json()
+    assert not sent
+    data["request_id"] = "received"
+    assert phone.post(send, json=data).json() == {"delivered": True}
+    assert phone.post(send, json=data, headers=replay).json() == {"delivered": True}
+    assert len(sent) == 1
+    assert registry.set_chat(device, False)
+    assert phone.post(send, json=data, headers=replay).status_code == 403
+    assert phone.get("projects/alpha/work").status_code == 200
 
 
 def test_current_work_and_full_text(phone, mini):

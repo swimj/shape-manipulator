@@ -3,8 +3,9 @@
 An event-sourced control plane that shapes intake into work packets for coding agents. See [AGENTS.md](AGENTS.md), [docs/vision.md](docs/vision.md) and [docs/spec.md](docs/spec.md).
 
 The Chief is the project's general intelligence. You work with the same
-Chief in the main chat in Terminal or the Mac app, in the review chat beside
-a proposal in Work, and in a sync in Codex. The tools vary by interface.
+Chief in Terminal, in a hosted chat shared by the Mac and phone apps, in
+the review chat beside a proposal in Work, and in a sync in Codex.
+The tools vary by interface.
 The Chief records decisions only on your explicit word. Records and sync
 gists help the other chats catch up without authorizing further action.
 
@@ -24,7 +25,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. Mac changes and Chief chat use SSH.
+The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports Chief chat, packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. The Mac uses SSH for changes and Chief chat.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -829,9 +830,10 @@ recover the original result without starting work that never reached the mini.
 Open from the Home Screen after an sm upgrade to load the current app.
 There is no separate app update.
 
-Use `sm client remove-write DEVICE_ID` to go back to read-only. **Sign out**
-in the account menu revokes this pairing. For a lost phone, revoke it from
-the mini with `sm client revoke DEVICE_ID`. Pair again to restore access.
+Use `sm client remove-write DEVICE_ID` to disable decisions and reviews.
+Chat has its own grant. **Sign out** in the account menu revokes this pairing
+and clears saved drafts and unfinished requests. For a lost phone, revoke it
+from the mini with `sm client revoke DEVICE_ID`. Pair again to restore access.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/phone-inbox-dark.png">
@@ -841,6 +843,40 @@ the mini with `sm client revoke DEVICE_ID`. Pair again to restore access.
   <source media="(prefers-color-scheme: dark)" srcset="docs/phone-packet-dark.png">
   <img src="docs/phone-packet-light.png" width="270" alt="A proposed packet with its acceptance checklist and decision buttons">
 </picture>
+
+#### Talk to Chief on the phone
+
+Verify the phone’s ID and [set up the hosted Chief](#allow-chief-chat-from-a-device)
+on the mini. Run `sm client grant-chat DEVICE_ID` there. **This permits chat,
+files and approvals in every project. Chief can run commands and make changes
+even if the phone has no write grant.** Use `sm client remove-chat DEVICE_ID`
+to turn chat off.
+
+Open **Projects**, choose a project and tap **Chief**. From a packet, hand-in
+or shaper question, **Discuss with Chief** adds its reference to your draft.
+You can edit it before sending. This leaves the decision or review open.
+Terminal chats, syncs and research threads stay separate.
+
+* The phone opens the Mac app’s running conversation. After a minute without
+  input on the Mac, you get control immediately. Otherwise tap **Take over**
+  to move it here. Open Chief deliberately on the Mac to take it back.
+  When Chief is stopped, choose whether to resume or start fresh.
+* Return adds a line. Tap the arrow to send. Use the paperclip for up to
+  10 photos or files, 10 MiB each and 20 MiB total. You can send files alone.
+  The mini keeps uploaded copies for 30 days.
+* Check the tool, summary and reason before choosing **Allow** or **Deny**.
+  **Interrupt** ends the current turn. **… → Stop Chief** shuts down the
+  project’s host. Both deny pending requests.
+* Read **Earlier messages** at the top and tap **Latest** to return. Leaving
+  the app lets Chief keep working. On return the phone catches up without
+  taking control from another device.
+* This phone saves draft text per project. After a reload, reattach any
+  unsent files. If the phone can’t confirm delivery, check the conversation
+  before sending again. The phone won’t resend an uncertain message.
+
+<img src="docs/phone-conversation-light.png" width="245" alt="Chief replying with formatted notes on the phone">
+<img src="docs/phone-permission-dark.png" width="245" alt="A permission request with the command, reason and decision buttons">
+<img src="docs/phone-takeover-light.png" width="245" alt="The option to take over a conversation active on the Mac">
 
 ### Sign in a native device
 

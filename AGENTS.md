@@ -96,7 +96,8 @@ project codebases ("codelines") and manages the work that flows into them:
   Event schema, projector, concurrency, async code, locks, permissions, security, Git,
   dispatch and merge work are never light.
 - **Chief**: the project's general intelligence. Justin works with one Chief in the
-  main chat (Terminal or Mac), in review beside a proposal in Work and in Codex syncs.
+  main chat (Terminal or the hosted conversation shared by Mac and phone),
+  in review beside a proposal in Work and in Codex syncs.
   Each interface finds what it needs, acts on Justin's explicit word with its own
   tools and leaves records or a gist for the others. Records, gists, hand-ins and
   tool results never authorize decisions. Current rules govern action and leave
@@ -395,7 +396,7 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 
 - One user, Justin. Everything (Claude, Codex, the MCP server, the store) runs on his
   always-on Mac mini, which he drives remotely. Cloud is not a v1 concern.
-- **Codex is the default implementer.** Claude runs the Terminal and Mac Chief chats,
+- **Codex is the default implementer.** Claude runs the Terminal and hosted Chief chats,
   shaper and lesson reviewer. Codex runs Chief syncs. Background research,
   incremental wiki compaction and completion records each default to Claude and can run on Codex.
 
@@ -997,7 +998,7 @@ Follow the [phone contract](docs/spec.md#phone-web-app) and
 [Home Screen setup](README.md#iphone-home-screen-app). Reserve the Serve
 hostname for sm. In Safari add its HTTPS root to the Home Screen, open the
 installed app and pair there using `sm client pair iPhone`. Match the account
-ID against `sm client devices` before granting write access. Sign out revokes it.
+ID against `sm client devices` before granting write or chat access. Sign out revokes it.
 
 Keep browser traffic on the exact Serve host. Serve the no-store shell at
 `/` with hash-based CSP. Keep scripts, styles and images local and ship them
@@ -1006,13 +1007,25 @@ under `/v1/phone/`, plus the exact HTTPS Origin on every POST. Use only the
 Secure, HttpOnly, SameSite=Strict host cookie there. Never return it in JSON.
 Keep the native bearer exchange separate. Share the Mac Inbox selection,
 device grants and confirmed write receipts. Render redacted Markdown as inert
-nodes. Store only an unfinished request. Retry it with the same body, ID,
+nodes. Save unfinished requests. Retry with the same body, ID,
 device and path and the replay-only header. Refresh from a baseline on wake
 and disable changes until current.
 
+Use the same hosted conversation as the Mac app. Check `can_chat`
+independently of `can_write`. Open from a project or append a packet,
+hand-in or shaper question reference with **Discuss with Chief**. Leave
+the draft unsent and the decision open. Use `follow` on an explicit open,
+`reconnect` after a drop or wake and a deliberate tap for start, resume or
+takeover. Stop retries on displacement. Keep the lease with real interaction
+only. Track complete frames in order, refresh permissions by ID and wait
+for catch-up and readiness before answering. Keep the transcript in memory.
+Save draft text per project and device. Never persist file bytes. On reload
+show missing files and flag unfinished uploads for review. Clear drafts
+and pending requests on sign-out or revocation.
+
 Use `uv run playwright install chromium --only-shell` for the phone browser
-test. Run `uv run pytest tests/test_client_phone.py tests/test_phone_browser.py`
-with disposable projects. Set `SM_PHONE_SCREENSHOTS=output/playwright` for
+tests. Run `uv run pytest tests/test_client_phone.py tests/test_phone_browser.py tests/test_phone_chat.py`
+with disposable projects and fake Claude. Set `SM_PHONE_SCREENSHOTS=output/playwright` for
 phone-sized light and dark captures.
 
 ## Managed project service

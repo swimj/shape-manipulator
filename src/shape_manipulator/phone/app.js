@@ -10,6 +10,8 @@ let message = "", busy = false, signedOut = false;
 
 function signIn(text = "") {
   stop();
+  leaveChat();
+  drafts.clear();
   sheet.replaceChildren();
   signedOut = true;
   device = null;
@@ -62,7 +64,7 @@ async function signOut() {
   draw();
   try {
     await request("sign-out", { body: "{}", headers: { "X-Sm-Device": id } });
-    forget(id);
+    clearDeviceData();
     signIn("Signed out.");
   } catch (e) {
     if (e.status === 401) expired();
@@ -73,18 +75,23 @@ async function signOut() {
   }
 }
 
-function expired() {
-  // Also discard an unfinished request on a cold start after revocation.
+function clearDeviceData() {
   try {
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(prefix)) localStorage.removeItem(key);
+      if (key.startsWith(prefix) || key.startsWith(chatPrefix)) localStorage.removeItem(key);
     }
   } catch { /* Storage unavailable. */ }
+}
+
+function expired() {
+  // Also discard unfinished requests and drafts on a cold start after revocation.
+  clearDeviceData();
   signIn(device ? "Access ended. Pair again to sign in." : "");
 }
 
 function draw() {
   if (!device) return;
+  if (chat) return chat.update();
   const p = projects.get(route.project);
   const items = [...projects.values()].flatMap(p => waiting(p.project, p.work))
     .sort((a, b) => a.rank - b.rank || b.ts.localeCompare(a.ts) || b.seq - a.seq || a.project.localeCompare(b.project));
@@ -96,6 +103,11 @@ function draw() {
     const { screen, project, id, parent, scroll } = route.parent;
     navigate(screen, project, id, parent, scroll);
   }, icon("back"), route.parent.screen === "inbox" ? "Needs you" : route.parent.screen === "projects" ? "Projects" : "Back");
+  if (route.screen === "chief") {
+    statusLine.replaceChildren();
+    chat = new ChiefChat(route.project, back);
+    return chat.update();
+  }
   header.replaceChildren(back || el("strong", "brand", logo(), "Shape Manipulator"),
     el("span", "connection" + (connected ? " live" : ""), connected ? "Live" : "Paused"), user);
 
@@ -122,7 +134,8 @@ function draw() {
   } else if (route.screen === "project") page = packetList(p);
   else if (route.screen === "notice") {
     page = item ? el("section", "detail", el("p", "meta", item.project, " · ", item.line),
-      el("h1", "", item.title || item.line), el("p", "plain", item.detail), elsewhere()) :
+      el("h1", "", item.title || item.line), item.type === "question" && discuss("Shaper question " + item.reference),
+      el("p", "plain", item.detail), elsewhere()) :
       el("p", "", "This is no longer waiting.");
   } else if (route.missing || !p) page = el("p", "", "This item is no longer available.");
   else if (!detail) page = el("p", "", "Waiting for current data…");
@@ -138,6 +151,7 @@ function draw() {
 }
 
 function navigate(screen, project, id, parent = { ...route, detail: null, scroll: scrollY }, scroll = 0) {
+  if (chat) leaveChat();
   message = "";
   route = { screen, project, id, parent };
   draw();
@@ -235,6 +249,7 @@ function updateProject(info) {
 
 function stop() {
   clearTimeout(retry);
+  chat?.pause();
   connection?.abort();
   connection = null;
   connected = false;
@@ -258,7 +273,7 @@ async function connect() {
     const baseline = await request("projects");
     if (connection !== live) return;
     if (device && device.device_id !== baseline.device_id) return location.reload();
-    device = { device_id: baseline.device_id, can_write: baseline.can_write };
+    device = { device_id: baseline.device_id, can_write: baseline.can_write, can_chat: baseline.can_chat };
     offline = false;
     const names = new Set(baseline.projects.map(p => p.project));
     for (const project of projects.keys()) if (!names.has(project)) updateProject({ project, status: "removed" });
@@ -270,7 +285,7 @@ async function connect() {
         if (kind === "reload") return connect();
         if (kind === "access") {
           if (data.device_id !== device.device_id) return location.reload();
-          if (device.can_write !== data.can_write) sheet.close();
+          if (device.can_write !== data.can_write || device.can_chat !== data.can_chat) sheet.close();
           device = data;
           connected = true;
           recover();
@@ -290,8 +305,7 @@ function canAct() {
   return device?.can_write && connected && !busy && !p?.loading && !p?.error && !!p?.work && !!route.detail;
 }
 
-// Only an unfinished confirmed request survives a reload. A recovery sends
-// its exact path and serialized body with a receipt-only guard.
+// Recover an unfinished decision with its exact path and serialized body.
 const prefix = "sm.pending.";
 function forget(id) {
   try { localStorage.removeItem(prefix + id); } catch { /* Storage unavailable. */ }

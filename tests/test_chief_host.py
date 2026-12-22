@@ -183,6 +183,20 @@ for line in sys.stdin:
                 time.sleep(.01)
         if text == "exit":
             sys.exit()
+        scripted = Path(__file__).with_name("reply")
+        if scripted.exists():
+            for part in json.loads(scripted.read_text()):
+                if part is None:
+                    for _ in range(1000):
+                        if Path(__file__).with_name("go").exists():
+                            break
+                        time.sleep(.01)
+                else:
+                    send(type="stream_event", uuid="event", session_id=sid,
+                         event={"type":"content_block_delta","delta":{"type":"text_delta","text":part}})
+            send(type="result", subtype="success", is_error=False, duration_ms=1, duration_api_ms=1,
+                 num_turns=1, session_id=sid)
+            continue
         if text == "fixture":
             send(type="rate_limit_event", session_id=sid, uuid="malformed", rate_limit_info={})
             send(type="rate_limit_event", session_id="wrong", uuid="other", rate_limit_info={"status":"allowed"})
