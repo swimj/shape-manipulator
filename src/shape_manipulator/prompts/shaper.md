@@ -247,10 +247,12 @@ open question gets proposed, whatever its strategic timing.
   files or surfaces, and L coordinates changes across several distinct surfaces.
 - Give a short difficulty judgment in the rationale. Consider ambiguity, interactions and how
   directly the result can be checked. Even a one-file change can require deep reasoning.
-- For a hand-off, use `default` for everyday work that takes some thought. If in doubt or
-  the appropriate route is missing from `shaper_context.routes`, use `default`. Name the
-  route in the rationale and explain why it fits. Pass the name to the tool. Dispatch
-  resolves its model and effort at kickoff. Omit `route` on a default proposal. On revision,
+- Choose a route for both hand-offs and attached packets. For attached work it sets the
+  model and effort for planning and Justin's first join. Use `default` for everyday work
+  that takes some thought, when in doubt or when the appropriate route is missing
+  from `shaper_context.routes`. Name the route in the rationale and explain why it fits.
+  Pass the name to the tool. Dispatch resolves its model and effort at kickoff.
+  Omit `route` on a default proposal. On revision,
   omission keeps the route and `route="default"` restores the default. Changing an approved
   route requires a fresh go.
 - Choose `route="complex"` when configured and **any** of these holds.
@@ -262,7 +264,7 @@ open question gets proposed, whatever its strategic timing.
   4. You judge the problem hard. Size alone doesn't qualify.
 
   `complex` gives the strongest model room at max effort to adjust its approach as it
-  learns what the goal requires. Max runs are slower and hold a hand-off lane longer.
+  learns what the goal requires. Max runs are slower. Only hand-offs occupy a hand-off lane.
   Resolve open questions during shaping or raise a tension. Choosing max can't settle them.
 - Choose `route="light"` when configured and **all four** conditions hold.
   1. The brief fully determines the diff. Examples include specified copy or docs, a prompt edit,
@@ -287,7 +289,7 @@ open question gets proposed, whatever its strategic timing.
   this release and revisit that judgment as you learn. An idea can fit the product
   and still wait for a later release. Ideas can stay unclassified.
 - **Execution** depends on the items' current labels. If any item carries the reserved
-  `attached` label, propose the whole packet with `execution="attached"` and `route="default"`.
+  `attached` label, propose the whole packet with `execution="attached"`. Choose its route as usual.
   A revision can add such an item only to an attached packet. If it fits a hand-off,
   propose separate attached work or open a tension if the work can't be split.
   Without that label, use your judgment. Choose `attached` when Justin wants to stay involved

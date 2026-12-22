@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS packets (
     run_id        TEXT,
     run_started_at TEXT,
     route         TEXT DEFAULT 'default',  -- NULL for a legacy shaper pair
-    implementer   TEXT NOT NULL DEFAULT '{{}}',  -- requested model and/or effort for a fresh hand-off
+    implementer   TEXT NOT NULL DEFAULT '{{}}',  -- requested model and/or effort for packet kickoff
     model         TEXT,
     reasoning_effort TEXT,
     service_tier  TEXT,

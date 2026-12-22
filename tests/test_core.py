@@ -1319,7 +1319,7 @@ def test_attached_label_requires_attached_proposal_but_allows_go_override(core):
     with pytest.raises(HandleError, match=item) as error:
         propose(core, [item])
     assert 'execution="attached"' in str(error.value)
-    assert 'route="default"' in str(error.value)
+    assert "route" not in str(error.value)
     assert not core.store.events(kinds=["packet_proposed"])
 
     pkt = propose(core, [item], execution="attached")

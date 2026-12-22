@@ -630,7 +630,7 @@ class Core:
         if execution == "handoff":
             labelled = [i["id"] for i in items if "attached" in i["labels"]]
             _require(not labelled, f'Items labelled "attached" cannot join a hand-off ({", ".join(labelled)}). '
-                     'Propose them with execution="attached" and route="default".')
+                     'Propose them with execution="attached".')
         return [i["id"] for i in items]
 
     def _packets(self, states: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -1615,11 +1615,7 @@ class Core:
             p = self._packet(id, seen_through=seen_through)
             _require(p["state"] in allowed_states,
                      f"packet {p['handle']} is {p['state']}. {decision} requires {' or '.join(allowed_states)}")
-            if decision == "go" and (execution or p["execution"]) == "attached":
-                _require(not implementer and route in (None, "default"), "packet implementer settings apply only to hand-offs")
-                if p["route"] != "default":
-                    payload["route"] = "default"
-            elif decision == "go" and route is None and implementer is None and p["route"] is None and self._route(p) == "light":
+            if decision == "go" and route is None and implementer is None and p["route"] is None and self._route(p) == "light":
                 payload["route"] = "light"
             ev = self.store.append(kind, actor=caller.actor, subject=p["id"], payload=payload, ts=utc_iso(self.clock()))
             state = self._packet(p["id"])["state"]
@@ -1632,8 +1628,6 @@ class Core:
         with self.store.transaction():
             p = self._packet(id)
             _require(p["state"] in DECISIONS["go"][1], "routing requires a proposed, discuss or deferred packet")
-            _require(p["execution"] == "handoff" or (not implementer and route in (None, "default")),
-                     "packet implementer settings apply only to hand-offs")
             ev = self.store.append("packet_routed", actor=caller.actor, subject=p["id"],
                                    payload=override)
         return {"id": p["id"], "handle": p["handle"], "title": p["title"], "implementer": implementer or {},
@@ -2141,7 +2135,6 @@ class Core:
         _brief_body(body_md)
         _nonempty(rationale, "rationale")
         _require(size in PACKET_SIZES, f"size must be one of {PACKET_SIZES}")
-        _require(execution == "handoff" or route == "default", "named routes apply only to hand-offs")
         cfg = self._settings()
         self._check_route(route, cfg)
         packet_id = new_id("pkt")
@@ -2227,7 +2220,6 @@ class Core:
             if partial_item_ids:
                 payload["partial_item_ids"] = partial_item_ids
             if route is not None:
-                _require(p["execution"] == "handoff" or route == "default", "named routes apply only to hand-offs")
                 _require(not minor or self._route(p) == route, "changing the approved route requires a fresh go")
                 payload["route"] = route
             if builds_on is not None:

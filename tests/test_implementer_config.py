@@ -325,7 +325,8 @@ def test_named_route_requires_one_complete_pair(catalog):
             config.load(path)
 
 
-def test_propose_revise_and_decide_packet_settings(catalog):
+@pytest.mark.parametrize("execution", ["handoff", "attached"])
+def test_propose_revise_and_decide_packet_settings(catalog, execution):
     path, factory, _ = catalog
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
     low = {"reasoning_effort": "low"}
@@ -335,13 +336,11 @@ def test_propose_revise_and_decide_packet_settings(catalog):
         doc["implementer"] = {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
     cfg = config.load(path)
     core = cli._core(cfg)
-    item = core.intake_add(chief, "Adjust the label")["id"]
+    item = core.intake_add(chief, "Adjust the label", labels=["attached"] if execution == "attached" else [])["id"]
     args = (shaper, "Label", "S", "Rename the label", [item], "One literal")
     with pytest.raises(HandleError, match="route must be"):
-        core.packet_propose(*args, route=second)
-    with pytest.raises(HandleError, match="hand-offs"):
-        core.packet_propose(*args, route="light", execution="attached")
-    pid = core.packet_propose(*args, route="light")["id"]
+        core.packet_propose(*args, route=second, execution=execution)
+    pid = core.packet_propose(*args, route="light", execution=execution)["id"]
     proposal, = core.store.events(kinds=["packet_proposed"])
     assert proposal.payload["route"] == "light" and "implementer" not in proposal.payload
     assert core.packet_get(chief, pid)["route"] == core.status(chief)["awaiting_decision"][0]["route"] == "light"
@@ -352,6 +351,8 @@ def test_propose_revise_and_decide_packet_settings(catalog):
     assert view["packets"][0]["route"] == "light"
     core.packet_revise(shaper, pid, "Change two labels", "Mechanical")
     assert core.packet_get(chief, pid)["route"] == "light"
+    core.packet_revise(shaper, pid, "Change two labels", "Mechanical", route="batch")
+    assert core.packet_get(chief, pid, view="current")["route"] == "batch"
     core.packet_revise(shaper, pid, "Change two labels", "Mechanical", route="default")
     row, = snapshot(cfg, view="live")["packets"]
     assert row["route"] == "default" and row["model"] is None and row["reasoning_effort"] is None
@@ -359,13 +360,19 @@ def test_propose_revise_and_decide_packet_settings(catalog):
     core.packet_route(chief, pid, {})
     factory.assert_not_called()
     assert core.packet_get(chief, pid)["implementer"] == {}
+    core.packet_route(chief, pid, route="batch")
+    assert core.packet_get(chief, pid)["route"] == "batch"
+    with pytest.raises(HandleError, match="Unsupported implementer.reasoning_effort"):
+        core.packet_route(chief, pid, {"model": "second", "reasoning_effort": "high"})
     core.packet_route(chief, pid, {"model": "first"})
+    assert "Pinned · model=first" in cli.board(cfg, core.store, path.parent)
     row, = snapshot(cfg)["packets"]
     assert (row["route"], row["model"], row["reasoning_effort"]) == ("pinned", "first", None)
     with pytest.raises(HandleError, match="Unsupported implementer"):
         core.packet_decide(chief, pid, "go", implementer={"model": "unknown"})
     assert core.packet_get(chief, pid)["state"] == "proposed"
     core.packet_decide(chief, pid, "go", implementer=low)
+    assert core.packet_get(chief, pid)["implementer"] == low
     with pytest.raises(HandleError, match="fresh go"):
         core.packet_revise(shaper, pid, "Two labels", "Routine", minor=True, route="light")
     core.packet_revise(shaper, pid, "Across interfaces", "Interactions", minor=False, route="default")
@@ -376,23 +383,51 @@ def test_propose_revise_and_decide_packet_settings(catalog):
     assert core.packet_get(chief, pid)["implementer"] == {} and core.store.verify() == []
 
 
-def test_shaper_cannot_route_without_light_choices(catalog):
+@pytest.mark.parametrize("execution", ["handoff", "attached"])
+def test_shaper_cannot_route_without_light_choices(catalog, execution):
     path, factory, _ = catalog
     core = cli._core(config.load(path))
     chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
     item = core.intake_add(chief, "Simplify label")["id"]
     args = (shaper, "Label", "S", "Edit label", [item], "One file")
     with pytest.raises(HandleError, match="route must be"):
-        core.packet_propose(*args, route="light")
-    pid = core.packet_propose(*args)["id"]
+        core.packet_propose(*args, route="light", execution=execution)
+    pid = core.packet_propose(*args, execution=execution)["id"]
     with pytest.raises(HandleError, match="route must be"):
         core.packet_revise(shaper, pid, "Edit label", "Mechanical", route="light")
+    with pytest.raises(HandleError, match="route must be"):
+        core.packet_decide(chief, pid, "go", route="light")
     factory.assert_not_called()
     with pytest.raises(HandleError, match="only model and reasoning_effort"):
         core.packet_route(chief, pid, {"service_tier": "priority"})
     core.packet_route(chief, pid, {"model": "first"})
     core.packet_decide(chief, pid, "go", execution="attached")
-    assert core.packet_get(chief, pid)["implementer"] == {}
+    assert core.packet_get(chief, pid)["implementer"] == {"model": "first"}
+
+
+@pytest.mark.parametrize(("before", "override", "expected"), [
+    ({"route": "light"}, {}, "light"),
+    ({"implementer": {"reasoning_effort": "low"}}, {}, "pinned"),
+    ({"implementer": {"model": "first"}}, {"route": "light"}, "light"),
+    ({"route": "light"}, {"implementer": {"model": "first"}}, "pinned"),
+    ({"route": "light"}, {"route": "default"}, "default"),
+])
+def test_switch_to_attached_keeps_route_unless_overridden(catalog, before, override, expected):
+    path, _, _ = catalog
+    with config.edit_config(path) as doc:
+        doc["routes"] = {"light": {"model": "first", "reasoning_effort": "low"}}
+    cfg = config.load(path)
+    core = cli._core(cfg)
+    chief, shaper = Caller.for_role("chief"), Caller.for_role("shaper")
+    item = core.intake_add(chief, "Adjust the label")["id"]
+    pid = core.packet_propose(shaper, "Label", "S", "Rename the label", [item], "One literal")["id"]
+    core.packet_route(chief, pid, **before)
+    core.packet_decide(chief, pid, "go", execution="attached", **override)
+    core.store.rebuild_index()
+    packet = core.packet_get(chief, pid)
+    assert (packet["state"], packet["execution"], packet["route"]) == ("approved", "attached", expected)
+    assert packet["implementer"] == (override or before).get("implementer", {})
+    assert core.store.verify() == []
 
 
 def test_repair_unknown_offline_model_before_first_bootstrap(catalog, capsys):

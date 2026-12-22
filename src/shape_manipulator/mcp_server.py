@@ -289,7 +289,7 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def config_view(ctx: Context,
                           after: int | str = 0) -> dict[str, Any]:
-        """Read effective settings, agent models, policy and timer intervals. Hand-off models and efforts
+        """Read effective settings, agent models, policy and timer intervals. Packet models and efforts
         are in routes, with active overrides under routes.default. Service tier applies to all routes.
         Chiefs pass next_after as after for the rest of a large result. [chief, research]"""
         return await call(ctx, "config_view", after=after)
@@ -598,15 +598,15 @@ def registered_tools() -> list[Tool]:
         id: the packet's handle as he said it, or its full id; matched exactly, never guessed.
         Returns the packet's handle and title: repeat them back to him.
         On go, execution may override how it runs: handoff (an agent does it unattended) or
-        attached (a worktree is prepared and Justin works alongside an agent). On hand-off go,
-        omit routing arguments to keep the route. Set route to a name from config_view.routes or use
+        attached (the agent plans and waits for Justin to join). Changing execution keeps the route
+        or pin. To override it on go, set route to a name from config_view.routes or use
         implementer to pin model and/or reasoning_effort. An empty pin restores the default. [chief]"""
         return await call(ctx, "packet_decide", id=id, decision=decision, note=note, execution=execution,
                           implementer=implementer, route=route)
 
     @registry.add_tool
     async def packet_route(ctx: Context, id: str, implementer: dict[str, str] | None = None, route: str | None = None) -> dict[str, Any]:
-        """On Justin's word, choose a pending hand-off packet’s route before go. Supply route from config_view.routes,
+        """On Justin's word, choose a pending packet's route before go in either mode. Supply route from config_view.routes,
         or use implementer to pin model and/or reasoning_effort. An empty pin restores the default. [chief]"""
         return await call(ctx, "packet_route", id=id, implementer=implementer, route=route)
 
@@ -793,9 +793,10 @@ def registered_tools() -> list[Tool]:
         partial_item_ids on every packet and say which part this one covers in rationale.
         Only items with live, exclusively partial coverage can be shared. Cite the wiki pages
         relied on in wiki_refs. An L packet's rationale must say why it can't be split.
-        If any item has the "attached" label, use execution="attached" and route="default".
+        If any item has the "attached" label, use execution="attached".
         Otherwise suggest "attached" when Justin wants to work alongside it, else "handoff".
-        For a hand-off choose a route from shaper_context.routes. Dispatch resolves it at kickoff.
+        In either mode choose a route from shaper_context.routes. Dispatch resolves it at kickoff.
+        For attached work it applies to planning and Justin's first join.
         Omit route for instance defaults.
         Set builds_on to the handle or id of a packet whose code this one needs.
         For a replacement, pass the abandoned packet's id or handle in supersedes. [shaper]"""

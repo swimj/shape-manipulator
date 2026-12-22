@@ -44,7 +44,7 @@ EDITABLE = {
     "policy.research_thread_model": "For new Codex threads. Changing the model selects its default effort.",
     "policy.research_thread_effort": "For new Codex threads. Open threads keep their settings.",
     "implementer.service_tier": "Applies to all routes at the next kickoff.",
-    "routes.NAME": "At the next shaping pass or hand-off kickoff.",
+    "routes.NAME": "At the next shaping pass or packet kickoff.",
 }
 
 

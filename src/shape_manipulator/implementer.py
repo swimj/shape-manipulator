@@ -1,4 +1,4 @@
-"""Codex hand-off settings and thread lifecycle."""
+"""Codex packet settings and thread lifecycle."""
 
 import json
 import logging
@@ -122,7 +122,7 @@ def packet_settings(cfg: Config, cwd: Path, defaults: dict[str, str], choice: di
     """Check the requested route with the same model-specific choices as sm config."""
     validate_packet_implementer(choice)
     if not is_app_server(cfg):
-        raise ValueError("packet implementer settings require a Codex app-server hand-off")
+        raise ValueError("packet settings require the Codex app-server implementer")
     try:
         with closing(codex_app.AppServer(app_server_argv(cfg), env={}, cwd=cwd)) as server:
             server.initialize()

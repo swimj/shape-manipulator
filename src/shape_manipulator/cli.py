@@ -327,12 +327,16 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             state = p["state"]
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
-            if p["execution"] == "handoff" and state in ("proposed", "discuss", "deferred", "approved", "queued"):
+            if state in ("proposed", "discuss", "deferred", "approved", "queued"):
                 route = config.packet_route_name(p, route_settings)
                 if route not in ("default", "pinned"):
                     out.append(f"      {route.capitalize()} route")
                 elif route == "pinned":
                     out.append("      Pinned · " + " · ".join(f"{k}={v}" for k, v in p["implementer"].items()))
+            elif p["model"] and (state == "running" or p["execution"] == "attached"):
+                label = "Planning · " if p["execution"] == "attached" else ""
+                settings = (p["model"], p["reasoning_effort"], p["service_tier"])
+                out.append("      " + label + " · ".join(v for v in settings if v))
             if state == "deferred" and p["decision_note"]:
                 out.append(f"      {p['decision_note']}")
             if p["waiting_on"]:
@@ -349,9 +353,6 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if (note := conflicts.restack_note(store.query, p)) and note != p["question"]:
                 out.append(f"      {note}")
             if state == "running":
-                if p["execution"] == "handoff" and p["model"]:
-                    settings = (p["model"], p["reasoning_effort"], p["service_tier"])
-                    out.append("      " + " · ".join(v for v in settings if v))
                 if p["joined"] or p["run_id"] == "attached":
                     out.append("      working with you")
                 elif p["run_id"]:
@@ -2029,7 +2030,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "Use policy.research_model MODEL [--effort LEVEL] for background research. "
                             "Use policy.research_thread_model MODEL [--effort LEVEL] for interactive Codex research. "
                             "Read their choices with --json --catalog policy.research_model. "
-                            "Service tier applies to all routes. A hand-off model change must support "
+                            "Service tier applies to all routes. A packet model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
