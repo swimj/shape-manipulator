@@ -32,6 +32,7 @@ class Notice:
     attention_reason: str = ""
     source: str = ""
     detail: str = ""
+    sync: bool = False
 
     def line(self) -> str:
         # Keep each piece of multiline agent text inside a quoted field. In particular,
@@ -119,6 +120,14 @@ def _chief_actions(db: sqlite3.Connection, after: int):
         yield Notice(seq, label, ref, title, bool(pending), detail=detail)
 
 
+def _syncs(db: sqlite3.Connection, after: int):
+    # Status does not deliver gists. Use the prompt-only action checkpoint,
+    # including on live terminals. Keep free-form project data out of the hook.
+    for (seq,) in db.execute("""SELECT seq FROM events WHERE seq>? AND kind='sync_held'
+                              AND json_type(payload,'$.gist')='text' ORDER BY seq DESC""", (after,)):
+        yield Notice(seq, f"Sync held · read gist with status(notice_seq={seq})", sync=True)
+
+
 def _outcomes(db: sqlite3.Connection, after: int):
     kinds = ("packet_merged", "pr_feedback_finished", "research_finished", "research_thread_finished",
              "item_revisit_due", "lesson_issue_failed", *chief_events.SERVICE_OUTCOMES, *APP_ACTIONS)
@@ -185,12 +194,12 @@ def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
     start = actions_after if actions_only else min(after, actions_after)
     if start == through:
         return ""
-    groups = {True: "Needs Justin", False: "Updates"}
+    groups = {"sync": "Syncs", True: "Needs Justin", False: "Updates"}
     counts = Counter()
     newest = {key: [] for key in groups}
     seen = {seq for (seq,) in db.execute(
         "SELECT seq FROM chief_notice_receipts WHERE session_id=? AND seq>?", (session, start))}
-    streams = [_chief_actions(db, actions_after)]
+    streams = [_syncs(db, actions_after), _chief_actions(db, actions_after)]
     if not actions_only:
         streams.extend((_requests(db, after), _outcomes(db, after)))
     previous = None
@@ -199,7 +208,7 @@ def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
         if notice.seq > through or notice.seq in seen or notice.seq == previous:
             continue
         previous = notice.seq
-        key = notice.needs_justin
+        key = "sync" if notice.sync else notice.needs_justin
         counts[key] += 1
         if len(newest[key]) < MAX_ROWS:
             newest[key].append(notice)
@@ -212,7 +221,7 @@ def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
     recovery = (f"Read status(since_seq={start}) for current requests and event_query(after={start}) "
                 f"through #{through} for history. Follow next_after.")
     lines = [header]
-    # Reserve the headings, two omission counts and recovery instructions.
+    # Reserve the headings, omission counts and recovery instructions.
     remaining = MAX_BYTES - len((header + recovery).encode()) - 160
     slots = MAX_ROWS
     for key, heading in groups.items():

@@ -56,10 +56,11 @@ def require_known(name: str, names: list[str]) -> None:
         raise HandleError(f"Unknown MCP server. Available names: {', '.join(names) or '(none)'}.")
 
 
-def grants(store: Store, thread_id: str) -> tuple[dict[str, bool], bool]:
+def grants(store: Store, thread_id: str, *, editing: bool = False) -> tuple[dict[str, bool], bool]:
     """The opening and each edit store the complete map of name to unattended consent."""
     row = store.query_one("""
-        SELECT kind, json_extract(payload, '$.mcp_servers') AS servers, json_extract(payload, '$.browser') AS browser
+        SELECT kind, json_extract(payload, '$.mcp_servers') AS servers, json_extract(payload, '$.browser') AS browser,
+               json_extract(payload, '$.purpose') AS purpose
         FROM events
         WHERE subject=? AND kind IN ('research_thread_opened', ?, 'research_thread_closed')
         ORDER BY seq DESC LIMIT 1
@@ -68,6 +69,8 @@ def grants(store: Store, thread_id: str) -> tuple[dict[str, bool], bool]:
         raise HandleError(f"no research thread {thread_id!r}")
     if row["kind"] == "research_thread_closed":
         raise HandleError(f"research thread {thread_id} is closed")
+    if editing and row["purpose"] == "sync":
+        raise HandleError("Sync threads have a fixed tool grant")
     return json.loads(row["servers"] or "{}"), bool(row["browser"])
 
 
@@ -88,12 +91,12 @@ def summary(servers: dict[str, bool], browser: bool = False) -> dict:
 
 def change(store: Store, home: Path, caller: Caller, thread_id: str, name: str, *, remove: bool,
            unattended: bool = False) -> dict:
-    current, _ = grants(store, thread_id)
+    current, _ = grants(store, thread_id, editing=True)
     # Removal must work even if a server disappeared or Codex won't start.
     if not remove or name not in current:
         require_known(name, available(home))
     with store.transaction():
-        servers, browser = grants(store, thread_id)
+        servers, browser = grants(store, thread_id, editing=True)
         if remove:
             if name not in servers:
                 raise HandleError(f"MCP server {name!r} is not allowed on this thread.")
@@ -113,10 +116,10 @@ def require_browser(cfg: config.Config) -> None:
 
 
 def enable_browser(store: Store, home: Path, caller: Caller, thread_id: str) -> dict:
-    grants(store, thread_id)
+    grants(store, thread_id, editing=True)
     require_browser(config.load(home / "config.toml"))
     with store.transaction():
-        servers, _ = grants(store, thread_id)
+        servers, _ = grants(store, thread_id, editing=True)
         event = store.append(CHANGED, actor=caller.actor, subject=thread_id, payload=grant_payload(servers, True))
     return {"thread_id": thread_id, "seq": event.seq, **summary(servers, True), "effect": EFFECT}
 

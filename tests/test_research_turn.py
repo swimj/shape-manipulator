@@ -47,7 +47,7 @@ def tool_calls():
 
 
 @pytest.fixture
-def provider(instance, codex_config, tool_calls):
+def provider(instance, codex_config, tool_calls, request):
     """Keep the first response in flight until the test decides its outcome."""
     cfg, core = instance
     requests = []
@@ -101,7 +101,7 @@ def provider(instance, codex_config, tool_calls):
                          "name": "list_mcp_resources", "call_id": "call_1", "arguments": "{}"})
                 else:
                     release.wait(25)
-                    message("final_answer", "Findings789")
+                    message("final_answer", getattr(request, "param", "Findings789"))
                 emit(type="response.completed", response={"id": f"resp_{n}", "usage": {
                     "input_tokens": 100, "output_tokens": 50, "total_tokens": 150}})
 

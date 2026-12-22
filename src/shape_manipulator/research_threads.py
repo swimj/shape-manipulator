@@ -25,7 +25,7 @@ from .agents import locked, prompt
 from .codex_permissions import PROFILE
 from .codex_trust import trust_worktree
 from .config import Config, LockBusy, lock_config_directory
-from .core import Caller, Core, HandleError
+from .core import Caller, Core, HandleError, HandleSpec, RoleError, available_handles
 from .dispatch import Project, run_cmd
 from .research_mcp import APP_SERVER, READ_SERVER
 from .research_permissions import CONNECTION
@@ -131,23 +131,34 @@ def join_command(project: str, thread_id: str) -> str:
     return shlex.join(["sm", "-i", project, "research-thread", "join", thread_id])
 
 
+def _sync_link(thread_id: str) -> dict:
+    return {"purpose": "sync", "app_url": f"codex://threads/{thread_id}"}
+
+
 def receipt(cfg: Config, event: Event, reason: str | None = None) -> dict:
     servers = event.payload.get("mcp_servers", {})
     result = {"thread_id": event.subject, "seq": event.seq, "title": event.payload["title"],
               "first_turn": "failed" if reason else event.payload["first_turn"], "reason": reason,
               **research_mcp.summary(servers, event.payload.get("browser", False)),
               "join_command": join_command(cfg.name, event.subject)}
+    if event.payload.get("purpose") == "sync":
+        result.update(_sync_link(event.subject), existing=False)
     if servers:
         starting = bool(result["unattended_servers"]) and result["first_turn"] == "running"
         result.update(research_mcp.notice(starting_unattended=starting))
     return result
 
 
-def finish(store: Store, thread_id: str, reason: str | None) -> None:
+def finish(store: Store, thread_id: str, reason: str | None, *, turn_completed: bool = False) -> None:
     with store.transaction():
         if not store.query_one("SELECT 1 FROM events WHERE subject=? AND kind IN (?,?)", (thread_id, FINISHED, CLOSED)):
-            store.append(FINISHED, actor="system:research-thread", subject=thread_id,
-                         payload={"state": "failed" if reason else "finished", "reason": reason})
+            payload = {"state": "failed" if reason else "finished", "reason": reason}
+            if store.query_one("SELECT 1 FROM events WHERE subject=? AND kind=? AND json_extract(payload,'$.purpose')='sync'",
+                               (thread_id, OPENED)):
+                payload["purpose"] = "sync"
+                if reason and turn_completed:
+                    payload["turn_completed"] = True
+            store.append(FINISHED, actor="system:research-thread", subject=thread_id, payload=payload)
 
 
 def owned(root: Path) -> bool:
@@ -163,11 +174,31 @@ def owned(root: Path) -> bool:
     return False
 
 
+def check_sync_access(store: Store, caller: Caller, spec: HandleSpec) -> None:
+    """Recheck a retained caller against the exact opening, even after a server restart."""
+    row = store.query_one("""
+        SELECT o.subject, json_extract(o.payload,'$.checkout') AS checkout, json_extract(f.payload,'$.state') AS state,
+               json_extract(f.payload,'$.turn_completed') AS completed
+        FROM events o LEFT JOIN events f ON f.subject=o.subject AND f.kind=? AND f.seq>o.seq
+        WHERE o.seq=? AND o.kind=? AND json_extract(o.payload,'$.purpose')='sync'
+          AND NOT EXISTS (SELECT 1 FROM events WHERE subject=o.subject AND kind=?)
+    """, (FINISHED, caller.sync_open_seq, OPENED, CLOSED))
+    if not row or caller.actor != f"human:sync:{row['subject']}" or caller.tool_grant is None:
+        raise RoleError("inactive sync grant")
+    # On timeout or transport loss the worker can report failure before Codex
+    # has exited. Keep the gate closed until both owners have released the lock.
+    if not spec.writes or row["state"] == "finished":
+        return
+    if row["state"] != "failed" or (not row["completed"] and owned(Path(row["checkout"]).parent)):
+        raise RoleError("sync writes are locked until the first turn ends")
+
+
 def list_threads(store: Store, project: str, *, peek: bool = False, since: int | None = None) -> list[dict]:
     """Chief status includes open sessions and any unseen outcomes, even after close."""
     rows = store.query("""
         SELECT o.subject AS thread_id, coalesce(json_extract(o.payload,'$.title'),json_extract(o.payload,'$.topic')) AS title,
                o.ts AS opened_at, c.seq AS closed_seq, json_extract(o.payload,'$.checkout') AS checkout,
+               json_extract(o.payload,'$.purpose') AS purpose,
                coalesce(json_extract(f.payload,'$.state'),json_extract(o.payload,'$.first_turn'),'idle') AS first_turn,
                f.seq AS finished_seq, json_extract(f.payload,'$.reason') AS reason,
                coalesce((SELECT json_extract(m.payload, '$.browser') FROM events m
@@ -199,6 +230,7 @@ def list_threads(store: Store, project: str, *, peek: bool = False, since: int |
         if since is not None and row["closed_seq"] and not new:
             continue
         result.append({"thread_id": thread, "title": row["title"], "opened_at": row["opened_at"],
+                       **(_sync_link(thread) if row["purpose"] == "sync" else {}),
                        "state": "closed" if row["closed_seq"] else "open", "first_turn": state,
                        "reason": reason, "new_since_last_look": new,
                        **research_mcp.summary({} if row["closed_seq"] else json.loads(row["servers"]),
@@ -264,7 +296,7 @@ def read_connection(path: Path) -> dict:
     raise HandleError("Missing or invalid private research read connection")
 
 
-def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff_key: str) -> dict[str, Any]:
+def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff_key: str | None) -> dict[str, Any]:
     filesystem = research_permissions.filesystem(cfg.instance_dir or cfg.db_path.parent, root)
     # With deny-read rules Codex keeps the proxy on even for an escalated
     # command. Start offline and let Codex grant network to one command.
@@ -277,9 +309,10 @@ def _settings(cfg: Config, root: Path, socket_path: Path, servers: dict, handoff
     # zsh uses TMPPREFIX for here-documents, even when TMPDIR is set.
     env = {"PATH": os.pathsep.join(search_path), "HOME": str(Path.home()),
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
-           "TMPDIR": str(scratch), "TMPPREFIX": str(scratch / "zsh"),
-           "SM_HANDOFF_SOCKET": str(socket_path), "SM_HANDOFF_PIPE": str(scratch),
-           "SM_HANDOFF_KEY": handoff_key, "SM_INSTANCE": cfg.name}
+           "TMPDIR": str(scratch), "TMPPREFIX": str(scratch / "zsh")}
+    if handoff_key:
+        env.update(SM_HANDOFF_SOCKET=str(socket_path), SM_HANDOFF_PIPE=str(scratch),
+                   SM_HANDOFF_KEY=handoff_key, SM_INSTANCE=cfg.name)
     selection = codex.thread_settings(cfg)
     settings = {"model": selection.model}
     if selection.effort is not None:
@@ -312,9 +345,12 @@ def _check_thread(server: codex_app.AppServer, response: dict, allowed: dict, ov
 
 @contextmanager
 def prepare(cfg: Config, store: Store, actor: str, title: str, refs: list[str], context: list[dict],
-            *, idle: bool, framing: str = "", servers: dict[str, bool] | None = None, browser: bool = False
+            *, idle: bool, framing: str = "", servers: dict[str, bool] | None = None, browser: bool = False,
+            sync: bool = False
             ) -> Iterator[tuple[Event, codex_app.AppServer, dict]]:
     servers = servers or {}
+    if sync and (idle or refs or context or servers or browser):
+        raise HandleError("Syncs start with a private agenda turn and no additional grants")
     home = cfg.instance_dir or cfg.db_path.parent
     project = Project.from_config(cfg, home)
     revision = project.fetch_base()
@@ -325,15 +361,21 @@ def prepare(cfg: Config, store: Store, actor: str, title: str, refs: list[str], 
     if folder.is_symlink():
         raise HandleError("Expected a private research directory")
     root = Path(tempfile.mkdtemp(prefix="session-", dir=folder))
-    handoff_key = secrets.token_urlsafe(32)
+    handoff_key = None if sync else secrets.token_urlsafe(32)
     read_key = research.THREAD_TOKEN_PREFIX + secrets.token_urlsafe(32)
-    tools = research.read_handles(cfg)
+    reads = research.read_handles(cfg)
+    writes = []
+    if sync:
+        reads.append("candidate_list")
+        writes = [name for name, spec in available_handles(cfg).items() if spec.writes and "sync" in spec.roles]
+    tools = reads + writes
     with ExitStack() as resources:
         thread_id = None
         try:
             code = _checkout(root, project, revision)
             (root / "tmp").mkdir(mode=0o700)
-            os.mkfifo(root / "tmp" / INBOX, 0o600)
+            if handoff_key:
+                os.mkfifo(root / "tmp" / INBOX, 0o600)
             layer = root / ".codex"
             layer.mkdir()
             allowed = _read_server(root, tools)
@@ -367,20 +409,30 @@ def prepare(cfg: Config, store: Store, actor: str, title: str, refs: list[str], 
             _check_thread(server, response, allowed, overlay, personal, policy=JOIN_POLICY)
             opened = {"thread_id": thread_id, "title": title, "refs": refs,
                       "checkout": str(code), "commit": revision,
-                      "handoff_key_hash": research.token_hash(handoff_key),
-                      "read_key_hash": research.token_hash(read_key), "read_tools": tools, **research_mcp.grant_payload(servers, browser),
+                      "read_key_hash": research.token_hash(read_key), "read_tools": reads, **research_mcp.grant_payload(servers, browser),
                       "join_policy": JOIN_POLICY, "config_hash": research.token_hash(layer_text),
                       "first_turn": "idle" if idle else "running",
                       "timeout_seconds": cfg.policy["research_thread_timeout_seconds"]}
+            if handoff_key:
+                opened["handoff_key_hash"] = research.token_hash(handoff_key)
+            if sync:
+                opened.update(purpose="sync", write_tools=writes)
             _verified_layer(layer / "config.toml", root / "config.sha256", opened["config_hash"])
             _connection(cfg, root, opened)
-            messages = [seed(cfg.name, thread_id, title, context, revision, tools, browser=browser)]
+            if sync:
+                messages = [f"{prompt('sync.md')}\n\n{prompt('research-standards.md')}\n"
+                            f"{prompt('diagnostics.md') if 'diagnostic_call' in reads else ''}"
+                            f"\nProject {cfg.name}. Read-only checkout at {revision}. "
+                            f"Use {READ_SERVER} for live state. Reads: {', '.join(reads)}. "
+                            f"After preparation, only on Justin’s word: {', '.join(writes)}."]
+            else:
+                messages = [seed(cfg.name, thread_id, title, context, revision, tools, browser=browser)]
             if idle and framing:
                 messages.append(framing)
             server.request("thread/inject_items", {"threadId": thread_id, "items": [
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
                 for text in messages]})
-            server.request("thread/name/set", {"threadId": thread_id, "name": f"Research: {title}"})
+            server.request("thread/name/set", {"threadId": thread_id, "name": title if sync else f"Research: {title}"})
             if idle:
                 resources.close()  # Release the conversation before publishing it for local resume.
             event = store.append(OPENED, actor=actor, subject=thread_id, payload=opened)
@@ -577,10 +629,11 @@ def _connection(cfg: Config, root: Path, opened: dict) -> dict:
     allowed = {}
     if "read_key_hash" in opened:
         connection = read_connection(root / CONNECTION)
+        tools = opened["read_tools"] + opened.get("write_tools", [])
         if (research.token_hash(connection["token"]) != opened["read_key_hash"]
-                or connection["tools"] != opened["read_tools"] or connection["url"] != cfg.mcp_url):
+                or connection["tools"] != tools or connection["url"] != cfg.mcp_url):
             raise HandleError("Research thread read connection changed since opening")
-        allowed = _read_server(root, opened["read_tools"])
+        allowed = _read_server(root, tools)
     return allowed
 
 

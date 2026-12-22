@@ -115,7 +115,8 @@ def cmd_call(args: argparse.Namespace) -> int:
                 "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
     verbatim = {"pr_feedback": "message", "guidance_add": "message", "guidance_edit": "message",
-                "pr_read": "path", "research_ask": "question", "open_research_thread": "framing"}
+                "pr_read": "path", "research_ask": "question", "open_research_thread": "framing",
+                "open_sync_thread": "topics", "sync_schedule": "gist"}
     kwargs = json.loads(args.json) if args.json else _parse_kv(
         args.args, text_key=text_key, verbatim=verbatim.get(args.handle))
     return _invoke(args, config.load(), args.role, args.handle, kwargs)
@@ -1809,6 +1810,18 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[s
     return resume_argv, held_lane
 
 
+def cmd_sync(args: argparse.Namespace) -> int:
+    cfg = config.load()
+    with closing(_store(cfg)) as store:
+        result = Core(store, instance_dir=cfg.instance_dir).open_sync_thread(Caller("chief", "human:cli"))
+    print(result["title"], result["first_turn"])
+    if result["reason"]:
+        print(result["reason"], file=sys.stderr)
+    print(result["app_url"])
+    print(result["join_command"])
+    return 0
+
+
 def cmd_research_thread(args: argparse.Namespace) -> int:
     from . import research_threads
     from .codex_app import AppServerError
@@ -1987,6 +2000,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("add", "one instance", "add an intake item (chief role)")
     p.add_argument("text", nargs="+")
     p.set_defaults(func=cmd_add)
+
+    command("sync", "one instance", "open or find the project's Codex sync").set_defaults(func=cmd_sync)
 
     p = command("research-thread", "one instance", "manage interactive Codex research and personal MCP access")
     actions = p.add_subparsers(dest="action", required=True)

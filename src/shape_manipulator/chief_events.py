@@ -176,6 +176,9 @@ def notice_label(row: sqlite3.Row) -> str | None:
         if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", row["subject"]):
             return None
         payload = json.loads(row["detail"])
+        if payload.get("purpose") == "sync":
+            # A prepared agenda waits in Codex. Only a failure needs attention.
+            return "Sync preparation failed" if payload.get("state") == "failed" else None
         if payload.get("state") == "finished":
             return "Research thread first turn finished"
         from .research_turn import FAILURE_REASONS

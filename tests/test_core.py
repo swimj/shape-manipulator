@@ -19,6 +19,7 @@ COMPACTOR = Caller.for_role("compactor", "run_test")
 
 # The roles table from docs/spec.md, "Handles". Changing it is a spec change.
 SPEC_ROLES = {
+    "open_sync_thread": {"chief"},
     "open_research_thread": {"chief"},
     "research_thread_servers": {"chief"},
     "research_thread_allow": {"chief"},
@@ -118,8 +119,17 @@ SPEC_ROLES = {
     "packet_review": {"shaper"},
 }
 
+SYNC_WRITES = {
+    "intake_add", "item_label", "item_hold", "item_drop", "direction_write", "context_write", "context_delete",
+    "candidate_add", "candidate_edit", "candidate_review", "candidate_merge", "sync_schedule",
+}
+for name, roles in SPEC_ROLES.items():
+    if ("research" in roles and name != "research_report") or name in SYNC_WRITES or name == "candidate_list":
+        roles.add("sync")
+
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
+    "open_sync_thread": {},
     "open_research_thread": {"title": "Investigate", "framing": "Explore the options."},
     "research_thread_servers": {},
     "research_thread_allow": {"id": "test-thread", "server": "test"},
