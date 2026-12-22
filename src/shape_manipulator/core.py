@@ -33,7 +33,7 @@ from .read_limits import DEFAULT_ROWS, MAX_ROWS
 from .steering import GUIDANCE, PACKET_GUIDANCE, RECENT_STEERS, STEERS_WITH_ACTOR
 from .store import Event, Store, dumps, utc_iso
 
-ALL_ROLES = (*ROLES, "research", "implementer")
+ALL_ROLES = (*ROLES, "research", "implementer", "sync")
 DIRECTION_PAGE = "direction.md"
 DIRECTION_INDEX_LINE = f"- [Direction]({DIRECTION_PAGE})\n"
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
@@ -100,6 +100,7 @@ class Caller:
     tool_grant: frozenset[str] | None = None
     paged: bool = False  # Chief MCP presentation supplies its own outer page budget.
     implementer: implementer_tools.Grant | None = None
+    sync_open_seq: int | None = None
 
     @classmethod
     def for_role(cls, role: str, run_id: str | None = None) -> Caller:
@@ -107,6 +108,8 @@ class Caller:
             raise RoleError(f"unknown role {role!r}")
         if role == "implementer":
             raise RoleError("implementer access requires an active hand-off key")
+        if role == "sync":
+            raise RoleError("sync access requires an open sync thread key")
         if role == "chief":
             return cls(role, "human:chief")
         return cls(role, f"{role}:{run_id or 'manual'}")
@@ -130,6 +133,9 @@ def available_handles(cfg: Config | None) -> dict[str, HandleSpec]:
 
 
 def handle(*roles: str, writes: bool = False) -> Callable:
+    # Syncs share research lookups. Each additional handle opts in explicitly.
+    if "research" in roles and not writes and "sync" not in roles:
+        roles += ("sync",)
     for r in roles:
         assert r in ALL_ROLES, r
 
@@ -145,6 +151,15 @@ def handle(*roles: str, writes: bool = False) -> Callable:
                 )
             if caller.tool_grant is not None and spec.name not in caller.tool_grant:
                 raise RoleError(f"{spec.name} is outside the {caller.role} tool grant")
+            if caller.role == "sync":
+                from .research_threads import check_sync_access
+
+                if spec.writes:
+                    # Serialize the check with both close and first-turn completion.
+                    with self.store.transaction():
+                        check_sync_access(self.store, caller, spec)
+                        return fn(self, caller, *args, **kwargs)
+                check_sync_access(self.store, caller, spec)
             if caller.role == "implementer":
                 with self.store.transaction():
                     if (spec.name not in implementer_tools.TOOLS or not caller.implementer
@@ -157,6 +172,20 @@ def handle(*roles: str, writes: bool = False) -> Callable:
         return wrapper
 
     return decorate
+
+
+def publish_context(fn: Callable) -> Callable:
+    """Publish only after the event and any grant check have committed."""
+    @functools.wraps(fn)
+    def wrapper(self: Core, *args: Any, **kwargs: Any) -> dict:
+        result = fn(self, *args, **kwargs)
+        try:
+            project_context.sync(self.store, self.instance_dir, self.project)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as exc:
+            result["publication_error"] = f"Recorded, but publication failed. Retry with sm context publish. {exc}"
+        return result
+
+    return wrapper
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -696,6 +725,18 @@ class Core:
     # -- chief -----------------------------------------------------------
 
     @handle("chief", writes=True)
+    def open_sync_thread(self, caller: Caller, topics: str = "") -> dict:
+        from . import config, research_turn
+
+        _require(isinstance(topics, str), "topics must be a string")
+        cfg = config.load(self.instance_dir / "config.toml")
+        title = f"Sync · {cfg.name} · {self.clock().astimezone().date()}"
+        try:
+            return research_turn.launch(cfg, caller.actor, title, [], [], topics, {}, sync=True)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HandleError("Could not start the sync worker") from exc
+
+    @handle("chief", writes=True)
     def open_research_thread(self, caller: Caller, title: str, framing: str = "", refs: list[str] | None = None,
                              idle: bool = False, allow_server: str | None = None, unattended: bool = False,
                              browser: bool = False) -> dict:
@@ -1016,7 +1057,7 @@ class Core:
             result["tools_require_restart"] = notice
         return result
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None,
                    labels: list[str] | None = None) -> dict[str, Any]:
         return self._add_item(caller, text, refs, labels)
@@ -1125,7 +1166,7 @@ class Core:
                                    payload=fields)
         return {"id": id, "seq": ev.seq, **fields}
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def item_label(self, caller: Caller, id: str, add: list[str] | None = None,
                    remove: list[str] | None = None) -> dict[str, Any]:
         add_labels, remove_labels = _labels(add), _labels(remove)
@@ -1141,7 +1182,7 @@ class Core:
                                    payload={"added": added, "removed": removed})
             return {"id": id, "labels": self._item(id)["labels"], "seq": ev.seq}
 
-    @handle("chief")
+    @handle("chief", "sync")
     def candidate_list(self, caller: Caller, include_closed: bool = False, id: str | None = None) -> list[dict]:
         if id is None:
             where = "" if include_closed else " WHERE state = 'open'"
@@ -1164,7 +1205,7 @@ class Core:
         _require(row["state"] == "open", f"candidate {id} is already {row['state']}")
         return row
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def candidate_add(self, caller: Caller, target: str, change: str, reason: str, prompted_by: str,
                       refs: list[str] | None = None) -> dict:
         _require(target in ("project", "direction"), "target must be project or direction")
@@ -1173,7 +1214,7 @@ class Core:
         ev = self.store.append("candidate_added", actor=caller.actor, subject=new_id("cand"), payload=payload)
         return {"id": ev.subject, "seq": ev.seq}
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def candidate_edit(self, caller: Caller, id: str, change: str | None = None, target: str | None = None,
                        reason: str | None = None, prompted_by: str | None = None,
                        refs: list[str] | None = None) -> dict:
@@ -1191,7 +1232,7 @@ class Core:
             ev = self.store.append("candidate_edited", actor=caller.actor, subject=id, payload=payload)
             return {"id": id, "seq": ev.seq}
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def candidate_review(self, caller: Caller, id: str, outcome: str, note: str | None = None) -> dict:
         _require(outcome in ("kept", "adopted", "dropped"), "outcome must be kept, adopted or dropped")
         if outcome != "kept" or note is not None:
@@ -1202,7 +1243,7 @@ class Core:
                                    payload={"outcome": outcome, "note": note})
             return {"id": id, "seq": ev.seq, "state": "open" if outcome == "kept" else outcome}
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def candidate_merge(self, caller: Caller, id: str, duplicate_id: str) -> dict:
         _require(id != duplicate_id, "choose two different candidates")
         with self.store.transaction():
@@ -1228,11 +1269,17 @@ class Core:
             raise HandleError("Could not update the instance sync interval") from exc
         return {"interval_days": days}
 
-    @handle("chief", writes=True)
-    def sync_schedule(self, caller: Caller, at: str | None = None, outcome: str | None = None) -> dict[str, Any]:
+    @handle("chief", "sync", writes=True)
+    def sync_schedule(self, caller: Caller, at: str | None = None, outcome: str | None = None,
+                      gist: str | None = None) -> dict[str, Any]:
         from . import config
 
         _require((at is not None) != (outcome is not None), "supply either at or outcome")
+        _require(caller.role != "sync" or outcome != "skipped", "only the chief can skip a sync")
+        if gist is not None:
+            _require(outcome == "held", "a gist belongs only to a held sync")
+            _nonempty(gist, "gist")
+            _require(len(gist.encode()) <= 8192, "gist exceeds 8 KiB")
         with self.store.transaction():
             now = self.clock().astimezone(UTC)
             if at is not None:
@@ -1255,9 +1302,12 @@ class Core:
                 kind = f"sync_{outcome}"
             # Preserve an elapsed appointment even if Justin acts between minute checks.
             observe_due_sync(self.store, now)
-            self.store.append(kind, actor=caller.actor, subject="chief_sync", ts=utc_iso(now),
-                              payload={"next_at": next_at})
-            return sync_status(self.store, now)
+            event = self.store.append(kind, actor=caller.actor, subject="chief_sync", ts=utc_iso(now),
+                                      payload={"next_at": next_at, **({"gist": gist} if gist is not None else {})})
+            result = sync_status(self.store, now)
+            if gist is not None:
+                result["seq"] = event.seq
+            return result
 
     def _status_holds(self, caller: Caller, now: str, peek: bool, compact: bool,
                       since: int) -> tuple[list, list | None]:
@@ -1290,7 +1340,7 @@ class Core:
         if compact:
             # A peek can see a release before its event exists. Keep it visible alongside
             # recorded releases and legacy undated holds, without expanding each wait graph.
-            if caller.role == "research":
+            if caller.role in ("research", "sync"):
                 pending = list(holds.pending(self.store, now))
             pending_ids = {item["id"] for item in pending}
             held_items = [
@@ -1316,6 +1366,8 @@ class Core:
             if event.kind == "packet_merged":
                 return _completion_notice(event)
             if caller.role == "chief":
+                if event.kind == "sync_held" and "gist" in event.payload:
+                    return {"seq": seq, "held_at": event.ts, "actor": event.actor, **event.payload}
                 if event.kind in ("item_held", "item_revisit_due"):
                     item = self._item(event.subject)
                     return {"id": item["id"], "text": item["text"], **event.payload}
@@ -1357,7 +1409,7 @@ class Core:
         def start(marker: str) -> int:
             return since_seq if since_seq is not None else self.store.get_cursor(marker)
 
-        acknowledge = since_seq is None and not peek and caller.role != "research"
+        acknowledge = since_seq is None and not peek and caller.role not in ("research", "sync")
         with self.store.transaction():
             if since_seq is not None:
                 _require(caller.role == "chief", "since_seq is only available to the chief")
@@ -1366,7 +1418,7 @@ class Core:
                 _require(since_seq <= newest, f"since_seq {since_seq} is past the newest event ({newest})")
             last_look = start(cursor_role)
             now = self.clock()
-            sync = sync_status(self.store, now) if caller.role == "chief" else None
+            sync = sync_status(self.store, now) if caller.role in ("chief", "sync") else None
             candidates = candidate_status(self.store) if caller.role == "chief" else None
             held_items, due_holds = self._status_holds(caller, utc_iso(now), peek, compact,
                                                         start("chief:revisits"))
@@ -1562,7 +1614,7 @@ class Core:
             )
         ]
         self._add_packet_links(p["items"], [p])
-        if not full and caller.role in ("chief", "research"):
+        if not full and caller.role in ("chief", "research", "sync"):
             p["items"] = [_item_preview(item) for item in p["items"]]
         return p
 
@@ -2403,7 +2455,7 @@ class Core:
             raise HandleError(f"circular wait: {loop}")
         return links
 
-    @handle("chief", "shaper", writes=True)
+    @handle("chief", "sync", "shaper", writes=True)
     def item_hold(self, caller: Caller, id: str, reason: str, revisit_after_days: int | None = None,
                   prerequisites: list[str] | None = None, revisit_at: str | None = None,
                   review_hold_seq: int | None = None) -> dict[str, Any]:
@@ -2412,13 +2464,13 @@ class Core:
         kind = "safety_net" if prerequisites else "interval"
         days = policy["hold_safety_net_days" if prerequisites else "hold_revisit_days"]
         if revisit_at is not None:
-            _require(caller.role == "chief", "only the chief can set Justin's explicit revisit_at")
+            _require(caller.role in ("chief", "sync"), "only the chief or sync can set Justin's explicit revisit_at")
             _require(revisit_after_days is None, "supply either revisit_at or revisit_after_days")
             revisit_at = _utc_timestamp(revisit_at, "revisit_at")
             kind = "explicit"
         elif revisit_after_days is not None:
             days = revisit_after_days
-            if caller.role == "chief":
+            if caller.role in ("chief", "sync"):
                 kind = "explicit"
         with self.store.transaction():
             item = self._item(id)
@@ -2444,11 +2496,12 @@ class Core:
             return {"id": id, "state": "held", "revisit_at": ev.payload["revisit_at"], "seq": ev.seq,
                     **holds.details(self.store, current, utc_iso(now))}
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def item_drop(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
         _nonempty(reason, "reason")
         with self.store.transaction():
             item = self._item(id)
+            _require(caller.role != "sync" or item["state"] == "held", "a sync can only drop held ideas")
             _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be dropped")
             now = utc_iso(self.clock())
             holds.observe(self.store, now)
@@ -2570,12 +2623,14 @@ class Core:
         except ValueError as exc:
             raise HandleError(str(exc)) from exc
 
-    @handle("chief", writes=True)
+    @publish_context
+    @handle("chief", "sync", writes=True)
     def context_write(self, caller: Caller, path: str, content: str, description: str | None = None,
                       provenance: str | None = None, source_ids: list[str] | None = None) -> dict[str, Any]:
         return self._change_context(caller, path, _nonempty(content, "content"), description, provenance, source_ids)
 
-    @handle("chief", writes=True)
+    @publish_context
+    @handle("chief", "sync", writes=True)
     def context_delete(self, caller: Caller, path: str, provenance: str | None = None,
                        source_ids: list[str] | None = None) -> dict[str, Any]:
         return self._change_context(caller, path, None, None, provenance, source_ids)
@@ -2613,13 +2668,7 @@ class Core:
                 payload.update(content=content, description=description)
                 kind = "context_written"
             event = self.store.append(kind, actor=caller.actor, subject=path, payload=payload)
-        result = {"path": path, "version": event.seq, "seq": event.seq}
-        # Publication is deliberately outside the event transaction.
-        try:
-            project_context.sync(self.store, self.instance_dir, self.project)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as exc:
-            result["publication_error"] = f"Recorded, but publication failed. Retry with sm context publish. {exc}"
-        return result
+        return {"path": path, "version": event.seq, "seq": event.seq}
 
     # -- wiki -----------------------------------------------------------------
 
@@ -2681,7 +2730,7 @@ class Core:
         )
         return {"path": path, "seq": ev.seq}
 
-    @handle("chief", writes=True)
+    @handle("chief", "sync", writes=True)
     def direction_write(self, caller: Caller, content: str) -> dict[str, Any]:
         _require(isinstance(content, str), "content must be a string")
         with self.store.transaction():

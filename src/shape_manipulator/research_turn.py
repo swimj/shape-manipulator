@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from websockets.exceptions import ConnectionClosed, WebSocketException
@@ -16,6 +16,7 @@ from websockets.sync.client import unix_connect
 from websockets.sync.server import ServerConnection, unix_serve
 
 from . import codex_app, config, handoff_socket, research_mcp, research_threads as threads
+from .agents import locked
 from .core import HandleError
 from .store import Event, Store
 
@@ -55,7 +56,7 @@ def _failure(turn: dict) -> str | None:
 
 
 def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context: list[dict], framing: str,
-           servers: dict[str, bool], browser: bool = False) -> dict:
+           servers: dict[str, bool], browser: bool = False, *, sync: bool = False) -> dict:
     """Only the opening receipt crosses stdout. The worker owns both Codex pipes."""
     proc = subprocess.Popen(
         [sys.executable, "-I", "-m", __name__, str(cfg.instance_dir)],
@@ -66,7 +67,8 @@ def launch(cfg: config.Config, actor: str, title: str, refs: list[str], context:
     with proc.stdout:
         with proc.stdin:
             proc.stdin.write(json.dumps({"actor": actor, "title": title, "refs": refs,
-                                         "context": context, "framing": framing, "servers": servers, "browser": browser}).encode())
+                                         "context": context, "framing": framing, "servers": servers,
+                                         "browser": browser, "sync": sync}).encode())
         line = proc.stdout.readline()
     if not line:
         raise HandleError("Research worker exited before confirming the open")
@@ -266,7 +268,7 @@ class Owner:
                 params = msg["params"]
                 turn = params["turn"]
                 if params.get("threadId") == self.event.subject and turn["id"] == turn_id:
-                    threads.finish(self.store, self.event.subject, _failure(turn))
+                    threads.finish(self.store, self.event.subject, _failure(turn), turn_completed=True)
                     done = True
 
     def run(self, framing: str) -> None:
@@ -301,15 +303,24 @@ def main(home: Path) -> None:
     cfg = config.load(home / "config.toml")
     data = json.load(sys.stdin)
     framing = data.pop("framing")
-    with closing(Store(cfg.db_path)) as store:
-        with threads.prepare(cfg, store, **data, idle=False) as session:
-            event, app, initialized = session
-            try:
-                Owner(cfg, store, event, app, initialized).run(framing)
-            except Exception:
-                reason = DISCONNECTED if sys.stdout.closed else START_FAILED
-                threads.finish(store, event.subject, reason)
-                _reply(threads.receipt(cfg, event, reason))
+    with closing(Store(cfg.db_path)) as store, ExitStack() as session:
+        # Own the lock here, not in the launcher. A disconnected chief cannot
+        # release it between the duplicate check and committing the opening.
+        with locked(home, "sync-open", wait=True) if data["sync"] else nullcontext():
+            if data["sync"]:
+                for thread in threads.list_threads(store, cfg.name):
+                    if thread.get("purpose") == "sync" and thread["state"] == "open":
+                        _reply({**thread, "existing": True})
+                        return
+                if not framing.strip():
+                    framing = "Prepare our sync agenda."
+            event, app, initialized = session.enter_context(threads.prepare(cfg, store, **data, idle=False))
+        try:
+            Owner(cfg, store, event, app, initialized).run(framing)
+        except Exception:
+            reason = DISCONNECTED if sys.stdout.closed else START_FAILED
+            threads.finish(store, event.subject, reason)
+            _reply(threads.receipt(cfg, event, reason))
 
 
 if __name__ == "__main__":

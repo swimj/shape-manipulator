@@ -35,7 +35,7 @@ from starlette.routing import Match, Route
 from . import agents, chief_events, chief_guidance, implementer_tools, project_context, research
 from .chief_pages import PAGED_READS, ChiefPages
 from .config import Config, load_for_server
-from .core import Caller, Core, HandleError, RoleError, available_handles
+from .core import HANDLES, Caller, Core, HandleError, RoleError, available_handles
 from .read_limits import DEFAULT_ROWS, MAX_ROWS
 
 log = logging.getLogger(__name__)
@@ -64,14 +64,19 @@ class RoleTokenVerifier:
                           tool_grant=implementer_tools.TOOLS, implementer=grant)
         if token.startswith(research.THREAD_TOKEN_PREFIX):
             row = self.core.store.query_one("""
-                SELECT subject, json_extract(payload, '$.read_tools') AS tools FROM events AS opened
+                SELECT seq, subject, payload FROM events AS opened
                 WHERE kind='research_thread_opened' AND json_extract(payload, '$.read_key_hash')=?
                   AND NOT EXISTS (SELECT 1 FROM events WHERE kind='research_thread_closed'
                                   AND subject=opened.subject)
             """, (research.token_hash(token),))
             if not row:
                 return None
-            grant = research.recorded_reads(json.loads(row["tools"]))
+            opened = json.loads(row["payload"])
+            if opened.get("purpose") == "sync":
+                grant = frozenset(name for name, spec in HANDLES.items() if "sync" in spec.roles
+                                  and name in opened.get("write_tools" if spec.writes else "read_tools", []))
+                return Caller("sync", f"human:sync:{row['subject']}", tool_grant=grant, sync_open_seq=row["seq"])
+            grant = research.recorded_reads(opened["read_tools"])
             return Caller("research", f"research-thread:{row['subject']}", tool_grant=grant)
         if token.startswith(research.TOKEN_PREFIX):
             row = self.core.store.query_one("""
@@ -181,7 +186,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
         if ctx.method == "tools/list":
             settings = await asyncio.to_thread(load_for_server, core.instance_dir)
             handles = available_handles(settings)
-            if "research" in scopes or "implementer" in scopes:
+            if "research" in scopes or "implementer" in scopes or "sync" in scopes:
                 handles = {name: spec for name, spec in handles.items() if name in scopes}
             else:
                 handles.pop("handin_submit", None)
@@ -225,6 +230,12 @@ def registered_tools() -> list[Tool]:
         return await dispatch(ctx, name, **kwargs)
 
     # -- chief ---------------------------------------------------------------
+
+    @registry.add_tool
+    async def open_sync_thread(ctx: Context, topics: str = "") -> dict:
+        """Start or find this project's Codex sync when Justin asks or accepts a nudge.
+        Pass any topics in his exact words. No refs. Give him the title and app link. [chief]"""
+        return await call(ctx, "open_sync_thread", topics=topics)
 
     @registry.add_tool
     async def open_research_thread(ctx: Context, title: str, framing: str = "", refs: list[str] | None = None,
@@ -440,7 +451,7 @@ def registered_tools() -> list[Tool]:
     async def intake_add(ctx: Context, text: str, refs: list[str] | None = None,
                          labels: list[str] | None = None) -> dict[str, Any]:
         """Capture an idea with optional refs and labels. Use the reserved label "attached" to
-        require attached execution when shaping this item. Other labels are free-form metadata. [chief]"""
+        require attached execution when shaping this item. Other labels are free-form metadata. [chief, sync]"""
         return await call(ctx, "intake_add", text=text, refs=refs, labels=labels)
 
     @registry.add_tool
@@ -494,22 +505,23 @@ def registered_tools() -> list[Tool]:
         """Add or remove labels on an intake item in any state. Each label is trimmed,
         lowercased, and must be 1 to 64 characters. Add or remove "attached" before shaping
         to require attached execution or restore the shaper's choice. Existing packets keep
-        their execution mode. [chief]"""
+        their execution mode. [chief, sync]"""
         return await call(ctx, "item_label", id=id, add=add, remove=remove)
 
     @registry.add_tool
     async def candidate_list(ctx: Context, include_closed: bool = False, id: str | None = None,
                              after: int | str = 0, limit: int = DEFAULT_ROWS) -> dict[str, Any] | list[dict]:
-        """Read open context candidates before adding one and first at every sync. Include closed
+        """Read open context candidates before adding one and when preparing a sync. Include closed
         records too with include_closed=true, or pass one ID for its full history in any state.
-        Chiefs get 1–50 rows and a total. Oldest first. Pass next_after as after until null. [chief]"""
+        Chiefs get 1–50 rows and a total. Oldest first. Pass next_after as after until null. [chief, sync]"""
         return await call(ctx, "candidate_list", after=after, limit=limit, include_closed=include_closed, id=id)
 
     @registry.add_tool
     async def candidate_add(ctx: Context, target: str, change: str, reason: str, prompted_by: str,
                             refs: list[str] | None = None) -> dict:
         """Note a private possible change to project context (project) or direction.md (direction).
-        No approval needed. Check candidate_list first and use candidate_edit for a match. [chief]"""
+        Chiefs may note one without approval. Syncs need Justin's word.
+        Check candidate_list first and use candidate_edit for a match. [chief, sync]"""
         return await call(ctx, "candidate_add", target=target, change=change, reason=reason,
                           prompted_by=prompted_by, refs=refs)
 
@@ -518,7 +530,7 @@ def registered_tools() -> list[Tool]:
                              reason: str | None = None, prompted_by: str | None = None,
                              refs: list[str] | None = None) -> dict:
         """Reword an open candidate, change its target (project or direction), or append evidence
-        with reason, prompted_by and optional refs. Leaves it open and publishes nothing. [chief]"""
+        with reason, prompted_by and optional refs. Leaves it open and publishes nothing. [chief, sync]"""
         return await call(ctx, "candidate_edit", id=id, change=change, target=target, reason=reason,
                           prompted_by=prompted_by, refs=refs)
 
@@ -526,21 +538,23 @@ def registered_tools() -> list[Tool]:
     async def candidate_review(ctx: Context, id: str, outcome: str, note: str | None = None) -> dict:
         """Only on Justin's word, record kept (open for next sync), adopted or dropped.
         Closing requires a short note. Record adopted only after the separate approved write succeeds.
-        This tool never writes context or direction.md. [chief]"""
+        This tool never writes context or direction.md. [chief, sync]"""
         return await call(ctx, "candidate_review", id=id, outcome=outcome, note=note)
 
     @registry.add_tool
     async def candidate_merge(ctx: Context, id: str, duplicate_id: str) -> dict:
         """On Justin's word fold an open duplicate into id, preserving all evidence.
-        Both must have the same target. Only id stays open. [chief]"""
+        Both must have the same target. Only id stays open. [chief, sync]"""
         return await call(ctx, "candidate_merge", id=id, duplicate_id=duplicate_id)
 
     @registry.add_tool
-    async def sync_schedule(ctx: Context, at: str | None = None, outcome: str | None = None) -> dict[str, Any]:
+    async def sync_schedule(ctx: Context, at: str | None = None, outcome: str | None = None,
+                            gist: str | None = None) -> dict[str, Any]:
         """Set or move the next sync to the ISO 8601 time agreed with Justin (include a UTC offset or Z).
-        Alternatively, pass outcome='held' after a sync or 'skipped' when Justin skips one.
-        Either outcome schedules the next sync one configured interval from now. [chief]"""
-        return await call(ctx, "sync_schedule", at=at, outcome=outcome)
+        Alternatively, pass outcome='held' after a sync or 'skipped' when Justin skips one (chief only).
+        Either outcome schedules the next sync one configured interval from now. Include a short gist
+        (up to 8 KiB) only with held. Chiefs read it later with status(notice_seq=seq). [chief, sync]"""
+        return await call(ctx, "sync_schedule", at=at, outcome=outcome, gist=gist)
 
     @registry.add_tool
     async def sync_set_interval(ctx: Context, days: int) -> dict[str, int]:
@@ -554,9 +568,10 @@ def registered_tools() -> list[Tool]:
                      since_seq: int | None = None,
                      after: int | str = 0) -> dict[str, Any]:
         """Compact digest of decisions, discussions, tensions, blocked questions, ready plans, failures,
-        deferred and in-flight packets, lessons, hand-ins, held count and due holds. Chiefs also see sync,
+        deferred and in-flight packets, lessons, hand-ins, held count and due holds.
+        Syncs also see the schedule. Chiefs see sync,
         candidates, project context, research and notices since last look. Read truncated fields by record ID
-        or handle. Pass a returned notice_seq alone for original notice text without moving cursors.
+        or handle. Pass notice_seq alone for original notice text or a sync gist without moving cursors.
         Chiefs use the through_seq from this conversation's prompt catch-up or last complete status
         as since_seq for later notices and all current requests. Plain status moves shared cursors.
         A catch-up needs no routine status call. peek=true skips
@@ -876,16 +891,17 @@ def registered_tools() -> list[Tool]:
                         review_hold_seq: int | None = None) -> dict[str, Any]:
         """Replace the hold. Pass packet handles or IDs and item IDs in prerequisites to wait for all
         of them, with policy.hold_safety_net_days (default 30). Time alone uses policy.hold_revisit_days
-        (default 10). The shaper can adjust the interval in whole days. The chief holds on Justin's word.
-        A chief-supplied revisit_after_days or ISO revisit_at with offset fixes Justin's date even if
+        (default 10). The shaper can adjust the interval in whole days. The chief and sync hold on Justin's word.
+        Their revisit_after_days or ISO revisit_at with offset fixes Justin's date even if
         prerequisites resolve earlier. For upgrade review only, pass review_hold_seq from hold_review,
-        the original reason and prerequisites to keep the existing date as the safety net. [chief, shaper]"""
+        the original reason and prerequisites to keep the existing date as the safety net. [chief, shaper, sync]"""
         return await call(ctx, "item_hold", id=id, reason=reason, revisit_after_days=revisit_after_days,
                           prerequisites=prerequisites, revisit_at=revisit_at, review_hold_seq=review_hold_seq)
 
     @registry.add_tool
     async def item_drop(ctx: Context, id: str, reason: str) -> dict[str, Any]:
-        """Permanently drop an open or held intake item on Justin's explicit word, recording his reason. [chief]"""
+        """Permanently drop intake on Justin's explicit word, recording his reason.
+        The chief can drop open or held ideas. A sync can only drop held ideas. [chief, sync]"""
         return await call(ctx, "item_drop", id=id, reason=reason)
 
     @registry.add_tool
@@ -919,14 +935,14 @@ def registered_tools() -> list[Tool]:
                             provenance: str | None = None, source_ids: list[str] | None = None) -> dict[str, Any]:
         """Only on Justin's word, publish agent-safe Markdown. Start with DIGEST.md. For a new tier-2
         document supply one description line saying what it covers and when to read it. Provenance and
-        source_ids from reference_list stay internal. Check publication_error before reporting success. [chief]"""
+        source_ids from reference_list stay internal. Check publication_error before reporting success. [chief, sync]"""
         return await call(ctx, "context_write", path=path, content=content, description=description,
                           provenance=provenance, source_ids=source_ids)
 
     @registry.add_tool
     async def context_delete(ctx: Context, path: str, provenance: str | None = None,
                              source_ids: list[str] | None = None) -> dict[str, Any]:
-        """Only on Justin's word, remove a project context document. Cite private source_ids from reference_list. [chief]"""
+        """Only on Justin's word, remove a project context document. Cite private source_ids from reference_list. [chief, sync]"""
         return await call(ctx, "context_delete", path=path, provenance=provenance, source_ids=source_ids)
 
     @registry.add_tool
@@ -938,7 +954,7 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def direction_write(ctx: Context, content: str) -> dict[str, Any]:
-        """Write the full direction.md page in Justin's words when he asks. [chief]"""
+        """Write the full direction.md page in Justin's words when he asks. [chief, sync]"""
         return await call(ctx, "direction_write", content=content)
 
     @registry.add_tool
