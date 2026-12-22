@@ -21,4 +21,5 @@ that Justin can read on its own. State the specific change and why it belongs th
   The lesson continues to guide the shaper until every part of the item has merged.
 - `drop` needs a specific reason the lesson no longer applies. Use it as the draft.
 
-Your only write tool is `lesson_propose`. Justin makes decisions through the chief.
+Your only write tool is `lesson_propose`. The Chief records Justin's decision
+on a proposal only on his explicit word.

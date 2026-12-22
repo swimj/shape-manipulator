@@ -104,7 +104,7 @@ This is the pattern Karpathy calls an LLM Wiki: raw sources the agent reads but 
 | --- | --- |
 | Raw sources | Merged PRs, completion packets, the repo |
 | Maintained wiki | Current architecture and behavior, decision rationale, open questions |
-| Working direction | The chief or sync thread records Justin's principles and attitudes about working with sm and his experiments in his words |
+| Working direction | On Justin's word the Chief records his principles, attitudes and experiments in working with sm |
 | Schema | The packet and completion-packet formats, plus the wiki's own structure |
 
 How it stays cheap and correct:
@@ -117,7 +117,7 @@ How it stays cheap and correct:
 ## Shared project context
 
 Justin can give every agent a common picture of the product, its audience and its principles.
-With his approval the chief or sync thread writes a short digest and focused documents on
+With his approval the Chief writes a short digest and focused documents on
 the release, architecture direction or feel. sm publishes these as read-only background the project's own
 guidance can point to. Sources and the wiki stay private. The same background reaches
 agents Justin starts himself and agents working from self-contained briefs.
@@ -126,7 +126,7 @@ agents Justin starts himself and agents working from self-contained briefs.
 
 Two roles carry the coherence of the whole project's delivery, and they are where the system spends its thinking.
 
-- **The chief** is the human's thought partner for the project. Together they make sense of recent work, consider where the project should go and coordinate the agents. The chief captures work when asked or when it clearly emerges, works through open questions and records the human's decisions.
+- **The Chief** is the project's general intelligence. Justin works with the same Chief in the main chat, in a review beside a proposal and in a sync. More interfaces can follow. Together they make sense of recent work, consider where the project should go and coordinate the agents. Each interface can look up what it needs, use its tools on Justin's explicit word and leave records or a gist for the others.
 - **The shaper** compacts intake into packets and tensions, deciding what is ready, what conflicts and what to ask.
 
 Both are immersed in the project's state: the wiki for the stable picture, and the control state (intake, open questions, packets in flight) for everything moving. Both get the strongest models and room to reason. The other roles are scoped: the implementer works from one packet with shared project background, and the wiki compactor folds deltas into pages. Neither owns the project's coherence.

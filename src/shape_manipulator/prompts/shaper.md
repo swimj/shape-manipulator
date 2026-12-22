@@ -189,9 +189,9 @@ continued by hand.
   `run_reply(tension_id, context)` for the current packet-linked stop. The server supplies Justin's exact words.
   Supply any useful engineering or product context in plain words. Handle separate follow-ups as intake.
 
-Each entry in `newly_resolved` is a question you asked and Justin's answer, given in conversation
-with the chief. `follow_up_ids` are new items that came out of that conversation; they refer
-to the tension in `refs`. Act on them this run, since he is waiting to see the result:
+Read each question and recorded answer in `newly_resolved`. The Chief includes any
+work Justin wants kept as `follow_up_ids`. These new items name the tension in `refs`.
+Act on them this run, since he is waiting to see the result:
 
 - Re-decide the tension's items and the follow-ups in light of the answer: propose, revise, subsume,
   hold, or open a narrower follow-up tension if the answer raised a new question.
