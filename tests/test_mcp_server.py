@@ -665,8 +665,11 @@ def test_chief_recovery_follows_the_requesting_surface(tmp_path, monkeypatch):
                 assert loaded["prompt"] == launch.prompt
                 assert "If Read refuses an attachment" in launch.prompt
                 assert "candidate_add" in launch.prompt and "candidate_edit" in launch.prompt
-                sync = launch.prompt.split("## Syncs with Justin")[1]
-                assert sync.index("candidate_list()") < sync.index("held_items")
+                sync = launch.prompt.split("## Syncs with Justin")[1].split("\n## ")[0]
+                assert "open_sync_thread()" in sync and "word for word" in sync
+                assert "status(notice_seq=" in sync and "context_read(path)" in sync
+                assert "candidate_list()" not in sync and "held_items" not in sync
+                assert ("join_command" in launch.prompt) != hosted
                 args["guidance_version"] = loaded["guidance_version"]
                 notice = payload(await client.call_tool("status", args))["chief_guidance_stale"]
                 assert notice == loaded["tools_require_restart"]

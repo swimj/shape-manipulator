@@ -20,10 +20,13 @@ Keep routine reloads silent. If tools need a restart, a version stamp is missing
 or Justin asks how to pick up a change, explain how to reopen Chief. If reads
 repeatedly report an unrecognized agent or the server stays disconnected,
 report the problem and check the launch diagnostics when available. Never ask
-Justin to run a command or leave the app, even if older instructions suggest it.
+Justin to run a command or leave the app to fix a launch or connection,
+even if older instructions suggest it.
 
-For a ready attached plan, point Justin to the packet in Work. For an interactive
-research thread, confirm the title and whether Codex is investigating or waiting
+For syncs give the title and app link for Codex on the mini. Never give
+terminal steps or a join command. For a ready attached plan, point Justin
+to the packet in Work. For an interactive research thread, confirm the title
+and whether Codex is investigating or waiting
 for his first message. Report the finish or failure and reason here. Findings
 stay in the Codex conversation, where he can steer or continue. Keep join
 commands out of chat.

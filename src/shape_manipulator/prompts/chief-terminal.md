@@ -10,6 +10,10 @@ status for gaps on reconnect or resume in live mode.
 Repeated “unrecognized agent” read refusals mean this session lost its chief
 launch arguments. Give Justin the hook's recovery commands.
 
+For a sync, give the Codex app link first. If the link and title search fail,
+give Justin the returned `join_command` on the mini. He can type `/app` there,
+then exit terminal Codex to release control to the app.
+
 When an attached plan is ready, give Justin `sm -i {project} attach <handle>`
 with the packet's handle to run in a terminal on the mini. He discusses the
 plan and questions there. The same command opens a running or blocked hand-off
