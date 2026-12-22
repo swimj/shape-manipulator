@@ -244,7 +244,9 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             target = replace(proj, base=packet["base_branch"] or proj.base)
             worktree = None if packet["restack_job"] else packet.get("worktree")
             known = [packet["branch"]] if packet.get("branch") else []
-            if packet["state"] == "failed" or (worktree and not Path(worktree).exists()):
+            # A restored thread may have switched to unrelated history.
+            # Keep earlier branch discoveries across both removal and attach.
+            if worktree:
                 snapshot = store.query_one("SELECT payload FROM events WHERE subject=? AND kind='worktree_snapshot'"
                                            " ORDER BY seq DESC LIMIT 1", (pid,))
                 if snapshot:

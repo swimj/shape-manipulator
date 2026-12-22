@@ -4,7 +4,6 @@ import json
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
 
 import pytest
 
@@ -185,7 +184,8 @@ def test_snapshot_failure_and_retry_after_git_remove(world, packet, monkeypatch,
     assert core.store.verify() == []
 
 
-def test_harvest_after_failed_worktree_removed(world, packet, monkeypatch):
+@pytest.mark.parametrize("rejoin", [False, True])
+def test_harvest_after_failed_worktree_removed(world, packet, monkeypatch, rejoin):
     cfg, core, home, repo = world
     pid, wt = packet("run_failed")
     work_on(wt, "part-one")
@@ -196,6 +196,10 @@ def test_harvest_after_failed_worktree_removed(world, packet, monkeypatch):
     assert not cleanup.cleanup(cfg, core.store) and wt.exists()
     pr["state"] = "CLOSED"
     assert cleanup.cleanup(cfg, core.store) and not wt.exists()
+    if rejoin:
+        subprocess.run([sys.executable, "-m", "shape_manipulator.cli", "attach", pid], check=True)
+        assert git("branch", "--show-current", cwd=wt).strip() == "part-two"
+        git("switch", "--detach", "origin/main", cwd=wt)
     pr["state"] = "OPEN"
     harvest_once(cfg, core.store, home, cmd=gh, write_completion=Writer())
     assert core._packet(pid)["branch"] == "part-one"
