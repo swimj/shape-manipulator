@@ -1057,7 +1057,10 @@ dependencies = [
     { name = "mcp", extra = ["cli"] },
     { name = "pillow" },
     { name = "playwright" },
+    { name = "sse-starlette" },
+    { name = "starlette" },
     { name = "tomlkit" },
+    { name = "uvicorn" },
     { name = "websockets" },
 ]
 
@@ -1079,7 +1082,10 @@ requires-dist = [
     { name = "mcp", extras = ["cli"], specifier = ">=2.3.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "playwright", specifier = ">=1.66.1,<1.67" },
+    { name = "sse-starlette", specifier = ">=3.7.1" },
+    { name = "starlette", specifier = ">=1.10" },
     { name = "tomlkit", specifier = ">=0.15.3" },
+    { name = "uvicorn", specifier = ">=0.54" },
     { name = "websockets", specifier = ">=15" },
 ]
 
