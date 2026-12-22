@@ -466,8 +466,10 @@ def test_shell_reads_live_state_without_granting_writes(instance, tmp_path, monk
         settings = sm("config")
         assert "policy.chief_shell = true" in settings and "policy.chief_permission_mode = auto" in settings
         assert cli.main(["-i", "demo", "config", "policy.handoff_lanes", "2"]) == 0
-        assert sm("--instance=dem", "config", "policy.handoff_lanes") == "policy.handoff_lanes = 2\n"
-        for args in (("mcp-config", "chief"), ("call", "status", "--role", "shaper"), ("-i", "other", "status"),
+        assert sm("--instance=dem", "config", "policy.handoff_lanes") == "policy.handoff_lanes = 2 (saved)\n"
+        assert "No saved policy" in sm("config", "cleanup")
+        for args in (("config", "cleanup", "--remove", "policy.handoff_lanes"),
+                     ("mcp-config", "chief"), ("call", "status", "--role", "shaper"), ("-i", "other", "status"),
                      ("-i", "del", "status"), ("-i", "d", "status"), ("add", "idea"), ("init", "demo", "--force"),
                      ("call", "pr_read"), ("config", "policy.chief_shell", "false"), ("decide", "hx", "go")):
             assert "chief shell" in sm(*args, code=2)
@@ -566,12 +568,16 @@ for line in sys.stdin:
                                 ("shape_on_request", "false"), ("hold_revisit_days", "7"),
                                 ("hold_safety_net_days", "20")):
                 key = f"policy.{name}"
-                assert await run(key, value) == f"{key} = {value}\n"
-                assert await run(key) == f"{key} = {value}\n"
+                assert await run(key, value) == f"{key} = {value} (saved)\n"
+                assert await run(key) == f"{key} = {value} (saved)\n"
             key = "policy.handoff_lanes"
-            assert await run(key, "3") == f"{key} = 3\n"
+            assert await run(key, "3") == f"{key} = 3 (saved)\n"
             assert "review" in await run("merge_policy", "auto", code=1)
             assert "not managed" in await run(key, "1", "--restart", code=1)
+            listing = await run("cleanup")
+            revision = listing.split("--if-current ")[1].split()[0]
+            assert "1 (default)" in await run("cleanup", "--if-current", revision, "--remove", key)
+            assert "handoff_lanes" not in config.load(path).saved_policy
             assert await run("merge_policy", "auto") == "project.merge_policy = auto\n"
             assert not command_log.recent(other, None, 20)
             assert command_log.recent(home, "config", 1)[0]["caller"] == "chief"

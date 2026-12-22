@@ -57,9 +57,7 @@ def test_upgrade_dates_legacy_holds_once_per_instance(monkeypatch):
         path = config.root() / name / "config.toml"
         cfg, _ = config.init(path, project_name=name)
         with config.edit_config(path) as doc:
-            if name == "demo":
-                del doc["policy"]["hold_revisit_days"]  # Config from before revisit defaults.
-            else:
+            if name != "demo":
                 doc["policy"]["hold_revisit_days"] = days
         with closing(Store(cfg.db_path)) as store:
             for item in ("old", "newer", "timed", "open"):
@@ -373,8 +371,8 @@ def test_upgrade_replaces_old_shaper_timer(tmp_path, monkeypatch, launchctl, old
     home = config.root() / "demo"
     path = home / "config.toml"
     cfg, _ = config.init(path, project_name="demo")
-    path.write_text(path.read_text().replace("shaper_custodial_interval_hours = 24",
-                                             f"shaper_interval_hours = {old_hours}"))
+    with config.edit_config(path) as doc:
+        doc["policy"]["shaper_interval_hours"] = old_hours
     directory = tmp_path / "Library" / "LaunchAgents"
     directory.mkdir(parents=True)
     loaded, _ = launchctl
@@ -401,8 +399,6 @@ def test_upgrade_reloads_ten_minute_harvester(tmp_path, launchctl):
     home = config.root() / "demo"
     path = home / "config.toml"
     cfg, _ = config.init(path, project_name="demo")
-    with config.edit_config(path) as doc:
-        del doc["policy"]["harvest_interval_seconds"]
     cfg.policy["harvest_interval_seconds"] = 600
     launchd.install(cfg, home)
     _, actions = launchctl
@@ -440,3 +436,23 @@ def test_upgrade_provisions_legacy_reviewer_job_and_private_token(launchctl):
     assert ["bootstrap", f"gui/{os.getuid()}", str(job)] in actions
     assert cli.main(["upgrade", "--finish"]) == 0
     assert config.load(path).tokens == tokens
+
+
+def test_notice_once_per_instance_leaves_policy_untouched(monkeypatch, capsys):
+    monkeypatch.setattr(upgrade, "managed_instances", lambda: [])
+    originals = {}
+    for name in ("one", "two", "fresh"):
+        path = config.root() / name / "config.toml"
+        config.init(path, project_name=name)
+        with config.edit_config(path) as doc:
+            doc["agents"] = {"implementer": ["custom"]}
+            if name != "fresh":
+                doc["policy"].update(shaper_interval_hours=3, notify_command=["secret"])
+        originals[path] = path.read_bytes()
+    for attempt in range(2):
+        assert cli.main(["upgrade", "--finish"]) == 0
+        output = capsys.readouterr().out
+        for name in ("one", "two"):
+            assert output.count(f"sm -i {name} config cleanup") == 1 - attempt
+        assert "secret" not in output and "fresh config cleanup" not in output
+        assert all(path.read_bytes() == data for path, data in originals.items())

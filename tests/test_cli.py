@@ -889,7 +889,7 @@ def test_chief_shell_permissions(sm_home, capsys, configured, flags, enabled):
     from shape_manipulator import config
 
     if configured:
-        assert run(capsys, "config", "policy.chief_shell", configured) == (0, f"policy.chief_shell = {configured}\n", "")
+        assert run(capsys, "config", "policy.chief_shell", configured) == (0, f"policy.chief_shell = {configured} (saved)\n", "")
     before = (sm_home / "config.toml").read_bytes()
     code, out, _ = run(capsys, "chief", "--dry-run", *flags)
     cwd = sm_home / "chief-code"
@@ -931,17 +931,15 @@ def test_chief_permission_mode_existing_instance_and_invalid_settings(sm_home, c
 
     key = "policy.chief_permission_mode"
     path = sm_home / "config.toml"
-    with config.edit_config(path) as doc:
-        del doc["policy"]["chief_permission_mode"]
     before = path.read_bytes()
-    assert run(capsys, "config", key) == (0, f"{key} = auto\n", "")
+    assert run(capsys, "config", key) == (0, f"{key} = auto (default)\n", "")
     for value in ("default", "bypassPermissions", "dontAsk", "other"):
         code, _, err = run(capsys, "config", key, value)
         assert code == 1 and "auto or manual" in err
     assert path.read_bytes() == before
-    assert run(capsys, "config", key, "manual") == (0, f"{key} = manual\n", "")
-    assert run(capsys, "config", key) == (0, f"{key} = manual\n", "")
-    assert run(capsys, "config", key, "auto") == (0, f"{key} = auto\n", "")
+    assert run(capsys, "config", key, "manual") == (0, f"{key} = manual (saved)\n", "")
+    assert run(capsys, "config", key) == (0, f"{key} = manual (saved)\n", "")
+    assert run(capsys, "config", key, "auto") == (0, f"{key} = auto (saved)\n", "")
     with config.edit_config(path) as doc:
         doc["policy"]["chief_permission_mode"] = True
     code, out, err = run(capsys, "chief", "--dry-run")
@@ -957,18 +955,16 @@ def test_chief_boolean_per_instance_and_bulk_config(monkeypatch, capsys, key, de
         assert run(capsys, "init", name)[0] == 0
     assert run(capsys, "-i", "first", "config", key, changed)[0] == 0
     assert run(capsys, "config", "--all-instances", key) == (
-        0, f"first: {key} = {changed}\nsecond: {key} = {default}\n", "")
+        0, f"first: {key} = {changed} (saved)\nsecond: {key} = {default} (default)\n", "")
     assert run(capsys, "config", "--all-instances", key, default)[0] == 0
-    assert run(capsys, "-i", "first", "config", key) == (0, f"{key} = {default}\n", "")
+    assert run(capsys, "-i", "first", "config", key) == (0, f"{key} = {default} (saved)\n", "")
 
 
 def test_chief_shell_existing_instance_and_invalid_settings(sm_home, capsys):
     from shape_manipulator import config
 
     path = sm_home / "config.toml"
-    with config.edit_config(path) as doc:
-        del doc["policy"]["chief_shell"]
-    assert run(capsys, "config", "policy.chief_shell") == (0, "policy.chief_shell = true\n", "")
+    assert run(capsys, "config", "policy.chief_shell") == (0, "policy.chief_shell = true (default)\n", "")
     assert "Bash" in run(capsys, "chief", "--dry-run")[1]
     before = path.read_bytes()
     assert run(capsys, "config", "policy.chief_shell", "no")[0] == 1

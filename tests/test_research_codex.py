@@ -125,8 +125,6 @@ def codex(instance, monkeypatch, research_binaries):
 
 def test_missing_setting_uses_claude(instance, codex):
     _, core, home = instance
-    with config.edit_config(home / "config.toml") as doc:
-        del doc["policy"]["research_agent"]
     assert core.research_ask(CHIEF, "Legacy settings")["agent"] == "claude"
     assert core.config_view(CHIEF)["policy"]["research_agent"] == "claude"
 

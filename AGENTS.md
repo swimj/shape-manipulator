@@ -397,6 +397,19 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - Intents are rarely retracted; newer items subsume older ones. Shaping may produce tensions, not
   only packets. Readiness signals inform shaping but are not an AND-gate; there is a bias to build.
 
+## Policy defaults
+
+Keep new instance policy sparse. Track saved keys separately from effective
+values. Show `default` or `saved` in CLI reads, `config_view.policy_sources`
+and Project Settings. Include source in the revision. A policy clear removes
+only the named key, including for a role agent. Validate the final combination.
+Add outgoing defaults to `policy_cleanup.EARLIER_DEFAULTS` when changing them.
+`sm config cleanup` is read-only. To clear listed matches on Justin’s word use
+`config cleanup --if-current REVISION --remove KEY` through the approved tool,
+repeating `--remove` for each choice. Upgrade only mentions cleanup once per
+instance. Keep the Mac reset control conditional on saved source and an
+editable row with a supplied default.
+
 ## Role settings
 
 Use `policy.<role>_agent`, `policy.<role>_model` and `policy.<role>_effort` with

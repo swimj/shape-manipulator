@@ -1530,7 +1530,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `candidate_merge(id, duplicate_id)` | chief | On Justin's word, combine two open candidates with the same target. Keep the first ID open. |
 | `sync_schedule(at?, outcome?)` | chief | Supply the agreed ISO 8601 time with UTC offset or Z, or pass `outcome="held"` or `"skipped"`. Returns `next_at`, `due` and `last_held_at`, also available under `status.sync`. |
 | `sync_set_interval(days)` | chief | Set Justin's chosen recurrence in the instance config. The next held or skipped sync uses it. |
-| `config_view(after?)` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. Missing route fields are omitted. An unset service tier is null. Notification commands appear only as enabled or disabled. |
+| `config_view(after?)` | chief, research | Read current settings from the instance config with defaults applied. Includes project, server, service runbook path, agent harnesses and model settings, effective Codex hand-off settings, active overrides with their expiry and pinned fallback, policy and configured launchd intervals in seconds. Missing route fields are omitted. An unset service tier is null. Notification commands appear only as enabled or disabled. `policy_sources` maps policy names, including role fields, to `default` or `saved`. |
 | `command_history(command?, limit?, after?)` | chief, research | Read completed sm CLI commands for this instance, newest first, optionally filtered by exact subcommand. Default 20 records, maximum 50. |
 | `event_query(kinds?, subject?, after?, limit?, since?, payload_seq?)` | chief, research | Read seq, timestamp, kind, actor, subject and payload in ascending sequence order. Research skips the candidate ledger. Combine a kind or list of kinds, an exact subject (including a packet handle) and an inclusive `since` timestamp in ISO 8601 with a UTC offset or Z. Keep the filters and pass `next_after` as `after` until it is null. Default 20 events, maximum 50. Payloads over 2 KiB carry a JSON text preview and `payload_truncated`. Chiefs can page the original JSON with `payload_seq` alone. |
 | `pr_feedback(id, message)` | chief | Send Justin’s exact words to an unjoined Codex hand-off by handle or full id. Ask for an answer or check on an open or merged PR. Changes require an open PR. |
@@ -2268,6 +2268,13 @@ and timers last in the part they serve. The shaper and harvest intervals use the
 policy rows. Temporary overrides appear on the default route and service tier. Grouping
 and display text stay outside the revision.
 
+Policy rows with built-in defaults include optional `source` and, when editable,
+`defaultValue` strings. Show the source beside the value. Offer **Reset to default**
+only for editable saved settings with a default supplied by the mini. Stage a
+clear in the ordinary draft and show the resulting value and source. Saving a
+default explicitly also changes the source. Older clients ignore the extra fields.
+A mini without these fields gets no reset controls.
+
 Opening Project Settings starts a separate `sm -i <instance> config --json --catalog` read.
 It uses the project's Codex app-server and the same model, effort and tier choices
 as edit validation. The optional `models` map lists public IDs with `reasoning_effort`,
@@ -2704,6 +2711,37 @@ shaper rules and hold defaults require no restart. For a required server restart
 the interruption and uses `sm config KEY [VALUE] --restart`. If the restart fails,
 the chief checks which value was saved and reports the failure separately.
 
+`sm init` writes instance identity, server settings and credentials. Leave
+policy defaults absent. A saved key wins on every load, including when its value
+equals a built-in default. Missing keys inherit from the installed release.
+Use the selected agent’s built-in model and effort for absent role fields.
+Preserve the legacy interpretation of `shaper_interval_hours` (3 inherits the
+custodial interval, other values supply it unless the current key is set).
+
+`sm config`, single and bulk reads, `config_view.policy_sources` and Project
+Settings identify each public policy value as `default` or `saved`, including
+read-only rows and role settings. Include source in the public revision.
+Only expose the configured flag for notifications. Custom commands, merge policy,
+implementer pins, routes and interactive research pins keep separate rules.
+`sm config KEY --clear` removes just the selected editable policy key. Validate
+the final combination before replacing the file. In particular, clearing an agent
+preserves saved model and effort keys. Setting a different agent explicitly
+selects a new pair. Report the resulting value and count a source-only edit as
+a change. Clearing the proposal limit restores the default limit.
+
+`sm config cleanup` lists saved matches to present and historical policy defaults
+beside current defaults, including read-only matches. Include the two retired
+timer names and exclude route migrations. Keep earlier values in
+`policy_cleanup.EARLIER_DEFAULTS`. Listing performs no writes or catalog calls.
+Use `sm config cleanup --if-current REVISION --remove KEY [--remove KEY ...]`
+to clear a selection. Recheck the list and its revision under the config lock,
+reject stale or unlisted keys and commit all selected clears together. Preserve
+other settings and comments. Report the need for `sm install-launchd` on timer
+clears. The chief can list through the read socket and must use the approved
+settings tool on Justin’s explicit word to clear any selection. During upgrade
+use an exclusive per-instance marker to mention the command at most once when
+there are matches. Never prompt or clear matches as part of upgrade.
+
 | When edits take effect | Settings |
 | --- | --- |
 | Reopen Chief after an idle stop, or relaunch the terminal chief | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
@@ -2731,7 +2769,7 @@ the chief checks which value was saved and reports the failure separately.
   - `policy.build_bias_hours`, `policy.shaper_quiet_minutes` and `policy.shaper_min_spacing_minutes` take whole numbers starting at 0.
   - `policy.shape_on_request` takes `true` or `false`.
   - `policy.hold_revisit_days` and `policy.hold_safety_net_days` take positive whole numbers.
-- `sm -i <project> config policy.research_agent codex` sets the background research default. Set it to `claude` to restore the default. Use `sm config policy.research_model MODEL [--effort LEVEL]` to set the pair or `sm config policy.research_effort LEVEL` to edit effort alone. Read both agents’ model choices with `sm config --json --catalog policy.research_model`.
+- `sm -i <project> config policy.research_agent codex` sets the background research default. Clear it to follow the default, or set it to `claude` to save that agent. Use `sm config policy.research_model MODEL [--effort LEVEL]` to set the pair or `sm config policy.research_effort LEVEL` to edit effort alone. Read both agents’ model choices with `sm config --json --catalog policy.research_model`.
 - Use `sm config policy.research_thread_model MODEL [--effort LEVEL]` for interactive Codex research or `sm config policy.research_thread_effort LEVEL` to change effort alone. Read the choices with `sm config --json --catalog policy.research_thread_model`. Offline settings reads identify unpinned fields as catalog defaults.
 - Use `sm config policy.research_thread_timeout_seconds 1800` to set the unattended first-turn limit for new interactive research threads. Use a positive whole number of seconds.
 - Each top-level `[routes.NAME]` table contains exactly one `model` and one `reasoning_effort`. Route names start with a lowercase letter and may contain lowercase letters, digits, underscores and hyphens. The built-in `default` comes from the effective instance implementer settings. The name `pinned` identifies a packet-specific choice. The shaper reads the current route map in `shaper_context.routes`. Choosing a named route or pinning settings checks the combination against the Codex catalog.
@@ -2774,7 +2812,7 @@ accept a string `until` with the same syntax as `--until`. For `routes.NAME`,
 Accept the default route aliases from older clients. When the same batch also sets
 `routes.default`, accept only matching plain alias values. Reject conflicts in either
 key order before saving. A clear on `routes.default` always fails.
-Use `{"clear":true}` alone to restore the default context path, remove a service declaration or named route, or restore
+Use `{"clear":true}` alone to inherit an editable policy default, restore the default context path, remove a service declaration or named route, or restore
 an active override’s pin.
 Read-only and redacted rows, private identifiers, offline edits and multi-instance
 batches are refused. The single-key forms remain available.
@@ -2782,8 +2820,7 @@ batches are refused. The single-key forms remain available.
 Under one config lock, sm checks the revision, stages the edits and validates
 the resulting settings. It checks the final merge policy and lane count together.
 Resolve interactive research edits against the original pair even in a batch that
-changes the default route. Edits confined to role settings, interactive research
-settings, shaper rules and hold defaults skip hand-off discovery.
+changes the default route. Edits confined to policy settings skip hand-off discovery.
 For configured implementer values or named routes, one Codex catalog supplies the
 model, effort and tier checks for the defaults and every route, including each
 combination that will take effect as overrides expire. Failed validation or a
@@ -3263,7 +3300,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   including uv's minor-version alias. Keep neighboring versions and other
   tools outside the grant.
 - A private per-launch Unix socket accepts `sm status`, `work`, `events`, `runs`,
-  `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config` and `config KEY`.
+  `routes`, `spend`, `chief-tokens`, `snapshot`, `heartbeat`, `config`, `config KEY` and `config cleanup`.
   The launcher validates every request, including those sent directly by
   project code. It runs the installed CLI for the fixed instance, redacts
   role tokens in the response and preserves the usual CLI history with

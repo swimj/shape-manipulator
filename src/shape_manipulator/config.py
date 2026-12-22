@@ -71,6 +71,7 @@ THREAD_KEYS = {f"policy.research_thread_{field}": field for field in ("model", "
 
 DEFAULT_PORT = 8737
 
+# Record outgoing values in policy_cleanup.EARLIER_DEFAULTS.
 DEFAULT_POLICY: dict[str, Any] = {
     "research_agent": "claude",
     "research_thread_timeout_seconds": 1800,
@@ -403,7 +404,7 @@ def configured_routes(data: dict) -> dict[str, dict[str, str]]:
     return dict(routes)
 
 
-def _migrate_routes(doc: tomlkit.TOMLDocument) -> None:
+def migrate_routes(doc: tomlkit.TOMLDocument) -> None:
     policy = doc.get("policy", {})
     if "light_implementers" not in policy:
         return
@@ -433,6 +434,25 @@ class Config:
     diagnostics: dict[str, Any] | None = None
     browser: dict[str, Any] | None = None
     custom_commands: set[str] = field(default_factory=set)
+    saved_policy: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    def policy_defaults(self) -> dict[str, Any]:
+        """Built-in values for this instance’s selected role agents."""
+        defaults = dict(DEFAULT_POLICY)
+        for role, choices in ROLE_DEFAULTS.items():
+            if self.custom(role):
+                continue
+            agent = f"{role}_agent"
+            defaults.setdefault(agent, "claude")
+            pair = choices[self.role_settings(role).agent]
+            defaults[f"{role}_model"] = pair.model
+            defaults[f"{role}_effort"] = pair.effort
+        return defaults
+
+    def policy_source(self, name: str) -> str:
+        if name == "shaper_custodial_interval_hours" and self.saved_policy.get("shaper_interval_hours", 3) != 3:
+            return "saved"
+        return "saved" if name in self.saved_policy else "default"
 
     @property
     def route_settings(self) -> dict[str, dict[str, str]]:
@@ -503,7 +523,7 @@ class Config:
 
     @property
     def handoff_lanes(self) -> int:
-        return validate_handoff_lanes(self.policy.get("handoff_lanes", 1), self.merge_policy)
+        return validate_handoff_lanes(self.policy.get("handoff_lanes", DEFAULT_POLICY["handoff_lanes"]), self.merge_policy)
 
     @property
     def base_branch(self) -> str:
@@ -541,13 +561,15 @@ def lock_config_directory(path: Path, *, wait: bool = True) -> Iterator[None]:
 
 
 @contextmanager
-def edit_locked_config(path: Path) -> Iterator[tomlkit.TOMLDocument]:
+def edit_locked_config(path: Path, *, migrate: bool = True) -> Iterator[tomlkit.TOMLDocument]:
     """Stage an edit while its directory lock is held. Commit on successful exit."""
     source = path.read_bytes()
     doc = tomlkit.parse(source.decode())
-    _migrate_routes(doc)
+    if migrate:
+        migrate_routes(doc)
     yield doc
-    _migrate_routes(doc)
+    if migrate:
+        migrate_routes(doc)
     updated = doc.as_string().encode()
     if updated != source:
         with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
@@ -563,10 +585,10 @@ def edit_locked_config(path: Path) -> Iterator[tomlkit.TOMLDocument]:
 
 
 @contextmanager
-def edit_config(path: Path, *, wait: bool = True) -> Iterator[tomlkit.TOMLDocument]:
+def edit_config(path: Path, *, wait: bool = True, migrate: bool = True) -> Iterator[tomlkit.TOMLDocument]:
     """Serialize config edits and atomically replace the private file, preserving comments."""
     path = path.resolve()
-    with lock_config_directory(path.parent, wait=wait), edit_locked_config(path) as doc:
+    with lock_config_directory(path.parent, wait=wait), edit_locked_config(path, migrate=migrate) as doc:
         yield doc
 
 
@@ -676,7 +698,7 @@ def from_document(path: Path, data: dict) -> Config:
         if type(value) is not int or value <= 0:
             raise ValueError(f"policy.{key} must be a positive whole number")
     validate_sync_interval(policy.get("sync_interval_days", DEFAULT_POLICY["sync_interval_days"]))
-    validate_handoff_lanes(policy.get("handoff_lanes", 1), merge_policy)
+    validate_handoff_lanes(policy.get("handoff_lanes", DEFAULT_POLICY["handoff_lanes"]), merge_policy)
     routes = configured_routes(data)
     policy.pop("light_implementers", None)
     # init used to write the three-hour default into every instance's config.
@@ -692,7 +714,7 @@ def from_document(path: Path, data: dict) -> Config:
         project=project, service_runbook=runbook,
         browser=validate_browser(data["browser"]) if "browser" in data else None,
         diagnostics=validate_diagnostics(data["diagnostics"]) if "diagnostics" in data else None,
-        policy={**DEFAULT_POLICY, **policy},
+        policy={**DEFAULT_POLICY, **policy}, saved_policy=dict(data.get("policy", {})),
         agents={**{k: list(v) for k, v in DEFAULT_AGENTS.items()}, **data.get("agents", {})},
         custom_commands=set(data.get("agents", {})),
         implementer=dict(data.get("implementer", {})), routes=routes,
@@ -741,7 +763,8 @@ def render(cfg: Config) -> str:
         *(f"{role} = {_toml_value(cfg.tokens.get(role, ''))}" for role in ROLES),
         "",
         "[policy]",
-        *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()),
+        *(f"{k} = {_toml_value(v)}" for k, v in cfg.policy.items()
+          if k in cfg.saved_policy or k not in DEFAULT_POLICY or v != DEFAULT_POLICY[k]),
         "",
         "# [agents]: override the shaper / reviewer / compactor / completion / implementer command lines here.",
         *(["[agents]", *(f"{k} = {_toml_value(v)}" for k, v in commands.items())] if commands else []),

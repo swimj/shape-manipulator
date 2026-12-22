@@ -33,8 +33,6 @@ def test_load_rejects_invalid_lane_count(world, invalid):
 def test_lane_policy_edits_are_validated_before_save(world, capsys):
     _, core, home, _ = world
     path = home / "config.toml"
-    with config.edit_config(path) as doc:
-        del doc["policy"]["handoff_lanes"]
     assert core.config_view(CHIEF)["policy"]["handoff_lanes"] == 1
     assert cli.main(["config", "policy.handoff_lanes", "3"]) == 0
     assert core.config_view(CHIEF)["policy"]["handoff_lanes"] == 3
