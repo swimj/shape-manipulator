@@ -10,7 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -23,19 +23,9 @@ from .restack import Restack
 from .store import Event, Store
 
 
-@contextmanager
-def _exclusive(home: Path, pid: str):
-    # Take the terminal session lock first, in the same order as attach and link.
-    with (agents.locked(home, f"attach-{pid}") as terminal,
-          implementer.thread_lock(home, pid, wait=False) as thread,
-          implementer.join_lock(home, pid, worktree=False, wait=False),
-          agents.locked(home, f"implementer-{pid}") as worker):
-        yield (terminal.f.fileno(), thread.f.fileno(), worker.f.fileno())
-
-
 def queue(cfg: Config, stack: Restack, packet: dict, message: str) -> Event:
     pid = packet["id"]
-    with _exclusive(stack.home, pid):
+    with implementer.exclusive_thread(stack.home, pid):
         p = Core(stack.store)._packet(pid)
         pr_feedback._check_available(p)
         try:
@@ -133,7 +123,7 @@ def _inspect(cfg: Config, stack: Restack, p: dict, wt: Path, pass_fds: tuple[int
 
 
 def resolve(cfg: Config, stack: Restack, pid: str) -> str:
-    with _exclusive(stack.home, pid) as pass_fds:
+    with implementer.exclusive_thread(stack.home, pid) as pass_fds:
         p = Core(stack.store)._packet(pid)
         job = p["restack_job"] or {}
         if (p["state"] != "merged" or p["joined"] or p["execution"] != "handoff" or p["harness"] != "codex"

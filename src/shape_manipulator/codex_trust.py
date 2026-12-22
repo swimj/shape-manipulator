@@ -38,8 +38,8 @@ def trust_worktree(worktree: Path) -> None:
     _update_project(worktree, _with_trust)
 
 
-def forget_test_worktree(worktree: Path) -> None:
-    """Remove only a disposable test project's unmodified trust entry."""
+def forget_worktree(worktree: Path) -> None:
+    """Remove only an unmodified, trust-only entry at the exact project path."""
     def remove(source: bytes, key: str) -> bytes:
         doc = tomlkit.parse(source.decode("utf-8"))
         projects = doc.get("projects", {})

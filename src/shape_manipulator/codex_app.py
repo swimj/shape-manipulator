@@ -511,3 +511,24 @@ def run_thread(
             resources.close()
         result.duration_s = round(time.monotonic() - started, 1)
     return result
+
+
+def cleanup_threads(server: AppServer, ids: list[str]) -> dict[str, bool]:
+    """Archive state of idle threads. Never infer unarchived from a missing result."""
+    result = {}
+    for start in range(0, len(ids), 100):
+        batch = ids[start:start + 100]
+        for archived in (True, False):
+            params = {"includedThreadIds": batch, "archived": archived, "modelProviders": [],
+                      "sourceKinds": ["cli", "vscode", "appServer"], "limit": 100}
+            while True:
+                page = server.request("thread/list", params, timeout=10)
+                for thread in page["data"]:
+                    tid = thread["id"]
+                    if (tid in batch and thread["status"]["type"] == "notLoaded"
+                            and not thread.get("pinned")):
+                        result[tid] = archived
+                if not page.get("nextCursor"):
+                    break
+                params["cursor"] = page["nextCursor"]
+    return result
