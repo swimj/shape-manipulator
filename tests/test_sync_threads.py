@@ -48,7 +48,8 @@ def test_sync_open_once_and_direct_app_resume(instance, provider, tool_calls, co
         seed = " ".join(next(c["text"] for i in requests[0]["input"] if i.get("role") == "user"
                              for c in i["content"] if "project sync" in c["text"]).split())
         for fragment in ("one topic at a time", "top of mind", "sync.last_held_at", "candidate_list()",
-                         "event_query(since=", "missed", "publication_error", "outcome=", "gist="):
+                         "event_query(since=", "missed requirements", "individual merge concerns to Hand-ins",
+                         "publication_error", "outcome=", "gist="):
             assert fragment in seed
         assert token not in str(requests)
         release.set()

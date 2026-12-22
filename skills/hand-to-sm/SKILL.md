@@ -1,6 +1,6 @@
 ---
 name: hand-to-sm
-description: Send this thread’s findings to a project’s shape-manipulator inbox when Justin asks to hand work to sm or its chief.
+description: Submit this thread’s findings as a hand-in to a shape-manipulator project when Justin asks to hand work to sm or its chief.
 ---
 
 In an interactive sm research thread, use the project and exact source from

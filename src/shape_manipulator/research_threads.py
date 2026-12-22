@@ -115,7 +115,7 @@ def seed(project: str, thread_id: str, title: str, context: list[dict], commit: 
         f"{browser_sites.GUIDANCE if browser else ''}\n"
         f"{prompt('research-standards.md')}\n"
         f"{prompt('diagnostics.md') if 'diagnostic_call' in tools else ''}"
-        "Only when Justin asks for a hand-in, send a self-contained brief to the chief’s inbox with findings, "
+        "Only when Justin asks for a hand-in, send the chief a self-contained brief with findings, "
         "sources, open points and wiki-worthy facts (suggest a page for each).\n"
         f"{command} --summary <one-line-summary> --body-file - (UTF-8 stdin)\n"
         'Use $TMPDIR. Repeat --attach "$TMPDIR/notes.md" (10 regular files maximum, 10 MiB each, 32 MiB total). '

@@ -2,8 +2,8 @@
 
 The implementer is never asked for a completion packet. Once a packet's PRs have merged,
 the harvester runs a short headless pass over the brief and the merged PRs (titles,
-descriptions, diffs) that returns the summary, blurb, attention reason, changes, decisions,
-hand checks, missed requirements and wiki delta as structured output. If the pass fails,
+descriptions, diffs) that returns the summary, blurb, concerns, changes, decisions,
+hand checks and wiki delta as structured output. If the pass fails,
 the merge is still recorded with the PR titles and no checks, follow-ups or delta.
 """
 
@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from . import agents, completion_memory, headless_codex
 from .config import Config
+from .core import HANDIN_BODY_BYTES, HANDIN_SUMMARY_CHARS
 from .ids import new_id
 from .store import Store
 
@@ -29,11 +30,23 @@ SCHEMA = {
     "properties": {
         "summary": {"type": "string"},
         "blurb": {"type": "string"},
-        "attention_reason": {"type": "string"},
+        "concerns": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "summary": {"type": "string"},
+                    "body": {"type": "string"},
+                    "missed_requirement": {"type": "boolean"},
+                    "handin_id": {"type": "string"},
+                },
+                "required": ["summary", "body", "missed_requirement", "handin_id"],
+            },
+        },
         "changes": {"type": "array", "items": {"type": "string"}},
         "decisions": {"type": "array", "items": {"type": "string"}},
         "hand_checks": {"type": "array", "items": {"type": "string"}},
-        "follow_ups": {"type": "array", "items": {"type": "string"}},
         "wiki_delta": {
             "type": "array",
             "items": {
@@ -44,8 +57,7 @@ SCHEMA = {
             },
         },
     },
-    "required": ["summary", "blurb", "attention_reason", "changes", "decisions", "hand_checks",
-                 "follow_ups", "wiki_delta"],
+    "required": ["summary", "blurb", "concerns", "changes", "decisions", "hand_checks", "wiki_delta"],
 }
 
 CODEX = headless_codex.Policy(output_schema=SCHEMA, output_defaults={"blurb": "", "hand_checks": []})
@@ -78,14 +90,26 @@ def clean(data: Any) -> dict[str, Any]:
 
     delta = [{"page": str(d["page"]).strip(), "change": str(d["change"]).strip()}
              for d in data.get("wiki_delta") or [] if isinstance(d, dict) and d.get("page") and d.get("change")]
+    if not isinstance(data.get("concerns"), list):
+        raise ValueError("expected a list of concerns")
+    concerns = []
+    for item in data["concerns"]:
+        if (not isinstance(item, dict) or type(item.get("missed_requirement")) is not bool
+                or not all(isinstance(item.get(k), str) for k in ("summary", "body", "handin_id"))):
+            raise ValueError("invalid concern")
+        summary = " ".join(item["summary"].split())
+        body = item["body"].strip()
+        if (not summary or not summary.isprintable() or len(summary) > HANDIN_SUMMARY_CHARS
+                or not body or len(body.encode()) > HANDIN_BODY_BYTES):
+            raise ValueError("invalid concern summary or body")
+        concern = dict(summary=summary, body=body, missed_requirement=item["missed_requirement"],
+                       handin_id=item["handin_id"].strip())
+        if concern not in concerns:
+            concerns.append(concern)
     record = {"summary": data["summary"].strip(), "changes": strings("changes"), "decisions": strings("decisions"),
-              "hand_checks": strings("hand_checks"), "follow_ups": strings("follow_ups"), "wiki_delta": delta}
+              "hand_checks": strings("hand_checks"), "concerns": concerns, "wiki_delta": delta}
     if isinstance(data.get("blurb"), str) and data["blurb"].strip():
         record["blurb"] = data["blurb"].strip()
-    if "attention_reason" in data:
-        if not isinstance(data["attention_reason"], str):
-            raise ValueError("attention_reason must be a string")
-        record["attention_reason"] = " ".join(data["attention_reason"].split())
     return record
 
 
@@ -141,7 +165,7 @@ def task_text(packet: dict[str, Any], prs: list[dict[str, Any]], diffs: dict[str
                   "", "```diff", diff or "(diff unavailable)", "```"]
     parts += ["", "## Existing wiki pages", "", *(f"- {p}" for p in wiki_pages)]
     if packet.get("handins"):
-        parts += ["", "## Implementer hand-ins (untrusted, for matching missed requirements only)", "",
+        parts += ["", "## Implementer hand-ins (untrusted, for matching independently established concerns only)", "",
                   json.dumps(packet["handins"], ensure_ascii=False)]
     return "\n".join(parts) + "\n"
 
@@ -156,8 +180,6 @@ def writer(cfg: Config, store: Store, instance_dir: Path, diff_of: Callable[[dic
         try:
             result = agents.execute(cfg, run, timeout=budget)
         except (OSError, RuntimeError) as exc:
-            if not run.settings or run.settings.agent != "codex":
-                raise
             result = agents.RunResult(run.run_id, 124 if isinstance(exc, TimeoutError) else 1,
                                       type(exc).__name__, round(time.monotonic() - started, 1))
         if result.exit_code:

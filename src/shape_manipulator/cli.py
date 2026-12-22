@@ -2038,7 +2038,7 @@ def build_parser() -> argparse.ArgumentParser:
     join.add_argument("thread_id")
     p.set_defaults(func=cmd_research_thread)
 
-    p = command("handoff", "one instance", "submit an outside brief to the chief's inbox")
+    p = command("handoff", "one instance", "submit an outside hand-in for review")
     p.add_argument("--summary", required=True, help="one-line summary, up to 280 characters")
     p.add_argument("--body-file", required=True, metavar="PATH", help="UTF-8 write-up, up to 32 KiB (use - for stdin)")
     p.add_argument("--source", required=True, help="source thread or agent, up to 160 characters")
@@ -2188,7 +2188,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("message", help="Justin's exact question or feedback, quoted as one argument")
     p.set_defaults(func=cmd_feedback)
 
-    p = command("handin", "one instance", "read or review one Inbox hand-in from the Mac app")
+    p = command("handin", "one instance", "read or review one hand-in from the Mac app")
     p.add_argument("id")
     p.add_argument("action", choices=("show", "accept", "dismiss"),
                    help="accept and dismiss read a JSON string from stdin (empty for default wording or no reason)")

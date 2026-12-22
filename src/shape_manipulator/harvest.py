@@ -3,7 +3,7 @@
 Harvest asks GitHub for PRs on the branches made in the packet's worktree.
 An open auto hand-off PR needs Justin after the worker stops. Once none is open and at least one merged, sm writes the
 completion record itself from the brief and the merged PRs (see completion.py),
-records packet_merged with it. Hand checks and missed requirements stay
+and records packet_merged with any new hand-ins. Hand checks and missed requirements stay
 on the merge. If all closed without merging, it records run_failed.
 """
 
@@ -39,6 +39,30 @@ WAITING_REVIEW_CHILDREN = """
 """
 
 
+def _link_concerns(store: Store, packet: dict, actor: str, record: dict) -> bool:
+    """Replace writer drafts with receipt links under the merge write lock."""
+    receipts = _rows(store.query(handins.PACKET_RECEIPTS, (packet["id"],)))
+    if receipts != packet["handins"]:
+        # A still-running implementer submitted during assessment. Let the
+        # next harvest match against the complete set before filing anything.
+        return False
+    available = {receipt["id"] for receipt in receipts}
+    links = []
+    for concern in record["concerns"]:
+        receipt = concern["handin_id"]
+        if receipt in available:
+            available.remove(receipt)
+        else:
+            receipt = new_id("hin")
+            store.append("handin_received", actor=actor, subject=receipt, payload={
+                "packet_id": packet["id"], "source": "Merge review", "summary": concern["summary"],
+                "body": concern["body"], "refs": [packet["id"], *record["prs"]], "labels": [],
+            })
+        links.append({"summary": concern["summary"], "handin_id": receipt})
+    record["concerns"] = links
+    return True
+
+
 def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payload: dict, lanes: int) -> tuple[bool, bool]:
     """Return whether we recorded the PR outcome and whether this change can wake waiting work."""
     with store.transaction():
@@ -47,6 +71,10 @@ def _record_pr_outcome(store: Store, packet: dict, kind: str, actor: str, payloa
         if current is None:
             return False, False  # abandoned, joined or otherwise moved on during lookup
         held_lane = holds_handoff_lane(store, packet["id"])
+        if kind == "packet_merged" and payload.get("completion", {}).get("concerns"):
+            payload = {**payload, "completion": dict(payload["completion"])}
+            if not _link_concerns(store, packet, actor, payload["completion"]):
+                return False, False
         event = store.append(kind, actor=actor, subject=packet["id"], payload=payload)
         if kind == "packet_merged":
             store.set_cursor("rebase-scan", event.seq)
@@ -306,13 +334,16 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             c = write_completion(packet, merged)
             record = {
                 "summary": c["summary"], "changes": c["changes"], "decisions": c["decisions"],
-                "hand_checks": c.get("hand_checks", []), "follow_ups": c["follow_ups"],
+                "hand_checks": c.get("hand_checks", []), "follow_ups": [],
                 "prs": [pr["url"] for pr in merged],
                 "closed_unmerged": [pr["url"] for pr, st in zip(prs, states) if st == "CLOSED"],
             }
-            for key in ("attention_reason", "blurb"):
-                if key in c:
-                    record[key] = c[key]
+            if "concerns" in c:
+                record["concerns"] = c["concerns"]
+                record["attention_reason"] = " ".join(item["summary"] for item in c["concerns"])
+                record["follow_ups"] = [item["summary"] for item in c["concerns"] if item["missed_requirement"]]
+            if "blurb" in c:
+                record["blurb"] = c["blurb"]
             kind = "packet_merged"
             payload = {"pr_url": merged[-1]["url"], "completion": record, "wiki_delta": c["wiki_delta"]}
             for key in ("completion_thread", "idea"):

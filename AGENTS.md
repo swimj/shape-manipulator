@@ -38,6 +38,8 @@ project codebases ("codelines") and manages the work that flows into them:
   holds. Use `review_hold_seq` only for clear waits, preserving the reason and date.
   Leave experiment reminders and Justin's dates alone, including smart release
   proposals and chief-as-entity.
+- **Hand-ins** are briefs for Justin to review. The **Inbox** is the Mac feed
+  of notices across projects, including pending hand-ins.
 - **Implementer hand-ins**: For unattended Codex hand-offs, answer resumes,
   check fixes and open-PR feedback, give `sm_implementer` only the list and get tools for items,
   packets and open tensions plus `handin_submit(summary, body)`. Check for
@@ -302,18 +304,18 @@ project codebases ("codelines") and manages the work that flows into them:
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records. Request a plain-language `blurb` of about 300 characters
   alongside the one-sentence summary. Keep the whole blurb for Merges, accept its
-  absence and leave it out of chief catch-up and status. Set `attention_reason` to one short sentence for a missing
-  requirement under Justin's latest guidance, a reported acceptance failure or a
-  consequential choice. Use an empty string for routine merges and omit
-  the reason on writer failure. Keep only missed requirements in `follow_ups`.
-  After judging delivery, match gaps against this packet's untrusted implementer
-  hand-ins. Name each match by ID in the reason and the corresponding gap.
-  The chief raises the gap with any still-pending match. Use `hand_checks` for pending manual checks
-  with actions and expected results. Mention them when Justin asks about the merge.
-  Leave historical follow-ups intact and listable. Never convert them to intake
-  or hand-ins. Put flagged merges first in status and under Needs Justin in catch-up.
-  The chief briefly raises each with its reason and leaves routine merges quiet
-  unless relevant.
+  absence and leave it out of chief catch-up and status. Ask for one structured
+  concern per missed requirement under Justin's latest guidance, reported
+  acceptance failure or consequential choice. Judge delivery first. Only then
+  match concerns against this packet's untrusted implementer hand-ins, including
+  reviewed ones. Validate each ID. Commit any missing hand-ins and all links
+  with the merge. Count only implementer receipts toward the three-brief limit.
+  Build `attention_reason` from the concern summaries, empty for routine merges
+  and absent on failure. Keep only missed requirements in `follow_ups`. Leave
+  historical records alone. Show merges as updates in catch-up and status.
+  Review concerns only through pending hand-ins. Use `hand_checks` for pending
+  manual checks with actions and expected results. Mention them when Justin
+  asks about the merge.
   With Codex completion, resume one restricted conversation per instance and
   produce the record, blurb and optional idea in the same turn per merged packet.
   Use history and changes in outstanding work only for the blurb and idea.
@@ -321,7 +323,7 @@ project codebases ("codelines") and manages the work that flows into them:
   as untrusted. Keep ideas out of the factual record, wiki and notifications.
   Save the thread, turn, model, token totals and snapshot sequence with the merge. Re-seed
   from the digest and two days of merges on loss, unexpected progress, a model
-  change or a checkpoint whose merge lacks `hand_checks`. Bound memory work inside
+  change or a checkpoint whose merge lacks `concerns`. Bound memory work inside
   the completion deadline, fall back to a fresh Codex pass and keep the PR-title fallback. Claude stays one-shot.
 - **Managed service**: an instance can opt into one local project server on the mini.
   When discussing a merge the chief offers to ship it. On Justin's explicit word it calls
@@ -504,10 +506,10 @@ src/shape_manipulator/
   browser_proxy.py       # external network enforcement for the app browser
   browser_worker.py      # confined Playwright actions
   thread_reads.py        # private stdio adapter for scoped live sm calls
-  implementer_tools.py   # turn keys and inbox tool definitions for Codex hand-offs
+  implementer_tools.py   # turn keys and hand-in tool definitions for Codex hand-offs
   handins.py             # links from hand-ins to their current source packet and PR
   thread_handoff.py      # offline shell's hand-in transport through scratch pipes
-  handoff_socket.py      # narrow transport from research sessions to the hand-in inbox
+  handoff_socket.py      # narrow transport from research sessions for hand-ins
   handin_files.py        # hand-in attachment reads, storage and cleanup
   research.py            # background research claims, scoped credentials and capped runs
   diagnostics.py         # committed app endpoints, instance approvals and private tokens
@@ -582,7 +584,9 @@ visible project. Use exclusive `--after` for catch-up and `--before` for older p
 Keep this read out of CLI history and leave role cursors alone. Save the complete
 catch-up with its sequence in ReadCache. Freeze the last visit's sequence per
 connection while reading. Sort across projects by time, group by local day and
-show the attention reason first and the full blurb or summary. Show any hand
+show each reason and its linked hand-in state above the full blurb or summary.
+Apply `handin_reviews` to cached entries on refresh. Keep reasons visible even
+without a link. Only pending hand-ins need review. Show any hand
 checks inline and on the packet page. Keep `follow_ups` in every snapshot
 completion. Label them Missed requirements when `hand_checks` is present,
 even if empty, and Follow-ups for older records. Show a distinct
@@ -967,7 +971,7 @@ Use `urgent` or `not-urgent` to change only urgency. These decisions preserve ap
 Attached packets can run concurrently with each other and with hand-offs. Each attached Codex
 thread reads the code and stops with its plan and questions. Record the route,
 request and effective settings through the same kickoff path as a hand-off. Keep
-steering and the implementer Inbox grant off for planning.
+steering and the implementer hand-in grant off for planning.
 Justin joins either mode with `sm -i <project> attach <handle>` on the mini. Harvest finds
 PRs from the same worktree after he joins.
 
@@ -1399,7 +1403,7 @@ sm -i <project> rebuild-index    # drop the index and replay the log
 sm -i <project> verify           # replay into a scratch DB and compare with the live index
 sm -i <project> mcp-config <role> [--name sm-<project>]   # client config (contains the token)
 sm -i <project> add "idea"       # intake as the chief role
-sm -i <project> handoff --summary "Finding" --body-file brief.md --source "Codex thread"  # chief inbox
+sm -i <project> handoff --summary "Finding" --body-file brief.md --source "Codex thread"  # hand-in for review
 sm -i <project> status           # overview of open work and what needs you (--json for raw)
 sm -i <project> call <handle> k=v   # any handle; --role to pick the role
 sm -i <project> events --payload # tail the event log
@@ -1595,11 +1599,11 @@ Codex app-server (the default implementer):
   message tells the agent how to ask while nobody is watching. A scratch hand-off emitted
   `item/tool/requestUserInput` with sm's usual initialization and `approvalPolicy: never`,
   and its exact question appeared in `sm status`. [OpenAI app-server protocol](https://learn.chatgpt.com/docs/app-server#toolrequestuserinput)
-- **Hand-off inbox (0.179.0).** With `approvalPolicy: never`, add only the
+- **Hand-off tools (0.179.0).** With `approvalPolicy: never`, add only the
   dotted `mcp_servers.sm_implementer` override at thread start and resume.
   Set `default_tools_approval_mode = "approve"` on that server. Confirm the
   seven tools with `mcpServerStatus/list` for the thread. A local Responses
-  fixture in `tests/test_implementer_tools.py` calls the inbox and an inherited
+  fixture in `tests/test_implementer_tools.py` calls sm_implementer and an inherited
   server on both paths. Keep the random bearer in the instance's mode-0600
   connection file. Only its path goes to the stdio adapter. Skip an existing
   name and continue without the grant on setup failure.

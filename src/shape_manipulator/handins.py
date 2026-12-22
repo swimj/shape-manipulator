@@ -15,10 +15,10 @@ APP_REVIEW_JOIN = """LEFT JOIN handins h ON h.id=CASE
     WHEN e.kind='handin_dismissed' THEN e.subject END"""
 
 
-# Include reviewed receipts across all runs of this packet.
+# Only implementer receipts count toward the quota or qualify as matches, even after review.
 PACKET_RECEIPTS = """
     SELECT h.id, h.summary, h.body FROM handins h JOIN events e ON e.seq=h.created_seq
-    WHERE json_extract(e.payload, '$.packet_id')=? ORDER BY h.created_seq
+    WHERE e.actor GLOB 'implementer:*' AND json_extract(e.payload, '$.packet_id')=? ORDER BY h.created_seq
 """
 
 WITH_SOURCE = f"""(

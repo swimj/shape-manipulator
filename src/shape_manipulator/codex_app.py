@@ -286,15 +286,15 @@ def _open_thread(server: AppServer, method: str, options: dict, log: TextIO, res
         if not isinstance(inherited, dict) or not isinstance(inherited.get("mcp_servers"), (dict, type(None))):
             raise AppServerError("Missing MCP configuration")
     except (AppServerError, OSError, KeyError, TypeError):
-        log.write("# sm inbox unavailable: cannot check for an existing MCP server\n")
+        log.write("# sm Hand-ins unavailable: cannot check for an existing MCP server\n")
         return server.request(method, options), None
     if name in (inherited.get("mcp_servers") or {}):
-        log.write(f"# sm inbox unavailable: MCP name {name} already in use\n")
+        log.write(f"# sm Hand-ins unavailable: MCP name {name} already in use\n")
         return server.request(method, options), None
     try:
         connection = resources.enter_context(inbox)
     except (OSError, ValueError) as exc:
-        log.write(f"# sm inbox unavailable: failed to prepare the private connection ({type(exc).__name__})\n")
+        log.write(f"# sm Hand-ins unavailable: failed to prepare the private connection ({type(exc).__name__})\n")
         return server.request(method, options), None
 
     config = {**options["config"], f"mcp_servers.{name}": connection.spec}
@@ -304,7 +304,7 @@ def _open_thread(server: AppServer, method: str, options: dict, log: TextIO, res
         raise
     except AppServerError:
         # A configuration rejection precedes any turn or kickoff receipt.
-        log.write("# sm inbox unavailable: Codex rejected the extra MCP configuration\n")
+        log.write("# sm Hand-ins unavailable: Codex rejected the extra MCP configuration\n")
         return server.request(method, options), None
 
     try:
@@ -315,7 +315,7 @@ def _open_thread(server: AppServer, method: str, options: dict, log: TextIO, res
             return result, connection
     except (AppServerError, OSError, KeyError, TypeError):
         pass
-    log.write("# sm inbox unavailable: Codex did not confirm the connected tools\n")
+    log.write("# sm Hand-ins unavailable: Codex did not confirm the connected tools\n")
     return result, None
 
 
@@ -412,7 +412,7 @@ def run_thread(
                 try:
                     connection.activate()
                 except OSError:
-                    log.write("# sm inbox unavailable: could not lock the turn's key\n")
+                    log.write("# sm Hand-ins unavailable: could not lock the turn's key\n")
             try:
                 result.turn_id = server.request("turn/start", turn_params)["turn"]["id"]
             except (AppServerDisconnected, OSError):
