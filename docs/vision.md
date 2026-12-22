@@ -104,7 +104,7 @@ This is the pattern Karpathy calls an LLM Wiki: raw sources the agent reads but 
 | --- | --- |
 | Raw sources | Merged PRs, completion packets, the repo |
 | Maintained wiki | Current architecture and behavior, decision rationale, open questions |
-| Working direction | The chief records Justin's principles and attitudes about working with sm and his experiments in his words |
+| Working direction | The chief or sync thread records Justin's principles and attitudes about working with sm and his experiments in his words |
 | Schema | The packet and completion-packet formats, plus the wiki's own structure |
 
 How it stays cheap and correct:
@@ -117,8 +117,8 @@ How it stays cheap and correct:
 ## Shared project context
 
 Justin can give every agent a common picture of the product, its audience and its principles.
-The chief writes a short digest and focused documents on the release, architecture direction
-or feel with his approval. sm publishes these as read-only background the project's own
+With his approval the chief or sync thread writes a short digest and focused documents on
+the release, architecture direction or feel. sm publishes these as read-only background the project's own
 guidance can point to. Sources and the wiki stay private. The same background reaches
 agents Justin starts himself and agents working from self-contained briefs.
 

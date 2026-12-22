@@ -84,14 +84,36 @@ flags and code access at startup. It can compare boots of a resumed conversation
 To inspect the most recent attempt from a terminal, including a failed code publish,
 run `sm -i <project> call chief_launch`. Use `chief_refresh` for the current base commit.
 
-Ask the chief for a sync whenever you want one, or agree on a first time and how often
-to meet. The default interval is seven days. When a sync comes due, the chief
-nudges you once at the next catch-up. You can sync then, skip it, or pick
-another time. `sm status` shows the next
-appointment. Each sync starts with possible changes to project context and
-`direction.md` gathered across your terminal and Mac app conversations.
-You can adopt, reword, keep for next time or drop each one. The chief only writes
-the approved text on your word. Then you review due holds and pending decisions.
+Ask either Chief for a sync whenever you want one. You can mention topics or
+just say “Let's sync.” Agree on the first appointment with the Chief. The
+default interval is seven days. When it's due, the Chief nudges you once at
+the next catch-up. You can sync, skip or pick another time. `sm status`
+shows the next appointment.
+
+The Chief opens a **Sync** thread in Codex on the mini. You can also use
+`sm -i <project> sync`. Asking again returns the open thread. Once preparation
+finishes, open the returned `codex://threads/<id>` link **on the mini** or find
+the title in Codex. The bundled runtime lists and resumes the thread directly.
+Automatic sidebar placement and opening the link in the graphical app still
+need a check. If neither works, run `sm -i <project> research-thread join <id>`
+on the mini. Type `/app` in that session and exit terminal Codex to give the
+app control.
+
+Codex reads current state and the work since your last sync, gives a short
+agenda and asks what's top of mind. Steer the order. Discuss one topic at a
+time, usually starting with possible changes to project context or
+`direction.md`. Adopt, reword, keep or drop each. Review design questions,
+patterns and due experiments, then take the remaining due ideas together.
+Routine packet decisions stay with the Chief.
+
+Preparation can't change sm. During the conversation Codex acts on your word.
+You can pause and return with edits intact. After a recap and your final
+thoughts, Codex saves a short gist and schedules the next sync together. Other
+Chief chats catch up on your next message. There's no hand-in to review.
+Ask the Chief to close the thread when done, or use
+`sm -i <project> research-thread close <id>`. This revokes access and frees the
+slot for a new sync. Closing an unfinished sync doesn't mark it held.
+The gist stays available through `sm -i <project> call status notice_seq=<seq>`.
 
 When an idea needs other work first, tell the chief which packets or intake items
 to wait for. A packet tracks one attempt. An item follows its deliveries, retries
@@ -309,7 +331,7 @@ returns to intake with the packet history so the shaper can see what landed.
 
 Ask the chief to record your preferences for working with sm and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.
 
-`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. Only the chief can edit `direction.md` on your word.
+`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. The Chief and your sync thread can edit `direction.md` on your word.
 
 `sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. Rebuilds use Claude for source access. With Codex selected for compaction they use the compactor’s Claude defaults, `claude-opus-5-5` and `medium`. The rebuild returns one entry per page, including `index.md`. A page containing an entire JSON page map invalidates the candidate.
 
