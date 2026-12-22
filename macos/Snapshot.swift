@@ -24,7 +24,7 @@ struct InboxNotice: Codable, Equatable {
     var can_review: Bool?
 }
 
-enum HandinState: String, Decodable {
+enum HandinState: String, Codable {
     case pending, accepted, dismissed, reference
 }
 
@@ -66,10 +66,25 @@ struct MergeIdea: Codable {
     let related: [Reference]
 }
 
+struct MergeConcern: Codable {
+    let summary, handin_id: String
+    var state: HandinState
+
+    var outcome: String {
+        switch state {
+        case .pending: "Pending"
+        case .accepted: "Accepted"
+        case .dismissed: "Dismissed"
+        case .reference: "Filed as a reference"
+        }
+    }
+}
+
 struct MergeEntry: Codable {
     let seq: Int
     let ts, kind, title, summary: String
     let packet_id, handle, blurb, attention_reason, pr_url: String?
+    var concerns: [MergeConcern]?
     var idea: MergeIdea?
     var hand_checks: [String]?
 
@@ -83,6 +98,7 @@ struct MergePage: Decodable {
     let through_seq: Int
     let has_more: Bool
     let entries: [MergeEntry]
+    var handin_reviews: [String: HandinState]?
 }
 
 struct CheckFix: Codable {

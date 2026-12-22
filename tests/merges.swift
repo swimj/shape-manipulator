@@ -14,6 +14,7 @@ let first = try JSONDecoder().decode(MergePage.self, from: Data(#"""
 {"through_seq":11,"has_more":true,"entries":[
  {"seq":9,"ts":"2026-12-11T10:00:00.000000Z","kind":"packet_merged",
  "packet_id":"pkt_aa","handle":"aa","title":"Slice","summary":"Old summary.",
+ "concerns":[{"summary":"Missing export","handin_id":"hin_export","state":"pending"}],
  "hand_checks":["Switch projects and confirm the list updates."],
  "idea":{"text":"Try both filters together.","related":[{"handle":"cc","pr_url":"https://example.org/2"}]}}]}
 """#.utf8))
@@ -42,6 +43,7 @@ await start.refresh(a, older: true)
 let prior = start.days(all).flatMap(\.items)
 precondition(prior.count == 3 && !prior.contains(where: \.isNew))
 precondition(prior[1].entry.text == "Old summary." && prior[1].entry.attention_reason == nil)
+precondition(prior[1].entry.concerns?.first?.outcome == "Pending")
 precondition(prior[1].entry.idea?.text == "Try both filters together.")
 precondition(start.days(current).first?.items.first?.entry.idea?.related.first?.handle == "cc")
 let checks = ["Switch projects and confirm the list updates."]
@@ -57,7 +59,8 @@ let visit = MergesModel(store: store) { connection, after, before in
         return MergePage(through_seq: 17, has_more: false, entries: [entry(17, "15:00")])
     }
     precondition(after == 11)
-    if before == nil { return MergePage(through_seq: 16, has_more: true, entries: [entry(16, "14:00")]) }
+    if before == nil { return MergePage(through_seq: 16, has_more: true, entries: [entry(16, "14:00")],
+                                      handin_reviews: ["hin_export": .reference]) }
     precondition(before == 16)
     if interrupted { throw ConnectionError.message("Offline") }
     return MergePage(through_seq: 17, has_more: false, entries: [entry(12, "12:00")])
@@ -92,6 +95,7 @@ precondition(offline.compactMap(\.entry.hand_checks) == [checks])
 precondition(relaunch.days(current).flatMap(\.items).compactMap(\.entry.hand_checks) == [checks])
 precondition(MergeItem.saved(packet: "pkt_aa", for: a, store: store)?.entry.hand_checks == checks)
 let savedIdea = MergeItem.saved(packet: "pkt_aa", for: a, store: store)?.entry.idea
+precondition(MergeItem.saved(packet: "pkt_aa", for: a, store: store)?.entry.concerns?.first?.outcome == "Filed as a reference")
 precondition(savedIdea?.related.first?.pr_url == "https://example.org/2")
 precondition(offline.compactMap(\.entry.idea?.text) == ["Try both filters together."])
 precondition(MergeItem.saved(packet: "pkt_cc", for: a, store: store)?.entry.text == "Original")
@@ -101,6 +105,19 @@ precondition(MergeItem.saved(packet: "pkt_cc", for: other, store: store) == nil)
 let legacy = MergesModel(store: store) { _, _, _ in throw ConnectionError.message("invalid choice: 'merges'") }
 await legacy.refresh(other)
 precondition(legacy.errors[other]?.detail.contains("Work") == true)
+
+// A review alone can resolve an already cached concern.
+let reviewOnly = MergesModel(store: store) { _, after, _ in
+    if after == 0 { return first }
+    precondition(after == 11)
+    return MergePage(through_seq: 12, has_more: false, entries: [], handin_reviews: ["hin_export": .dismissed])
+}
+let reviewProject = Connection(host: "mini", instance: "reviews")
+await reviewOnly.refresh(reviewProject)
+await reviewOnly.refresh(reviewProject)
+let reviewed = reviewOnly.days([reviewProject]).flatMap(\.items)
+precondition(reviewed.count == 1 && !reviewed[0].isNew)
+precondition(reviewed[0].entry.concerns?.first?.outcome == "Dismissed")
 
 // An older banner can be the first visit to merge history.
 let deepLink = MergesModel(store: store) { _, after, before in

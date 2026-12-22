@@ -109,13 +109,24 @@ final class MergesModel: ObservableObject {
                 let after = prior?.value.through ?? 0
                 var batch = try await page(connection, after: after, minimum: after)
                 let through = batch.through_seq
+                let reviews = batch.handin_reviews
                 var entries = batch.entries
                 // Fill the entire gap before moving a saved cursor, even after a long absence.
                 while prior != nil, batch.has_more, let before = entries.last?.seq {
                     batch = try await page(connection, after: after, before: before, minimum: through)
                     entries += batch.entries
                 }
-                entries += prior?.value.entries ?? []
+                var cached = prior?.value.entries ?? []
+                if let reviews, !reviews.isEmpty {
+                    for index in cached.indices {
+                        cached[index].concerns = cached[index].concerns?.map { concern in
+                            var updated = concern
+                            updated.state = reviews[concern.handin_id] ?? concern.state
+                            return updated
+                        }
+                    }
+                }
+                entries += cached
                 // A delayed notification can point below the first saved page.
                 var hasMore = prior?.value.hasMore ?? batch.has_more
                 while let reveal, hasMore, let before = entries.last?.seq, before > reveal {

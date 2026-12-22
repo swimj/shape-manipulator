@@ -1568,14 +1568,32 @@ struct WorkView: View {
 
 private struct MergeText: View {
     let item: MergeItem
+    let live: Bool
 
     var body: some View {
         let entry = item.entry
         VStack(alignment: .leading, spacing: 6) {
-            if let reason = entry.attention_reason, !reason.isEmpty {
-                Label { Text(verbatim: reason).fontWeight(.medium) } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            if let concerns = entry.concerns, !concerns.isEmpty {
+                ForEach(concerns, id: \.handin_id) { concern in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: concern.summary).fontWeight(.medium)
+                        HStack(spacing: 5) {
+                            // An archived or offline copy cannot confirm a pending review.
+                            if concern.state != .pending {
+                                Image(systemName: "checkmark.circle")
+                            } else if live {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            }
+                            Text(verbatim: "Hand-in \(concern.handin_id)")
+                            if live || concern.state != .pending {
+                                Text(verbatim: "· \(concern.outcome)")
+                            }
+                        }
+                        .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
+            } else if let reason = entry.attention_reason, !reason.isEmpty {
+                Text(verbatim: reason).fontWeight(.medium)
             }
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: item.connection.instance).fontWeight(.semibold)
@@ -1676,7 +1694,8 @@ private struct MergesView: View {
                                 ForEach(day.items) { item in
                                     VStack(alignment: .leading, spacing: 10) {
                                         Button { open(item) } label: {
-                                            MergeText(item: item).contentShape(Rectangle())
+                                            MergeText(item: item, live: model.live.contains(item.connection))
+                                                .contentShape(Rectangle())
                                         }.buttonStyle(.plain)
                                         MergeSuggestion(entry: item.entry)
                                     }
@@ -1775,7 +1794,7 @@ private struct ArchivedMerge: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Merged \(item.date.formatted(date: .long, time: .omitted))").foregroundStyle(.secondary)
-                    MergeText(item: item)
+                    MergeText(item: item, live: false)
                     MergeSuggestion(entry: item.entry)
                     if let raw = item.entry.pr_url, let url = URL(string: raw), url.scheme == "https", url.host != nil {
                         Link("Open pull request", destination: url)
