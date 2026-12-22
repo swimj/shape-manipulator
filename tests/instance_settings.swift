@@ -300,3 +300,45 @@ threadEffort.value = "low"
 threadDraft.stage(threadEffort, replacing: threadEffort.key, research: workerModels)
 let explicitThread = try changes(threadDraft.arguments(restart: false))
 precondition(explicitThread == [threadModel.key: ["value":"first"], threadEffort.key: ["value":"low"]])
+
+// Source metadata gates resets on the mini and makes equal-value choices visible.
+let policyJSON = #"""
+{"revision":"policy","groups":[{"title":"Shaper","rows":[
+  {"key":"policy.max_pending_proposals","title":"Limit","value":"5","note":"","editable":true,"source":"saved","defaultValue":"5"},
+  {"key":"policy.shaper_quiet_minutes","title":"Age","value":"60","note":"","editable":true,"source":"default","defaultValue":"60"},
+  {"key":"policy.shaper_custodial_interval_hours","title":"Timer","value":"24","note":"","source":"saved"}
+]}]}
+"""#
+let policies = try JSONDecoder().decode(InstanceSettings.self, from: Data(policyJSON.utf8))
+var policyDraft = SettingsDraft(policies)
+let policyRows = policies.groups[0].rows
+precondition(policyRows.map(\.canReset) == [true, false, false] && !roles[0].canReset)
+var resetLimit = SettingEdit(policyRows[0])
+resetLimit.clear = true
+policyDraft.stage(resetLimit, replacing: resetLimit.key)
+precondition(policyDraft.edits.first?.proposed == "5 (default)" && policyDraft.edits.first?.payload.clear == true)
+let saveAge = SettingEdit(policyRows[1])
+policyDraft.stage(saveAge, replacing: saveAge.key)
+precondition(policyDraft.edits.count == 2 && policyDraft.edits.last?.proposed == "60 (saved)")
+
+let resetRoleJSON = #"""
+{"revision":"role","groups":[{"title":"Wiki","rows":[
+  {"key":"policy.compactor_agent","title":"Agent","value":"codex","note":"","role":"compactor","editable":true,
+   "source":"saved","defaultValue":"claude","defaults":{"claude":{"model":"opus","effort":"medium"},"codex":{"model":"first","effort":"high"}}},
+  {"key":"policy.compactor_model","title":"Model","value":"second","note":"","role":"compactor","editable":true,
+   "source":"saved","defaultValue":"first"},
+  {"key":"policy.compactor_effort","title":"Effort","value":"low","note":"","role":"compactor","editable":true,
+   "source":"saved","defaultValue":"high"}
+]}]}
+"""#
+let resetRole = try JSONDecoder().decode(InstanceSettings.self, from: Data(resetRoleJSON.utf8))
+for order in [[0, 1], [1, 0]] {
+    var resets = SettingsDraft(resetRole)
+    for index in order {
+        var reset = SettingEdit(resetRole.groups[0].rows[index])
+        reset.clear = true
+        resets.stage(reset, replacing: reset.key)
+    }
+    precondition(resets.edits.count == 2 && resets.edits.allSatisfy { $0.payload.clear == true })
+    precondition(resets.value("policy.compactor_model") == "opus" && resets.value("policy.compactor_effort") == "low")
+}

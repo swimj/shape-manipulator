@@ -511,6 +511,9 @@ struct Setting: Codable, Identifiable {
     let overrides: [String: Override]?
     let modelEfforts: Bool?
     var catalogDefault: Bool?
+    var source, defaultValue: String?
+
+    var canReset: Bool { editable == true && source == "saved" && defaultValue != nil }
 
     var isDefaultRoute: Bool { key == "routes.default" }
     var removable: Bool { isRoute && !adding && !isDefaultRoute }
@@ -548,6 +551,9 @@ struct Setting: Codable, Identifiable {
     var adding: Bool { key == "routes.NAME" }
     var implementer: Bool { key.hasPrefix("implementer.") }
     var displayed: String {
+        if let source {
+            return "\(value ?? "No effort setting") (\(source))"
+        }
         if adding { return "(unset)" }
         if catalogDefault == true { return "Catalog default" }
         if modelEfforts == true && key.hasSuffix("_effort") && value == nil { return "No effort setting" }
@@ -579,6 +585,7 @@ struct SettingEdit: Identifiable {
     var key: String { setting.adding ? "routes." + name : setting.key }
     var proposed: String {
         if let automatic { return automatic }
+        if setting.source != nil { return "\(value) (\(clear ? "default" : "saved"))" }
         if clear && setting.isRunbook { return "(unset)" }
         if clear { return setting.isRoute ? "(removed)" : setting.pinned ?? "(unpinned)" }
         if setting.isRoute {
@@ -634,8 +641,16 @@ struct SettingsDraft {
         return !row.key.hasSuffix("_agent") && agent(for: role) == "codex"
     }
 
+    private func resetValue(_ row: Setting) -> String? {
+        guard let role = row.role, !row.key.hasSuffix("_agent"),
+              let agent = edit(for: "policy.\(role)_agent"),
+              let field = row.key.split(separator: "_").last else { return row.defaultValue }
+        return agent.setting.defaults?[agent.value]?[String(field)] ?? row.defaultValue
+    }
+
     func switchedDefault(_ row: Setting) -> String? {
         guard let role = row.role, let agent = edit(for: "policy.\(role)_agent"),
+              agent.value != agent.setting.value, !agent.clear || row.source == "default",
               let field = row.key.split(separator: "_").last else { return nil }
         return agent.setting.defaults?[agent.value]?[String(field)]
     }
@@ -676,18 +691,23 @@ struct SettingsDraft {
         let fields = base.groups.flatMap(\.rows).filter { $0.role == role }
         guard let model = fields.first(where: { $0.key.hasSuffix("_model") }),
               let effort = fields.first(where: { $0.key.hasSuffix("_effort") }) else { return }
+        let chosen = edit(for: model.key)
+        let chosenModelChanged = chosen != nil && chosen?.clear != true &&
+            (chosen?.value != model.value || switchedDefault(model) != nil)
         func preview(_ field: Setting, _ value: String?, _ label: String) -> SettingEdit {
             var change = SettingEdit(field)
             change.value = value ?? ""
             change.automatic = value ?? label
+            if field.source != nil {
+                change.automatic = (value ?? label) + (chosenModelChanged ? " (saved)" : " (default)")
+            }
             return change
         }
-        let chosen = edit(for: model.key)
         if chosen == nil, let name = switchedDefault(model) {
             edits.append(preview(model, name, ""))
         }
         guard edit(for: effort.key) == nil else { return }
-        if let chosen {
+        if let chosen, chosenModelChanged {
             let catalog = modelCatalog(for: model, codex: nil, research: research)
             let options = catalog?.models?[chosen.value]
             let label = options?.reasoning_effort == [] ? "No effort setting" :
@@ -699,20 +719,33 @@ struct SettingsDraft {
     }
 
     private mutating func restoreDefault(_ row: Setting) {
-        guard let value = switchedDefault(row), value != row.value else { return }
+        guard self.edit(for: row.key) == nil, let value = switchedDefault(row),
+              value != row.value || row.source == "saved" else { return }
         var edit = SettingEdit(row)
         edit.value = value
+        if row.source != nil { edit.automatic = value + " (default)" }
         edits.append(edit)
     }
 
     mutating func stage(_ edit: SettingEdit, replacing key: String, research: [String: ModelCatalog] = [:]) {
         guard edit.setting.editable == true, key == edit.key || !contains(edit.key) else { return }
+        var edit = edit
+        if edit.clear && edit.key.hasPrefix("policy.") {
+            guard edit.setting.canReset, let value = resetValue(edit.setting) else { return }
+            edit.value = value
+        }
         if edit.setting.isDefaultRoute && edit.clear { return }
         if isRouteOverride(edit.setting) && !edit.clear && edit.until.isEmpty { return }
         failure = nil
         edits.removeAll { $0.key == key }
         if edit.setting.defaults != nil {
-            edits.removeAll { $0.setting.role == edit.setting.role }
+            let switching = !edit.clear && edit.value != edit.setting.value
+            edits.removeAll { $0.setting.role == edit.setting.role && (switching || $0.automatic != nil) }
+            // Model and effort clears follow the final agent in either edit order.
+            for index in edits.indices where edits[index].setting.role == edit.setting.role && edits[index].clear {
+                let field = String(edits[index].key.split(separator: "_").last!)
+                if let value = edit.setting.defaults?[edit.value]?[field] { edits[index].value = value }
+            }
         }
         if edit.setting.modelEfforts == true {
             var explicit = edit

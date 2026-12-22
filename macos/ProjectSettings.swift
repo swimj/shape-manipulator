@@ -133,7 +133,7 @@ struct ProjectSettings: View {
                                 var updated = current
                                 updated.remove(edit.key, research: research)
                                 update(updated)
-                            }.disabled(edit.automatic != nil || (edit.setting.modelEfforts != true &&
+                            }.disabled(edit.automatic != nil || (edit.setting.source == nil && edit.setting.modelEfforts != true &&
                                 current.switchedDefault(edit.setting) == edit.value))
                             Button("Edit…") { selected = edit }
                                 .disabled(current.hasNoEffort(edit.setting, research: research))
@@ -159,6 +159,15 @@ struct ProjectSettings: View {
                                 Text(verbatim: row.note).font(.caption).foregroundStyle(.secondary)
                             }.help(row.key)
                             Spacer()
+                            if row.canReset && change?.clear != true {
+                                Button("Reset to default") {
+                                    var reset = SettingEdit(row)
+                                    reset.clear = true
+                                    var updated = current
+                                    updated.stage(reset, replacing: row.key, research: research)
+                                    update(updated)
+                                }.accessibilityLabel("Reset \(row.title) to default")
+                            }
                             if row.editable == true {
                                 if row.isDefaultRoute {
                                     Menu("Overrides") {
@@ -290,6 +299,7 @@ private struct EditSetting: View {
         self.stage = stage
         var explicit = initial
         explicit.automatic = nil
+        if initial.setting.canReset { explicit.clear = false }
         _edit = ViewState(initialValue: explicit)
     }
 
