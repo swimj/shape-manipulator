@@ -724,7 +724,9 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. The app remembers the project list so you can switch projects offline.
 
-Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The offline label shows when the view was last updated. Hover over it for error details. The app refreshes in the background. Packet decisions and Settings saves wait for a current read. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
+Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Hover over the time for details. If there’s no saved copy, you can retry a failed load immediately.
+
+Packet decisions, hand-in reviews and Settings saves wait for a current read. Look beside a disabled action for the reason. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
 
 Use the toolbar or View menu for Chief (**⌘1**), Work (**⌘2**) and Inbox (**⌘3**). Each fills the window.
 The **More views** menu (•••) opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity and
@@ -746,7 +748,7 @@ entry and follow its PR link. Choose **Load older merges** for more history.
 narrow the list. **Needs you** puts stuck work first, followed by decisions,
 due syncs, hand-ins and shaper questions. Questions a week old have their own
 quieter section. Handle something anywhere and it leaves on the next refresh.
-A failed read shows **Retry** alongside the last known work. The app only says
+The last known work stays visible during retries. If a project has no saved Inbox, a failed read offers **Retry**. The app only says
 you’re clear across all projects once it has checked them all.
 
 Click to select a row. Command-click toggles, Shift-click selects a range and
