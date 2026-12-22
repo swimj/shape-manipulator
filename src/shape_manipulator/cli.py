@@ -154,7 +154,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
 def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     """A readable overview of open work, with the next step for each packet."""
-    from . import replies
+    from . import conflicts, replies
     from .core import LESSONS_BY_STATE, _rows, feedback_stage
     from .dependencies import ordered_packets, pr_stacks
     from .projector import OPEN_PACKET
@@ -326,8 +326,8 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 out.append("      Needs you · hand-off PR still open")
             if p["restack_attention"] and p["id"] in stacked:
                 out.append("      Needs you · restack pending")
-            if p["restack_note"] and p["restack_note"] != p["question"]:
-                out.append(f"      {p['restack_note']}")
+            if (note := conflicts.restack_note(store.query, p)) and note != p["question"]:
+                out.append(f"      {note}")
             if state == "running":
                 if p["execution"] == "handoff" and p["model"]:
                     settings = (p["model"], p["reasoning_effort"], p["service_tier"])
@@ -2045,7 +2045,8 @@ def build_parser() -> argparse.ArgumentParser:
     command("heartbeat", "one instance", "latest event sequence and Needs you fingerprint").set_defaults(func=cmd_heartbeat)
 
     dispatch_help = ("Fill the configured hand-off lanes. A blocked hand-off frees its lane. "
-                     "Queued replies resume first, then PR feedback and rebase conflicts, then new hand-offs. "
+                     "Queued replies resume first, then open PR feedback, then new hand-offs. "
+                     "Agents can resolve up to three rebase conflicts at once, independently of the lanes. "
                      "Dispatch eligible approvals in queue order, urgent first. "
                      "A builds_on child can start on an open review PR branch or after its parent merges. "
                      "Archive an unjoined Codex hand-off thread when its PR is recorded or its run fails.")
@@ -2082,7 +2083,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_rebase)
 
     stack_help = ("Squash-merge a review PR stack parent first, restacking each child onto the project base. "
-                  "Wait for checks and stop at a conflict or failed check. Choose a child to select a fork.")
+                  "Wait for checks and stop at a conflict or failed check. Rerun after the agent resolves "
+                  "a rebase conflict. Choose a child to select a fork.")
     p = command("merge-stack", "one instance", "squash-merge a review PR stack parent first", description=stack_help)
     p.add_argument("packet", help="packet handle or full id in the stack")
     p.set_defaults(func=cmd_merge_stack)

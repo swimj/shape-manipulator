@@ -31,7 +31,7 @@ from threading import Lock
 from typing import Any, Callable
 from uuid import uuid4
 
-from . import agents, config, implementer, launchd, project_context, upgrade_pending
+from . import agents, config, conflicts, implementer, launchd, project_context, upgrade_pending
 from .codex_app import AppServer, AppServerDisconnected, AppServerError
 from .codex_trust import trust_worktree
 from .config import Config
@@ -151,6 +151,7 @@ def prepare_worktree(proj: Project, packet_id: str, cmd: Cmd, *, revision: str |
 # A queued child can lose eligibility while the dispatcher is down. Only eligible
 # startups reserve a lane, and dispatch recovers those claims before fresh approvals.
 READY = "state IN ('approved', 'queued') AND waiting_on IS NULL"
+CONFLICT_RETRY_SECONDS = 5
 
 
 def _started_handoffs(store: Store) -> int:
@@ -163,7 +164,8 @@ def _free_lanes(store: Store, lanes: int) -> int:
 
 
 def dispatch_waiting(store: Store, *, lane_freed: bool, parent: str | None = None, lanes: int = 1) -> bool:
-    if lane_freed and (pending_reply(store, lanes=lanes) or _pending_pr_turn(store, (), _free_lanes(store, lanes))):
+    """Can a lane release or a parent's progress start other work?"""
+    if lane_freed and (pending_reply(store, lanes=lanes) or _pending_feedback(store, (), _free_lanes(store, lanes))):
         return True
     return store.query_one(
         f"SELECT 1 FROM {PACKETS_WITH_PARENT} WHERE {READY} AND (execution='attached' OR ?)"
@@ -208,12 +210,20 @@ def pending_reply(store: Store, attempted: Collection[int] = (), *, lanes: int =
     ))
 
 
-def _pending_pr_turn(store: Store, active: Collection[str], free: int) -> dict[str, Any] | None:
+def _pending_conflict(store: Store, active: Collection[str]) -> dict[str, Any] | None:
+    for pid in conflicts.slots(store.query):
+        if pid not in active:
+            return _row(store.query_one("SELECT * FROM packets WHERE id=?", (pid,)))
+    return None
+
+
+def _pending_feedback(store: Store, active: Collection[str], free: int) -> dict[str, Any] | None:
     # An auto PR can reuse its own lane. A claimed turn can reconnect after a limit reduction.
     return _row(store.query_one(
         "SELECT * FROM packets WHERE state IN ('pr_open','merge_blocked') AND joined=0"
+        " AND json_extract(restack_job,'$.kind')='feedback'"
         " AND id NOT IN (SELECT value FROM json_each(?)) AND (json_extract(restack_job,'$.stage')='agent' OR"
-        f" (json_extract(restack_job,'$.stage') IN ('conflict','queued') AND (? OR (? AND ({STARTED_HANDOFF_LANE})))))"
+        f" (json_extract(restack_job,'$.stage')='queued' AND (? OR (? AND ({STARTED_HANDOFF_LANE})))))"
         " ORDER BY updated_seq LIMIT 1",
         (json.dumps(list(active)), free > 0, free == 0)))
 
@@ -493,18 +503,19 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 store.append("pr_feedback_progress", actor=actor, subject=merged["id"], payload={"job": job})
             return DispatchClaim(merged, Project.from_config(cfg, instance_dir), pr_turn=True)
         lanes = cfg.handoff_lanes
+        conflict = _pending_conflict(store, active)
         amendment = pending_reply(store, attempted, lanes=lanes)
-        pr_turn = None if amendment else _pending_pr_turn(store, active, _free_lanes(store, lanes))
-        if amendment or pr_turn:
-            # Keep harvest out through commit. While it owns the worktrees, let
-            # attached plans start and preserve priority for the waiting turns.
+        feedback = None if amendment else _pending_feedback(store, active, _free_lanes(store, lanes))
+        if conflict or amendment or feedback:
+            # All three use packet worktrees. Keep harvest out through commit,
+            # but only replies and feedback have priority over a new hand-off.
             try:
                 locks.enter_context(agents.locked(instance_dir, "harvester"))
             except agents.LockBusy:
                 pass
             else:
                 proj = Project.from_config(cfg, instance_dir)
-                if amendment:
+                if amendment and not conflict:
                     packet = _row(store.query_one("SELECT * FROM packets WHERE id=?", (amendment["packet_id"],)))
                     assert packet is not None
                     if packet["base_branch"]:
@@ -523,16 +534,18 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                         amendment["context_version"] = previous[0] if previous else None
                     return DispatchClaim(packet, proj, amendment)
                 from .restack import pending
+                pr_turn = conflict or feedback
+                assert pr_turn is not None
                 job = {**pr_turn["restack_job"], "stage": "agent"}
                 job.setdefault("context_version", project_context.version(store))
                 if job.get("kind") == "feedback":
                     job.setdefault("started_at", now_iso())
                     note = "PR feedback · working on Justin's message"
                 else:
-                    note = f"Resolving restack conflict onto {job['base_branch']}"
+                    note = f"Agent is resolving the restack conflict onto {job['base_branch']}"
                 pending(store, pr_turn, actor, job, note)
                 return DispatchClaim(pr_turn, proj, pr_turn=True)
-        packet = next_packet(store, active, lanes=lanes, attached_only=bool(amendment or pr_turn))
+        packet = next_packet(store, active, lanes=lanes, attached_only=bool(amendment or feedback))
         if packet is None:
             return None
         proj = Project.from_config(cfg, instance_dir)
@@ -562,6 +575,7 @@ def dispatch_once(
     active: dict[Future[str], str] = {}
     attempted: set[int] = set()
     retry_later: set[str] = set()
+    conflict_retries: dict[str, tuple[float, float]] = {}  # packet -> (deadline, delay)
     # Threads are allocated on demand. Packet eligibility sets the concurrency limit.
     with ThreadPoolExecutor(max_workers=sys.maxsize) as workers:
         recover = partial(_recover_kickoff, cfg, store, instance_dir, actor, cmd, wait=drain)
@@ -575,6 +589,8 @@ def dispatch_once(
                 cfg = config.load(instance_dir / "config.toml")
             try:
                 unavailable = retry_later.union(active.values())
+                now = time.monotonic()
+                unavailable.update(pid for pid, (deadline, _) in conflict_retries.items() if deadline > now)
                 claim = _claim_next(cfg, store, instance_dir, actor, unavailable, attempted)
                 if claim:
                     if not drain:
@@ -599,28 +615,35 @@ def dispatch_once(
                     return upgrade_pending.PAUSED
 
             if not active:
-                if drain and (pending_reply(store, attempted, lanes=cfg.handoff_lanes)
-                              or _pending_pr_turn(store, retry_later, _free_lanes(store, cfg.handoff_lanes))):
-                    time.sleep(1)  # harvest still owns the worktree
+                if drain and (_pending_conflict(store, retry_later) or pending_reply(store, attempted, lanes=cfg.handoff_lanes)
+                              or _pending_feedback(store, retry_later, _free_lanes(store, cfg.handoff_lanes))):
+                    time.sleep(1)  # harvest owns the worktree or a conflict is backing off
                     continue
                 return "nothing to dispatch"
             # Approvals and joins can arrive while launchd's dispatcher is already running.
             done, _ = wait(active, timeout=1, return_when=FIRST_COMPLETED)
             for future in done:
                 packet_id = active.pop(future)
+                busy = False
                 try:
                     print(future.result(), flush=True)
-                    # Retry a disconnected PR turn next pass. New feedback on a finished
-                    # turn can use this worker's lane while other workers are still active.
-                    if store.query_one("SELECT 1 FROM packets WHERE id=? AND json_extract(restack_job,'$.stage')='agent'",
-                                       (packet_id,)):
-                        retry_later.add(packet_id)
                 except (_QueueClaimLost, _UpgradePending):
-                    pass  # select the revised brief or honor the upgrade mark
+                    continue  # select the revised brief or honor the upgrade mark
                 except agents.LockBusy as exc:
                     # A child of a crashed dispatcher can still own this packet.
-                    retry_later.add(packet_id)
+                    busy = True
                     print(str(exc), flush=True)
+                # A conflict keeps its slot through a disconnect. Recheck its
+                # receipt even if another hand-off keeps this dispatcher alive.
+                job = store.query_one(
+                    "SELECT json_extract(restack_job,'$.kind') FROM packets WHERE id=?"
+                    " AND json_extract(restack_job,'$.stage')='agent'", (packet_id,))
+                previous = conflict_retries.pop(packet_id, None)
+                if job and job[0] != "feedback":
+                    delay = min(previous[1] * 2, 60) if previous else CONFLICT_RETRY_SECONDS
+                    conflict_retries[packet_id] = (time.monotonic() + delay, delay)
+                elif busy or job:
+                    retry_later.add(packet_id)
 
 
 def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: Path, actor: str, cmd: Cmd,

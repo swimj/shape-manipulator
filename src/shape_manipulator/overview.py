@@ -7,7 +7,7 @@ from contextlib import closing
 from math import inf
 from typing import Literal
 
-from . import replies
+from . import conflicts, replies
 from .activity import recent_activity
 from .config import PACKET_IMPLEMENTER_KEYS, Config, packet_route_name
 from .core import DECISIONS, LESSONS_BY_STATE, _rows, can_prioritize, feedback_stage
@@ -288,6 +288,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             if packet["thread_id"] and packet["worktree"]:
                 packet["attach_command"] = cfg.attach_command(packet["handle"])
             stage = feedback_stage(packet)
+            if "restack_note" in packet:
+                packet["restack_note"] = conflicts.restack_note(db.execute, packet)
             job = packet.pop("restack_job", None)
             if stage:
                 packet["feedback_stage"] = stage

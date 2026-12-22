@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 
-from . import agents, implementer
+from . import agents, implementer, launchd
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, find_prs, run_cmd
@@ -136,8 +136,17 @@ def _preflight(stack: Restack, p: dict, pr: dict) -> str:
     return pr["headRefOid"]
 
 
+def _check_conflict(stack: Restack, p: dict, after_unlock: ExitStack) -> None:
+    job = p["restack_job"] or {}
+    if p["joined"] or job.get("kind") == "feedback" or job.get("stage") not in ("conflict", "agent"):
+        return
+    if job["stage"] == "conflict":
+        after_unlock.callback(launchd.kick_dispatcher, stack.home)
+    raise CommandError(f"{p['restack_note']}. Rerun sm merge-stack {p['handle']} once the conflict is resolved.")
+
+
 def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: float, interval: float,
-               report: Callable[[str], None]) -> str:
+               report: Callable[[str], None], after_unlock: ExitStack) -> str:
     base = stack.project.base
     with _harvest_lock(stack.home, report):
         report("verifying PR head")
@@ -149,6 +158,7 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
             if expected == event[0]:
                 expected = event[1]
         p = Core(stack.store)._packet(p["id"])
+        _check_conflict(stack, p, after_unlock)
         pr = stack.view(p)
         if pr["headRefOid"] != expected:
             raise CommandError("PR head changed since the stack merge started")
@@ -163,6 +173,7 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
             report(f"rebasing onto {base}")
             message = stack.sync(p["id"], expected_head=expected)
             p = Core(stack.store)._packet(p["id"])
+            _check_conflict(stack, p, after_unlock)
             if p["base_branch"] != base or p["restack_job"]:
                 raise CommandError(message or "Waiting for the parent to merge into the project base")
             expected = stack.store.query_one(
@@ -215,7 +226,7 @@ def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | N
     if cmd is None:
         cmd = partial(run_cmd, timeout=COMMAND_TIMEOUT)
     stack = Restack(Project.from_config(cfg, home), store, home, cmd, "human:merge-stack")
-    with agents.locked(home, "merge-stack"):
+    with ExitStack() as after_unlock, agents.locked(home, "merge-stack"):
         selected = Core(store)._packet(ref)
         path = [selected] if selected["state"] == "merged" else _path(store, selected, stack.project.base)
         since = store.query_one("SELECT coalesce(max(seq),0) FROM events")[0]
@@ -239,5 +250,5 @@ def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | N
                             raise CommandError(note)
         for p, expected in zip(path, heads, strict=True):
             with _progress(p["handle"]) as report:
-                print(_merge_one(stack, p, expected, since, timeout, interval, report), flush=True)
+                print(_merge_one(stack, p, expected, since, timeout, interval, report, after_unlock), flush=True)
     return "Stack complete · " + ", ".join(p["handle"] for p in path)

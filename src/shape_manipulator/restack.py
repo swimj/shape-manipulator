@@ -9,10 +9,10 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import agents, codex_app, implementer, launchd, pr_feedback
+from . import agents, codex_app, conflicts, implementer, launchd, pr_feedback, upgrade_pending
 from .config import Config
 from .core import Core
-from .dispatch import Cmd, CommandError, Project, origin_push_url, push_destination, run_cmd
+from .dispatch import Cmd, CommandError, Project, _UpgradePending, origin_push_url, push_destination, run_cmd
 from .ids import new_id
 from .store import Store
 
@@ -430,9 +430,9 @@ class Restack:
             self.git(wt, "rebase", "--abort")
             can_resume = p["harness"] == "codex" and bool(p["thread_id"])
             stage = "conflict" if can_resume else "manual"
-            note = "waiting for a hand-off lane" if can_resume else "no resumable Codex thread"
-            pending(self.store, p, self.actor, {**job, "stage": stage},
-                    f"Restack conflict onto {job['base_branch']} · {note}", attention=not can_resume)
+            note = (conflicts.queued_note(self.store.query, p["id"], job["base_branch"]) if can_resume else
+                    f"Restack conflict onto {job['base_branch']} · no resumable Codex thread")
+            pending(self.store, p, self.actor, {**job, "stage": stage}, note, attention=not can_resume)
             return None
         head = self.worktree_head(p)
         job = {**job, "stage": "ready", "result": head}
@@ -576,7 +576,18 @@ class Restack:
                 plan.defer_answer = "Justin is away. Stop and return needs_decision with your question in the reply."
                 plan.reply = pr_feedback.reply_turn(self, p, job, release=joining.close)
             else:
-                plan.reply = codex_app.ReplyTurn(p["thread_id"], job["previous_turn"], job["run_id"])
+                def before_send() -> None:
+                    # Receipt lookup runs first. An ambiguous turn/start must
+                    # never send another copy even if history is incomplete.
+                    if job.get("sending"):
+                        raise CommandError("Could not confirm delivery of the conflict request. Check the Codex thread.")
+                    with self.store.transaction():
+                        if upgrade_pending.is_pending(self.home):
+                            raise _UpgradePending
+                        pending(self.store, p, self.actor, {**job, "sending": True}, p["restack_note"])
+
+                plan.reply = codex_app.ReplyTurn(p["thread_id"], job["previous_turn"], job["run_id"],
+                                                before_send=before_send)
             return agents.execute_app_thread(
                 plan, git_dirs=self.project.git_writable_roots(wt, self.cmd),
                 inbox=cfg if feedback else None,
