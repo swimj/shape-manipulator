@@ -1115,8 +1115,12 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   Send at most 20 entries and 4 KiB. Count omitted requests and updates separately
   and provide status and event history recovery points. Check the main transcript's
   typed hook attachment before acknowledging a staged digest. Keep receipts by
-  conversation UUID across resume and compaction. Only complete, non-peeking
-  main-chief status checks can also advance that point. Leave plain status intact.
+  conversation UUID across resume and compaction. Record Chief writes by
+  their exact event sequences, including related intake. Only suppress an action for
+  the conversation with its receipt. Include it if attribution is missing. Complete,
+  non-peeking main-chief status checks advance only ordinary notices.
+  Both chats share memory. Save Justin's reasons in decision notes and re-read
+  relevant memory after seeing the other chat's activity.
 - **Chief launch diagnostics.** SessionStart supplies the ID for `chief_launch(launch_id)`.
   Each record fixes the versions, paths, flags, environment, running-session check
   and published copy at boot. SessionStart and main-agent read refusals give recovery
@@ -1449,7 +1453,7 @@ Claude Code `2.1.341` (interactive chief background tasks):
 - Only with `policy.chief_live_notices=true` does the terminal chief pass
   `--dangerously-load-development-channels server:sm`. Accept
   Claude Code's local development channel confirmation in the terminal at launch.
-  The terminal chief omits the prompt hook and requests the channel with its
+  The terminal chief keeps the prompt hook for Chief actions only and requests the channel with its
   role token and `X-SM-Channel`. For UUID launches, `X-SM-Conversation` lets sm
   skip completed live deliveries on a later resume with prompt catch-ups.
   It uses the MCP 2025 handshake and a live SSE GET on the same `/mcp` URL. Notices

@@ -189,4 +189,5 @@ def decide(store: Store, actor: str, proposal_id: int, decision: str, note: str 
                          payload={"lesson_id": p["lesson_id"], "note": url})
             p = _proposal(store, proposal_id)
         return {"proposal_id": proposal_id, "lesson_id": p["lesson_id"], "decision": decision,
-                "state": p["lesson_state"], "note": p["note"], "item_id": p["item_id"]}
+                "state": p["lesson_state"], "note": p["note"], "item_id": p["item_id"],
+                **({"already_decided": True} if retry else {})}

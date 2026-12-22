@@ -18,6 +18,10 @@ from .chief_digest import digest
 
 # Leave ample room for interpreter startup and stdout before Claude's one-second timeout.
 BUDGET = 0.45
+WRITE_TOOLS = {"packet_decide", "tension_resolve", "guidance_add", "intake_add", "item_drop",
+               "handin_accept", "fast_track", "lesson_decide"}
+POST_TOOL_MATCHER = ("^(ScheduleWakeup|mcp__sm__(" +
+                     "|".join(sorted(WRITE_TOOLS | {"status", "packet_get", "service_status"})) + "))$")
 AUTOMATED = ("<task-notification>", "<channel ", "<teammate-message", "<tick>", "[sm timed check]")
 
 
@@ -64,6 +68,22 @@ def _received(path: Path, row: sqlite3.Row) -> bool:
     return False
 
 
+def _remember_write(db: sqlite3.Connection, session: str, tool: str, result: dict) -> None:
+    # A fast track returns the proposal sequence. A resolution can create several
+    # items. Only use the exact IDs in the response, never the surrounding range.
+    seqs = set()
+    if tool not in ("fast_track", "lesson_decide"):
+        seqs.add(result.get("seq"))
+    items = result.get("follow_up_ids", []) if tool == "tension_resolve" else []
+    if tool in ("fast_track", "lesson_decide") and result.get("item_id") and not result.get("already_decided"):
+        items = [result["item_id"]]
+    for item in items:
+        row = db.execute("SELECT created_seq FROM items WHERE id=?", (item,)).fetchone()
+        if row:
+            seqs.add(row[0])
+    chief_events.remember(db, session, seqs)
+
+
 def _tool(db: sqlite3.Connection, event: dict, session: str) -> None:
     args = event["tool_input"]
     if event["tool_name"] == "ScheduleWakeup":
@@ -77,15 +97,21 @@ def _tool(db: sqlite3.Connection, event: dict, session: str) -> None:
     result = event["tool_response"]
     if isinstance(result, str):
         result = json.loads(result)
-    if event["tool_name"] == "mcp__sm__packet_get":
+    if not event["tool_name"].startswith("mcp__sm__"):
+        return
+    tool = event["tool_name"].removeprefix("mcp__sm__")
+    if tool in WRITE_TOOLS:
+        _remember_write(db, session, tool, result)
+        return
+    if tool == "packet_get":
         chief_events.remember(db, session, {r["finished_seq"] for r in result.get("pr_feedback", [])})
         return
-    if event["tool_name"] == "mcp__sm__service_status":
+    if tool == "service_status":
         outcomes = (result.get("last_action"), result.get("last_event"))
         chief_events.remember(db, session, {r["seq"] for r in outcomes
                                             if r and r["kind"] in chief_events.SERVICE_OUTCOMES})
         return
-    if event["tool_name"] != "mcp__sm__status":
+    if tool != "status":
         return
     through = result.get("through_seq")
     newest = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
@@ -98,27 +124,39 @@ def _tool(db: sqlite3.Connection, event: dict, session: str) -> None:
         if not prior or prior[0] != after:
             return
     following = result.get("next_after")
+    # Start existing conversations at their pre-upgrade point. A status read
+    # may advance ordinary notices past actions still due on the next prompt.
+    db.execute("""INSERT OR IGNORE INTO chief_action_cursors(session_id, through_seq)
+                  SELECT ?, coalesce((SELECT through_seq FROM chief_catchups WHERE session_id=?),0)""",
+               (session, session))
     db.execute("""INSERT INTO chief_catchups(session_id, through_seq, status_after) VALUES (?, ?, ?)
                   ON CONFLICT(session_id) DO UPDATE SET through_seq=max(through_seq,excluded.through_seq),
                       status_after=excluded.status_after""", (session, 0 if following else through, following))
     if not following:
-        db.execute("DELETE FROM chief_notice_receipts WHERE session_id=? AND seq<=?", (session, through))
+        db.execute("""DELETE FROM chief_notice_receipts WHERE session_id=? AND seq<=?
+                      AND seq<=(SELECT through_seq FROM chief_action_cursors WHERE session_id=?)""",
+                   (session, through, session))
 
 
-def _prompt(db: sqlite3.Connection, event: dict, session: str) -> str:
+def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: bool) -> str:
     path = Path(event["transcript_path"])
     if not path.is_absolute() or path.name != session + ".jsonl":
         return ""
-    row = db.execute("SELECT * FROM chief_catchups WHERE session_id=?", (session,)).fetchone()
+    row = db.execute("""SELECT c.*, coalesce(a.through_seq,c.through_seq) AS actions_after, a.pending_only
+                        FROM chief_catchups c LEFT JOIN chief_action_cursors a USING(session_id)
+                        WHERE session_id=?""", (session,)).fetchone()
     if row and row["timer_hash"] == _hash(event["prompt"]):
         db.execute("UPDATE chief_catchups SET timer_hash=NULL WHERE session_id=?", (session,))
         return ""
     after = row["through_seq"] if row else 0
+    actions_after = row["actions_after"] if row else 0
     pending = row and row["pending_seq"]
-    if pending and pending > after and _received(path, row):
-        after = pending
+    if pending and _received(path, row):
+        actions_after = max(actions_after, pending)
+        if not row["pending_only"]:
+            after = max(after, pending)
     through = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
-    content = digest(db, after, through, session)
+    content = digest(db, after, through, session, actions_after=actions_after, actions_only=actions_only)
     if content:
         try:
             offset = path.stat().st_size
@@ -134,12 +172,15 @@ def _prompt(db: sqlite3.Connection, event: dict, session: str) -> str:
     elif pending:
         db.execute("""UPDATE chief_catchups SET through_seq=?, pending_seq=NULL,
                       byte_offset=NULL, context_hash=NULL WHERE session_id=?""", (after, session))
-    if pending and after >= pending:
-        db.execute("DELETE FROM chief_notice_receipts WHERE session_id=? AND seq<=?", (session, after))
+    if content or pending:
+        db.execute("""INSERT INTO chief_action_cursors(session_id, through_seq, pending_only) VALUES (?, ?, ?)
+                      ON CONFLICT(session_id) DO UPDATE SET through_seq=excluded.through_seq,
+                          pending_only=excluded.pending_only""", (session, actions_after, actions_only))
+        db.execute("DELETE FROM chief_notice_receipts WHERE session_id=? AND seq<=?", (session, min(after, actions_after)))
     return content
 
 
-def hook(path: Path, event: dict) -> str:
+def hook(path: Path, event: dict, *, actions_only: bool = False) -> str:
     if event.get("agent_type") != "chief" or event.get("agent_id"):
         return ""
     name = event["hook_event_name"]
@@ -154,7 +195,7 @@ def hook(path: Path, event: dict) -> str:
         if name == "PostToolUse":
             _tool(db, event, session)
         elif name == "UserPromptSubmit":
-            content = _prompt(db, event, session)
+            content = _prompt(db, event, session, actions_only)
             if time.monotonic() >= deadline:
                 raise TimeoutError
             return content
@@ -163,7 +204,7 @@ def hook(path: Path, event: dict) -> str:
 
 def main() -> None:
     try:
-        if content := hook(Path(sys.argv[1]), json.load(sys.stdin)):
+        if content := hook(Path(sys.argv[1]), json.load(sys.stdin), actions_only="--actions-only" in sys.argv[2:]):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                     "additionalContext": content}}), flush=True)
     except Exception:

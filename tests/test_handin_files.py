@@ -366,7 +366,7 @@ def test_app_review(inbox, capsys, monkeypatch):
     assert store.verify() == []
     text = chief_digest.digest(store.conn, start, store.max_seq(), "session")
     assert text.count("App accepted hand-in") == text.count("App dismissed hand-in") == 2
-    assert all(text.count(id) == 1 for id in ids) and "ordinary intake" not in text
+    assert all(text.count(id) == 1 for id in ids) and "ordinary intake" in text
     key = "app_actions_since_last_look"
     actions = inbox.status(CHIEF, full=True, peek=True)[key]
     assert [a["handin_id"] for a in actions] == ids

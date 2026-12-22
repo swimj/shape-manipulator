@@ -118,7 +118,13 @@ CREATE TABLE IF NOT EXISTS chief_catchups (
     status_after TEXT,
     timer_hash   TEXT
 );
--- Individual results already seen in a targeted check or live stream.
+-- Status covers project notices but cannot acknowledge another chat's actions.
+CREATE TABLE IF NOT EXISTS chief_action_cursors (
+    session_id TEXT PRIMARY KEY,
+    through_seq INTEGER NOT NULL,
+    pending_only INTEGER NOT NULL DEFAULT 0
+);
+-- Individual results already seen in a targeted check, live stream or write.
 -- Keep unrelated events eligible until the next complete checkpoint.
 CREATE TABLE IF NOT EXISTS chief_notice_receipts (
     session_id TEXT NOT NULL,

@@ -433,10 +433,12 @@ def notices(store: Store, after: int, through: int, sent: set[int] | None = None
 
 
 def remember(db: sqlite3.Connection, session: str, seqs: set[int]) -> None:
-    """A narrow read can cover one result without consuming the rest of the gap."""
+    """A read or write can cover one result without consuming the rest of the gap."""
     db.executemany("""INSERT OR IGNORE INTO chief_notice_receipts(session_id, seq)
                       SELECT ?, ? WHERE ? > coalesce((
-                          SELECT through_seq FROM chief_catchups WHERE session_id=?), 0)""",
+                          SELECT min(c.through_seq,coalesce(a.through_seq,c.through_seq))
+                          FROM chief_catchups c LEFT JOIN chief_action_cursors a USING(session_id)
+                          WHERE session_id=?), 0)""",
                    ((session, seq, seq, session) for seq in seqs if type(seq) is int and seq > 0))
 
 
