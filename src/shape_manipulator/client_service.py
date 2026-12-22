@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
 from . import chief_events, client_chat, client_phone, client_writes, config, handins, inspection, overview, settings_view
+from .client_push import Push
 from .client_store import BATCH, ClientStore, WriteRefused, bearer_hash, directory
 from .store import dumps, open_reader
 
@@ -252,6 +253,7 @@ async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: 
 def application(bind: Settings) -> Router:
     store = ClientStore()
     app = client_phone.App()
+    push = Push(store, bind.serve_host)
     last_scan = 0.0
     # Reserve the default executor for discovery, authentication and stream checks.
     # Catalog probes can start provider processes. Bound them separately.
@@ -280,13 +282,32 @@ def application(bind: Settings) -> Router:
     @asynccontextmanager
     async def lifespan(app):
         await scan()
-        watcher = asyncio.create_task(watch())
+        tasks = [asyncio.create_task(watch())]
+        if bind.serve_host:
+            await push.scan(startup=True)
+            tasks.append(asyncio.create_task(push.run()))
         try:
             yield
         finally:
-            watcher.cancel()
-            with suppress(asyncio.CancelledError):
-                await watcher
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def notifications(request: Request, path: str, device: str):
+        if request.method == "GET" and path == "/v1/push":
+            return JSONResponse(await asyncio.to_thread(push.status, device), headers=NO_STORE)
+        if request.method != "POST" or "x-sm-replay" in request.headers:
+            return _error(400, "invalid_request")
+        data = await _json(request, 4096)
+        if path == "/v1/push/subscribe":
+            await asyncio.to_thread(push.subscribe, device, data)
+        elif path == "/v1/push/unsubscribe" and not data:
+            await asyncio.to_thread(push.unsubscribe, device)
+        elif path == "/v1/push/test" and not data:
+            await asyncio.get_running_loop().run_in_executor(push.pool, push.test, device)
+        else:
+            return _error(400, "invalid_request")
+        return JSONResponse({}, headers=NO_STORE)
 
     async def chat(request: Request, digest: bytes, project: str, action: str | None, *, phone: bool) -> Response:
         if request.query_params:
@@ -364,6 +385,8 @@ def application(bind: Settings) -> Router:
                     response = JSONResponse({}, headers=NO_STORE)
                     client_phone.set_cookie(response)
                     return response
+            if path == "/v1/push" or path.startswith("/v1/push/"):
+                return await notifications(request, path, session["device_id"])
         else:
             headers = request.headers.getlist("authorization")
             digest = bearer_hash(headers[0]) if len(headers) == 1 else None

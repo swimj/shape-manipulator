@@ -13,6 +13,7 @@ import re
 import secrets
 import sqlite3
 import stat
+import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -129,12 +130,27 @@ class ClientStore:
                     positions TEXT NOT NULL, changes TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS chat_results (key BLOB PRIMARY KEY, outcome TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS push_identity (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton=1), signing_key BLOB NOT NULL,
+                    subject TEXT, token TEXT, expires INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS push_subscriptions (
+                    id TEXT PRIMARY KEY, device TEXT UNIQUE NOT NULL, origin TEXT NOT NULL,
+                    endpoint TEXT UNIQUE NOT NULL, dh BLOB NOT NULL, auth BLOB NOT NULL,
+                    enabled_at REAL NOT NULL, chat_since REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS push_delivery (
+                    subscription TEXT REFERENCES push_subscriptions(id) ON DELETE CASCADE,
+                    history TEXT NOT NULL, channel TEXT NOT NULL, state TEXT NOT NULL,
+                    PRIMARY KEY (subscription, history, channel)
+                );
             """)
 
     @contextmanager
     def _connect(self):
         with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db, db:
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
             yield db
 
     def pair(self, name: str) -> str:
@@ -201,7 +217,8 @@ class ClientStore:
                 return False
             if chat and enabled:
                 # A remove + re-grant between polls must still disconnect old attachments.
-                db.execute("INSERT OR IGNORE INTO chat_grants VALUES (?,?)", (device, str(uuid4())))
+                if db.execute("INSERT OR IGNORE INTO chat_grants VALUES (?,?)", (device, str(uuid4()))).rowcount:
+                    db.execute("UPDATE push_subscriptions SET chat_since=? WHERE device=?", (time.time(), device))
             elif chat:
                 db.execute("DELETE FROM chat_grants WHERE device=?", (device,))
             elif enabled:
@@ -212,6 +229,7 @@ class ClientStore:
 
     def revoke(self, device: str) -> bool:
         with self._connect() as db:
+            db.execute("DELETE FROM push_subscriptions WHERE device=?", (device,))
             db.execute("DELETE FROM chat_grants WHERE device=?", (device,))
             db.execute("DELETE FROM writers WHERE device=?", (device,))
             return bool(db.execute("UPDATE devices SET digest=NULL,revoked=? WHERE id=? AND revoked IS NULL",
@@ -314,6 +332,15 @@ class ClientStore:
                 reset = old and old.get("database") and (old["database"] != current["database"]
                                                         or current["through_seq"] < old["through_seq"])
                 current["history_id"] = (old and not reset and old.get("history_id")) or secrets.token_hex(16)
+                # Discovery precedes the notification worker's first sample.
+                # Preserve that boundary privately even across later batches.
+                if not old or reset:
+                    current["discovered_at"] = time.time()
+                    current["initial_seq"] = current["through_seq"]
+                elif "discovered_at" in old:
+                    current["discovered_at"] = old["discovered_at"]
+                    first = old["initial_seq"]
+                    current["initial_seq"] = current["through_seq"] if first is None else first
                 if old == current:
                     continue
                 change = self._project(name, current)
@@ -323,6 +350,8 @@ class ClientStore:
             for name in previous.keys() - positions.keys():
                 changes.append({"project": name, "status": "removed"})
             if changes or not last:
+                db.execute("DELETE FROM push_delivery WHERE history NOT IN (SELECT value FROM json_each(?))",
+                           (dumps([p["history_id"] for p in positions.values()]),))
                 seq = db.execute("INSERT INTO updates(cursor,positions,changes) VALUES(?,?,?)",
                                  (secrets.token_hex(16), json.dumps(positions), json.dumps(changes))).lastrowid
                 db.execute("DELETE FROM updates WHERE seq<=?", (seq - HISTORY,))
