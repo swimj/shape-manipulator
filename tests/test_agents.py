@@ -13,7 +13,7 @@ from shape_manipulator.core import Caller, Core
 from shape_manipulator.store import Store, utc_iso
 
 
-REVIEW_INSTRUCTION = "Open your PR against `main` and leave it for a human to review and merge.\n"
+REVIEW_INSTRUCTION = agents.CHECK_INSTRUCTION + "\n\nOpen your PR against `main` and leave it for a human to review and merge.\n"
 
 
 def cfg(**project) -> Config:

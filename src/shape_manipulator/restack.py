@@ -1,4 +1,4 @@
-"""Synchronize hand-off PRs and resume their original threads for conflicts or review feedback."""
+"""Synchronize hand-off PRs and resume their original threads for PR turns."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import agents, codex_app, conflicts, implementer, launchd, pr_feedback, upgrade_pending
+from . import agents, check_fix, codex_app, conflicts, implementer, launchd, pr_feedback, upgrade_pending
 from .config import Config
 from .core import Core
 from .dispatch import Cmd, CommandError, Project, _UpgradePending, origin_push_url, push_destination, run_cmd
@@ -34,6 +34,11 @@ class InvalidTarget(CommandError):
 
 
 def pending(store: Store, p: dict, actor: str, job: dict | None, note: str, *, attention: bool = False) -> str:
+    if job and job.get("kind") == "check_fix":
+        if job != p["restack_job"]:
+            store.append("pr_check_fix_progress", actor=actor, subject=p["id"], payload={"job": job})
+            p["restack_job"] = job
+        return note
     if (job, note, attention) != (p["restack_job"], p["restack_note"], p["restack_attention"]):
         kind = "pr_feedback_progress" if job and job.get("kind") == "feedback" else "pr_restack_pending"
         store.append(kind, actor=actor, subject=p["id"],
@@ -56,6 +61,10 @@ def _existing_request(p: dict) -> str | None:
     if reason := rebase_refusal(p):
         raise CommandError(reason)
     if p["restack_job"]:
+        if p["restack_job"].get("kind") == "check_fix":
+            if p["restack_job"]["stage"] == "queued":
+                return None
+            raise CommandError("A check fix is in progress on this PR")
         if p["restack_job"].get("kind") == "feedback":
             raise CommandError("PR feedback is already pending on this PR")
         if p["restack_attention"]:
@@ -128,6 +137,10 @@ class Restack:
                     job = p["restack_job"]
                     if job and job.get("kind") == "feedback":
                         return f"Waiting to verify PR feedback · {exc}"
+                    if job and job.get("kind") == "check_fix":
+                        if job["stage"] != "queued":
+                            return f"Waiting to verify check fix · {exc}"
+                        job = None  # a stacked rebase takes precedence over an unsent fix
                     retry = isinstance(exc, MergePending)
                     if not retry and job and job["stage"] == "requested":
                         job = None
@@ -211,6 +224,10 @@ class Restack:
 
     def _sync(self, p: dict, expected_head: str | None, observe_only: bool) -> str | None:
         job = p["restack_job"]
+        if job and job.get("kind") == "check_fix" and job["stage"] == "queued":
+            # Let an upstream change replace this job. An unchanged parent
+            # leaves the queue position and client message ID intact.
+            job = None
         if observe_only:
             # Before a middle PR can be rewritten, capture any verified work
             # above it. Leave active jobs and all branch changes to normal sync.
@@ -219,8 +236,10 @@ class Restack:
             if not expected_head and (not p["worktree"] or
                                       self.git(Path(p["worktree"]), "rev-parse", "HEAD") == p["pr_head"]):
                 return None  # No extra GitHub lookup for an unchanged checkout.
-        if job and job.get("kind") == "feedback":
+        if job and job.get("kind") in ("feedback", "check_fix"):
             if p["joined"]:
+                if job["kind"] == "check_fix":
+                    return check_fix.cancel(self, p, "Justin joined the thread")
                 return pr_feedback.finish(self, p, job, reason="Justin joined the thread during PR feedback")
             if job["stage"] == "verify":
                 return pr_feedback.verify(self, p, job)
@@ -535,6 +554,8 @@ class Restack:
         return self.git(wt, "rev-parse", "HEAD")
 
     def turn_prompt(self, p: dict, job: dict) -> str:
+        if job.get("kind") == "check_fix":
+            return check_fix.prompt(job, auto=p["merge_policy"] == "auto")
         if job.get("kind") == "feedback":
             return pr_feedback.prompt(self.store, job, auto=p["merge_policy"] == "auto")
         else:
@@ -559,22 +580,22 @@ class Restack:
     def _resume_pr_turn(self, cfg: Config, p: dict, plan: agents.RunPlan, pass_fds: tuple[int, ...]) -> agents.RunResult | None:
         """Restore and deliver one turn, or recover it by its persisted receipt."""
         pid, wt, job = p["id"], plan.cwd, p["restack_job"]
-        feedback = job.get("kind") == "feedback"
+        structured = job.get("kind") in ("feedback", "check_fix")
         with ExitStack() as joining:
             joining.enter_context(implementer.join_lock(self.home, pid, worktree=False))
             if Core(self.store)._packet(pid)["joined"]:
                 return None
             codex_app.set_thread_archived(plan.argv, wt, p["thread_id"], archived=False)
-            if not feedback:
+            if not structured:
                 joining.close()
             if not job.get("previous_turn"):
                 turn = codex_app.latest_completed_turn(plan.argv, wt, p["thread_id"])
                 job = {**job, "previous_turn": turn}
                 pending(self.store, p, self.actor, job, p["restack_note"])
 
-            if feedback:
+            if structured:
                 plan.defer_answer = "Justin is away. Stop and return needs_decision with your question in the reply."
-                plan.reply = pr_feedback.reply_turn(self, p, job, release=joining.close)
+                plan.reply = pr_feedback.reply_turn(self, p, job, release=joining.close, cfg=cfg)
             else:
                 def before_send() -> None:
                     # Receipt lookup runs first. An ambiguous turn/start must
@@ -590,7 +611,7 @@ class Restack:
                                                 before_send=before_send)
             return agents.execute_app_thread(
                 plan, git_dirs=self.project.git_writable_roots(wt, self.cmd),
-                inbox=cfg if feedback else None,
+                inbox=cfg if structured else None,
                 network_access=bool(job.get("agent_push")),
                 settings=implementer.resume_settings(cfg, self.store, self.home, p, plan),
                 pass_fds=pass_fds)
@@ -603,13 +624,13 @@ class Restack:
             if p["joined"] or p["state"] not in OPEN_PR_STATES or not job or job["stage"] != "agent":
                 return f"{p['handle']}: PR turn deferred"
             wt = Path(p["worktree"])
-            feedback = job.get("kind") == "feedback"
+            structured = job.get("kind") in ("feedback", "check_fix")
             prompt = self.turn_prompt(p, job)
             plan = agents.plan_implementer(cfg, self.home, p, wt, {"reply": prompt, "run_id": job["run_id"]})
             plan.context_version = job.get("context_version")
             plan.base_commit = job.get("base_commit") or p["start_commit"]
             try:
-                if not feedback and not job.get("previous_turn"):
+                if not structured and not job.get("previous_turn"):
                     pr = self.view(p)
                     target = self.target(p, pr)
                     if not target:
@@ -626,14 +647,15 @@ class Restack:
                 if result is None:
                     return f"{p['handle']}: PR turn deferred"
                 job = p["restack_job"]
-                if result.exit_code and not (feedback and result.turn_id):
+                if result.exit_code and not (structured and result.turn_id):
                     agents.record(self.store, plan, result)
                     raise CommandError(result.text or f"Agent exited with {result.exit_code}")
-                if feedback:
+                if structured:
                     verify = pr_feedback.verification_job(self, p, job, result)
                     with self.store.transaction():
                         agents.record(self.store, plan, result)
-                        return pending(self.store, p, self.actor, verify, "PR feedback · verifying the reply")
+                        name = "Check fix" if job["kind"] == "check_fix" else "PR feedback"
+                        return pending(self.store, p, self.actor, verify, f"{name} · verifying the reply")
                 if job.get("agent_push"):
                     # An auto merge can delete the branch before the turn ends. GitHub retains the PR head.
                     ref = "refs/heads/" + p["branch"]
@@ -654,8 +676,10 @@ class Restack:
             except MergePending as exc:
                 # No turn was sent. Keep the lease and client message ID for the next dispatch.
                 return pending(self.store, p, self.actor, p["restack_job"], str(exc))
+            except check_fix.Obsolete as exc:
+                return check_fix.cancel(self, p, str(exc))
             except (CommandError, OSError, ValueError, codex_app.AppServerError) as exc:
-                if feedback:
+                if structured:
                     return pr_feedback.finish(self, p, job, reason=str(exc))
                 return pending(self.store, p, self.actor, {**job, "stage": "manual"},
                                f"Restack needs you · {exc}", attention=True)

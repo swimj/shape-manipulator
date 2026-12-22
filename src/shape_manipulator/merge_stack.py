@@ -138,6 +138,8 @@ def _preflight(stack: Restack, p: dict, pr: dict) -> str:
 
 def _check_conflict(stack: Restack, p: dict, after_unlock: ExitStack) -> None:
     job = p["restack_job"] or {}
+    if job.get("kind") == "check_fix":
+        raise CommandError("A check fix is pending on this PR")
     if p["joined"] or job.get("kind") == "feedback" or job.get("stage") not in ("conflict", "agent"):
         return
     if job["stage"] == "conflict":
@@ -205,6 +207,8 @@ def _merge_one(stack: Restack, p: dict, expected: str, since: int, timeout: floa
                 report("merging")
                 with implementer.join_lock(stack.home, p["id"], wait=False):
                     current = Core(stack.store)._packet(p["id"])
+                    if (current["restack_job"] or {}).get("kind") == "check_fix":
+                        raise CommandError("A check fix is pending on this PR")
                     if (current["restack_job"] or {}).get("kind") == "feedback":
                         raise CommandError("PR feedback is pending on this PR")
                     if current["joined"]:
@@ -242,6 +246,8 @@ def merge_stack(cfg: Config, store: Store, home: Path, ref: str, *, cmd: Cmd | N
                     return status
                 if p["joined"]:
                     raise CommandError(f"You joined {p['handle']}")
+                if (p["restack_job"] or {}).get("kind") == "check_fix":
+                    raise CommandError("A check fix is pending on this PR")
                 head = _preflight(stack, p, pr)
                 heads.append(head)
                 if pr["state"] == "OPEN" and stack.stacked(p) and p["pr_head"] and p["pr_head"] != head:

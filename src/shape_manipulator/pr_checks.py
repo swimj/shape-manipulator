@@ -123,7 +123,7 @@ class _GitHub:
             text, truncated = _excerpt(output, self.secrets, budget)
         return {"log": text, "log_truncated": truncated}
 
-    def failure(self, sha: str, check: dict, run: dict) -> dict:
+    def failure(self, sha: str, check: dict, run: dict, *, limit: int = ARTIFACT_BYTES) -> dict:
         if not check["actions"]:
             return {"message": "This check is outside GitHub Actions. See its link for details."}
         if check["status"] != "completed":
@@ -145,7 +145,7 @@ class _GitHub:
         steps = [{"name": self.clean(s["name"]), "number": int(s["number"])}
                  for s in job["steps"] if s["conclusion"] in ("failure", "timed_out")]
         result = {"job_id": job["id"], "attempt": job["run_attempt"], "failed_steps": steps}
-        if steps and (budget := ARTIFACT_BYTES // len(steps)):
+        if steps and (budget := limit // len(steps)):
             try:
                 logs = [self.log(f"{path}/steps/{step['number']}/logs", budget)
                         for step in steps]
@@ -157,12 +157,73 @@ class _GitHub:
                     raise
         # Older servers may provide only the job log. Some jobs fail outside a step.
         try:
-            result.update(self.log(f"{path}/logs", ARTIFACT_BYTES))
+            result.update(self.log(f"{path}/logs", limit))
         except GitHubHTTPError as exc:
             if exc.status not in (404, 410):
                 raise
             result["message"] = EXPIRED
         return result
+
+
+FAILURES = {"failure", "error", "timed_out", "action_required", "startup_failure"}
+
+
+def _result(check: dict) -> str | None:
+    """Normalize gh's CheckRun / StatusContext union and the REST reader's rows."""
+    status = (check.get("status") or "").lower()
+    if status and status != "completed":
+        return None
+    result = (check.get("conclusion") or check.get("state") or "").lower()
+    return None if result in ("", "pending", "expected") else result
+
+
+def observation(cfg: config.Config, pr: dict) -> dict:
+    """Use the PR listing for ordinary polls. A full page can hide more checks."""
+    head = pr["headRefOid"]
+    checks = pr.get("statusCheckRollup") or []
+    if len(checks) >= 100:
+        checks = [check for check, _ in _GitHub(cfg, pr["url"]).checks(head)]
+    results = [_result(c) for c in checks]
+    secrets = pr_secrets(cfg)
+    failed = [redact_pr(secrets, (c.get("name") or c.get("context") or "Unnamed check").encode()).decode()
+              for c, result in zip(checks, results) if result in FAILURES]
+    passed = "success" in results and all(r in ("success", "neutral", "skipped") for r in results)
+    return {"head": head, "failed": sorted(failed), "pending": None in results, "passed": passed}
+
+
+def failure_evidence(cfg: config.Config, pr: dict) -> list[dict]:
+    """Refresh latest attempts once, then share the log budget across failed jobs."""
+    sha = pr["headRefOid"]
+    github = _GitHub(cfg, pr["url"])
+    try:
+        rows = list(github.checks(sha))
+    except PRReadError as exc:
+        # Some installations allow the GraphQL PR lookup but restrict the
+        # Checks API. Only a complete, fresh rollup can stand in for that list.
+        checks = pr.get("statusCheckRollup") or []
+        if not checks or len(checks) >= 100 or str(exc) == STALE:
+            raise
+        if any(_result(c) is None for c in checks):
+            return []
+        return [{"name": github.clean(c.get("name") or c.get("context") or "Unnamed check"),
+                 "link": github.clean(c.get("detailsUrl") or c.get("targetUrl") or pr["url"] + "/checks"),
+                 "conclusion": _result(c), "message": str(exc)} for c in checks if _result(c) in FAILURES]
+    if any(_result(check) is None for check, _ in rows):
+        return []
+    failures = [(check, raw) for check, raw in rows if _result(check) in FAILURES]
+    budget = ARTIFACT_BYTES // max(1, sum(c["actions"] for c, _ in failures))
+    evidence = []
+    for check, raw in failures:
+        try:
+            detail = github.failure(sha, check, raw, limit=budget)
+        except PRReadError as exc:
+            detail = {"message": str(exc)}
+        except (KeyError, TypeError, ValueError, OSError):
+            detail = {"message": "GitHub returned unreadable job or log data."}
+        if detail.get("message") in (STALE, RUNNING):
+            return []
+        evidence.append({**check, **detail})
+    return evidence
 
 
 def read(home: Path, url: str, check_id: str | None = None) -> dict:

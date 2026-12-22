@@ -13,7 +13,8 @@ from .store import open_reader
 
 
 METRICS = (("input_tokens", "Input"), ("output_tokens", "Output"), ("cache_tokens", "Cache"),
-           ("blocked_stops", "Blocked"), ("pr_feedback_turns", "PR turns"), ("steers", "Steers"))
+           ("blocked_stops", "Blocked"), ("pr_feedback_turns", "PR turns"),
+           ("check_fix_turns", "Check fixes"), ("steers", "Steers"))
 
 
 def report(path: Path, since: date) -> dict:
@@ -41,15 +42,17 @@ def report(path: Path, since: date) -> dict:
                            FILTER (WHERE cache_read_tokens IS NOT NULL OR cache_write_tokens IS NOT NULL) AS cache_tokens
                 FROM runs JOIN cohort ON cohort.id=runs.subject WHERE role='implementer' GROUP BY subject
             ), interventions AS (
-                SELECT subject, sum(kind='run_blocked') AS stops, sum(kind='run_steer_requested') AS steers
+                SELECT subject, sum(kind='run_blocked') AS stops, sum(kind='run_steer_requested') AS steers,
+                       sum(kind='pr_check_fix_delivered') AS check_fixes
                 FROM events JOIN cohort ON cohort.id=events.subject
-                WHERE kind IN ('run_blocked', 'run_steer_requested') GROUP BY subject
+                WHERE kind IN ('run_blocked', 'run_steer_requested', 'pr_check_fix_delivered') GROUP BY subject
             ), revisions AS (
                 SELECT subject, count(*) AS feedback
                 FROM {REWORK_DELIVERIES} d JOIN cohort ON cohort.id=d.subject GROUP BY subject
             )
             SELECT cohort.*, input_tokens, output_tokens, cache_tokens, coalesce(stops,0) AS blocked_stops,
-                   coalesce(feedback,0) AS pr_feedback_turns, coalesce(steers,0) AS steers
+                   coalesce(feedback,0) AS pr_feedback_turns, coalesce(check_fixes,0) AS check_fix_turns,
+                   coalesce(steers,0) AS steers
             FROM cohort LEFT JOIN usage ON usage.subject=cohort.id
             LEFT JOIN interventions ON interventions.subject=cohort.id
             LEFT JOIN revisions ON revisions.subject=cohort.id ORDER BY started_at, handle

@@ -89,7 +89,7 @@ def test_handoff_kickoff_sends_merge_policy_and_unattended_notice(tmp_path, monk
     assert params["turn/start"]["input"] == [{"type": "text", "text": (
         "# Do X\n\nb\n\nNobody is watching this run live. If you need human input, use request_user_input "
         "or end your turn with the question. Don't ask in a progress update and keep working.\n\n"
-        f"{agents.INBOX_INSTRUCTION}\n\n{instruction}\n"
+        f"{agents.INBOX_INSTRUCTION}\n\n{agents.CHECK_INSTRUCTION}\n\n{instruction}\n"
     )}]
 
 

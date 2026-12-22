@@ -94,6 +94,11 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "packet_amended": st.fixed_dictionaries({"blocked_seq": st.integers(1, 60), "tension_id": text,
                                                  "run_id": text, "answer": text, "reply": text}),
         "pr_opened": st.fixed_dictionaries({"pr_url": text, "branch": st.one_of(st.none(), text)}),
+        "pr_checks_changed": st.fixed_dictionaries({"head": text, "failed": st.lists(text, max_size=2),
+                                                    "pending": st.booleans(), "passed": st.booleans()}),
+        "pr_check_fix_requested": st.fixed_dictionaries({"job": st.fixed_dictionaries({"kind": st.just("check_fix")})}),
+        "pr_check_fix_sending": st.fixed_dictionaries({"job": st.fixed_dictionaries({"lease": text})}),
+        "pr_check_fix_finished": st.fixed_dictionaries({"head": text, "outcome": text, "reply": text, "reason": text}),
         "run_failed": st.fixed_dictionaries({"reason": text}),
         "packet_abandoned": st.fixed_dictionaries({"reason": text}),
         "packet_merged": st.fixed_dictionaries(

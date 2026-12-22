@@ -202,7 +202,7 @@ def test_handoff_gets_a_plain_brief_and_its_pr_is_harvested(world, claude_style)
     msg = dispatch_once(cfg, core.store, instance, cmd=gh,
                         run_agent=fake_implementer(gh, claude_style=claude_style, seen=seen))
     assert "PR opened https://gh/pr/1" in msg
-    assert seen["task"] == "# T\n\n## Goal\nx\n\nuse the last paragraph\n\n" + REVIEW_INSTRUCTION
+    assert seen["task"] == f"# T\n\n## Goal\nx\n\nuse the last paragraph\n\n{agents.CHECK_INSTRUCTION}\n\n" + REVIEW_INSTRUCTION
     assert core.handoff_run(CHIEF, pid)["instructions"] == seen["task"]
     assert seen["use_mcp"] is False and "SM_TOKEN" not in seen["env"]
     assert seen["cwd"] == repo  # the harness starts in the codeline and makes its own worktree
@@ -1075,7 +1075,7 @@ def test_minor_revision_dispatches_new_brief_in_original_go_order(world):
     assert core._packet(second)["approved_seq"] == go["seq"]
     gh, seen = FakeGh(), {}
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
-    assert seen["task"] == f"# T\n\n{body}\n\nKeep the default\n\n" + REVIEW_INSTRUCTION
+    assert seen["task"] == f"# T\n\n{body}\n\nKeep the default\n\n{agents.CHECK_INSTRUCTION}\n\n" + REVIEW_INSTRUCTION
     assert [e.subject for e in core.store.events(kinds=["run_started"])] == [second]
     assert next_packet(core.store)["id"] == first
 
@@ -1095,7 +1095,7 @@ def test_changed_scope_requires_new_go_even_on_cleared_fast_track(world):
     assert next_packet(core.store)["approved_seq"] == go["seq"]
     gh, seen = FakeGh(), {}
     dispatch_once(cfg, core.store, instance, cmd=gh, run_agent=fake_implementer(gh, seen=seen))
-    assert seen["task"] == f"# T\n\n{body}\n\n" + REVIEW_INSTRUCTION
+    assert seen["task"] == f"# T\n\n{body}\n\n{agents.CHECK_INSTRUCTION}\n\n" + REVIEW_INSTRUCTION
     assert core.store.verify() == []
 
 
