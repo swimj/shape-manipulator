@@ -226,13 +226,15 @@ final class ChiefChat: ObservableObject {
     @Published var draft = ""
     @Published private(set) var attachments: [ChiefAttachment] = []
     @Published private(set) var preparing = false
-    @Published private(set) var uploading = false
+    @Published private var uploadDraft: String?
+    var uploading: Bool { uploadDraft != nil }
     @Published var attachmentError: String?
     @Published var confirmNew = false
     @Published var confirmStop = false
     @Published private(set) var stopping = false
     @Published private(set) var takenOver = false
     @Published private(set) var noConversation = false
+    private var startAfterStop = false
     private var visible = false
     private var opening = false  // One explicit navigation, never carried into a retry.
     private var blocked = false
@@ -312,8 +314,27 @@ final class ChiefChat: ObservableObject {
         store.save(SavedRead(archive, at: lastUpdated), as: .chief, for: connection)
     }
 
+    func discuss(_ packet: Packet) {
+        guard packet.canDiscuss else { return }
+        let title = packet.title.split(whereSeparator: \.isNewline).joined(separator: " ")
+        discuss("Let’s discuss packet \(packet.handle ?? packet.id) · \(title)")
+    }
+
+    func discuss(_ line: String) {
+        if !draft.contains(line) {
+            draft += (draft.isEmpty ? "" : "\n\n") + line
+        }
+        reattach()
+    }
+
     func startNewConversation() {
-        guard !running, !takenOver else { return }
+        guard !takenOver else { return }
+        if running {
+            guard ready else { return }
+            startAfterStop = true
+            stop()
+            return
+        }
         visible = true
         ifDetached = false
         blocked = false
@@ -323,7 +344,7 @@ final class ChiefChat: ObservableObject {
         connect(["--attach"])
     }
 
-    // Only an explicit choice of Chief can authorize a resume. A launch,
+    // Only explicitly choosing Chief or Discuss can authorize a resume. A launch,
     // restored destination, path change or transport retry can only reattach.
     func reattach() {
         visible = true
@@ -559,13 +580,14 @@ final class ChiefChat: ObservableObject {
         opening = false
         running = false
         stopping = false
+        startAfterStop = false
         busy = false
         delay = 1
     }
 
     private func recoverUpload() {
         guard uploading else { return }
-        uploading = false
+        uploadDraft = nil
         attachmentError = "The chief didn’t confirm this upload. Check the chat before sending again."
     }
 
@@ -707,9 +729,16 @@ final class ChiefChat: ObservableObject {
                 cursor.sawUpgradeEnd = true
                 saveTranscript()
             }
+            // Only the host's final acknowledgement authorizes the fresh
+            // launch. A takeover, lost relay or navigation cancels the request.
+            let restart = startAfterStop && event.type == .ended
             let wasVisible = visible
             detach()
             visible = wasVisible
+            if restart {
+                startNewConversation()
+                return false
+            }
             takenOver = event.type == .takenOver || event.reason == "attached"
             if !upgrade, let text = event.text { line(text) }
             return false
@@ -749,9 +778,13 @@ final class ChiefChat: ObservableObject {
             else { display.prepend(page) }
         case .initialized: break
         case .user:
-            if uploading {
-                uploading = false
-                draft = ""
+            if let uploadDraft {
+                // Discuss can append a new question while the editor is locked.
+                if draft == uploadDraft { draft = "" }
+                else if !uploadDraft.isEmpty, draft.hasPrefix(uploadDraft + "\n\n") {
+                    draft.removeFirst((uploadDraft + "\n\n").count)
+                }
+                self.uploadDraft = nil
                 attachments.removeAll()
             }
             unacknowledged = nil
@@ -775,7 +808,7 @@ final class ChiefChat: ObservableObject {
             }
             if let working = event.busy {
                 busy = working
-                uploading = false
+                uploadDraft = nil
             }
             line(event.text ?? "Chief host error.")
         case .end:
@@ -881,7 +914,7 @@ final class ChiefChat: ObservableObject {
         attachmentError = nil
         if hasFiles {
             // Leave the bytes and text in the composer until the host echoes acceptance.
-            uploading = true
+            uploadDraft = draft
             write(data + Data([10]), files: attachments.map(\.data))
             return
         }
@@ -1167,13 +1200,45 @@ private struct ChiefComposer: View {
     }
 }
 
-struct ChiefView: View {
-    @ViewState private var composerLimit: CGFloat = .infinity
-    @ObservedObject var chat: ChiefChat
+// Keep Chief at one structural position across Work, ⌘1 and resizes. Only
+// removing that pane ends its relay. Packet selection belongs to Work alone.
+struct WorkspacePanes<Content: View>: View {
+    let chat: ChiefChat?
+    let fullChat: Bool
+    let close: () -> Void
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(spacing: 12) {
+        GeometryReader { geometry in
+            let stacked = geometry.size.width < 720
+            let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                if !fullChat {
+                    content()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(height: stacked && chat != nil ? geometry.size.height * 0.4 : nil)
+                }
+                if chat != nil && !fullChat { Divider() }
+                if let chat {
+                    ChiefView(chat: chat, close: fullChat ? nil : close)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onDisappear { chat.detach() }
+                }
+            }
+        }
+    }
+}
+
+struct ChiefView: View {
+    @ViewState private var height: CGFloat = .infinity
+    @ObservedObject var chat: ChiefChat
+    var close: (() -> Void)? = nil
+
+    var body: some View {
+        let approving = chat.ready && !chat.pending.isEmpty
+        VStack(spacing: 10) {
             HStack {
+                if close != nil { Text("Chief").font(.headline) }
                 if chat.ready && chat.busy { ProgressView().controlSize(.small) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(chat.stateLabel).foregroundStyle(.secondary)
@@ -1183,25 +1248,35 @@ struct ChiefView: View {
                 if chat.running {
                     Button("Interrupt") { chat.interrupt() }.disabled(!chat.ready || !chat.busy)
                     Button("Stop") { chat.requestStop() }.disabled(!chat.ready)
-                } else {
-                    if chat.noConversation {
-                        Button("Start a new conversation") { chat.startNewConversation() }
+                } else if chat.noConversation {
+                    Button("Start a new conversation") { chat.startNewConversation() }
+                }
+                if !chat.takenOver && !chat.noConversation {
+                    Menu {
+                        Button("Start a new conversation…") { chat.confirmNew = true }
+                            .disabled(chat.running && !chat.ready)
+                    } label: {
+                        Label("More", systemImage: "ellipsis.circle")
                     }
-                    if !chat.takenOver && !chat.noConversation {
-                        Menu {
-                            Button("Start a new conversation…") { chat.confirmNew = true }
-                        } label: {
-                            Label("More", systemImage: "ellipsis.circle")
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .alert("Start a new conversation?", isPresented: $chat.confirmNew) {
-                            Button("Start New", role: .destructive) { chat.startNewConversation() }
-                            Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("The chief will start without the context of your current conversation.")
+                    .menuStyle(.borderlessButton)
+                    .labelStyle(.iconOnly).help("More")
+                    .fixedSize()
+                    .alert("Start a new conversation?", isPresented: $chat.confirmNew) {
+                        Button("Start New", role: .destructive) { chat.startNewConversation() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        if chat.busy || !chat.pending.isEmpty {
+                            Text("The current turn will end and pending permissions will be denied. Chief will start without the context of this conversation.")
+                        } else if chat.running {
+                            Text("This session will end. Chief will start without the context of this conversation.")
+                        } else {
+                            Text("Chief will start without the context of this conversation.")
                         }
                     }
+                }
+                if let close {
+                    Button(action: close) { Label("Close Chief", systemImage: "xmark") }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).help("Close Chief")
                 }
             }
             Divider()
@@ -1214,16 +1289,20 @@ struct ChiefView: View {
                         Text(verbatim: request.reason ?? "").frame(maxWidth: .infinity, alignment: .leading)
                         Text(verbatim: request.text ?? "").font(.callout.monospaced())
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 120).textSelection(.enabled)
+                    }.frame(minHeight: 44, maxHeight: 120).textSelection(.enabled)
                     HStack {
                         Spacer()
                         Button("Deny") { chat.answer(request, allow: false) }
                         Button("Allow") { chat.answer(request, allow: true) }
                     }
-                }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
-            ChiefComposer(chat: chat, heightLimit: composerLimit)
-        }.padding()
+            // In a short stacked pane, leave room to inspect the command.
+            // The draft and any attachments stay in the shared model.
+            if !approving || height >= 360 {
+                ChiefComposer(chat: chat, heightLimit: height * (approving ? 0.2 : 0.4))
+            }
+        }.padding(.horizontal).padding(.vertical, 10)
         .onAppear { chat.activate() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             chat.activate()
@@ -1232,7 +1311,7 @@ struct ChiefView: View {
             chat.detach()
             ReadStore.shared.flush()
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerLimit = $0 * 0.4 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .alert("Stop this Chief session?", isPresented: $chat.confirmStop) {
             Button("Stop", role: .destructive) { chat.stop() }
             Button("Cancel", role: .cancel) {}

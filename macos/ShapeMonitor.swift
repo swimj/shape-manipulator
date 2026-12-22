@@ -376,14 +376,17 @@ private struct Overview: View {
                 if snapshot == nil { refreshStatus }
             }
             if !host.isEmpty, !instance.isEmpty {
-                content
-                    .task(id: missingPacket) {
-                        if let id = missingPacket, openedMerge?.connection != connection || openedMerge?.entry.packet_id != id {
-                            openedMerge = MergeItem.saved(packet: id, for: connection)
-                        }
+                WorkspacePanes(chat: workspace[connection].showsChief ? chiefs.chat(for: connection) : nil,
+                               fullChat: view == .chief, close: { workspace[connection].reviewOpen = false }) {
+                    content
+                }
+                .task(id: missingPacket) {
+                    if let id = missingPacket, openedMerge?.connection != connection || openedMerge?.entry.packet_id != id {
+                        openedMerge = MergeItem.saved(packet: id, for: connection)
                     }
-                    .id(connection)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .id(connection)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if host.isEmpty {
                 VStack(spacing: 12) {
                     Text("Connect to your Mac mini").font(.title3)
@@ -531,7 +534,6 @@ private struct Overview: View {
         // A notification left over from another host must never redirect SSH.
         guard target.connection.host == host else { return }
         if connection != target.connection { select(target.connection.instance) }
-        else if view == .chief { chiefs.existing(connection)?.detach() }
         target.open(in: &workspace)
         mergeReveal = target.mergeID
         reveal = target.packet == nil && mergeReveal == nil ? target.item : nil
@@ -569,7 +571,8 @@ private struct Overview: View {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
         }
         guard !Task.isCancelled, request == nextBackground else { return }
-        let next = try? await refreshes.snapshot(for: request.connection, background: true)
+        let next = try? await refreshes.snapshot(for: request.connection, background: true,
+                                                selectedPacket: workspace[request.connection].packetID)
         guard !Task.isCancelled, request == nextBackground else { return }
         // A failed attempt keeps the cached snapshot and uses the regular interval.
         let saved = snapshots.record(next, for: request.connection, background: true)
@@ -578,7 +581,7 @@ private struct Overview: View {
 
     private var missingPacket: String? {
         guard view == .work, let id = workspace[connection].packetID, workspace[connection].archivedSource == nil,
-              snapshot?.packets.contains(where: { $0.id == id }) != true else { return nil }
+              snapshot.flatMap({ workspace[connection].selectedPacket(in: $0) }) == nil else { return nil }
         return id
     }
 
@@ -591,8 +594,6 @@ private struct Overview: View {
                     refresh(discoverProjects: false)
                 }
             }
-        } else if view == .chief {
-            ChiefView(chat: chiefs.chat(for: connection))
         } else if view == .merges {
             MergesView(selected: connection, projects: projects, discoveryError: discoveryError,
                        refresh: mergesRefresh, currentOnly: $mergesCurrentOnly, reveal: $mergeReveal) { item in
@@ -615,12 +616,8 @@ private struct Overview: View {
             } discuss: { target, id in
                 if target != connection { select(target.instance) }
                 let chat = chiefs.chat(for: target)
-                let question = "Let’s discuss hand-in " + id + "."
-                if !chat.draft.contains(question) {
-                    chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + question
-                }
                 workspace[target].show(.chief)
-                chat.reattach()
+                chat.discuss("Let’s discuss hand-in " + id + ".")
             }
         } else if view == .wiki, snapshot?.includedWiki == nil {
             WikiTab(connection: connection, sequence: snapshot?.wiki_seq, live: snapshotLive,
@@ -631,6 +628,8 @@ private struct Overview: View {
                 WorkView(snapshot: snapshot, canDecide: snapshotLive, state: $workspace[connection]) { [connection] packet, action in
                     confirmation = PacketDecision(connection: connection, packet: packet, action: action,
                                                   through: snapshot.through_seq)
+                } discuss: { [connection] packet in
+                    chiefs.chat(for: connection).discuss(packet)
                 }
             case .backlog:
                 BacklogView(items: snapshot.backlog, fetchedAt: snapshots[connection]?.fetchedAt ?? Date())
@@ -687,9 +686,8 @@ private struct Overview: View {
 
     private func show(_ destination: Destination) {
         guard !instance.isEmpty else { return }
-        if view == .chief, destination != .chief { chiefs.existing(connection)?.detach() }
         workspace[connection].show(destination)
-        // Only deliberate navigation to Chief can take over a relay or resume a host.
+        // Restoring the Work pane never authorizes a host resume.
         if destination == .chief { chiefs.chat(for: connection).reattach() }
     }
 
@@ -817,7 +815,7 @@ private struct Overview: View {
             let selected = connection
             inbox.refresh(selected)
             do {
-                let next = try await refreshes.snapshot(for: selected)
+                let next = try await refreshes.snapshot(for: selected, selectedPacket: workspace[selected].packetID)
                 guard !Task.isCancelled, selected == connection else { return }
                 guard snapshots.record(next, for: selected) else {
                     throw ConnectionError.message("The mini returned an older or incomplete snapshot.")
@@ -1428,6 +1426,7 @@ struct WorkView: View {
     let canDecide: Bool
     @Binding var state: ProjectViewState
     let confirm: (Packet, PacketAction) -> Void
+    let discuss: (Packet) -> Void
     @ViewState private var scrollFraction: CGFloat = 0
 
     // Store departures from the default, including sections that start open.
@@ -1486,13 +1485,24 @@ struct WorkView: View {
                 .accessibilityHidden(state.packetID != nil)
             if let id = state.packetID {
                 VStack(alignment: .leading, spacing: 0) {
-                    Button { state.backToList() } label: {
-                        Label("Back to Work", systemImage: "chevron.left")
+                    let packet = state.selectedPacket(in: snapshot)
+                    HStack {
+                        Button { state.backToList() } label: {
+                            Label("Back to Work", systemImage: "chevron.left")
+                        }
+                        .buttonStyle(.plain).help("Back to Work (Esc)")
+                        Spacer()
+                        if let packet, packet.canDiscuss {
+                            Button("Discuss with Chief") {
+                                state.reviewOpen = true
+                                discuss(packet)
+                            }
+                            .help("Add this packet to the Chief draft without sending it")
+                        }
                     }
-                    .buttonStyle(.plain).help("Back to Work (Esc)")
                     .padding(.horizontal, 20).padding(.vertical, 10)
                     Divider()
-                    if let packet = state.selectedPacket(in: snapshot) {
+                    if let packet {
                         PacketDetail(packet: packet, snapshot: snapshot, canDecide: canDecide, confirm: confirm).id(id)
                     } else {
                         Text("This packet is no longer available.").foregroundStyle(.secondary)

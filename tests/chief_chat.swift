@@ -880,8 +880,9 @@ func checkAttachments() async throws {
     precondition(chat.attachments.count == 1 && chat.canSubmit)
     chat.submit()
     precondition(chat.uploading && !chat.canSubmit)
+    chat.discuss("A question during upload")
     try await eventually { !chat.busy && chat.screen.contains("my note.md") }
-    precondition(chat.attachments.isEmpty && !chat.uploading)
+    precondition(chat.attachments.isEmpty && !chat.uploading && chat.draft == "A question during upload")
     let item = NSPasteboardItem()
     item.setData(png, forType: .png)
     chat.draft = "picture"
@@ -1126,3 +1127,108 @@ func checkAutomaticOwnership() async throws {
     precondition(calls == 2 && neverStarted.noConversation)
 }
 try await checkAutomaticOwnership()
+
+// Work and ⌘1 share the same relay and composer. No packet reference goes
+// across the pipe until submitted, even if opening it resumes a stopped host.
+let reviewPackets = try JSONDecoder().decode([Packet].self, from: Data(#"""
+[
+    {"id":"one","handle":"k7","state":"proposed","title":"First","execution":"handoff","body_md":"","go_on_clear":0},
+    {"id":"two","handle":"b4","state":"deferred","title":"Second","execution":"handoff","body_md":"","go_on_clear":0}
+]
+"""#.utf8))
+let firstLine = "Let’s discuss packet k7 · First"
+let secondLine = "Let’s discuss packet b4 · Second"
+let reviewProject = Connection(host: "mini", instance: "review")
+let stoppedStatus = #"echo '{"type":"status","running":false}'"#
+var reviewSteps = [
+    (discoverArgs, absent), (["--status"], stoppedStatus),
+    (["--attach"], oldChat + """
+    read -r request
+    echo "$request" | grep -q '"type":"stop"'
+    echo '{"type":"ended","text":"Chief host stopped."}'
+    """),
+    (ordinaryResume, oldChat + "read -r request || exit 0")
+]
+let reviews = ChiefChats(defaults: defaults) { target, args in
+    let (expected, script) = reviewSteps.removeFirst()
+    precondition(target == reviewProject && args == relayArgs(expected))
+    return fixture(script)
+}
+let review = reviews.chat(for: reviewProject)
+review.draft = "Keep this"
+review.attach([.image(Data([1, 2, 3]), .png)])
+try await eventually { !review.preparing }
+review.discuss(reviewPackets[0])
+review.discuss(reviewPackets[0])
+try await eventually { review.noConversation }
+precondition(review.draft == "Keep this\n\n" + firstLine && review.attachments.count == 1)
+review.startNewConversation()
+try await eventually { review.ready }
+let fullChat = reviews.chat(for: reviewProject)
+fullChat.reattach()
+fullChat.activate()
+precondition(fullChat === review && fullChat.screen == before && !fullChat.busy)
+review.discuss(reviewPackets[1])
+let both = "Keep this\n\n" + firstLine + "\n\n" + secondLine
+precondition(fullChat.draft == both && reviewSteps.count == 1 && review.attachments.count == 1)
+review.stop()
+try await eventually { !review.running }
+review.activate()
+review.wake()
+precondition(reviewSteps.count == 1)
+review.discuss(reviewPackets[1])
+try await eventually { review.ready }
+precondition(reviewSteps.isEmpty && review.draft == both && review.screen == before)
+// Exercise the actual SwiftUI pane identity across resizes and view switches.
+@MainActor
+func reviewPanes(full: Bool, visible: Bool = true) -> some View {
+    WorkspacePanes(chat: visible ? review : nil, fullChat: full, close: {}) { Text("Brief") }
+}
+let panes = NSHostingView(rootView: reviewPanes(full: false))
+for (width, full) in [(900, false), (520, false), (520, true), (900, false)] {
+    panes.setFrameSize(CGSize(width: width, height: 540))
+    panes.rootView = reviewPanes(full: full)
+    panes.layoutSubtreeIfNeeded()
+    await Task.yield()
+    precondition(review.ready && review.draft == both)
+}
+panes.rootView = reviewPanes(full: false, visible: false)
+panes.layoutSubtreeIfNeeded()
+try await eventually { !review.running }
+
+// A confirmed fresh start waits for ended, even with an approval in flight.
+// A lost relay or takeover must never be mistaken for acknowledgement.
+for response in [#"echo '{"type":"ended"}'"#, #"echo '{"type":"taken_over"}'"#, "exit 255"] {
+    var calls = 0
+    let restart = ChiefChat(reviewProject, defaults: defaults) { _, args in
+        calls += 1
+        if calls == 1 {
+            precondition(args == relayArgs(discoverArgs))
+            return fixture(oldChat + """
+            echo '{"seq":5,"type":"permission","id":"p","tool":"Bash","text":"date","reason":"check"}'
+            read -r request
+            echo "$request" | grep -q '"type":"stop"'
+            \(response)
+            """)
+        }
+        precondition(calls == 2 && args == relayArgs(["--attach"]))
+        return fixture("""
+        echo '{"type":"attached","protocol":3,"stream":"new"}'
+        echo '{"type":"caught_up","through":0,"ready":true,"busy":false,"session":"\(next)"}'
+        read -r request || exit 0
+        """)
+    }
+    restart.reattach()
+    try await eventually { restart.ready && !restart.pending.isEmpty }
+    restart.draft = "unsent"
+    restart.startNewConversation()
+    precondition(restart.stopping && calls == 1 && restart.screen == before)
+    try await eventually { restart.ready || !restart.running }
+    if response.contains("ended") {
+        precondition(calls == 2 && restart.screen.isEmpty && restart.session == next && restart.ready)
+    } else {
+        precondition(calls == 1 && restart.screen == before && !restart.running)
+    }
+    precondition(restart.pending.isEmpty && restart.draft == "unsent")
+    restart.detach()
+}

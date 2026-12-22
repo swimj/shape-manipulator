@@ -190,7 +190,7 @@ def _wiki_data(db: sqlite3.Connection) -> dict:
     return {"wiki": [dict(page) for page in pages], "diffs": diffs, "rebuild": comparison}
 
 
-def snapshot(cfg: Config, *, revisions_after: int | None = None,
+def snapshot(cfg: Config, *, revisions_after: int | None = None, selected_packet: str | None = None,
              view: Literal["full", "live", "wiki"] = "full") -> dict:
     db = open_reader(cfg.db_path)
     db.row_factory = sqlite3.Row
@@ -358,6 +358,15 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
         }
         if view == "live":
             result["wiki_seq"] = _wiki_seq(db)
+            # No-go removes a proposal from Work. Keep the open page readable
+            # without returning the rejected backlog to every client.
+            if selected_packet:
+                rejected = db.execute("""
+                    SELECT id,handle,title,size,execution,state,go_on_clear,body_md,decision_note
+                    FROM packets WHERE id=? AND state='rejected'
+                """, (selected_packet,)).fetchone()
+                if rejected:
+                    result["selected_rejection"] = dict(rejected)
         else:
             result.update(_wiki_data(db))
         if revisions_after is not None:

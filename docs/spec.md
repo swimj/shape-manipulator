@@ -2435,6 +2435,26 @@ saved session UUID in user defaults for this connection before restoring the fil
 Starting fresh or changing the saved conversation removes the previous file.
 Drafts, selected files, permission requests and reading position stay in memory.
 
+On proposals, packets in discussion and deferred packets, **Discuss with Chief**
+opens the same chat beside Work, or below it in a narrow window. Both panes scroll
+independently. Discuss adds a line naming the handle and title to the editable
+draft once, preserving existing text and attachments. Only Justin sends it.
+With no previous conversation the draft stays available while the app offers
+to start one. The hosted chief reads the full brief and related items, gives
+an independent assessment and brings in relevant context from recent reviews.
+The invitation to talk grants no authority to record a discuss decision. The
+usual tools record Justin's decisions, guidance and new intake on his word.
+
+The pane stays open through Back to Work, opening another packet and refreshing
+the selected packet by ID after a decision. Only another Discuss adds a packet
+to the draft. Close the pane to use the full width for Work. The pane choice
+stays in memory per project. Switching between the pane and Chief (⌘1) keeps
+one relay, transcript, draft and set of controls. In a short stacked pane a
+pending approval temporarily takes the composer's space to show the command.
+
+[See a review beside the brief](proposal-review.png) or
+[below the brief in a narrow window](proposal-review-narrow.png).
+
 A restored Chief view shows any saved transcript at once. While Chief is visible,
 restoration (including Back and Esc), activation, wake, network changes and
 transport retries can reattach to an existing host. The app checks `chief-host --status` first. It waits for a
@@ -2444,7 +2464,7 @@ protocol suppress automatic attachment. A lost connection backs off from one to
 15 seconds. The app uses a dedicated SSH process with the same host validation,
 quoting and pinned installation as snapshots.
 
-Only explicitly choosing Chief, including ⌘1, can resume a stopped host. The app
+Only explicitly choosing Chief, including ⌘1 or Discuss with Chief, can resume a stopped host. The app
 tries `--reattach` first. On absence it checks `--status` and tries a newly running
 host once. Otherwise it uses `--attach --resume` with the saved conversation UUID,
 falling back to the chief host's last `session` in `chief-end.json` if the saved
@@ -2467,9 +2487,12 @@ only the current message. Consecutive tool calls within a turn share a compact c
 and summary that expands to list each call. The approval panel shows the reason
 above the command. Allow and Deny apply to one request. Interrupt stops the turn.
 Stop shuts down the chief host. During a turn, the app asks for confirmation first.
-The More menu offers a confirmed fresh start while stopped. Offline, the transcript
-stays scrollable with the last update time. The composer stays editable and explains
-that sending is unavailable.
+The More menu offers **Start a new conversation** while stopped or connected.
+Confirmation warns that an active turn will end and pending permissions will be
+denied. For a live session the app sends `stop` and waits for `ended` before
+opening a fresh conversation. Loss of the relay or takeover cancels that launch.
+Offline, the transcript stays scrollable with the last update time. The composer
+stays editable and explains that sending is unavailable.
 
 The Chief composer accepts multiline plain text, files and images. Return sends
 nonblank text or at least one attachment when the chief is ready and idle.
@@ -2477,7 +2500,9 @@ During composition, Return goes to the input method.
 Shift-Return and Option-Return insert a newline at the
 selection. Sending preserves whitespace and pasted paragraph breaks. The field
 grows from one line to the smaller of 15 lines and 40% of the chat height,
-counting wrapped lines. It then scrolls internally and shrinks after sending.
+counting wrapped lines. While a permission request is visible, the limit falls to 20% of the chat
+height to leave room for the command. The field scrolls internally and
+shrinks after sending.
 
 Use the paperclip to select multiple files, drop them on the message field or
 paste files or a screenshot. Each removable chip shows the name, size and an
@@ -2487,7 +2512,7 @@ selection with the draft. It checks a maximum of 10 files, 10 MiB each and
 Until the chief host echoes the message, the composer keeps the text and files
 together. On rejection or a reconnect with no echo, Justin can retry manually.
 
-Leaving Chief, switching projects, closing the window and sleep close the relay.
+Hiding Chief, switching projects, closing the window and sleep close the relay.
 Hidden chats make no requests. Reattachment to a known stream requests only
 events after the committed sequence. Duplicates are ignored. A rejected cursor
 can retry from zero. Replacements are staged until `caught_up`, including any
@@ -2523,7 +2548,7 @@ Work displays Needs you, Open questions, In progress, Queued, Deferred and Recen
 
 Each packet row is a compact summary. Clicking it opens the packet page within Work. The page shows the handle, size, title, state, execution, route and settings, parent and dependency status, decision note, question or failure, attach command, run activity, PR links and state, failed checks, check-fix stage and diagnosis, feedback stage, outcome and reply or failure, restack note and full Markdown brief as available. Packet decisions live on this page.
 
-Opening a packet by ID selects Work. Switching projects or views and returning restores that project’s open page. Each refresh resolves the ID against the current snapshot while keeping the page’s scroll position. If the packet leaves the snapshot, the page says it is no longer available. Back to Work or Esc returns to the list at its previous position with the same sections and questions expanded.
+Opening a packet by ID selects Work. Switching projects or views and returning restores that project’s open page. Each refresh resolves the ID against the current snapshot while keeping the page’s scroll position. The app passes the open packet ID as `SM_SNAPSHOT_PACKET` on slim reads. After a no-go the snapshot returns that packet as a read-only `selected_rejection` with its brief and decision note, outside the Work list. If the packet leaves the snapshot, the page says it is no longer available. Back to Work or Esc returns to the list at its previous position with the same sections and questions expanded.
 
 Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted packets offer Run next to mark a packet urgent. The snapshot omits Run next when the first such packet in queue order is ready, regardless of the hand-off lane count. If it is waiting on a parent, Run next stays available on the approvals behind it so you can interrupt the chain. Urgent approvals show an Urgent marker and always offer Clear urgent. An unjoined hand-off with a recorded open PR offers Rebase PR only when the packet is `merge_blocked`, restacking needs Justin’s attention, or harvest observed a conflict. A pending PR job hides the button. The snapshot reads the optional `pr_conflicting` flag from the packet index. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the page without decision buttons.
 
