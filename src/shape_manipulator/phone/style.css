@@ -238,6 +238,8 @@ dialog {
 }
 dialog::backdrop { background: #091a25aa; }
 dialog h2 { margin: 0 0 .7rem; font-size: 1.55rem; }
+.notifications .connection { color: var(--ink); font-size: 1rem; font-weight: 600; gap: .5rem; }
+.notifications .meta { margin-bottom: 1.25rem; }
 dialog button, .login button { width: 100%; margin-top: .8rem; }
 dialog label, .login label { display: block; font-weight: 600; margin-top: 1.3rem; }
 textarea, .login input {

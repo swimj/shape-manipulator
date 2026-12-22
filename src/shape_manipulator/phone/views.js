@@ -271,6 +271,7 @@ function account() {
       el("p", "", "Go can start agents that run code on the mini."));
   showSheet("This device", el("p", "meta", device.device_id), grant,
     device.can_chat ? el("p", "", "Chief chat enabled across all projects.") : chatAccess(),
+    button("secondary", notifications, "Notifications"),
     button("destructive", signOut, "Sign out"), button("secondary", () => sheet.close(), "Done"));
 }
 
