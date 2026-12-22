@@ -1194,7 +1194,7 @@ private struct PacketDetail: View {
         VStack(alignment: .leading, spacing: 6) {
             PacketTitle(packet: packet).font(.title3.weight(.semibold)).textSelection(.enabled)
             Text(verbatim: packet.statusLabel).foregroundStyle(.secondary)
-            if let settings = packet.handoffSettings(routes: snapshot.implementer_routes) {
+            if let settings = packet.packetSettings(routes: snapshot.implementer_routes) {
                 Text(verbatim: settings).font(.callout).foregroundStyle(.secondary)
             }
             if let parent = packet.parentLabel(in: snapshot) {

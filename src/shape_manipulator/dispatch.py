@@ -798,13 +798,11 @@ def _run_packet(claim: DispatchClaim, cfg: Config, store: Store, instance_dir: P
                 git_dirs = proj.git_writable_roots(plan.cwd, cmd)
                 steering = (Steering(store, packet["id"], plan.run_id, actor, plan.log_path.parent)
                             if packet["execution"] == "handoff" else None)
-                settings = None
-                if packet["execution"] == "handoff":
-                    if plan.reply:
-                        settings = implementer.resume_settings(cfg, store, instance_dir, packet, plan)
-                    else:
-                        kickoff_settings = implementer.kickoff_settings(cfg, instance_dir, packet, plan)
-                        settings = kickoff_settings.values
+                if plan.reply:
+                    settings = implementer.resume_settings(cfg, store, instance_dir, packet, plan)
+                else:
+                    kickoff_settings = implementer.kickoff_settings(cfg, instance_dir, packet, plan)
+                    settings = kickoff_settings.values
                 # If dispatch dies, keep a retry out until this app-server has exited.
                 result = agents.execute_app_thread(plan, git_dirs=git_dirs,
                                                    inbox=cfg if packet["execution"] == "handoff" and not packet["joined"] else None,

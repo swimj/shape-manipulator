@@ -173,23 +173,34 @@ struct Packet: Codable, Identifiable {
         return name + (status.map { " · " + $0.replacingOccurrences(of: "_", with: " ") } ?? "")
     }
 
-    var routeSummary: String? {
-        guard execution == "handoff" else { return nil }
-        switch route {
-        case "pinned": return "Pinned settings"
-        case "default", nil: return nil
-        case let name?: return name.capitalized + " route"
-        }
+    private var awaitingKickoff: Bool {
+        ["proposed", "discuss", "deferred", "approved", "queued"].contains(state)
     }
 
-    func handoffSettings(routes: [String: RouteSettings]?) -> String? {
-        if !["proposed", "discuss", "deferred", "approved", "queued"].contains(state) {
-            let tier = service_tier == "default" ? nil : service_tier
-            let label = execution == "handoff" ? route.map { "Route: " + $0 } : nil
-            let parts = [label, model, reasoning_effort, tier].compactMap { $0 }
+    private var recordedSettings: String? {
+        let tier = service_tier == "default" ? nil : service_tier
+        let parts = [model, reasoning_effort, tier].compactMap { $0 }
+        guard !parts.isEmpty else { return nil }
+        let prefix = execution == "attached" ? "Planning · " : ""
+        return prefix + parts.joined(separator: " · ")
+    }
+
+    var routeSummary: String? {
+        let label: String?
+        switch route {
+        case "pinned": label = "Pinned settings"
+        case "default", nil: label = nil
+        case let name?: label = name.capitalized + " route"
+        }
+        guard execution == "attached", !awaitingKickoff, let recordedSettings else { return label }
+        return [label, recordedSettings].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    func packetSettings(routes: [String: RouteSettings]?) -> String? {
+        if !awaitingKickoff {
+            let parts = [route.map { "Route: " + $0 }, recordedSettings].compactMap { $0 }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
-        guard execution == "handoff" else { return nil }
         // An older mini can supply a requested pair without its route.
         guard let route else { return RouteSettings(model: model, reasoning_effort: reasoning_effort).label }
         if route == "pinned" {

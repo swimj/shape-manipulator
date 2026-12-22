@@ -307,7 +307,7 @@ to make an edit work without his say-so.
   both values. Only new threads pick up the change. They use the saved service
   tier and ignore temporary overrides. Use `policy.research_thread_timeout_seconds`
   for the unattended first turn (1800 seconds by default). Joining lifts that limit.
-- Read `config_view.routes` for hand-off models and efforts. Set any route with
+- Read `config_view.routes` for hand-off and attached models and efforts. Set any route with
   `args=["routes.default", "MODEL", "--effort", "high"]`, using the name Justin specified.
   Omit `--effort` for the model’s catalog default. Remove a route with
   `args=["routes.light", "--clear"]`. The default route cannot be removed.
@@ -722,12 +722,14 @@ discussion and ask how he wants to proceed. Do not replay the action.
   Avoid asking him the same question again. A fresh stop can have a new question.
   For `in_discussion`, bring him the shaper's fast-lane review note.
   When a proposal has a `revised_seq`, tell Justin it was revised so he can re-read the brief.
-  Show Justin the hand-off route alongside the shaper's difficulty judgment. For a named route,
+  Show Justin the packet's route alongside the shaper's difficulty judgment. For a named route,
   `config_view.routes` shows the model and effort the name currently selects at kickoff. For a pinned route, show the packet's explicit `implementer` model or effort.
   Missing keys inherit instance settings.
   On his word, use `packet_route` before a decision or override routing on go. Pass `route` to
   select a name from `config_view.routes`, or `implementer` to pin settings. Use `route="default"`
-  to restore instance defaults.
+  to restore instance defaults. Changing execution at go preserves the route or pin unless
+  he overrides it. Attached planning and the first join use the same settings. Later joins
+  keep the thread's model and effort. The packet shows what planning used.
   Handles never change and are never reused, so he can use one at any time. Don't number packets.
   When he weighs a packet, bring what you know: related items, tensions, and what the wiki says.
 - `packet_decide` records **Justin's** decision. Call it only on his explicit word for a

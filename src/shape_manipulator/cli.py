@@ -327,12 +327,16 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             state = p["state"]
             mode = "attached" if p["execution"] == "attached" else "hand-off"
             out.append(f"  {p['handle']:<4}  {p['size']}  {mode:<8}  {packet_title(p)}")
-            if p["execution"] == "handoff" and state in ("proposed", "discuss", "deferred", "approved", "queued"):
+            if state in ("proposed", "discuss", "deferred", "approved", "queued"):
                 route = config.packet_route_name(p, route_settings)
                 if route not in ("default", "pinned"):
                     out.append(f"      {route.capitalize()} route")
                 elif route == "pinned":
                     out.append("      Pinned · " + " · ".join(f"{k}={v}" for k, v in p["implementer"].items()))
+            elif p["model"] and (state == "running" or p["execution"] == "attached"):
+                label = "Planning · " if p["execution"] == "attached" else ""
+                settings = (p["model"], p["reasoning_effort"], p["service_tier"])
+                out.append("      " + label + " · ".join(v for v in settings if v))
             if state == "deferred" and p["decision_note"]:
                 out.append(f"      {p['decision_note']}")
             if p["waiting_on"]:
@@ -349,9 +353,6 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
             if (note := conflicts.restack_note(store.query, p)) and note != p["question"]:
                 out.append(f"      {note}")
             if state == "running":
-                if p["execution"] == "handoff" and p["model"]:
-                    settings = (p["model"], p["reasoning_effort"], p["service_tier"])
-                    out.append("      " + " · ".join(v for v in settings if v))
                 if p["joined"] or p["run_id"] == "attached":
                     out.append("      working with you")
                 elif p["run_id"]:
@@ -1743,15 +1744,23 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     return 0
 
 
-def _codex_resume_settings(cfg: config.Config, store: Store, packet_id: str) -> list[str]:
+def _codex_resume_settings(cfg: config.Config, store: Store, packet: dict) -> list[str]:
     from .implementer import recorded_settings
 
-    settings = recorded_settings(store, packet_id) or config.ImplementerSettings(cfg.implementer).values
+    attached = packet["execution"] == "attached"
+    # Read under the join lock in case another terminal joined while we waited.
+    # Codex also restores the planning settings if the first client failed to open
+    # after run_joined. Reapplying them here would undo a later /model choice.
+    if attached and store.query_one("SELECT 1 FROM packets WHERE id=? AND joined", (packet["id"],)):
+        return []
+    recorded = recorded_settings(store, packet["id"])
+    settings = recorded or config.ImplementerSettings(cfg.implementer).values
+    use_recorded_tier = attached and "service_tier" in recorded
 
     args = []
     for key in config.IMPLEMENTER_KEYS:
         value = settings.get(key)
-        if not value or (key == "service_tier" and value == "default"):
+        if not value or (key == "service_tier" and value == "default" and not use_recorded_tier):
             continue
         cli_key = "model_reasoning_effort" if key == "reasoning_effort" else key
         args.extend(["-c", f"{cli_key}={tomlkit.item(value).as_string()}"])
@@ -1791,7 +1800,7 @@ def _join_thread(cfg: config.Config, store: Store, packet: dict) -> tuple[list[s
             argv = implementer.app_server_argv(cfg)
             codex_app.set_thread_archived(argv, worktree, thread_id, archived=False, any_cwd=packet["state"] == "merged")
         with store.transaction():
-            resume_argv.extend(_codex_resume_settings(cfg, store, packet["id"]))
+            resume_argv.extend(_codex_resume_settings(cfg, store, packet))
             resume_argv.append(thread_id)
             held_lane = holds_handoff_lane(store, packet["id"])
             store.append("run_joined", actor="human:attach", subject=packet["id"], payload={"thread_id": thread_id})
@@ -2029,7 +2038,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "Use policy.research_model MODEL [--effort LEVEL] for background research. "
                             "Use policy.research_thread_model MODEL [--effort LEVEL] for interactive Codex research. "
                             "Read their choices with --json --catalog policy.research_model. "
-                            "Service tier applies to all routes. A hand-off model change must support "
+                            "Service tier applies to all routes. A packet model change must support "
                             "the selected effort and tier. If the catalog omits tier information, "
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.formatter_class = argparse.RawDescriptionHelpFormatter

@@ -193,7 +193,7 @@ def stage_batch(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits
     if not check_implementer:
         return
     if routes and not agents.is_app_server(cfg):
-        raise ValueError("packet implementer settings require a Codex app-server hand-off")
+        raise ValueError("packet settings require the Codex app-server implementer")
     if check_implementer and "default" not in routes:
         config.validate_identifiers(settings.pins)
     try:
