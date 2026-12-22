@@ -105,6 +105,9 @@ class ClientStore:
                 CREATE TABLE IF NOT EXISTS codes (
                     digest BLOB PRIMARY KEY, name TEXT NOT NULL, expires TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS identity (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton=1), mini_id TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS devices (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, digest BLOB UNIQUE,
                     created TEXT NOT NULL, last_used TEXT, revoked TEXT
@@ -157,7 +160,10 @@ class ClientStore:
             token = "sm-device." + secrets.token_urlsafe(32)
             db.execute("INSERT INTO devices(id,name,digest,created) VALUES (?,?,?,?)",
                        (device, row["name"], _digest(token), now))
-            return {"device_id": device, "token": token}
+            # Let a device pin its existing local cache to this registry across pairings.
+            db.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (secrets.token_hex(16),))
+            mini_id = db.execute("SELECT mini_id FROM identity").fetchone()[0]
+            return {"device_id": device, "token": token, "mini_id": mini_id}
 
     def devices(self) -> list[dict]:
         with self._connect() as db:
@@ -272,7 +278,8 @@ class ClientStore:
 
     @staticmethod
     def _project(name: str, position: dict) -> dict:
-        return {"project": name, "status": position["status"], "through_seq": position["through_seq"]}
+        return {"project": name, "status": position["status"], "through_seq": position["through_seq"],
+                "history_id": position.get("history_id")}
 
     def observe(self, positions: dict[str, dict]) -> None:
         """Publish one atomic batch. Never open a project while holding this lock."""
@@ -286,11 +293,15 @@ class ClientStore:
                 # Preserve identity and high water through a temporary read error.
                 if old and current["status"] == "unavailable":
                     current = positions[name] = {**old, "status": "unavailable"}
+                # A client can miss the reset batch after retention. Keep the log
+                # identity in every baseline, even after the new log catches up.
+                reset = old and old.get("database") and (old["database"] != current["database"]
+                                                        or current["through_seq"] < old["through_seq"])
+                current["history_id"] = (old and not reset and old.get("history_id")) or secrets.token_hex(16)
                 if old == current:
                     continue
                 change = self._project(name, current)
-                if old and old.get("database") and (old["database"] != current["database"]
-                                                     or current["through_seq"] < old["through_seq"]):
+                if reset:
                     change["reset"] = True
                 changes.append(change)
             for name in previous.keys() - positions.keys():
