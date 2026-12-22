@@ -11,6 +11,29 @@ sm -i csa install-launchd
 
 The command prints the installed plist paths. Each label includes the instance directory's name and a digest of its absolute path. The agents live in `~/Library/LaunchAgents/`. The server starts at login and restarts if it exits.
 
+### Optional private client service
+
+Use the desktop user's pinned install. Stop a foreground `sm client serve`
+before installing. These commands manage one job for the whole project root.
+
+```sh
+sm client install --render-only /tmp/sm-client-preview
+sm client install
+sm client status
+sm client restart
+```
+
+The `.client` job uses the root's path digest, sets `SM_ROOT` and invokes
+the launcher under `$SM_ROOT/.client/`. Its default log is
+`~/.shape-manipulator/.client/launchd.log`. If status fails, check the log,
+the configured loopback port and the plist path printed by the installer.
+Reinstall after changing the Python or tool paths. `sm upgrade --finish`
+refreshes the installed job once, independently of per-project role locks.
+Device hashes and update history stay in place. See the
+[private HTTPS setup](../../README.md#private-client-service) for Serve and device access.
+
+### Project jobs
+
 An optional [managed project service](../../docs/service.md) has its own
 `.service` label. The job uses `service/launch` and stays alive while
 `service/current` points at a release. Run `sm -i <project> service deploy`

@@ -18,6 +18,8 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
+The optional [private client service](#private-client-service) gives signed-in devices read access across projects. The Mac app continues to use SSH.
+
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
 Without Bash it starts in `<instance>/chief-code/`. Trust the launch folder once.
@@ -734,6 +736,71 @@ If the agent already rebased and pushed the child, harvest checks the clean pack
 A joined child, a missing ownership record for a managed stack branch or a push sm cannot verify needs your attention in Work. Review any outside push and reconcile the packet worktree with GitHub before retrying. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
 
 Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. sm shows progress as it waits for checks, squash-merges each PR and restacks the next child onto the updated base. Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. On a rebase conflict, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the agent resolves the conflict. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
+
+## Private client service
+
+Run these commands once on the mini from the desktop user's terminal, using
+the pinned install. One LaunchAgent covers every project under `SM_ROOT`
+(normally `~/.shape-manipulator`), including projects added later.
+
+```sh
+sm client install
+sm client status
+```
+
+The service listens only on `127.0.0.1:8736` by default. `sm client serve`
+runs it in the foreground for development. Use `sm client restart` after
+editing settings. Upgrades refresh and restart an installed job automatically.
+See the [launchd guide](ops/launchd/README.md) for logs and previewing the job.
+
+### Private HTTPS from another device
+
+Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+on the mini with HTTPS enabled and tailnet access restricted to your devices.
+Check `tailscale serve status` first so you don't replace an existing site.
+Keep Funnel off. It exposes services to the public internet.
+
+For an unused HTTPS root, run the following [Serve commands](https://tailscale.com/docs/reference/tailscale-cli/serve)
+on the mini.
+
+```sh
+tailscale serve --bg http://127.0.0.1:8736
+tailscale serve status
+```
+
+In `~/.shape-manipulator/.client/server.toml`, set `serve_host` to the
+exact lowercase hostname in the reported HTTPS URL. Leave out the scheme,
+path and port. Use the same directory under `SM_ROOT` if customized.
+
+```toml
+serve_host = "mini.example-tailnet.ts.net"
+port = 8736
+```
+
+Run `sm client restart` and `sm client status`. From another tailnet device,
+check that `GET https://<serve-host>/v1/health` succeeds and
+`GET https://<serve-host>/v1/projects` returns 401 without signing in.
+Use the HTTPS URL for remote requests. Keep the mini's listener on loopback.
+
+### Sign in a device
+
+In a private terminal on the mini run `sm client pair "Laptop"`. Give the
+one-use code to that device. Within five minutes it sends `POST /v1/pair`
+with `Content-Type: application/json` and body `{"code":"…"}`. Save the
+returned `token` in the device's Keychain and send it in the
+`Authorization: Bearer …` header on each read. Never put it in a URL,
+shell argument or log. Pair each device separately. Anyone with a valid
+token can read all current and future projects.
+
+Use `sm client devices` to see IDs, names and last use. Run
+`sm client revoke DEVICE_ID` to block that device and disconnect its stream.
+Revoke a lost credential before pairing again.
+
+Start with `GET /v1/projects`. Send its `cursor` as `Last-Event-ID` on
+`GET /v1/updates` to follow changes while fetching views. The
+[v1 contract](docs/spec.md#private-client-service) covers the read paths,
+resuming and recovery. Decisions, Chief chat and file downloads stay outside
+this API.
 
 ## On the laptop
 

@@ -9,6 +9,7 @@ This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulat
 v1 runs entirely on one always-on Mac mini, serves one person, and dispatches any number of attached packets alongside the configured number of unjoined hand-offs per instance.
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
+- **One private client service.** A signed-in device can read every instance through a single optional service on the mini. The Mac app uses SSH.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -27,7 +28,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 ## Runtime on the Mac mini
 
-One long-lived MCP server fronts one SQLite store. You, the server or launchd start each of the other processes on demand or on a timer.
+Each long-lived MCP server fronts one SQLite store. The client service runs alongside the instances. You, the server or launchd start other processes on demand or on a timer.
 
 ```mermaid
 flowchart TB
@@ -43,6 +44,7 @@ flowchart TB
     Reviewer["Lesson reviewer<br/>claude -p, weekly"] --> MCP
     Compactor["Compactor<br/>Claude or Codex, daily"] -->|Claude| MCP
     Compactor -->|Codex via local sm handles| Store
+    Client["sm client serve · one per mini"] -->|read each project| Store
     MCP["MCP server<br/>sm serve · scoped access · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
   end
   subgraph DP["Data plane · codelines"]
@@ -51,6 +53,8 @@ flowchart TB
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
   Impl -->|check work and submit hand-ins| MCP
+  Device["Paired device"] -->|private HTTPS| Serve["Tailscale Serve"]
+  Serve -->|loopback| Client
   App["Mac app · laptop"] -->|SSH| Decide
   App -->|SSH| Config
   App -->|SSH| Relay["chief-host relay"]
@@ -64,6 +68,147 @@ state through the sandboxed `sm` CLI and change named settings through a separat
 local tool with your approval. The dispatcher sends approved packets out to the
 implementer as plain briefs, and the harvester brings
 merged PRs back as completion records, which sm writes. Both call the core library directly.
+
+### Private client service
+
+`sm client serve` runs a separate Starlette application on Uvicorn. One process
+discovers the instance directories under `SM_ROOT` (default
+`~/.shape-manipulator`) in `sm instances` order, including later additions.
+It ignores single-instance selection. The service opens project databases
+read-only, without initializing stores, rebuilding indexes, observing due
+work, recording command history or moving role cursors. An instance can be
+read while its MCP server is down. A missing database, obsolete config or
+project error stays local to that project.
+
+#### Transport and device sign-in
+
+Bind only `127.0.0.1`, by default on 8736. The optional
+`$SM_ROOT/.client/server.toml` accepts `port`, `host` (only that address)
+and `serve_host` (one exact lowercase DNS name under `.ts.net`).
+Accept a single Host header matching the loopback address and port or
+the configured Serve name with optional `:443`. Refuse requests with
+`Origin` or `Sec-Fetch-Site` and disable proxy header interpretation.
+Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+for private HTTPS from other devices. The trusted local user controls the
+service, the pairing terminal and the Serve configuration. Restrict tailnet
+access to Justin's devices. Neither loopback access nor Tailscale identity
+headers confer any project access.
+
+1. On the mini, `sm client pair NAME` prints a random 144-bit, URL-safe code.
+   The local name identifies the intended device. Deliver the code privately.
+2. Within five minutes send `POST /v1/pair` with `Content-Type: application/json`
+   and `{"code":"…"}` (up to 1 KiB). Consumption and issuance share a single
+   SQLite write transaction. Invalid, expired and consumed codes all give 401.
+   Success returns `{"device_id":"…","token":"…"}` once. If the response is
+   lost, check the list, revoke the orphan device and pair again.
+3. Store the random 256-bit `sm-device.` bearer credential in the device's
+   Keychain. Send it only in `Authorization: Bearer …` to the configured
+   service, including on stream reconnect. Verify TLS and refuse redirects.
+   Keep codes and credentials out of URLs, arguments, logs and events.
+   The service disables access logs and sends `Cache-Control: no-store`.
+4. `sm client devices` lists IDs, names, creation, last use and revocation.
+   `sm client revoke ID` invalidates that device immediately. The stream
+   rechecks access every second and between batches, with a three-second
+   deadline for a blocked send. Long-lived streams update last use every minute.
+
+The mini keeps only SHA-256 hashes of the high-entropy codes and tokens in
+`.client/client.db` (0600, directory 0700). The registry and bounded update
+history are operational state outside the project logs. A device grants
+read access to **all current and future projects**. The service accepts no
+role credentials and exposes no agent tools, provider accounts, raw configs,
+attachment bytes or project writes. The only unauthenticated operations are
+pairing and `GET /v1/health`, a fixed service and protocol check with no
+project information.
+
+#### Read API
+
+Paths carry the major version. Keep v1 additions optional and ignore unknown
+response fields. Incompatible changes need a new path version. An unsupported
+version returns 404 with `{"error":"unsupported_version","supported":[1]}`.
+The snapshot's own `version` continues to describe its CLI format. Use
+UTF-8 JSON for reads and a short machine-readable `error` for failures.
+Expect 400 for invalid or duplicate query parameters, 401 for missing or
+revoked credentials, 403 for refused hosts or browser requests, 404 for
+missing resources and 503 for unavailable reads. Keep the last good view
+on temporary failures. Never send private parser or subprocess diagnostics.
+
+`GET /v1/projects` returns the latest observed `cursor` and ordered
+`projects` array. Each entry has `project` (the instance directory name),
+`status` and `through_seq`. Use the exact name as one percent-encoded path
+segment. Each row below is a GET under `/v1/projects/{project}/` and returns
+the same public document as its CLI read, with credential redaction.
+
+| Path | CLI read and options |
+| --- | --- |
+| `heartbeat` | `sm heartbeat` |
+| `snapshot` | Mac's slim `sm snapshot`, including packet briefs, activity and wiki sequence. Optional `selected_packet=pkt_…` retains a selected rejection. Use `view=full` to include wiki data instead. Both modes accept `revisions_after=N`. |
+| `wiki` | `sm snapshot --wiki` |
+| `notices` | `sm notices --json` with exclusive `after` (default 0), `limit` (default 200) and `waiting=true\|false` (default false) |
+| `merges` | `sm merges --json` with exclusive `after` (default 0), optional exclusive `before` and `limit` (default 50) |
+| `handins/{id}` | `sm handin ID show`, including source packet detail and attachment metadata only |
+| `settings` | `sm config --json` with public rows and revision, without pinning defaults |
+| `settings/catalog` | `sm config --json --catalog` |
+| `settings/research-catalog` | `sm config --json --catalog policy.research_model` |
+
+Each event-backed read uses its own consistent transaction. Follow the
+[Mac paging rules](#native-mac-client) for notices and merges, with limits
+of 1–500. A page's `through_seq` and the stream's opaque cursor serve
+different purposes. Never use an update's high water to skip a page.
+Catalog requests use the existing provider discovery calls, bounded separately
+from other reads. The server never starts a model turn for them.
+
+#### One resumable update stream
+
+One observer samples each event log's maximum committed sequence and config
+modification time about once a second. Publish each changed set atomically
+with its resulting positions and a fresh opaque cursor. Save the last 2,048
+batches, including discovery changes, in the client database. Reconcile on
+startup before serving. A quiet restart retains the cursor. Several commits
+between scans or while stopped produce one high water per affected project.
+Clients fetch the actual facts from the read API.
+
+* Open `GET /v1/updates` for Server-Sent Events. Without a cursor the first
+  event is `ready`, containing the same baseline as the project list. Fetch
+  views **after** taking this baseline. Alternatively read the list first
+  and start the stream with its cursor in `Last-Event-ID`.
+* Each `changes` event has an `id` and a JSON array of affected entries.
+  For example, one event might carry
+  `[{"project":"demo","status":"ready","through_seq":42}]`.
+  Refresh even at an equal sequence if settings changed. An `unavailable`
+  project retains its last known sequence or null. Keep its cached data
+  until recovery. A `removed` entry has only project and status.
+  On `reset: true` (database replaced or sequence regressed), discard the
+  affected project's paging state and reload it.
+* Save the SSE ID atomically with the applied changes or a durable list of
+  pending refreshes. Resume from that ID on disconnect, wake or restart.
+  Replay starts strictly after it. Clients have independent positions.
+  Streams read up to 16 batches at a time, close the transaction before
+  sending and send keepalive comments during idle periods. A stalled send
+  cannot hold a project lock or accumulate a queue on the server.
+* An unknown or expired ID, including a client overtaken by retention,
+  receives `event: reload` with an empty ID and the stream ends. Take a
+  fresh baseline, reconcile all projects and reload their views. Stop
+  reconnecting on 401 until Justin pairs the device again.
+* Activity files, elapsed times and override expiry can change without
+  events. Refresh on foregrounding and on a timer while visible, for
+  example every 15 seconds for active runs and every minute for settings.
+  Accept fresh data at the same sequence.
+
+#### Later writes and Chief chat
+
+Require explicit device authorization for new write capabilities. Keep
+existing pairings read-only until Justin grants more. Decisions and hand-in
+reviews should use typed endpoints, explicit confirmation and the same
+current-state checks as the app CLI. Recheck the grant at admission and
+validate the seen sequence or settings revision under the appropriate
+write lock. For event-backed writes, record a device-scoped request ID,
+operation and payload fingerprint with the result in the same transaction
+as the domain event. A retry returns the recorded result and a different
+payload under that ID conflicts. Give settings a recoverable receipt
+under their config lock. Relay Chief chat through the existing host using
+a separately authorized, resumable session with message IDs, explicit
+permission replies and disconnect handling. Keep chat and attachments
+outside the project update stream.
 
 ## Data model
 
@@ -3198,6 +3343,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 
 ### Processes (launchd, in `ops/launchd/`)
 
+- `sm client install` registers a single optional `sm client serve` job for `SM_ROOT` with `RunAtLoad` and `KeepAlive`. Its private launcher uses the installed Python and tool path. `--render-only DIR` previews the job. `sm client restart` kickstarts it and `sm client status` checks loopback health and observer freshness. `sm upgrade --finish` refreshes and restarts it once when installed, independently of instance jobs.
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
 - The optional `service` LaunchAgent uses `KeepAlive.PathState` for `service/current`. Its launcher reads the selected release's saved runbook and execs the app in that directory. Installation and upgrade refresh the launcher independently of `sm serve` and its role locks. After the declaration is removed, the next refresh retires the installed job and keeps the service directory.
 - The per-instance `chief-host --serve` LaunchAgent has no schedule or automatic restart. A relay can kickstart the job in `gui/<uid>` without killing it. This gives Claude Code the desktop login's Keychain and keeps the conversation independent of SSH, `sm serve` and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
@@ -3675,7 +3821,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 
 ### Safety and durability
 
-- The MCP server binds to localhost only.
+- The MCP servers and [private client service](#private-client-service) bind to loopback only. Keep the device registry, bearer grants and update positions separate from the project event stores.
 - During implementation the agent works in its packet worktree with write access to the codeline’s shared Git metadata, including refs and repository configuration. Unattended Codex hand-offs can use the temporary [implementer grant](#hand-ins-from-implementers). A new question after merge has only the private file reader. Neither path receives an instance role token.
 - `sm backup` runs SQLite's online backup nightly to a second location off the machine.
 - `sm rebuild-index` and `sm verify` (replay the log and compare with the live index) catch projector bugs.
@@ -3698,6 +3844,8 @@ shape-manipulator/
     core.py            # the handles as plain functions, with role checks
     implementer_tools.py # temporary hand-off keys and local hand-in adapter
     mcp_server.py      # thin MCP layer over core.py
+    client_service.py  # private client reads and live updates
+    client_store.py    # device registry and bounded update history
     dispatch.py        # dispatcher
     harvest.py         # harvester
     completion.py      # completion records written at merge

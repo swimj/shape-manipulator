@@ -490,6 +490,8 @@ src/shape_manipulator/
   chief_pages.py         # chief MCP pages and frozen oversized digests
   read_limits.py         # response budgets
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
+  client_service.py      # mini-wide native HTTP reads, device exchange and SSE
+  client_store.py        # device hashes and bounded update history outside project logs
   cli.py                 # the `sm` command
   settings_view.py       # public config rows and timing notes shared with sm config help
   settings_batch.py      # public batch parsing and validation under the config lock
@@ -507,7 +509,7 @@ src/shape_manipulator/
   browser_worker.py      # confined Playwright actions
   thread_reads.py        # private stdio adapter for scoped live sm calls
   implementer_tools.py   # turn keys and hand-in tool definitions for Codex hand-offs
-  handins.py             # links from hand-ins to their current source packet and PR
+  handins.py             # source packet links and read-only hand-in detail for clients
   thread_handoff.py      # offline shell's hand-in transport through scratch pipes
   handoff_socket.py      # narrow transport from research sessions for hand-ins
   handin_files.py        # hand-in attachment reads, storage and cleanup
@@ -807,7 +809,8 @@ It includes the one-time wiki bootstrap from the project's own docs.
 
 Each instance manages exactly **one project** (codeline) and is fully independent: its own folder
 `~/.shape-manipulator/<project>/` (`config.toml` with role tokens: secret; `state.db`; `locks/`;
-`runs/`), its own MCP server and its own port. Nothing in the code is multi-project. Never commit
+`runs/`), its own MCP server and its own port. The private client service discovers
+these independent instances from outside them. Never commit
 anything from an instance folder; `.gitignore` blocks `config.toml`, `*.db*` and `mcp-*.json` as a
 backstop.
 
@@ -878,6 +881,29 @@ selected instances when nothing changed. For `policy.harvest_interval_seconds` a
 `policy.shaper_custodial_interval_hours`, refresh the LaunchAgent plists with
 `sm -i <project> install-launchd` or `sm upgrade --finish`. A server restart alone
 leaves the timers unchanged.
+
+## Private client service
+
+Follow the [v1 contract](docs/spec.md#private-client-service). `sm client install`
+opts the mini into one LaunchAgent per `SM_ROOT`. Upgrade refreshes it once.
+Use `sm client status` to check loopback health and `sm client restart`
+after editing `.client/server.toml`. The Mac app still uses SSH.
+
+Bind only 127.0.0.1. Allow just the loopback authority and the configured
+Tailscale Serve hostname. Reject browser origins. Neither Tailscale headers
+nor agent tokens grant device access. Keep device management local to the
+mini. Only Justin creates a one-use code with `sm client pair NAME`, lists
+devices or revokes an ID. Keep codes and tokens out of arguments, URLs,
+logs, project events and hand-ins. Store only hashes under `$SM_ROOT/.client`.
+
+Reuse the CLI's public projections with exact instance names, read-only
+connections and no role cursor changes. Keep project failures local.
+Never expose attachment paths, config files or a generic command endpoint.
+Keep stream positions separate from each project's event sequence. Save
+the changed set and positions together before sending, resume exclusively
+and require a reload outside retention. Check revocation even when idle.
+Test with a disposable `SM_ROOT` and a loopback port. Leave real Tailscale
+and login checks to Justin.
 
 ## Managed project service
 
