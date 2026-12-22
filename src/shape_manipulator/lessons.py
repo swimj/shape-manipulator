@@ -86,17 +86,15 @@ def review_history(store: Store, after: int, through: int) -> dict:
     return {"events": entries, "next_after": entries[-1]["seq"] if len(events) > 25 else None}
 
 
-def close_merged_lessons(store: Store, packet_id: str, pr_url: str, actor: str) -> None:
-    """Close on the merge that completes the approved item, in harvest's transaction."""
+def close_merged_lessons(store: Store, packet_id: str, pr_url: str, actor: str, *, item_id: str | None = None) -> None:
+    """Harvest completes whole items. An explicit completion covers only the named split."""
     for row in store.query(f"""
         SELECT i.seq, i.packet_id {PROPOSALS}
         JOIN item_packets l ON l.item_id = p.item_id
-        WHERE i.state = 'active' AND p.state = 'approved' AND l.packet_id = ? AND l.retired_seq IS NULL
-          AND NOT EXISTS (
-              SELECT 1 FROM item_packets part JOIN packets packet ON packet.id = part.packet_id
-              WHERE part.item_id = l.item_id AND part.retired_seq IS NULL AND packet.state != 'merged')
+        WHERE i.state = 'active' AND p.state = 'approved' AND l.packet_id = ?
+          AND ((? IS NULL AND l.partial = 0 AND l.retired_seq IS NULL) OR l.item_id = ?)
         ORDER BY i.seq
-    """, (packet_id,)):
+    """, (packet_id, item_id, item_id)):
         store.append("lesson_integrated", subject=row["packet_id"], actor=actor,
                      payload={"lesson_id": row["seq"], "note": pr_url})
 

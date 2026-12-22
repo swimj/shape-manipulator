@@ -71,6 +71,7 @@ def payload_for(kind: str) -> st.SearchStrategy[dict]:
         "item_revisit_due": st.fixed_dictionaries({"hold_seq": st.integers(1, 60)}),
         "item_subsumed": st.fixed_dictionaries({"by": st.sampled_from(ITEMS), "rationale": text}),
         "item_dropped": st.fixed_dictionaries({"reason": text}),
+        "item_completed": st.fixed_dictionaries({"reason": text, "merge_seq": st.integers(1, 60)}),
         "packet_go": st.fixed_dictionaries({"note": st.one_of(st.none(), text)}),
         "packet_reprioritized": st.one_of(st.fixed_dictionaries({"urgent": st.booleans()}),
                                           st.fixed_dictionaries({"before": st.sampled_from(PACKETS)})),

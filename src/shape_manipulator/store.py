@@ -36,6 +36,7 @@ LEDGER_KINDS: dict[str, frozenset[str]] = {
             "tension_opened",
             "tension_resolved",
             "item_held",
+            "item_completed",
             "item_revisit_due",
             "item_subsumed",
             "packet_cleared",
@@ -278,6 +279,12 @@ class Store:
         payload = payload or {}
         ts = ts or now_iso()
         with self.transaction() as conn:
+            # Version the outcome, not the proposal. Parts already in flight
+            # at upgrade use the new rule, while replay never stamps old events.
+            if kind in projector.COVERAGE_ENDINGS and conn.execute(
+                "SELECT 1 FROM item_packets WHERE packet_id = ? AND partial = 1 LIMIT 1", (subject,)
+            ).fetchone():
+                payload = {**payload, "split_completion": "explicit"}
             # Every producer uses this path. Freeze elapsed deadlines before the
             # outcome changes its evidence, and newly resolved waits immediately
             # afterwards. Replay only projects the resulting events.

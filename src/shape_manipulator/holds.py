@@ -7,18 +7,22 @@ import sqlite3
 from collections import deque
 from typing import TYPE_CHECKING, Any, Iterator
 
-from .projector import LIVE_PACKET_STATES, OPEN_PACKET
+from .projector import COVERAGE_ENDINGS, LIVE_PACKET_STATES, OPEN_PACKET
 
 if TYPE_CHECKING:
     from .store import Store
 
-# A failure can also end live coverage by a recovered, retired attempt.
-RESOLUTION_EVENTS = {"packet_merged", "packet_no_go", "packet_abandoned", "packet_dismissed",
-                     "item_dropped", "item_subsumed", "run_failed"}
+RESOLUTION_EVENTS = COVERAGE_ENDINGS | {"item_completed", "item_dropped", "item_subsumed"}
 
-# A retired attempt only counts again while it is live (e.g. a late PR).
-_COVERING = f"(l.retired_seq IS NULL OR p.state IN {LIVE_PACKET_STATES})"
-_PACKET = f"p.id, p.handle, p.title, p.state, ({OPEN_PACKET}) AS open"
+# Use the same links for wait outcomes and cycle detection. Completion keeps
+# delivered parts across attempts and sheds failures. A late PR always counts.
+_COVERING = f"""
+    FROM item_packets l JOIN packets p ON p.id = l.packet_id JOIN items i ON i.id = l.item_id
+    WHERE (p.state IN {LIVE_PACKET_STATES}
+        OR (i.split_completed_seq IS NULL AND l.retired_seq IS NULL)
+        OR (i.split_completed_seq IS NOT NULL AND l.partial = 1 AND p.state = 'merged'))
+"""
+_PACKET = f"p.id, p.handle, p.title, p.state, (p.{OPEN_PACKET}) AS open"
 _ENDINGS = {"merged": "merged", "rejected": "no-go without merge",
             "dismissed": "dismissed without merge", "abandoned": "abandoned without merge"}
 
@@ -66,8 +70,7 @@ def _item(store: Store, target: str) -> dict[str, Any]:
         result.update(open=False, outcome="dropped without merge")
     else:
         packets = [_packet(p) for p in store.query(f"""
-            SELECT {_PACKET} FROM item_packets l JOIN packets p ON p.id = l.packet_id
-            WHERE l.item_id = ? AND {_COVERING} ORDER BY l.created_seq
+            SELECT {_PACKET} {_COVERING} AND l.item_id = ? ORDER BY l.created_seq
         """, (target,))]
         if packets:
             result["packets"] = packets
@@ -102,10 +105,7 @@ def _edges(store: Store, node: str) -> Iterator[str]:
         if item["state"] == "held" and item["revisit_due_seq"] is None:
             for row in store.query("SELECT target_id FROM hold_prerequisites WHERE item_id = ?", (node,)):
                 yield row[0]
-        for row in store.query(f"""
-            SELECT p.id FROM item_packets l JOIN packets p ON p.id = l.packet_id
-            WHERE l.item_id = ? AND {_COVERING} AND {OPEN_PACKET}
-        """, (node,)):
+        for row in store.query(f"SELECT p.id {_COVERING} AND l.item_id = ? AND p.{OPEN_PACKET}", (node,)):
             yield row[0]
         return
 
@@ -113,10 +113,7 @@ def _edges(store: Store, node: str) -> Iterator[str]:
     if packet:
         if packet["builds_on"]:
             yield packet["builds_on"]
-        for row in store.query(f"""
-            SELECT l.item_id FROM item_packets l JOIN packets p ON p.id = l.packet_id
-            WHERE l.packet_id = ? AND {_COVERING}
-        """, (node,)):
+        for row in store.query(f"SELECT l.item_id {_COVERING} AND l.packet_id = ?", (node,)):
             yield row[0]
 
 
