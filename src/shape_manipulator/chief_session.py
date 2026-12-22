@@ -9,6 +9,7 @@ import re
 import signal
 import socket
 import stat
+import time
 from collections import deque
 from contextlib import ExitStack, chdir, suppress
 from importlib.metadata import version
@@ -41,6 +42,9 @@ class Session:
         self.sequence = self.size = 0
         self.recent: deque[tuple[int, bytes]] = deque()
         self.pending: dict[str, tuple[int, bytes]] = {}
+        self.has_text = False
+        self.reply: dict | None = None
+        self.approvals: dict[str, dict] = {}
         self.writer: asyncio.StreamWriter | None = None
         self.devices = Devices(self)
         self.live = False
@@ -170,6 +174,27 @@ class Session:
                 "stream": self.stream, "attached": self.writer is not None, "idle_seconds": int(idle),
                 "busy": bool(self.chat and self.chat.busy), "pending": len(self.pending)}
 
+    def alert(self, kind: str, key: str) -> dict:
+        # Remember who was viewing it even if they detach before the next
+        # poll. An idle attachment still sees its own conversation.
+        return {"kind": kind, "id": key, "at": time.time(),
+                "active": bool(self.devices.remaining()),
+                "viewer": self.devices.grant if self.writer else None}
+
+    def alerts(self) -> dict:
+        """Private, content-free observation. Never attach, replay or renew."""
+        items = []
+        if self.chat and not self.stopped.is_set():
+            if self.reply:
+                items.append(self.reply)
+            for key, alert in self.approvals.items():
+                answer = self.chat.pending.get(key)
+                if answer and not answer.done() and not self.chat.interrupted:
+                    items.append(alert)
+        return {"type": "client_alerts", "stream": self.stream, "items": items,
+                "active": bool(self.devices.remaining()),
+                "viewer": self.devices.grant if self.writer else None}
+
     def publish(self, kind: str, **fields):
         """The SDK adapter has already selected and redacted these fields."""
         if kind == "ready" and self.history:
@@ -185,8 +210,19 @@ class Session:
             self.size -= len(self.recent.popleft()[1])
         if kind == "permission":
             self.pending[fields["id"]] = (self.sequence, wire.encode(event))
+            self.approvals[fields["id"]] = self.alert(kind, fields["id"])
         elif kind == "resolved":
             self.pending.pop(fields["id"], None)
+            self.approvals.pop(fields["id"], None)
+        elif kind == "user":
+            self.reply = None
+            self.has_text = False
+        elif kind == "text" and fields["text"].strip():
+            self.has_text = True
+        elif kind == "end":
+            if self.has_text and self.chat and not self.chat.interrupted:
+                self.reply = self.alert("reply", str(self.sequence))
+            self.has_text = False
         if kind in ("end", "resolved"):
             self.recheck.set()
         # Index the anonymous redacted stream sparsely. A detached client may
@@ -280,6 +316,9 @@ class Session:
                 owner = ("device" if self.devices.grant else "mac") if self.writer else None
                 writer.write(wire.encode({**self.status(), "protected_seconds": self.devices.remaining(),
                                           "owner": owner}))
+                return
+            if hello == {"type": "client_alerts"}:
+                writer.write(wire.encode(self.alerts()))
                 return
             if hello.get("type") in ("client_command", "client_receipt"):
                 reply = await self.devices.command(hello, reader)
