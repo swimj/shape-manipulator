@@ -17,7 +17,7 @@ CHIEF_ACTIONS = {
     "packet_go": "go", "packet_no_go": "no-go", "packet_discuss": "discuss",
     "packet_deferred": "defer", "packet_undeferred": "undefer",
     "tension_resolved": "answered", "guidance_added": "guidance", "run_steer_requested": "guidance",
-    "item_added": "added intake", "item_dropped": "dropped intake",
+    "item_added": "added intake", "item_dropped": "dropped intake", "item_completed": "completed split item",
 }
 APP_ACTIONS = {**chief_events.APP_ACTION_BY_EVENT, **handins.APP_ACTIONS, "packet_reprioritized": "priority changed"}
 
@@ -101,6 +101,7 @@ def _chief_actions(db: sqlite3.Connection, after: int):
         SELECT e.seq, e.kind, coalesce(p.handle, e.subject), substr(coalesce(p.title, t.title, i.text),1,181),
                substr(CASE e.kind WHEN 'tension_resolved' THEN json_extract(e.payload,'$.resolution')
                        WHEN 'item_dropped' THEN json_extract(e.payload,'$.reason')
+                       WHEN 'item_completed' THEN json_extract(e.payload,'$.reason')
                        WHEN 'guidance_added' THEN json_extract(e.payload,'$.message')
                        WHEN 'run_steer_requested' THEN json_extract(e.payload,'$.message')
                        WHEN 'item_added' THEN NULL ELSE json_extract(e.payload,'$.note') END,1,181),

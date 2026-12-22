@@ -415,6 +415,19 @@ def test_cross_chat_answers_guidance_and_intake(instance, tmp_path):
     assert not submit(db, hosted)
 
 
+def test_split_completion_reaches_only_the_other_chief(instance, tmp_path):
+    db = instance
+    terminal, hosted = prompt(tmp_path), prompt(tmp_path)
+    append(db, "item_added", "itm_1", text="Export notes")
+    append(db, "packet_proposed", item_ids=["itm_1"], partial_item_ids=["itm_1"])
+    append(db, "packet_merged", pr_url="pr/1")
+    for chat in (terminal, hosted):
+        receipt(chat, submit(db, chat))
+    write(db, terminal, "item_complete", id="itm_1", reason="Both formats shipped")
+    assert not submit(db, terminal)
+    assert 'Chief completed split item itm_1 "Export notes" — "Both formats shipped"' in submit(db, hosted)
+
+
 def test_unattributed_chief_writes_are_quoted_and_recoverable(instance, tmp_path):
     db = instance
     append(db, "packet_proposed", handle="aa", title="Tools")
