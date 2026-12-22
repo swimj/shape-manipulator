@@ -537,7 +537,9 @@ and search files. It can't run commands, change code or push. If it finds a gap,
 the chief explains it and offers to file intake. Only your explicit agreement
 creates an item. The packet stays merged and dependent work can start.
 
-**While the PR is open**, the implementer can also make changes.
+**While the PR is open**, the implementer can also make changes. Open PR feedback uses
+a hand-off lane, after queued replies and before new approvals. An `auto` PR uses the lane
+it already holds.
 
 - Ask why and the implementer explains without changing anything.
 - Ask “Does Apply work with the keyboard?” and it checks. It explains how the shortcut
@@ -556,11 +558,15 @@ observed head. An up-to-date PR stays as it is. After a harvest pass records mer
 checks the other open, unjoined hand-off PRs for conflicts. If GitHub is still computing the
 answer, harvest checks that PR again on its next pass.
 
-If Git hits a conflict, sm aborts the rebase and restores the packet’s original Codex thread
-in an available hand-off lane. The thread resolves the conflict and pushes to the same PR with the same
-lease. Under `review`, the PR awaits human review. Under `auto`, the thread follows its
-kickoff instruction to merge after checks pass. A mechanical rebase leaves the merge to the
-existing flow. Work shows progress, and a PR comment records the base and who resolved the rebase.
+If Git hits a conflict, sm aborts the rebase and wakes the dispatcher to restore the original
+Codex thread. Up to three threads per project can resolve conflicts at once, even with all
+hand-off lanes busy. Work and `sm status` show when the agent is about to start, is resolving
+the conflict or is waiting for one of those three turns to finish.
+
+The agent pushes to the same PR with the original lease. Under `review`, the fix uses
+no hand-off lane and the PR stays open for review. Under `auto`, the PR keeps
+its single lane and the agent merges after checks pass. A mechanical rebase leaves the merge
+to the existing flow. A PR comment records the base and who resolved the rebase.
 
 ### Packet dependencies
 
@@ -574,7 +580,7 @@ If the agent already rebased and pushed the child, harvest checks the clean pack
 
 A joined child, a missing ownership record for a managed stack branch or a push sm cannot verify needs your attention in Work. Review any outside push and reconcile the packet worktree with GitHub before retrying. If the parent closes unmerged, answer the shaper’s question through the chief to continue on the project base or abandon the child.
 
-Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. sm shows progress as it waits for checks, squash-merges each PR and restacks the next child onto the updated base. Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. Run it again after resolving the stop. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
+Run `sm -i <project> merge-stack <handle>` to merge a review stack in order. For `k7 → m2 → q9`, any open member selects the chain. At a fork, select a child on the path you want. sm shows progress as it waits for checks, squash-merges each PR and restacks the next child onto the updated base. Each confirmed merge prints the packet handle and PR URL. If a step times out or needs attention, sm names the packet and the reason. On a rebase conflict, the command stops and wakes the dispatcher. Rerun `merge-stack` with the indicated handle once the agent resolves the conflict. If the parent has merged and the last child already targets the project base, sm directs you to merge that PR normally.
 
 ## On the laptop
 
