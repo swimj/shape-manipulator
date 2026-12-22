@@ -1065,7 +1065,7 @@ private struct PacketTitle: View {
             if packet.state == "pr_open", ["MERGED", "CLOSED"].contains(packet.pr_state ?? "") {
                 Text("Awaiting harvest").font(.caption).foregroundStyle(.secondary).fixedSize()
             }
-            if packet.state == "merge_blocked", packet.feedback_stage == nil {
+            if packet.state == "merge_blocked", packet.feedback_stage == nil, packet.check_fix?.stage == nil {
                 Text("PR needs merge").font(.caption).foregroundStyle(.secondary)
             }
             if packet.state == "blocked", packet.stop_reason == "plan_ready" {
@@ -1228,6 +1228,20 @@ private struct PacketDetail: View {
                 if packet.pr_conflicting == 1, ["pr_open", "merge_blocked"].contains(packet.state) {
                     Text("Merge conflict").foregroundStyle(.orange)
                 }
+            }
+        }
+        if let checks = packet.check_fix {
+            Text(verbatim: checks.label).font(.headline)
+            if !checks.failed.isEmpty {
+                Text(verbatim: "Failed at " + checks.head.prefix(12) + " · " + checks.failed.joined(separator: ", "))
+            }
+            if let attention = checks.attention { Text(verbatim: attention).foregroundStyle(.orange) }
+            if let diagnosis = checks.diagnosis, diagnosis != checks.attention {
+                if let head = checks.diagnosed_head {
+                    Text(verbatim: (checks.outcomeLabel ?? "Unverified diagnosis") + " · " + head.prefix(12))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text(verbatim: diagnosis).textSelection(.enabled)
             }
         }
         if let stage = packet.feedback_stage {
@@ -1433,7 +1447,8 @@ struct WorkView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     PacketTitle(packet: packet).lineLimit(1)
                     let feedback = packet.feedback_stage == nil ? packet.feedbackLabel : "PR feedback in progress"
-                    let summary = [packet.reply_issue, packet.statusLabel, feedback, packet.routeSummary, packet.dependencyNote]
+                    let summary = [packet.reply_issue, packet.check_fix?.label, packet.statusLabel, feedback,
+                                   packet.routeSummary, packet.dependencyNote]
                         .compactMap { $0 }.joined(separator: " · ")
                     Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }

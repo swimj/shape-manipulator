@@ -84,6 +84,41 @@ struct MergePage: Decodable {
     let entries: [MergeEntry]
 }
 
+struct CheckFix: Codable {
+    let head: String
+    let failed: [String]
+    let pending: Bool
+    let limited: Bool?
+    let attention_seq: Int?
+    let stage, attention, outcome, diagnosis, diagnosed_head: String?
+
+    var outcomeLabel: String? {
+        switch outcome {
+        case "fixed": return "Check fix pushed"
+        case "unrelated": return "Check failure unrelated to this PR"
+        case "undetermined": return "Check failure undetermined"
+        case "needs_decision": return "Check fix decision requested"
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch stage {
+        case "queued": return "Checks failed · fix queued"
+        case "agent": return "Checks failed · fix running"
+        case "verify": return "Checks failed · verifying reply"
+        default: break
+        }
+        if limited == true { return "Checks failed · automatic fix limit reached" }
+        if attention != nil {
+            return outcome == "needs_decision" ? "Checks failed · decision needed" : "PR checks need you"
+        }
+        if !failed.isEmpty && pending { return "Checks failed · waiting for remaining checks" }
+        if !failed.isEmpty && head != diagnosed_head { return "Checks failed" }
+        return outcomeLabel ?? "PR checks"
+    }
+}
+
 struct Packet: Codable, Identifiable {
     let id, title, state, execution, body_md: String
     let handle, size: String?
@@ -97,6 +132,7 @@ struct Packet: Codable, Identifiable {
     let builds_on, parent_handle, parent_state, waiting_on, dependency_issue: String?
     let stop_reason, attach_command, restack_note: String?
     let feedback_stage, feedback_question, feedback_outcome, feedback_reply: String?
+    let check_fix: CheckFix?
     let restack_attention, pr_conflicting: Int?
     let blocked_seq, reply_queued: Int?
     let reply_label, reply_issue: String?
@@ -168,7 +204,8 @@ struct Packet: Codable, Identifiable {
 
     var group: String {
         if answered { return "Queued" }
-        if feedback_stage != nil { return "In progress" }
+        if feedback_stage != nil || check_fix?.stage != nil { return "In progress" }
+        if check_fix?.attention != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
         if feedback_question != nil && ["pr_open", "merge_blocked"].contains(state) { return "Needs you" }
         if dependency_issue != nil || (state == "pr_open" && restack_attention == 1) { return "Needs you" }
         switch state {
@@ -192,6 +229,7 @@ struct Packet: Codable, Identifiable {
 
     var attentionReason: String {
         if let reply_issue { return reply_issue }
+        if let reason = check_fix?.attention { return reason }
         if feedback_question != nil, ["pr_open", "merge_blocked"].contains(state), let feedbackLabel {
             return feedbackLabel
         }
@@ -421,7 +459,10 @@ struct Snapshot: Codable {
             guard packet.group == "Needs you" else { return nil }
             let kind: String
             var key = ""
-            if packet.dependency_issue != nil {
+            if let checks = packet.check_fix, checks.attention != nil {
+                kind = "checks"
+                key = checks.attention_seq.map(String.init) ?? ""
+            } else if packet.dependency_issue != nil {
                 kind = "parent"
                 key = packet.builds_on ?? ""
             } else if packet.state == "pr_open", packet.restack_attention == 1, packet.feedback_question == nil {
@@ -449,6 +490,7 @@ struct WorkProblem: Codable, Equatable {
         case "reply": return "Couldn’t pass on your answer"
         case "parent": return "Parent packet closed"
         case "restack": return "PR restack needs you"
+        case "checks": return "PR checks need you"
         default: return "Run blocked"
         }
     }
