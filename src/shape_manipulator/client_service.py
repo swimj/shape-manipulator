@@ -1,4 +1,4 @@
-"""Private native-device HTTP API, typed app actions and resumable updates."""
+"""Private client service, Home Screen app, typed actions and resumable updates."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
-from . import chief_events, client_chat, client_writes, config, handins, inspection, overview, settings_view
+from . import chief_events, client_chat, client_phone, client_writes, config, handins, inspection, overview, settings_view
 from .client_store import BATCH, ClientStore, WriteRefused, bearer_hash, directory
 from .store import dumps, open_reader
 
@@ -48,13 +48,12 @@ class Settings:
                 r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net", self.serve_host)):
             raise ValueError("Expected an exact lowercase Tailscale DNS name ending in .ts.net")
 
-    def accepts(self, request: Request) -> bool:
+    def accepts_host(self, request: Request) -> bool:
         allowed = {f"{self.host}:{self.port}"}
         if self.serve_host:
             allowed.update((self.serve_host, f"{self.serve_host}:443"))
         hosts = request.headers.getlist("host")
-        return (len(hosts) == 1 and hosts[0].lower() in allowed and "origin" not in request.headers
-                and "sec-fetch-site" not in request.headers)
+        return len(hosts) == 1 and hosts[0].lower() in allowed
 
 
 def settings(**overrides) -> Settings:
@@ -147,15 +146,18 @@ def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> d
     return None
 
 
-def _project(name: str, view: str, query: dict[str, str]) -> Response:
+def _project(name: str, view: str, query: dict[str, str], *, phone: bool = False) -> Response:
     # Never resolve prefixes, use the process-wide instance selector or accept a path.
     if name not in config.instances(include_unreadable=True):
         return _error(404, "unknown_project")
     home = config.root() / name
     try:
         cfg = config.load(home / "config.toml")
-        if view.split("/", 1)[0] != "settings":
+        if phone or view.split("/", 1)[0] != "settings":
             _database(cfg)
+        if phone:
+            data = client_phone.read(cfg, view)
+            return JSONResponse(data, headers=NO_STORE) if data else _error(404, "not_found")
         data = _read(cfg, home, view, query)
         if data is None:
             return _error(404, "not_found")
@@ -196,24 +198,39 @@ async def _json(request: Request, limit: int) -> dict:
         raise WriteRefused(400, "invalid_request") from None
 
 
-async def _pair(request: Request, store: ClientStore) -> Response:
+async def _pair(request: Request, store: ClientStore, *, phone: bool = False) -> Response:
     data = await _json(request, 1024)
-    if not isinstance(data.get("code"), str):
+    if not isinstance(data.get("code"), str) or (phone and data.keys() != {"code"}):
         return _error(400, "invalid_request")
-    issued = await asyncio.to_thread(store.exchange, data["code"])
-    return JSONResponse(issued, headers=NO_STORE) if issued else _error(401, "invalid_code")
+    issued = await asyncio.to_thread(store.exchange, data["code"], phone=phone)
+    if not issued:
+        return _error(401, "invalid_code")
+    if phone:
+        response = JSONResponse({"device_id": issued["device_id"]}, headers=NO_STORE)
+        client_phone.set_cookie(response, issued["token"])
+        return response
+    return JSONResponse(issued, headers=NO_STORE)
 
 
-async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: Callable[[], bool]):
+async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: Callable[[], bool], *,
+                  phone: bool = False):
     if cursor is None:
         baseline = await asyncio.to_thread(store.projects)
         cursor = baseline["cursor"]
         yield {"event": "ready", "id": cursor, "data": json.dumps(baseline)}
     touched = time.monotonic()
+    access = None
     while fresh():
         checked = time.monotonic()
         touch = time.monotonic() - touched >= 60
-        if not await asyncio.to_thread(store.authorize, digest, touch=touch):
+        if phone:
+            session = await asyncio.to_thread(store.phone_session, digest, touch=touch)
+            if not session:
+                return
+            if session != access:
+                access = session
+                yield {"event": "access", "data": json.dumps(session)}
+        elif not await asyncio.to_thread(store.authorize, digest, touch=touch):
             return
         if touch:
             touched = time.monotonic()
@@ -234,6 +251,7 @@ async def _events(store: ClientStore, digest: bytes, cursor: str | None, fresh: 
 
 def application(bind: Settings) -> Router:
     store = ClientStore()
+    app = client_phone.App()
     last_scan = 0.0
     # Reserve the default executor for discovery, authentication and stream checks.
     # Catalog probes can start provider processes. Bound them separately.
@@ -303,35 +321,66 @@ def application(bind: Settings) -> Router:
         return JSONResponse(body, headers=NO_STORE)
 
     async def handle(request: Request) -> Response:
-        if not bind.accepts(request):
+        if not bind.accepts_host(request):
             return _error(403, "forbidden")
         path = request.scope["path"]
+        phone = path.startswith(client_phone.PREFIX)
+        if phone or path in app.assets:
+            if not client_phone.allowed(request, bind.serve_host, asset=not phone):
+                return _error(403, "forbidden")
+            if not phone:
+                return app.assets[path]
+            if request.headers["x-sm-phone"] != app.build:
+                return _error(409, "app_updated")
+            path = "/v1/" + path.removeprefix(client_phone.PREFIX)
+        elif any(h in request.headers for h in ("origin", "sec-fetch-site", "x-sm-phone")):
+            return _error(403, "forbidden")
         if not path.startswith("/v1/"):
             return _error(404, "unsupported_version", supported=[1])
         query = request.query_params
         if len(query.multi_items()) != len(query):
             return _error(400, "invalid_parameters")
         if request.method == "POST" and path == "/v1/pair" and not query:
-            return await _pair(request, store)
-        if request.method == "GET" and path == "/v1/health" and not query:
+            return await _pair(request, store, phone=phone)
+        if not phone and request.method == "GET" and path == "/v1/health" and not query:
             if not fresh():
                 return _error(503, "unavailable")
             return JSONResponse({"service": "sm-client", "version": 1}, headers=NO_STORE)
-        headers = request.headers.getlist("authorization")
-        digest = bearer_hash(headers[0]) if len(headers) == 1 else None
-        if not digest or not await asyncio.to_thread(store.authorize, digest):
-            return _error(401, "unauthorized")
-        if match := client_chat.PATH.fullmatch(path):
+        if phone:
+            digest = client_phone.credential(request)
+            session = digest and await asyncio.to_thread(store.phone_session, digest)
+            if not session:
+                return _error(401, "unauthorized")
+            if request.method == "POST":
+                if request.headers.getlist("x-sm-device") != [session["device_id"]]:
+                    return _error(401, "unauthorized")
+                if path == "/v1/sign-out":
+                    if await _json(request, 1024):
+                        return _error(400, "invalid_request")
+                    await asyncio.to_thread(store.revoke, session["device_id"])
+                    response = JSONResponse({}, headers=NO_STORE)
+                    client_phone.set_cookie(response)
+                    return response
+        else:
+            headers = request.headers.getlist("authorization")
+            digest = bearer_hash(headers[0]) if len(headers) == 1 else None
+            if not digest or not await asyncio.to_thread(store.authorize, digest):
+                return _error(401, "unauthorized")
+        if not phone and (match := client_chat.PATH.fullmatch(path)):
             return await chat(request, digest, *match.groups())
         if request.method == "POST" and (match := client_writes.PATH.fullmatch(path)):
             if query:
                 return _error(400, "invalid_parameters")
             device = await asyncio.to_thread(store.writer, digest)
             data = await _json(request, 64 * 1024)
+            if phone and (not (match[2] or match[3])
+                          or (match[2] and data.get("action") not in client_phone.PACKET_ACTIONS)):
+                return _error(400, "invalid_request")
+            replay = phone and "x-sm-replay" in request.headers
             async with writes.setdefault(match[1], asyncio.Lock()):
                 try:
                     status, body = await run_in_threadpool(client_writes.change, store, digest, device,
-                                                          *match.groups(), data)
+                                                          *match.groups(), data, replay_only=replay)
                 except WriteRefused:
                     raise
                 except (Exception, SystemExit):
@@ -346,16 +395,19 @@ def application(bind: Settings) -> Router:
             if not fresh():
                 return _error(503, "unavailable")
             if path == "/v1/projects":
-                return JSONResponse(await asyncio.to_thread(store.projects), headers=NO_STORE)
+                projects = await asyncio.to_thread(store.projects)
+                if phone:
+                    projects.update(session)
+                return JSONResponse(projects, headers=NO_STORE)
             cursors = request.headers.getlist("last-event-id")
             if len(cursors) > 1:
                 return _error(400, "invalid_cursor")
-            events = _events(store, digest, cursors[0] if cursors else None, fresh)
-            return EventSourceResponse(events, headers=NO_STORE, ping=10, send_timeout=SEND_TIMEOUT)
+            events = _events(store, digest, cursors[0] if cursors else None, fresh, phone=phone)
+            return EventSourceResponse(events, headers=NO_STORE, ping=3 if phone else 10, send_timeout=SEND_TIMEOUT)
         if match := re.fullmatch(r"/v1/projects/([^/]+)/(.+)", path):
             name, view = match.groups()
             async with (catalogs if view.startswith("settings/") else reads):
-                result = await run_in_threadpool(_project, name, view, dict(query))
+                result = await run_in_threadpool(_project, name, view, dict(query), phone=phone)
             if not await asyncio.to_thread(store.authorize, digest, touch=False):
                 return _error(401, "unauthorized")
             return result

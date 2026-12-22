@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "name": "Shape Manipulator",
+  "short_name": "sm",
+  "display": "standalone",
+  "background_color": "#f6f7f5",
+  "theme_color": "#395a76",
+  "icons": [{ "src": "/icon.png", "sizes": "512x512", "type": "image/png" }]
+}

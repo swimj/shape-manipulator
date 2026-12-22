@@ -89,6 +89,11 @@ def bearer_hash(header: str) -> bytes | None:
     return _digest(match[1]) if match else None
 
 
+def phone_hash(cookie: str) -> bytes | None:
+    # Disjoint from bearer syntax, but covered by the same credential redaction.
+    return _digest(cookie) if re.fullmatch(r"sm-device\.web_[A-Za-z0-9_-]{43}", cookie) else None
+
+
 class ClientStore:
     def __init__(self):
         self.path = prepare() / "client.db"
@@ -144,7 +149,7 @@ class ClientStore:
                        (_digest(code), name, utc_iso(now + timedelta(minutes=PAIR_MINUTES))))
         return code
 
-    def exchange(self, code: str) -> dict | None:
+    def exchange(self, code: str, *, phone: bool = False) -> dict | None:
         if not re.fullmatch(r"[A-Za-z0-9_-]{24}", code):
             return None
         with self._connect() as db:
@@ -157,7 +162,7 @@ class ClientStore:
             if not row:
                 return None
             device = secrets.token_hex(12)
-            token = "sm-device." + secrets.token_urlsafe(32)
+            token = ("sm-device.web_" if phone else "sm-device.") + secrets.token_urlsafe(32)
             db.execute("INSERT INTO devices(id,name,digest,created) VALUES (?,?,?,?)",
                        (device, row["name"], _digest(token), now))
             # Let a device pin its existing local cache to this registry across pairings.
@@ -171,6 +176,16 @@ class ClientStore:
                 "SELECT id,name,created,last_used,revoked,writers.device IS NOT NULL AS can_write,"
                 " chat_grants.device IS NOT NULL AS can_chat FROM devices LEFT JOIN writers ON id=writers.device"
                 " LEFT JOIN chat_grants ON id=chat_grants.device ORDER BY created")]
+
+    def phone_session(self, digest: bytes, *, touch: bool = True) -> dict | None:
+        with self._connect() as db:
+            if touch:
+                db.execute("UPDATE devices SET last_used=? WHERE digest=?", (utc_iso(datetime.now(UTC)), digest))
+            row = db.execute("SELECT id,device FROM devices LEFT JOIN writers ON id=device"
+                             " WHERE digest=? AND revoked IS NULL", (digest,)).fetchone()
+            if row:
+                return {"device_id": row["id"], "can_write": bool(row["device"])}
+            return None
 
     def set_write(self, device: str, enabled: bool) -> bool:
         return self._grant(device, enabled, chat=False)

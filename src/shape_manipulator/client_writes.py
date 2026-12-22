@@ -50,7 +50,7 @@ def _call(data: dict, packet: str | None, handin: str | None) -> tuple[str, dict
 
 
 def change(registry: ClientStore, digest: bytes, device: str, project: str,
-           packet: str | None, handin: str | None, data: dict) -> tuple[int, dict]:
+           packet: str | None, handin: str | None, data: dict, *, replay_only: bool = False) -> tuple[int, dict]:
     name, kwargs = _call(data, packet, handin)
     if project not in config.instances(include_unreadable=True):
         raise WriteRefused(404, "unknown_project")
@@ -81,6 +81,12 @@ def change(registry: ClientStore, digest: bytes, device: str, project: str,
                     # Interrupted admission or a replaced database. Never guess
                     # that the previous project didn't commit the operation.
                     raise WriteRefused(409, "receipt_missing")
+                if replay_only:
+                    # A lost connection may have prevented delivery entirely.
+                    # Reserve this ID even against a late original POST.
+                    result = {"error": "request_not_received"}
+                    req.record_event(db, 409, result)
+                    return 409, result
 
                 db.execute("SAVEPOINT action")
                 status, result, stack = _apply(core, cfg, name, kwargs)
