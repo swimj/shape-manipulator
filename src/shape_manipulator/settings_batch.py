@@ -9,7 +9,7 @@ from pathlib import Path
 import tomlkit
 
 from . import adapters, agents, codex_app, config, implementer, inspection, research
-from .settings_view import SHAPER_RULES, settings_view
+from .settings_view import SHAPER_RULES, runbook_warning, settings_view
 from .store import Store
 
 
@@ -22,6 +22,14 @@ def confirmed_view(cfg: config.Config, home: Path, revision: str | None) -> dict
     if revision is not None and view["revision"] != revision:
         raise StaleRevision("Settings changed. Reload and review the new values.")
     return view
+
+
+def stage_public(doc: tomlkit.TOMLDocument, cfg: config.Config, home: Path, edits: dict) -> tuple[bool, str]:
+    """Compare exactly the user edits, before any automatic route migration."""
+    before = doc.as_string()
+    stage_batch(doc, cfg, home, edits)
+    warning = runbook_warning(cfg, edits.get("service.runbook", {}).get("value"))
+    return doc.as_string() != before, warning
 
 
 def finalize(doc: tomlkit.TOMLDocument, home: Path, edits: dict) -> tuple[list[str], config.Config | None]:

@@ -24,7 +24,10 @@ from uuid import UUID
 
 import tomlkit
 
-from . import app_actions, chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context, upgrade_pending
+from . import (
+    app_actions, chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context,
+    upgrade_pending,
+)
 from .core import (
     HANDIN_BODY_BYTES, HANDLES, Caller, Core, HandleError, HandinReviewed, RoleError, available_handles,
     observe_due_sync, pending_handins, receive_handin, reference_sources, research_status, sync_status, unseen_app_actions,
@@ -1485,7 +1488,7 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     class RejectedEdit(ValueError):
         """A user-facing validation failure, safe to relay over SSH."""
 
-    from .settings_batch import StaleRevision, confirmed_view, finalize, parse_batch, stage_batch
+    from .settings_batch import StaleRevision, confirmed_view, finalize, parse_batch, stage_public
 
     try:
         with config.edit_config(home / "config.toml", migrate=False) as doc:
@@ -1494,13 +1497,12 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
             try:
                 if args.batch is not None:
                     args._edits = parse_batch(args.batch, cfg, view)
-                    old = doc.as_string()
-                    stage_batch(doc, cfg, home, args._edits)
-                    if warning := runbook_warning(cfg, args._edits.get("service.runbook", {}).get("value")):
+                    changed, warning = stage_public(doc, cfg, home, args._edits)
+                    if warning:
                         print(warning, file=sys.stderr)
-                    new = doc.as_string()
                 else:
                     old, new = _config_value(home, args, doc, until)
+                    changed = old != new
                 edits = getattr(args, "_edits", {args.key: {"clear": args.clear}})
                 resets, staged = finalize(doc, home, edits)
             except ValueError as exc:
@@ -1512,7 +1514,7 @@ def _public_config(args: argparse.Namespace, home: Path, until: datetime | None)
     for key in resets:
         print(f"{key} = {policy_label(staged, key)}")
     # Do not echo unfiltered CLI labels, including pins exposed by clearing an override.
-    return _apply_config_changes(args, [home], [home] if old != new else [])
+    return _apply_config_changes(args, [home], [home] if changed else [])
 
 
 def _cleanup(args: argparse.Namespace, home: Path) -> int:

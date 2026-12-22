@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import config
-from .store import dumps, utc_iso
+from .store import dumps, now_iso, utc_iso
 
 PAIR_MINUTES = 5
 HISTORY = 2048
@@ -46,6 +46,24 @@ class WriteRequest:
         # Never persist client-supplied IDs or request bodies in the registry.
         payload = dumps(["v1", project, operation, data]).encode()
         return cls(device, _digest(data["request_id"]), project, operation, hashlib.sha256(payload).digest())
+
+    def event_receipt(self, db: sqlite3.Connection) -> tuple[int, dict] | None:
+        """Called with the project writer held. Keep receipts outside the replayable index."""
+        db.execute("""CREATE TABLE IF NOT EXISTS client_receipts (
+            key BLOB PRIMARY KEY, device TEXT NOT NULL, operation TEXT NOT NULL,
+            fingerprint BLOB NOT NULL, created TEXT NOT NULL, status INTEGER NOT NULL, result TEXT NOT NULL
+        )""")
+        row = db.execute("SELECT * FROM client_receipts WHERE key=?", (self.key,)).fetchone()
+        if not row:
+            return None
+        if row["device"] != self.device or row["fingerprint"] != self.fingerprint:
+            raise WriteRefused(409, "request_conflict")
+        return row["status"], json.loads(row["result"])
+
+    def record_event(self, db: sqlite3.Connection, status: int, result: dict) -> None:
+        """Use the caller's project transaction so the event and its outcome commit together."""
+        db.execute("INSERT INTO client_receipts VALUES (?,?,?,?,?,?,?)",
+                   (self.key, self.device, self.operation, self.fingerprint, now_iso(), status, dumps(result)))
 
 
 def directory() -> Path:

@@ -1,4 +1,4 @@
-"""Private, native-device HTTP reads. No agent server, command dispatch or project writers."""
+"""Private native-device HTTP API, typed app actions and resumable updates."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 import uvicorn
 from sse_starlette import EventSourceResponse
@@ -22,9 +23,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
-from . import chief_events, config, handins, inspection, overview, settings_view
-from .client_store import BATCH, ClientStore, bearer_hash, directory
-from .store import open_reader
+from . import chief_events, client_writes, config, handins, inspection, overview, settings_view
+from .client_store import BATCH, ClientStore, WriteRefused, bearer_hash, directory
+from .store import dumps, open_reader
 
 LOOPBACK = "127.0.0.1"
 POLL_SECONDS = 1.0
@@ -155,49 +156,46 @@ def _project(name: str, view: str, query: dict[str, str]) -> Response:
         data = _read(cfg, home, view, query)
         if data is None:
             return _error(404, "not_found")
-        return JSONResponse(_public(data, cfg), headers=NO_STORE)
+        return JSONResponse(inspection.client_public(data, cfg), headers=NO_STORE)
     except BadQuery:
         return _error(400, "invalid_parameters")
     except (Exception, SystemExit):
         return _error(503, "project_unavailable")
 
 
-def _public(data: dict, cfg: config.Config) -> dict:
-    # Also protect credentials pasted into public text such as a wiki page or
-    # activity entry. JSON escaping would hide word boundaries and whitespace.
-    secrets = inspection.pr_secrets(cfg)
-    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-                "CODEX_API_KEY", "OPENAI_API_KEY"):
-        if value := os.environ.get(key):
-            secrets.append(value.encode())
-    secrets.sort(key=len, reverse=True)
+async def _json(request: Request, limit: int) -> dict:
+    types = request.headers.getlist("content-type")
+    if len(types) != 1 or types[0].split(";")[0].strip().lower() != "application/json":
+        raise WriteRefused(415, "expected_json")
 
-    def clean(value):
-        if isinstance(value, str):
-            return inspection.redact_pr(secrets, value.encode()).decode()
-        if isinstance(value, dict):
-            return {clean(k): clean(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [clean(v) for v in value]
-        return value
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
 
-    return clean(data)
+    def invalid(value):
+        raise ValueError
 
-
-async def _pair(request: Request, store: ClientStore) -> Response:
-    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-        return _error(415, "expected_json")
     body = bytearray()
     try:
         async with asyncio.timeout(5):
             async for chunk in request.stream():
-                if len(body) + len(chunk) > 1024:
-                    return _error(413, "request_too_large")
+                if len(body) + len(chunk) > limit:
+                    raise WriteRefused(413, "request_too_large")
                 body.extend(chunk)
-        data = json.loads(body)
-        if not isinstance(data, dict) or not isinstance(data.get("code"), str):
+        data = json.loads(body.decode(), object_pairs_hook=unique, parse_constant=invalid, parse_float=invalid)
+        if not isinstance(data, dict):
             raise ValueError
-    except (ValueError, TimeoutError):
+        json.dumps(data, ensure_ascii=False).encode()  # Reject unpaired surrogate escapes.
+        return data
+    except (ValueError, RecursionError, TimeoutError):
+        raise WriteRefused(400, "invalid_request") from None
+
+
+async def _pair(request: Request, store: ClientStore) -> Response:
+    data = await _json(request, 1024)
+    if not isinstance(data.get("code"), str):
         return _error(400, "invalid_request")
     issued = await asyncio.to_thread(store.exchange, data["code"])
     return JSONResponse(issued, headers=NO_STORE) if issued else _error(401, "invalid_code")
@@ -238,6 +236,9 @@ def application(bind: Settings) -> Router:
     # Catalog probes can start provider processes. Bound them separately.
     reads = asyncio.Semaphore(6)
     catalogs = asyncio.Semaphore(2)
+    # Only one worker per project, including follow-on work like a restart.
+    # A backlog for that project waits in asyncio, outside the thread pool.
+    writes: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def fresh() -> bool:
         return time.monotonic() - last_scan < 10
@@ -283,6 +284,21 @@ def application(bind: Settings) -> Router:
         digest = bearer_hash(headers[0]) if len(headers) == 1 else None
         if not digest or not await asyncio.to_thread(store.authorize, digest):
             return _error(401, "unauthorized")
+        if request.method == "POST" and (match := client_writes.PATH.fullmatch(path)):
+            if query:
+                return _error(400, "invalid_parameters")
+            device = await asyncio.to_thread(store.writer, digest)
+            data = await _json(request, 64 * 1024)
+            async with writes.setdefault(match[1], asyncio.Lock()):
+                try:
+                    status, body = await run_in_threadpool(client_writes.change, store, digest, device,
+                                                          *match.groups(), data)
+                except WriteRefused:
+                    raise
+                except (Exception, SystemExit):
+                    return _error(503, "project_unavailable")
+            await asyncio.to_thread(store.writer, digest)
+            return Response(dumps(body), status_code=status, headers=NO_STORE, media_type="application/json")
         if request.method != "GET":
             return _error(405, "method_not_allowed")
         if path in ("/v1/projects", "/v1/updates"):
@@ -309,6 +325,8 @@ def application(bind: Settings) -> Router:
     async def endpoint(request: Request) -> Response:
         try:
             return await handle(request)
+        except WriteRefused as exc:
+            return _error(exc.status, exc.error)
         except (Exception, SystemExit):
             # Neither tracebacks nor framework diagnostics may echo a request.
             return _error(503, "unavailable")

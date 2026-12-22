@@ -590,10 +590,10 @@ def edit_locked_config(path: Path, *, migrate: bool = True,
                 tmp.write(updated)
                 tmp.flush()
                 os.fsync(tmp.fileno())
-                if path.read_bytes() != source:
-                    raise ValueError(f"{path} changed while updating settings. Retry the command.")
                 if before_save:
                     before_save(Path(tmp.name))
+                if path.read_bytes() != source:
+                    raise ValueError(f"{path} changed while updating settings. Retry the command.")
                 os.replace(tmp.name, path)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)

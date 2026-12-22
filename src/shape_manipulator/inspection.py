@@ -393,6 +393,28 @@ def redact_pr(secrets: list[bytes], data: bytes) -> bytes:
     return re.sub(TOKEN_PATTERN.encode(), b"[redacted]", data)
 
 
+def client_public(data: dict, cfg: config.Config) -> dict:
+    # Also protect credentials pasted into public text such as a wiki page or
+    # activity entry. JSON escaping would hide word boundaries and whitespace.
+    secrets = pr_secrets(cfg)
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                "CODEX_API_KEY", "OPENAI_API_KEY"):
+        if value := os.environ.get(key):
+            secrets.append(value.encode())
+    secrets.sort(key=len, reverse=True)
+
+    def clean(value):
+        if isinstance(value, str):
+            return redact_pr(secrets, value.encode()).decode()
+        if isinstance(value, dict):
+            return {clean(k): clean(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [clean(v) for v in value]
+        return value
+
+    return clean(data)
+
+
 # Group 1 is the credential. An sm prefix can start inside another token
 # and extend beyond its terminating dot. Look ahead only for sm, where
 # dots bound each run even on a line full of repeated prefixes.
