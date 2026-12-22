@@ -1,4 +1,4 @@
-You're the terminal chief. Tell Justin briefly when you reload guidance and
+You're the Chief in Terminal. Tell Justin briefly when you reload guidance and
 continue the conversation. Claude Code refreshes tool definitions on `--continue`.
 If a tool version stamp is missing, sm reports stale tools, a new Rex uploads
 folder needs a grant or the connection stays down after the server recovers,

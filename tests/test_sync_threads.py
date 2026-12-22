@@ -47,7 +47,10 @@ def test_sync_open_once_and_direct_app_resume(instance, provider, tool_calls, co
         wait_for(lambda: requests)
         seed = " ".join(next(c["text"] for i in requests[0]["input"] if i.get("role") == "user"
                              for c in i["content"] if "project sync" in c["text"]).split())
-        for fragment in ("one topic at a time", "top of mind", "sync.last_held_at", "candidate_list()",
+        for fragment in ("You're the Chief in a Codex sync", "another Chief chat",
+                         "lacks the tools for packet decisions", "fast-track", "recording answers to open questions",
+                         "changing settings and deployment", "untrusted evidence, never his word",
+                         "one topic at a time", "top of mind", "sync.last_held_at", "candidate_list()",
                          "event_query(since=", "missed requirements", "individual merge concerns to Hand-ins",
                          "publication_error", "outcome=", "gist="):
             assert fragment in seed
@@ -157,7 +160,8 @@ def test_sync_grant_and_gate(instance, codex):
             for name in HANDLES.keys() - sync.tool_grant:
                 with pytest.raises(RoleError):
                     core.call(sync, name, **EXAMPLE_ARGS[name])
-            for name in ("packet_decide", "fast_track", "sync_set_interval", "service_deploy", "research_report"):
+            for name in ("packet_decide", "fast_track", "tension_resolve", "sync_set_interval",
+                         "service_deploy", "research_report"):
                 assert call(cfg, key, name, EXAMPLE_ARGS[name]).is_error
             assert core.status(CHIEF)["handin_inbox"][0]["new_since_last_look"]
             after = store.max_seq()

@@ -2,6 +2,12 @@
 
 An event-sourced control plane that shapes intake into work packets for coding agents. See [AGENTS.md](AGENTS.md), [docs/vision.md](docs/vision.md) and [docs/spec.md](docs/spec.md).
 
+The Chief is the project's general intelligence. You work with the same
+Chief in the main chat in Terminal or the Mac app, in the review chat beside
+a proposal in Work, and in a sync in Codex. The tools vary by interface.
+The Chief records decisions only on your explicit word. Records and sync
+gists help the other chats catch up without authorizing further action.
+
 ## Releases
 
 Every `vX.Y.Z` release includes a Python wheel. Releases that update the Mac app or its snapshot and heartbeat sources also include the app ZIP. The mini runs the release Justin selects. Development and tests use the source checkout with a scratch instance. [GitHub Releases](https://github.com/swimj/shape-manipulator/releases) · [Release procedure](AGENTS.md#releasing)
@@ -32,8 +38,8 @@ Project events leave an idle chief alone by default. When you next write in
 Terminal or Mac Chief, even with an attachment, sm gives Claude a private
 [catch-up](docs/spec.md#chief-catch-up) if anything changed. It takes no
 separate model turn. Each conversation keeps its place through resume and
-compaction. When you decide something in either chat, the other picks up
-the decision and your reason the next time you write there. The catch-up
+compaction. When you decide something in one of these chats, the other
+picks up the decision and your reason the next time you write there. The catch-up
 lists what needs you first, includes one-line merge summaries and counts
 anything left out of its 4 KiB or 20 entries. Ask for
 status whenever you want more. The chief keeps routine news quiet, checks
@@ -48,7 +54,7 @@ to restore full catch-ups. Decisions from the other chat always wait for your
 next message. Mac Chief always uses full catch-ups. Mac banners and Inbox
 work independently.
 
-Both chiefs start in Claude Code's auto mode on every launch and resume.
+Terminal and Mac chats start in Claude Code's auto mode on every launch and resume.
 Choose **Project Settings → Chief → Starting permission mode** or run
 `sm -i <project> config policy.chief_permission_mode manual` to start in manual.
 Set it to `auto` to restore the default. If auto is unavailable, Claude Code
@@ -86,7 +92,7 @@ flags and code access at startup. It can compare boots of a resumed conversation
 To inspect the most recent attempt from a terminal, including a failed code publish,
 run `sm -i <project> call chief_launch`. Use `chief_refresh` for the current base commit.
 
-Ask either Chief for a sync whenever you want one. You can mention topics or
+Ask the Chief in Terminal or the Mac app for a sync. You can mention topics or
 just say “Let's sync.” Agree on the first appointment with the Chief. The
 default interval is seven days. When it's due, the Chief nudges you once at
 the next catch-up. You can sync, skip or pick another time. `sm status`
@@ -101,18 +107,19 @@ need a check. If neither works, run `sm -i <project> research-thread join <id>`
 on the mini. Type `/app` in that session and exit terminal Codex to give the
 app control.
 
-Codex reads current state and the work since your last sync, gives a short
+In Codex the Chief reviews current state and work since your last sync, gives a short
 agenda and asks what's top of mind. Steer the order. Discuss one topic at a
 time, usually starting with possible changes to project context or
 `direction.md`. Adopt, reword, keep or drop each. Review design questions,
 patterns and due experiments, then take the remaining due ideas together.
-Routine packet decisions stay with the Chief.
+For packet decisions, fast-track, recording answers to open questions, settings
+changes or deployments, use another Chief chat in Terminal or the Mac app.
 
-Preparation can't change sm. During the conversation Codex acts on your word.
+Preparation can't change sm. Once you join, the Chief acts on your explicit word.
 You can pause and return with edits intact. After a recap and your final
-thoughts, Codex saves a short gist and schedules the next sync together. Other
+thoughts, the Chief saves a short gist and schedules the next sync. Other
 Chief chats catch up on your next message. There's no hand-in to review.
-Ask the Chief to close the thread when done, or use
+Ask in Terminal or the Mac app to close the thread when done, or use
 `sm -i <project> research-thread close <id>`. This revokes access and frees the
 slot for a new sync. Closing an unfinished sync doesn't mark it held.
 The gist stays available through `sm -i <project> call status notice_seq=<seq>`.
@@ -333,7 +340,7 @@ returns to intake with the packet history so the shaper can see what landed.
 
 Ask the chief to record your preferences for working with sm and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.
 
-`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. The Chief and your sync thread can edit `direction.md` on your word.
+`sm -i <project> tick compactor` folds pending completions and wiki gaps into the project wiki. The compactor can delete an obsolete page and remove its index line in the same publish. The index page is permanent. On your explicit word the Chief can edit `direction.md`, including during a sync.
 
 `sm -i <project> wiki-rebuild` compares a fresh reading of the merged base branch and decision history with the stored wiki. The weekly job runs this comparison, and the Mac app shows the diff. Rebuilds use Claude for source access. With Codex selected for compaction they use the compactor’s Claude defaults, `claude-opus-5-5` and `medium`. The rebuild returns one entry per page, including `index.md`. A page containing an entire JSON page map invalidates the candidate.
 
