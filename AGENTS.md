@@ -25,7 +25,8 @@ project codebases ("codelines") and manages the work that flows into them:
   `policy.hold_safety_net_days` (default 30). When the Chief supplies
   `revisit_at` or `revisit_after_days`, Justin's date holds even if work ends sooner. A re-hold
   replaces the date and links. Keep failed packets and reopened intake waiting.
-  Follow subsumptions and all current deliveries. Reject circular waits with the path.
+  Follow subsumptions. Wait on a split item until completion or drop, subject
+  to the safety net. A packet wait follows only that attempt. Reject circular waits with the path.
   The shaper sees open items and due holds with labels and a count of future
   holds. Each `item_revisit_due` freezes the release trigger and outcomes and wakes
   the shaper once run spacing permits. Chief status lists holds that came
@@ -75,8 +76,12 @@ project codebases ("codelines") and manages the work that flows into them:
   decidable deliveries. Include the shared ID in both `item_ids` and `partial_item_ids`
   on each `packet_propose` or `packet_revise` and name the part in each rationale.
   A revision can mark an existing member partial and preserves earlier marks.
-  Only share an `in_packet` item with at least one live packet and partial coverage
-  on every live link. Otherwise require open or held intake.
+  Only share an unfinished `in_packet` item with at least one live packet and partial
+  coverage on every live link. Otherwise require open or held intake. Reuse the
+  original ID across passes. Check merged work in `packet_links` even on retired
+  links. Mark the last part partial too. When the merged work covers the request,
+  the shaper or the Chief on Justin's explicit word calls `item_complete(id, reason)`
+  with a short explanation. Require at least one merged part and no live parts.
   The shaper has no web access. When it needs an outside fact,
   it opens a research tension with the exact question for the chief to look up with Justin.
   S/M/L describes the files and surfaces touched. The rationale separately judges difficulty.
@@ -346,7 +351,8 @@ project codebases ("codelines") and manages the work that flows into them:
   with `lesson_edit`. Edits preserve pending drafts. Approval locks the lesson's wording.
   When the instance manages the sm issue repository, approving an sm draft creates local
   intake with its title and body. Lessons linked to local intake keep guiding the shaper
-  until harvest sees all parts of that item merge.
+  until a whole-item merge or explicit completion of a split. Record the PR from
+  the last merge event in the same transaction that completes the item.
 - **Context candidates** stay in a private instance backlog shared by all Chief interfaces.
   For lasting principles, product decisions and shifts in direction, check
   `candidate_list` first. Use `candidate_edit` to add evidence or `candidate_add`
@@ -414,9 +420,12 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   is a derived index rebuilt by replaying the log. **No git for control state**: git is only for
   this repo's source code. No PRs or GitHub Actions as a control mechanism.
 - **Item coverage.** `item_packets` records each link, its creation sequence, partial flag
-  and retirement sequence. Keep a split item `in_packet` while any part is live or
-  all parts merged. With no live part, rejection, abandonment, failure or dismissal
-  leaves outstanding work open. Reusing open or held intake retires the prior attempt.
+  and retirement sequence. A split item stays `in_packet` while any part is live
+  or `split_completed_seq` is set. Otherwise the last stop, including a merge,
+  returns it to open intake. Stamp new split outcomes with `split_completion="explicit"`.
+  Replay unmarked outcomes with the all-current-parts-merged rule. Preserve
+  completion and frozen releases across late PRs and joins. Reusing open or held
+  intake retires the prior attempt. Keep `last_partial_merge_seq` across attempts.
   With live siblings, `supersedes` retires only the replaced link for a shared item.
   Keep the history in `packet_links` on full item and packet reads and on the shaper's
   `open_items` and `linked_items`. Read `packet_id` as the latest live link or,
@@ -1359,7 +1368,10 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   An item can wake the shaper when it reaches that age even if newer ideas keep arriving or
   a pass saw it while it was young. The shaper sees all open intake and includes a younger
   item only when it clearly relates to an eligible item being shaped. An explicit
-  `request_shape` makes every open item eligible for that pass.
+  `request_shape` makes every open item eligible for that pass. A split returning
+  to intake with merged work is eligible at once. A reopening or a late merge
+  on an open split wakes the shaper once after run spacing, independent of the
+  original intake age.
 
 ## Working agreement
 

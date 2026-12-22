@@ -335,8 +335,12 @@ folder from state. See [project context](docs/spec.md#project-context) for detai
 
 The shaper can propose separate deliveries for one idea. For example, you can approve
 offline reading and defer chat reconnection. Each rationale explains its part. A no-go
-on one leaves the others alone. When the last live part finishes, any outstanding work
-returns to intake with the packet history so the shaper can see what landed.
+on one leaves the others alone. When the last live part ends, the idea returns to
+intake with its packet history. The shaper checks what landed and proposes any
+missing parts from that same idea. Once the merged work covers the whole request,
+the shaper can record completion with a reason. You can also ask the chief to do
+this. Other ideas waiting for the whole request keep waiting until completion,
+drop or their deadline.
 
 Ask the chief to record your preferences for working with sm and time-boxed experiments in `direction.md`. The first write links it from the wiki index. The shaper consults it when judging work. An experiment's end date brings it back to you through a timed hold for a keep, extend or scrap decision.
 
@@ -526,9 +530,9 @@ on trial and makes your note available at the next review.
 
 | Approved outcome | Artifact | When the lesson closes |
 | --- | --- | --- |
-| Integrate into sm on the instance managing the upstream repo | Local intake item with the draft title and body | When all parts of the item have merged, with the final PR URL |
+| Integrate into sm on the instance managing the upstream repo | Local intake item with the draft title and body | On a whole-item merge or explicit completion of a split, with the last merged PR URL |
 | Integrate into sm on other instances | GitHub issue with the lesson and proposed guidance or code change | When filing succeeds, with the issue URL |
-| Integrate into the project | Intake item linked to the lesson in this instance | When all parts of the item have merged, with the final PR URL |
+| Integrate into the project | Intake item linked to the lesson in this instance | On a whole-item merge or explicit completion of a split, with the last merged PR URL |
 | Drop | The drafted reason in the lesson record | On approval |
 
 The upstream target is `swimj/shape-manipulator`. Set `lesson_issue_repo = "owner/repo"`
