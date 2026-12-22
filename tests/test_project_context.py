@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -178,9 +179,23 @@ def test_clone_local_binding_status_and_path_edits(project, tmp_path, monkeypatc
     assert cli.main(["status", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["project_context"]["hint"] == hint
     assert cli.main(["context", "bind"]) == 0
-    before = (repo / ".git/config").stat(), folder.lstat()
+
+    def metadata(st):
+        # Reads can change atime. Keep identity and nanosecond timestamps for same-byte writes.
+        return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+    def snapshot():
+        local = repo / ".git/config"
+        return {
+            "config": (local.read_bytes(), metadata(local.stat())),
+            "link": (folder.readlink(), metadata(folder.lstat())),
+            "publication": (files(folder), metadata(folder.stat())),
+        }
+
+    before = snapshot()
+    time.sleep(1)  # Exercise a Git read in a different whole second.
     assert cli.main(["context", "bind"]) == 0
-    assert before == ((repo / ".git/config").stat(), folder.lstat())
+    assert snapshot() == before
     assert core.status(CHIEF)["project_context"]["bound"]
     assert "hint" not in core.status(CHIEF)["project_context"]
     assert cli.main(["status"]) == 0

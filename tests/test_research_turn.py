@@ -41,6 +41,23 @@ def wait_for(test, seconds=12):
     assert test()
 
 
+def wait_for_group_exit(pgid, seconds=12):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError as exc:
+            # On macOS the last member can have exited but still await reaping.
+            last_probe = f"EPERM ({exc})"
+        else:
+            last_probe = "group still present"
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Worker process group {pgid} did not disappear within {seconds}s. Last probe: {last_probe}")
+        time.sleep(0.05)
+
+
 @pytest.fixture
 def tool_calls():
     return {}
@@ -299,15 +316,7 @@ def test_interrupted_worker(instance, provider, monkeypatch, stop):
         assert not root.exists() and not endpoint.exists()
         assert mcp_server.RoleTokenVerifier(cfg, core).caller(key, None) is None
     worker.wait(timeout=12)
-
-    def group_gone():
-        try:
-            os.killpg(worker.pid, 0)
-        except ProcessLookupError:
-            return True
-        return False
-
-    wait_for(group_gone)
+    wait_for_group_exit(worker.pid)
     assert not rt.owned(root)
     if stop == "death":
         assert core.status(CHIEF, peek=True)["research_threads"][0]["first_turn"] == "failed"
