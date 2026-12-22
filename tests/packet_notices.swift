@@ -1,4 +1,4 @@
-// Run from the repo root with: cat macos/Snapshot.swift tests/packet_notices.swift | swift -
+// Executed by macos/check.sh with the app's snapshot types.
 func packet(_ state: String, revised: Int? = nil) -> [String: Any] {
     var row: [String: Any] = ["id": "pkt_a", "handle": "k7", "title": "Show dates",
                               "state": state, "execution": "handoff", "body_md": "", "go_on_clear": 0]

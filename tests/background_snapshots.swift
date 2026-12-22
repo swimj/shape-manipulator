@@ -44,6 +44,24 @@ precondition(cache.nextBackground(for: a, projects: ["a"], interval: interval) =
 precondition(next()?.connection == b && next()?.deadline == nil)
 precondition(next(other)?.connection == Connection(host: "other", instance: "b"))
 
+// A burst of stream updates must not keep cancelling a slow background read.
+var updates = PendingSnapshots()
+updates.enqueue(b, at: start)
+let reading = updates.next
+let revision = updates.revision(b)!
+updates.enqueue(c, at: start + .seconds(1))
+updates.enqueue(b, at: start + .seconds(2))
+updates.enqueue(b, at: start + .seconds(3))
+precondition(updates.next == reading)
+updates.finish(b, revision: revision, saved: true, at: start + .seconds(4))
+precondition(updates.next?.connection == c)
+updates.finish(c, revision: updates.revision(c)!, saved: false, at: start + .seconds(5))
+precondition(updates.next?.connection == b)
+updates.finish(b, revision: updates.revision(b)!, saved: true)
+precondition(updates.next == BackgroundSnapshot(connection: c, deadline: start + .seconds(20)))
+updates.keep(["a", "b"])
+precondition(updates.next == nil)
+
 @MainActor
 func waitFor(_ description: String, _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(3)

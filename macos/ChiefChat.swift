@@ -517,7 +517,7 @@ final class ChiefChat: ObservableObject {
 
     private func incompatible(_ ssh: Process) {
         guard process === ssh else { return }
-        MiniContact.shared.record(connection, reached: true)
+        MiniContact.ssh.record(connection, reached: true)
         blocked = true
         detach()
         line("Incompatible chief host protocol. Update the app and sm on the mini.")
@@ -525,7 +525,7 @@ final class ChiefChat: ObservableObject {
 
     private func lost(_ ssh: Process) {
         guard process === ssh else { return }
-        MiniContact.shared.record(connection, reached: false)
+        MiniContact.ssh.record(connection, reached: false)
         connectionFailure = ReadFailure(TransportFailure(detail: "Chief relay closed without a reply."))
         retryLater()
     }
@@ -631,7 +631,7 @@ final class ChiefChat: ObservableObject {
 
     private func receive(_ event: Event, from ssh: Process, handover: Bool) -> Bool {
         guard process === ssh else { return false }
-        MiniContact.shared.record(connection, reached: true)
+        MiniContact.ssh.record(connection, reached: true)
         if connectionFailure != nil { connectionFailure = nil }
         guard event.protocol == nil || event.protocol == Self.protocolVersion,
               event.validPayload(resetting: resetting),
@@ -1240,7 +1240,7 @@ struct WorkspacePanes<Content: View>: View {
 }
 
 struct ChiefView: View {
-    @ObservedObject private var contact = MiniContact.shared
+    @ObservedObject private var contact = MiniContact.ssh
     @ViewState private var height: CGFloat = .infinity
     @ObservedObject var chat: ChiefChat
     var close: (() -> Void)? = nil

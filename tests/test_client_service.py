@@ -225,6 +225,7 @@ def test_pair_once_expiry_boundaries_and_logs(mini, tmp_path, capsys, monkeypatc
             assert client.get("projects/" + bad, headers=auth).status_code == 404
         devices = command(capsys, "client", "devices")
         assert "MacBook" in devices and "never" not in devices and issued.json()["device_id"] in devices
+        assert issued.json()["mini_id"] == store.exchange(store.pair("Phone"))["mini_id"]
     assert store.path.stat().st_mode & 0o777 == 0o600
     assert store.path.parent.stat().st_mode & 0o777 == 0o700
     for path in tmp_path.rglob("*"):
@@ -246,14 +247,16 @@ def test_live_clients_replay_restart_and_revoke(mini, tmp_path, capsys):
             lines = fast.iter_lines()
             kind, initial, baseline = event(lines)
             assert kind == "ready" and initial == baseline["cursor"]
+            a, b = baseline["projects"]
+            assert a["history_id"] and a["history_id"] != b["history_id"]
             start = time.monotonic()
             high = append(alpha)
             kind, saved, changes = event(lines)
             assert time.monotonic() - start < 4
-            assert kind == "changes" and changes == [{"project": "alpha", "through_seq": high, "status": "ready"}]
+            assert kind == "changes" and changes == [{**a, "through_seq": high}]
             high = append(beta, 3)
             missed = event(lines)
-            assert missed[2] == [{"project": "beta", "through_seq": high, "status": "ready"}]
+            assert missed[2] == [{**b, "through_seq": high}]
             project("later")
             added = event(lines)
             assert added[2][0]["project"] == "later"
@@ -267,7 +270,7 @@ def test_live_clients_replay_restart_and_revoke(mini, tmp_path, capsys):
             assert event(lines) == missed
             assert event(lines) == added
             latest = event(lines)
-            assert latest[2] == [{"project": "alpha", "through_seq": high, "status": "ready"}]
+            assert latest[2] == [{**a, "through_seq": high}]
             assert client.get("projects/alpha/snapshot", headers=first).json()["through_seq"] == high
             other = mac.iter_lines()
             assert event(other) == latest
@@ -316,6 +319,7 @@ def test_retention_and_database_replacement(mini, monkeypatch):
     store = client_store.ClientStore()
     client_service._observe(store)
     cursor = store.projects()["cursor"]
+    a, b = store.projects()["projects"]
     alpha, _ = mini
     append(alpha)
     client_service._observe(store)
@@ -327,7 +331,16 @@ def test_retention_and_database_replacement(mini, monkeypatch):
     client_service._observe(store)
     assert store.after(cursor) is None
     change, = json.loads(store.after(saved)[0][1])
-    assert change == {"project": "alpha", "through_seq": 0, "status": "ready", "reset": True}
+    replacement, other = store.projects()["projects"]
+    assert change == {**replacement, "reset": True}
+    assert replacement["through_seq"] == 0 and replacement["history_id"] != a["history_id"]
+    append(alpha, a["through_seq"] + 5)
+    client_service._observe(store)
+    append(alpha)
+    client_service._observe(store)
+    assert store.after(saved) is None
+    assert store.projects()["projects"][0]["history_id"] == replacement["history_id"]
+    assert other == b
 
 
 def test_loopback_only_and_one_launch_agent(tmp_path, launchctl, monkeypatch, capsys):

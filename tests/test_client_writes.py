@@ -81,9 +81,9 @@ def test_packet_actions_and_lost_reply_over_loopback(mini, tmp_path, monkeypatch
         assert client.post(DECIDE, json=go, headers=reader).status_code == 403
         with client.stream("GET", "updates", headers=reader) as stream:
             lines = stream.iter_lines()
-            assert event(lines)[0] == "ready"
+            baseline = event(lines)[2]["projects"][0]
             with unread_reply(client, DECIDE, auth, go):
-                assert event(lines)[2] == [{"project": "alpha", "through_seq": initial + 1, "status": "ready"}]
+                assert event(lines)[2] == [{**baseline, "through_seq": initial + 1}]
             release.touch()  # Let the wake finish only after disconnecting.
         first = client.post(DECIDE, json=go, headers=auth)
         assert first.json() == {"state": "approved", "applied": True, "seq": initial + 1}

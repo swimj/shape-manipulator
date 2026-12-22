@@ -114,7 +114,10 @@ def _read(cfg: config.Config, home: Path, view: str, query: dict[str, str]) -> d
         if (query or mode not in ("full", "live")
                 or (packet is not None and (mode != "live" or not re.fullmatch(r"pkt_[\w-]{1,128}", packet)))):
             raise BadQuery
-        return overview.snapshot(cfg, view=mode, revisions_after=after, selected_packet=packet)
+        result = overview.snapshot(cfg, view=mode, revisions_after=after, selected_packet=packet)
+        if expiries := config.ImplementerSettings(cfg.implementer).expiries:
+            result["override_expires_at"] = min(expiries.values()).isoformat()
+        return result
     if view in ("notices", "merges"):
         after = number("after", 0)
         limit = number("limit", 200 if view == "notices" else 50, minimum=1, maximum=500)

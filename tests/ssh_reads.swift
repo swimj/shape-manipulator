@@ -1,4 +1,4 @@
-// From the repo root: cat macos/Snapshot.swift macos/ReadStore.swift macos/Workspace.swift macos/SnapshotRefresh.swift tests/ssh_reads.swift | xcrun swift -
+// Executed by macos/check.sh with the transport and refresh coordinator.
 func shell(_ script: String) -> Process {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/sh")
