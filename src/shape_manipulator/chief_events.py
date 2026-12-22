@@ -294,7 +294,7 @@ def _banner_fields(db: sqlite3.Connection, row: sqlite3.Row, actionable: set[int
 
 
 def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list[int],
-               actionable: set[int], attention: list[dict]) -> list[dict]:
+               actionable: set[int], attention: list[dict], *, full_questions: bool = False) -> list[dict]:
     """Hydrate current work independently of the arrival cursor and history limit."""
     active = actionable.union(waiting)
     # Match the service board, including a deployment that rolled back automatically.
@@ -323,13 +323,13 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
     stops.update((issue["packet_id"], int(issue["key"])) for issue in attention
                  if issue["kind"] in ("reply", "stop") and issue["key"])
     for row in db.execute(f"""
-            SELECT e.seq, e.ts, e.kind, t.id, t.title, substr(t.body, 1, 1200) AS detail,
+            SELECT e.seq, e.ts, e.kind, t.id, t.title, CASE WHEN ? THEN t.body ELSE substr(t.body, 1, 1200) END AS detail,
                    t.packet_id, t.blocked_seq, NULL AS source_packet
             FROM tensions t JOIN events e ON e.seq=t.created_seq WHERE t.state='open'
             UNION ALL
             SELECT created_seq, received_at, 'handin_received', id, summary, source, NULL, NULL, source_packet
             FROM {handins.WITH_SOURCE} WHERE state='pending'
-            ORDER BY seq"""):
+            ORDER BY seq""", (full_questions,)):
         if (row["packet_id"], row["blocked_seq"]) in stops:
             continue
         question = row["kind"] == "tension_opened"
@@ -342,6 +342,14 @@ def _needs_you(db: sqlite3.Connection, project: str, through: int, waiting: list
             **({"source_packet": json.loads(row["source_packet"])} if row["source_packet"] else {}),
         })
     return items
+
+
+def current_inbox(db: sqlite3.Connection, project: str, through: int) -> dict:
+    """The final Inbox page's live sets, without paging through historical arrivals."""
+    attention = _attention(db)
+    current = _needs_you(db, project, through, _waiting_seqs(db), set(_actionable_seqs(db)),
+                         attention, full_questions=True)
+    return {"needs_you": current, "attention": attention}
 
 
 def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = False) -> dict:
