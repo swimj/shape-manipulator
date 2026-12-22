@@ -12,8 +12,9 @@ import struct
 import subprocess
 import sys
 import time
-from contextlib import chdir, closing
+from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from . import chief_uploads, config, launchd
@@ -21,6 +22,7 @@ from .store import open_reader
 
 SOCKET = "chief.sock"
 LAST_END = "chief-end.json"
+CURRENT = "chief-current.json"
 FRAME_LIMIT = 1024 * 1024
 PROTOCOL = 3
 PROTOCOL_ERROR = "Incompatible chief host protocol. Update the app and sm on the mini."
@@ -101,8 +103,17 @@ def valid_attach(frame: dict) -> bool:
 
 
 def last_end(home: Path) -> dict:
+    return _record(home / LAST_END)
+
+
+def last_conversation(home: Path) -> dict:
+    """A crash leaves the launch identity but never authorizes an upgrade handover."""
+    return last_end(home) or _record(home / CURRENT)
+
+
+def _record(path: Path) -> dict:
     try:
-        fd = os.open(home / LAST_END, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_size > 4096
@@ -146,9 +157,16 @@ def connect(home: Path, sock: socket.socket, start: bool) -> bool:
     next_kick = 0
     while True:
         try:
-            # The instance's full path can exceed Darwin's 103-byte socket path limit.
-            with chdir(home):
-                sock.connect(SOCKET)
+            # Never change the working directory in the multi-project service.
+            # Use a private short alias beyond Darwin's 103-byte path limit.
+            path = home / SOCKET
+            if len(os.fsencode(path)) <= 103:
+                sock.connect(str(path))
+            else:
+                with TemporaryDirectory(dir="/tmp") as tmp:
+                    alias = Path(tmp) / "instance"
+                    alias.symlink_to(home.absolute())
+                    sock.connect(str(alias / SOCKET))
             if not same_user(sock):
                 raise PermissionError
             return True

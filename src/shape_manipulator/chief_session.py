@@ -17,6 +17,7 @@ from tempfile import TemporaryFile
 from uuid import uuid4
 
 from . import chief_attach as wire, chief_guidance, chief_host, config, launchd, upgrade_pending
+from .chief_devices import Devices, LEASE_SECONDS
 from .chief_history import History
 
 INDEX_STRIDE = 256
@@ -41,6 +42,7 @@ class Session:
         self.recent: deque[tuple[int, bytes]] = deque()
         self.pending: dict[str, tuple[int, bytes]] = {}
         self.writer: asyncio.StreamWriter | None = None
+        self.devices = Devices(self)
         self.live = False
         self.started = asyncio.Event()
         self.stopped = asyncio.Event()
@@ -126,6 +128,8 @@ class Session:
                 self.end.update(reason="upgrade", text="Chief host stopped for reload. Open Chief again to resume.")
         try:
             launchd._replace_file(self.home / wire.LAST_END, wire.encode(self.end))
+            with suppress(OSError):
+                (self.home / wire.CURRENT).unlink(missing_ok=True)
         except OSError:
             if self.end.pop("reason", None):
                 self.end["text"] = "Could not record the chief host handover. Open Chief again to resume."
@@ -239,7 +243,9 @@ class Session:
                 raise ConnectionError
 
     async def catch_up(self, writer, after: int, *, known_stream: bool):
+        lease = {"lease": self.devices.lease, "lease_seconds": LEASE_SECONDS} if self.devices.lease else {}
         writer.write(wire.encode({"type": "attached", "protocol": wire.PROTOCOL, "stream": self.stream,
+                                  **lease,
                                   "continued_from": self.continued_from, "session": self.conversation_id}))
         pending_through = after
         if after < self.sequence - len(self.recent):
@@ -270,6 +276,14 @@ class Session:
             if hello == {"type": "status"}:
                 writer.write(wire.encode(self.status()))
                 return
+            if hello == {"type": "client_status"}:
+                writer.write(wire.encode({**self.status(), "protected_seconds": self.devices.remaining()}))
+                return
+            if hello.get("type") in ("client_command", "client_receipt"):
+                reply = await self.devices.command(hello, reader)
+                writer.write(wire.encode(reply))
+                await asyncio.wait_for(writer.drain(), 5)
+                return
             if hello.get("type") == "reconcile":
                 if hello.keys() == {"type", "definitions"}:
                     stamp = hello["definitions"]
@@ -298,6 +312,13 @@ class Session:
                     await self.closed.wait()
                     writer.write(wire.encode({"type": "ended", **self.end}))
                 return
+            grant = None
+            if hello.get("type") == "client_attach":
+                grant = hello.get("grant")
+                hello = self.devices.handshake(hello)
+                if not hello or "outcome" in hello:
+                    writer.write(wire.encode(hello or {"outcome": "stream_changed"}))
+                    return
             if not wire.valid_attach(hello):
                 return
             if self.stopped.is_set():
@@ -329,8 +350,13 @@ class Session:
                     old.write(wire.encode({"type": "taken_over", "text": "Another client took over this chief host session."}))
                 old.close()
             self.writer, self.live = writer, False
+            self.devices.assign(grant)
             self.check_idle()
             await self.catch_up(writer, after, known_stream=stream == self.stream)
+            if grant:
+                # Output only. All device commands carry the lease on separate connections.
+                await reader.read(1)
+                return
             while line := await reader.readline():
                 if self.writer is not writer:
                     return
@@ -340,6 +366,7 @@ class Session:
                 request = wire.decode(line)
                 if not wire.valid_request(request, history_end=self.history.end if self.history else 0):
                     return
+                self.devices.activity()
                 if request["type"] == "stop":
                     self.stop("Chief host stopped.")
                     await self.closed.wait()
@@ -364,7 +391,7 @@ class Session:
                     self.stop("Claude failed to accept a request.")
                     await self.closed.wait()
                     return
-        except (OSError, ValueError):
+        except (OSError, ValueError, asyncio.IncompleteReadError):
             pass  # Malformed frames and transport failures only drop this connection.
         finally:
             self.detach(writer)
@@ -388,6 +415,10 @@ class Session:
                 launch, cfg = await asyncio.to_thread(chief_host.prepare, args, builder, stack)
                 self.launch = launch
                 self.conversation_id = launch.session.id
+                # Discovery after a hard exit needs only these UUIDs. This is
+                # never an end record or permission to relaunch automatically.
+                launchd._replace_file(self.home / wire.CURRENT, wire.encode(
+                    {"stream": self.stream, "session": self.conversation_id}))
                 self.timeout = cfg.policy["chief_idle_seconds"]
                 self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish)
                 if args.resume:

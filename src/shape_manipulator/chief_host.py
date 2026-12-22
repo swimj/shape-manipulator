@@ -195,23 +195,26 @@ class Conversation:
             if not answer.done():
                 answer.set_result(False)
 
-    async def request(self, client, item, *, echo_user=False):
+    async def request(self, client, item, *, echo_user=False, upload: bytes | None = None) -> str:
         kind = item["type"]
         if kind == "message":
             if self.busy:
                 self.emit("error", text="Wait for this turn to finish or interrupt it.", busy=True)
-                return
+                return "busy"
             self.busy = True
             display = prompt = item["text"]
-            if refs := item.get("attachments"):
+            refs = item.get("attachments")
+            if refs or upload is not None:
                 try:
                     if not self.upload_session:
                         raise ValueError
+                    if upload is not None:
+                        refs = await asyncio.to_thread(chief_uploads.save, self.upload_session, item["files"], upload)
                     display, content = await asyncio.to_thread(chief_uploads.message, self.upload_session, refs, display)
                 except (ValueError, OSError):
                     self.busy = False
                     self.emit("error", text="Cannot open these attachments. Check the files and try again.", busy=False)
-                    return
+                    return "invalid_attachments"
 
                 async def multimodal():
                     yield {"type": "user", "message": {"role": "user", "content": content},
@@ -227,9 +230,11 @@ class Conversation:
                 answer.set_result(item["allow"])
             else:
                 self.emit("error", text="That permission request is no longer pending.")
+                return "permission_gone"
         elif kind == "interrupt":
             self.deny_pending()
             await client.interrupt()
+        return "delivered"
 
     async def receive(self, client, session_id, db_path: Path, writer: ThreadPoolExecutor):
         async for msg in _messages(client):
