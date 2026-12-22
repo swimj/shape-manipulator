@@ -69,7 +69,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"evidence", "referenced_by", "restack_job", "implementer", "refs", "labels", "item_ids",
+JSON_COLUMNS = {"evidence", "referenced_by", "restack_job", "check_fix", "implementer", "refs", "labels", "item_ids",
                 "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 CURRENT_PACKET_FIELDS = (
@@ -167,6 +167,8 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         out["source_packet"] = json.loads(source)
     for k in JSON_COLUMNS & out.keys():
         out[k] = json.loads(out[k]) if out[k] is not None else None
+    if out.get("check_fix") and (out.get("restack_job") or {}).get("kind") == "check_fix":
+        out["check_fix"]["stage"] = out["restack_job"]["stage"]
     return out
 
 
@@ -559,7 +561,7 @@ class Core:
         _require(isinstance(ref, str), "packet must be a full id (pkt_...) or a handle")
         fields = "*"
         if current:
-            fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting,
+            fields = f"""{', '.join(CURRENT_PACKET_FIELDS)}, pr_conflicting, check_fix, restack_job,
                 worktree, stop_reason, question, blocked_seq, reply_deferred, failure, updated_seq,
                 {replies.stage_sql()} AS reply_stage"""
         p = _row(self.store.query_one(f"SELECT {fields} FROM packets p WHERE id = ? OR handle = ?", (ref, ref.lower())))
@@ -664,7 +666,7 @@ class Core:
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
             "implementer", "model", "reasoning_effort", "service_tier",
-            "feedback_question", "feedback_outcome", "feedback_reply",
+            "feedback_question", "feedback_outcome", "feedback_reply", "check_fix",
         )
         return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p),
                 "restack_note": conflicts.restack_note(self.store.query, p)}
@@ -679,6 +681,8 @@ class Core:
                 entry[key] = p[key]
         if stage := feedback_stage(p):
             entry["feedback_stage"] = stage
+        if p.get("check_fix"):
+            entry["check_fix"] = _preview(dict(p["check_fix"]), "attention", "diagnosis")
         if p["state"] == "discuss":
             entry.update(discussion_owner=p["discussion_owner"], review_note=p["review_note"],
                          decision_note=p["decision_note"])
@@ -1502,6 +1506,8 @@ class Core:
     def _current_packet(self, p: dict) -> dict:
         state = p["state"]
         entry = {key: p[key] for key in CURRENT_PACKET_FIELDS}
+        if p["check_fix"]:
+            entry["check_fix"] = p["check_fix"]
         if state in ("running", "blocked", "failed", "pr_open", "merge_blocked") and p["worktree"]:
             entry["worktree"] = p["worktree"]
         if state in ("pr_open", "merge_blocked"):

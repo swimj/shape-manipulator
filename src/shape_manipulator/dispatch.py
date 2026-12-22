@@ -292,7 +292,7 @@ def worktree_branches(proj: Project, path: Path, cmd: Cmd, base_commit: str | No
 
 
 def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[str],
-             cmd: Cmd, *, base_commit: str | None = None) -> list[dict[str, Any]]:
+             cmd: Cmd, *, base_commit: str | None = None, checks: bool = False) -> list[dict[str, Any]]:
     """Every PR for a packet, oldest first: on the branches made in its worktree, plus any
     recorded before (the worktree may be gone). A packet with neither (attached work started
     before sm made its worktrees) falls back to its id in a PR body."""
@@ -301,9 +301,11 @@ def find_prs(proj: Project, packet_id: str, worktree: str | None, known: list[st
     repo_args = ["--repo", proj.github] if proj.github else []
     queries = [["--head", b] for b in branches] or ([["--search", f"{packet_id} in:body"]] if not worktree else [])
     found: dict[int, dict[str, Any]] = {}
+    fields = "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus,mergeable"
+    if checks:
+        fields += ",baseRefName,isCrossRepository,statusCheckRollup"
     for query in queries:
-        out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all",
-                   "--json", "number,url,state,body,title,headRefName,headRefOid,mergeStateStatus,mergeable"], cwd=proj.repo)
+        out = cmd(["gh", "pr", "list", *repo_args, *query, "--state", "all", "--json", fields], cwd=proj.repo)
         for pr in json.loads(out or "[]"):
             found[pr.get("number", 0)] = pr
     return [found[n] for n in sorted(found)]
@@ -541,7 +543,10 @@ def _claim_next(cfg: Config, store: Store, instance_dir: Path, actor: str,
                 assert pr_turn is not None
                 job = {**pr_turn["restack_job"], "stage": "agent"}
                 job.setdefault("context_version", project_context.version(store))
-                if job.get("kind") == "feedback":
+                if job.get("kind") == "check_fix":
+                    job.setdefault("started_at", now_iso())
+                    note = "Agent is investigating failed PR checks"
+                elif job.get("kind") == "feedback":
                     job.setdefault("started_at", now_iso())
                     note = "PR feedback · working on Justin's message"
                 else:

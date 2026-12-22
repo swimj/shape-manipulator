@@ -117,11 +117,11 @@ class Grant:
         except (OSError, ValueError, KeyError, TypeError):
             return None
         # Joining revokes access immediately. A merge by the agent doesn't end
-        # its owning turn. Open-PR feedback carries the run on the job.
+        # its owning turn. Writable PR replies carry the run on the job.
         active = store.query_one("""
             SELECT 1 FROM packets WHERE id=? AND execution='handoff' AND joined=0 AND harness='codex'
               AND thread_id IS NOT NULL AND state IN ('running','pr_open','merge_blocked','merged')
-              AND (run_id=? OR (json_extract(restack_job,'$.kind')='feedback'
+              AND (run_id=? OR (json_extract(restack_job,'$.kind') IN ('feedback','check_fix')
                                 AND json_extract(restack_job,'$.stage')='agent'
                                 AND NOT coalesce(json_extract(restack_job,'$.merged'),0)
                                 AND json_extract(restack_job,'$.run_id')=?))

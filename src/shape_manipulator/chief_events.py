@@ -230,6 +230,12 @@ def _attention(db: sqlite3.Connection) -> list[dict]:
            OR (state='pr_open' AND restack_attention=1 AND feedback_question IS NULL
                AND json_extract(restack_job,'$.kind') IS NOT 'feedback')""")
     issues = []
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 46:
+        for pid, handle, title, seq in db.execute("""
+            SELECT id,handle,title,json_extract(check_fix,'$.attention_seq') FROM packets
+            WHERE state IN ('pr_open','merge_blocked') AND json_extract(check_fix,'$.attention') IS NOT NULL
+        """):
+            issues.append({"packet_id": pid, "handle": handle, "title": title, "kind": "checks", "key": str(seq)})
     for row in rows:
         if row["dependency_issue"]:
             kind, key = "parent", row["builds_on"]

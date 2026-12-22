@@ -75,6 +75,7 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     event("pr_feedback_delivered", "a", request_seq=question.seq, turn_id="t2")
     event("run_recorded", "a", run_id="answer", role="implementer", input_tokens=4, output_tokens=3)
     event("pr_feedback_finished", "a", request_seq=question.seq, outcome="answered", reply="For consistency.")
+    event("pr_check_fix_delivered", "a", request_seq=999, turn_id="t3")
     event("packet_merged", "a")
     event("run_recorded", "a", role="completion", input_tokens=999)
 
@@ -110,17 +111,17 @@ def test_compare_routes_by_first_start_with_lifetime_rework(store, capsys):
     assert packets["a"] == {"id": "a", "handle": "1234", "title": "Pin the token", "size": "S", "state": "merged",
                             "started_at": "2026-12-02T00:00:00Z", **choice, "requested": choice, "route": pinned,
                             "input_tokens": 24, "output_tokens": 10, "cache_tokens": 8,
-                            "blocked_stops": 1, "pr_feedback_turns": 1, "steers": 1}
+                            "blocked_stops": 1, "pr_feedback_turns": 1, "check_fix_turns": 1, "steers": 1}
     assert packets["b"]["route"] == packets["fallback"]["route"] == default
     assert packets["fallback"]["requested"] == choice and packets["fallback"]["model"] == "stronger"
     assert packets["unknown"]["route"] == "unverified" and packets["unknown"]["input_tokens"] is None
     totals = {g["route"]: g for g in report["totals"]}
     assert totals[pinned] == {"route": pinned, "handoffs": 2, "outcomes": {"merged": 1, "running": 1},
                               "input_tokens": 25, "output_tokens": 12, "cache_tokens": 8,
-                              "blocked_stops": 1, "pr_feedback_turns": 1, "steers": 1}
+                              "blocked_stops": 1, "pr_feedback_turns": 1, "check_fix_turns": 1, "steers": 1}
     assert totals[default] == {"route": default, "handoffs": 2, "outcomes": {"abandoned": 1, "failed": 1},
                                "input_tokens": 71, "output_tokens": 9, "cache_tokens": 7,
-                               "blocked_stops": 0, "pr_feedback_turns": 0, "steers": 0}
+                               "blocked_stops": 0, "pr_feedback_turns": 0, "check_fix_turns": 0, "steers": 0}
     assert cli.main(command) == 0
     output = capsys.readouterr().out
     assert "Pin the token" in output and pinned in output and "Totals by route" in output

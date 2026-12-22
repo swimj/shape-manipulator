@@ -4,6 +4,15 @@ import json
 
 
 OPEN_OUTCOMES = ("answered", "fixed", "needs_decision")
+CHECK_OUTCOMES = ("fixed", "unrelated", "undetermined", "needs_decision")
+CHECK_LABELS = {
+    "fixed": "Check fix pushed",
+    "unrelated": "Check failure unrelated to this PR",
+    "undetermined": "Check failure undetermined",
+    "needs_decision": "Check fix needs your decision",
+}
+CHECK_LIMIT = 2
+LIMIT_REASON = "Checks still failing after two automatic turns"
 MERGED_OUTCOMES = ("answered", "gap")
 LABELS = {
     "answered": "PR feedback answered",
@@ -27,6 +36,7 @@ def _schema(outcomes: tuple[str, ...]) -> dict:
 
 
 SCHEMA = _schema(OPEN_OUTCOMES)
+CHECK_SCHEMA = _schema(CHECK_OUTCOMES)
 MERGED_SCHEMA = _schema(MERGED_OUTCOMES)
 
 # The request sequence links each exchange even after later turns or a merge.
@@ -62,7 +72,7 @@ def _unique_fields(pairs: list[tuple]) -> dict:
     return fields
 
 
-def parse(text: str, *, merged: bool = False) -> tuple[str | None, str]:
+def parse(text: str, *, merged: bool = False, check_fix: bool = False) -> tuple[str | None, str]:
     """Accept only a complete report. Keep a readable reply even on failure."""
     try:
         report = json.loads(text, object_pairs_hook=_unique_fields)
@@ -76,6 +86,7 @@ def parse(text: str, *, merged: bool = False) -> tuple[str | None, str]:
     if not reply.strip():
         return None, text
     outcome = report.get("outcome")
-    if len(report) != 2 or outcome not in (MERGED_OUTCOMES if merged else OPEN_OUTCOMES):
+    allowed = CHECK_OUTCOMES if check_fix else MERGED_OUTCOMES if merged else OPEN_OUTCOMES
+    if len(report) != 2 or outcome not in allowed:
         return None, reply
     return outcome, reply

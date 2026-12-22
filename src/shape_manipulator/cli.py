@@ -185,6 +185,20 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
         return title
 
     def show_feedback(p: dict, *, in_stack: bool = False) -> None:
+        if checks := p.get("check_fix"):
+            if checks["failed"]:
+                out.append(f"      Checks failed at {checks['head'][:12]} · " + ", ".join(checks["failed"]))
+            if stage := checks.get("stage"):
+                label = {"queued": "queued", "agent": "running", "verify": "verifying the reply"}[stage]
+                out.append(f"      Check fix {label}")
+            elif checks["failed"] and checks["pending"]:
+                out.append("      Waiting for remaining checks")
+            if (checks.get("attention") and checks["attention"] != checks.get("diagnosis")
+                    and p["state"] in ("pr_open", "merge_blocked")):
+                out.append(f"      Needs you · {checks['attention']}")
+            if checks.get("diagnosis"):
+                label = feedback_reply.CHECK_LABELS.get(checks["outcome"], "Unverified diagnosis")
+                out.append(f"      {label} at {checks['diagnosed_head'][:12]} · {checks['diagnosis']}")
         if question := p["feedback_question"]:
             label = "PR feedback question" if p["feedback_outcome"] == "needs_decision" else "PR feedback problem"
             if in_stack:
@@ -288,9 +302,15 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     stopped = [p for p in packets if p["dependency_issue"]]
     responding = [p for p in packets if feedback_stage(p)]
     feedback_stopped = [p for p in packets if p["feedback_question"] and p["state"] in ("pr_open", "merge_blocked")]
-    grouped = stacked.union(p["id"] for p in stopped + restack_attention + responding + feedback_stopped)
+    check_jobs = [p for p in packets if (p["check_fix"] or {}).get("stage")]
+    check_stopped = [p for p in packets if (p["check_fix"] or {}).get("attention")
+                     and p["state"] in ("pr_open", "merge_blocked") and p not in restack_attention + feedback_stopped]
+    grouped = stacked.union(p["id"] for p in stopped + restack_attention + responding + feedback_stopped
+                            + check_jobs + check_stopped)
     single = [p for p in packets if p["id"] not in grouped]
     sections = [("Needs you · PR feedback", None, [p for p in feedback_stopped if p["id"] not in stacked]),
+                ("Needs you · PR checks", None, [p for p in check_stopped if p["id"] not in stacked]),
+                ("Check fixes", None, [p for p in check_jobs if p["id"] not in stacked]),
                 ("PR feedback in progress", None, [p for p in responding if p["id"] not in stacked]),
                 ("Needs you · restack pending", None, [p for p in restack_attention if p["id"] not in stacked]),
                 ("Needs you · dependency stopped", None, stopped)]
@@ -319,10 +339,10 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
                 reason = f" · parent {p['dependency_issue']}" if p["dependency_issue"] else ""
                 out.append(f"      waiting on {p['waiting_on']}{reason}")
             show_feedback(p, in_stack=p["id"] in stacked)
-            if feedback_stage(p) == "agent":
+            if feedback_stage(p) == "agent" or (p["check_fix"] or {}).get("stage") == "agent":
                 log = instance_dir / "runs" / f"{p['restack_job']['run_id']}.log"
                 out.append(f"      watch: tail -f {log}")
-            if state == "merge_blocked" and p["id"] in stacked and p not in responding:
+            if state == "merge_blocked" and p["id"] in stacked and p not in responding + check_jobs:
                 out.append("      Needs you · hand-off PR still open")
             if p["restack_attention"] and p["id"] in stacked:
                 out.append("      Needs you · restack pending")

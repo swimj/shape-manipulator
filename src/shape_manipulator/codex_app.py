@@ -54,7 +54,7 @@ class ReplyTurn:
     thread_id: str
     blocked_turn_id: str | None
     client_id: str  # stable across dispatch retries, outside the text sent to the model
-    before_send: Callable[[], None] | None = None
+    before_send: Callable[[], str | None] | None = None
     on_receipt: Callable[[str], None] | None = None
     output_schema: dict[str, Any] | None = None
     read_only: bool = False
@@ -394,8 +394,9 @@ def run_thread(
             if reply:
                 if reply.read_only:
                     turn_params.update(permissions=PROFILE, environments=[], approvalPolicy="never")
-                if reply.before_send:
-                    reply.before_send()
+                if reply.before_send and (evidence := reply.before_send()):
+                    # Fetch volatile evidence only after ruling out a saved receipt.
+                    turn_params["input"][0]["text"] += evidence
                 turn_params["clientUserMessageId"] = reply.client_id
                 if schema is not None:
                     turn_params["outputSchema"] = schema

@@ -21,7 +21,7 @@ from tempfile import TemporaryFile
 from .config import Config
 from .agents import LockBusy, locked
 from .core import Core, _rows, holds_handoff_lane, packet_amendments, packet_steers
-from . import chief_copy, completion as completion_mod, handins, implementer, launchd, pr_feedback
+from . import check_fix, chief_copy, completion as completion_mod, handins, implementer, launchd, pr_feedback
 from .dispatch import (CommandError, Cmd, Project, dispatch_waiting, find_prs, notify_merge_blocked,
                        open_pr_outcome, pr_fields, run_cmd)
 from .feedback_reply import REWORK_DELIVERIES
@@ -216,19 +216,21 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             cfg, store, instance_dir, lambda pr: cmd(["gh", "pr", "diff", str(pr["number"]), *repo_args], cwd=proj.repo))
     stacks = Restack(proj, store, instance_dir, cmd, actor)
     joined_conflicts = set()
+    checks = {}
     for packet in candidates:
         pid = packet["id"]
         job = packet["restack_job"] or {}
         stage = job.get("stage")
         feedback = job.get("kind") == "feedback"
+        structured = feedback or job.get("kind") == "check_fix"
         if stage == "agent" and not packet["joined"]:
             continue  # The turn can merge its own PR. Verify its push before harvesting the merge.
-        if (stage == "verify" and not packet["joined"]) or (feedback and packet["joined"]):
+        if (stage == "verify" and not packet["joined"]) or (structured and packet["joined"]):
             note = stacks.sync(pid)
             if note:
                 notes.append(f"{pid}: {note}")
             packet = Core(store)._packet(pid)
-            if packet["restack_job"] and (feedback or packet["restack_job"]["stage"] == "verify"):
+            if packet["restack_job"] and (structured or packet["restack_job"]["stage"] == "verify"):
                 continue  # Retry a busy worktree, delayed PR head or unavailable GitHub next pass.
         if (packet["execution"] == "handoff" and packet["state"] == "running"
                 and packet["thread_id"] and not packet["joined"]):
@@ -251,13 +253,17 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
                                            " ORDER BY seq DESC LIMIT 1", (pid,))
                 if snapshot:
                     known.extend(json.loads(snapshot[0])["branches"])
-            prs = find_prs(target, pid, worktree, known, cmd, base_commit=packet["base_commit"])
+            prs = find_prs(target, pid, worktree, known, cmd, base_commit=packet["base_commit"], checks=True)
         except CommandError as exc:
             notes.append(f"{pid}: could not read PRs: {exc}")
             continue
         if not prs:
             continue
         states = [(pr.get("state") or "").upper() for pr in prs]
+        if job.get("kind") == "check_fix" and stage == "queued" and not any(
+                pr["url"] == job["pr_url"] and pr["headRefName"] == job["branch"] and st == "OPEN"
+                and pr.get("headRefOid") == job["lease"] for pr, st in zip(prs, states)):
+            check_fix.cancel(stacks, packet, "The PR closed or changed before delivery")
         merged = [pr for pr, st in zip(prs, states) if st == "MERGED"]
         if "OPEN" in states:
             if packet["stop_reason"] == "parent_closed" and packet["state"] == "blocked":
@@ -266,6 +272,8 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             first = next((pr for pr in open_prs if pr["url"] == packet["pr_url"]), open_prs[0])
             if packet["joined"] and first.get("mergeStateStatus") == "DIRTY":
                 joined_conflicts.add(pid)
+            if first.get("statusCheckRollup") or packet["check_fix"]:
+                checks[pid] = first
             if feedback and stage == "queued" and first["url"] == packet["pr_url"]:
                 continue  # Keep its original head until the queued turn validates it.
             same_pr = first["url"] == packet["pr_url"] and first["headRefName"] == packet["branch"]
@@ -336,6 +344,11 @@ def _harvest_locked(cfg: Config, store: Store, instance_dir: Path, cmd: Cmd,
             if kind == "pr_merge_blocked":
                 notify_merge_blocked(cfg, packet, payload)
             wake_dispatcher |= wake
+    for pid, pr in checks.items():
+        try:
+            check_fix.observe(cfg, stacks, pid, pr)
+        except (KeyError, TypeError, ValueError, OSError):
+            notes.append(f"{pid}: could not read current PR checks (will retry)")
     notes.extend(_check_conflicts(stacks, joined_conflicts))
     if cfg.merge_policy == "review":
         # Include parents whose closure was recorded in this pass.

@@ -71,8 +71,12 @@ def heartbeat(cfg: Config) -> dict:
         if version >= 7:  # packet amendments identify the stop they answer
             needing_you += f" AND NOT ({replies.queued_sql(db)})"
         if version >= 25:
-            needing_you += " AND NOT (state='merge_blocked' AND joined=0 AND json_extract(restack_job,'$.kind') IS 'feedback')"
+            needing_you += """ AND NOT (state='merge_blocked' AND joined=0 AND
+                                coalesce(json_extract(restack_job,'$.kind'),'') IN ('feedback','check_fix'))"""
             needing_you += " UNION SELECT id,state FROM packets WHERE state='pr_open' AND feedback_question IS NOT NULL"
+        if version >= 46:
+            needing_you += """ UNION SELECT id,state FROM packets
+                               WHERE state='pr_open' AND json_extract(check_fix,'$.attention') IS NOT NULL"""
         if version >= 20:
             needing_you += f""" UNION SELECT p.id, p.state FROM packets parent
                 JOIN packets p ON p.builds_on = parent.id WHERE {STOPPED_PARENT} AND {BEFORE_START}"""
@@ -258,6 +262,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
                 ORDER BY seq DESC LIMIT 1) END AS route"""
         if index_version >= 42:
             detail_fields += ",p.feedback_outcome,p.feedback_reply"
+        if index_version >= 46:
+            detail_fields += ",p.check_fix"
         fields = (f"id,handle,title,size,execution,state,urgent,go_on_clear,body_md,{detail_fields},discussion_owner,"
                   f"question,pr_url,failure,thread_id,run_id,run_started_at,worktree,revised_seq,{revision_flag},{run_fields}")
         if index_version >= 30:
@@ -293,6 +299,8 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             job = packet.pop("restack_job", None)
             if stage:
                 packet["feedback_stage"] = stage
+            elif packet.get("check_fix"):
+                stage = packet["check_fix"].get("stage")
             if stage == "agent":
                 packet.update(run_id=job["run_id"], run_started_at=job["started_at"])
             running = packet["state"] == "running" or stage == "agent"
@@ -308,10 +316,14 @@ def snapshot(cfg: Config, *, revisions_after: int | None = None,
             WHERE p.state='merged' ORDER BY e.seq DESC LIMIT 10
         """)
         for packet in completed:
+            if packet.get("check_fix"):
+                packet["check_fix"] = json.loads(packet["check_fix"])
             packet["completion"] = _completion(json.loads(packet.pop("payload")), packet.pop("harvested_at"),
                                                packet.pop("pending_seq") is not None)
         if index_version >= 41:
             for packet in packets + completed:
+                if not packet.get("check_fix"):
+                    packet.pop("check_fix", None)
                 if not packet.get("feedback_reply"):
                     packet.pop("feedback_outcome", None)
                     packet.pop("feedback_reply", None)

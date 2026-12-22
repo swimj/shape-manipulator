@@ -16,6 +16,7 @@ from difflib import unified_diff
 from typing import TYPE_CHECKING, Any, Callable
 
 from .config import valid_route_name
+from .feedback_reply import CHECK_LIMIT, LIMIT_REASON
 from .ids import is_handle, short_handle
 
 if TYPE_CHECKING:
@@ -132,6 +133,7 @@ CREATE TABLE IF NOT EXISTS packets (
     feedback_outcome TEXT,               -- answered | fixed | needs_decision | gap
     feedback_reply TEXT,                 -- latest reply, including on verification failure
     feedback_question TEXT,              -- decision or failure, actionable on an open PR
+    check_fix     TEXT,                  -- JSON, current failures, consecutive sends and last diagnosis
     restack_attention INTEGER NOT NULL DEFAULT 0,
     base_branch   TEXT,                  -- current PR target
     base_commit   TEXT,                  -- inherited history of a stacked checkout
@@ -332,7 +334,7 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 45
+INDEX_VERSION = 46
 
 INDEX_TABLES: dict[str, str] = {
     "chief_sync": "id",
@@ -400,6 +402,17 @@ def _on(*kinds: str) -> Callable[[Handler], Handler]:
 
 
 def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
+    terminal = cols.get("state") in ("failed", "merged", "abandoned", "dismissed")
+    if "check_fix" not in cols and (terminal or cols.get("pr_head")):
+        # Findings describe one open head. Keep the diagnosis across later
+        # pushes and closure without displaying stale failures or requests.
+        checks = _checks(conn, e)
+        if terminal or checks["head"] != cols["pr_head"]:
+            checks.update(head=cols.get("pr_head") or checks["head"], pending=not terminal, failed=[])
+            if terminal:
+                for key in ("attention", "attention_seq", "limited"):
+                    checks.pop(key, None)
+            cols["check_fix"] = _check_summary(checks)
     if cols.get("state") in ("blocked", "failed", "pr_open", "merge_blocked", "merged",
                              "rejected", "abandoned", "dismissed"):
         cols.update(awaiting_turn=0, steer_turn_id=None)
@@ -803,6 +816,8 @@ def _steer_status(conn: sqlite3.Connection, e: Event) -> None:
 
 @_on("run_joined")
 def _run_joined(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE packets SET restack_job=NULL WHERE id=? AND json_extract(restack_job,'$.kind')='check_fix'"
+                 " AND json_extract(restack_job,'$.sending') IS NULL", (e.subject,))
     _set_packet(conn, e, joined=1, awaiting_turn=0)
     _end_pending_steers(conn, e, "Justin joined the thread before delivery")
     # A terminal or PR thread can be reopened without changing the packet's outcome.
@@ -1039,6 +1054,56 @@ def _pr_branch_created(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, owned_branch=_str(e.payload.get("branch")), owned_remote=_str(e.payload.get("destination")))
 
 
+def _checks(conn: sqlite3.Connection, e: Event) -> dict:
+    row = conn.execute("SELECT check_fix FROM packets WHERE id=?", (e.subject,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else {"head": "", "failed": [], "pending": False, "attempts": 0}
+
+
+def _check_summary(state: dict) -> str | None:
+    if state["failed"] or state["attempts"] or state.get("diagnosis") or state.get("attention"):
+        return _json(state)
+    return None
+
+
+@_on("pr_checks_changed")
+def _checks_changed(conn: sqlite3.Connection, e: Event) -> None:
+    head = _str(e.payload.get("head"))
+    if not head:
+        return
+    state = _checks(conn, e)
+    failed = [name for name in _list(e.payload.get("failed")) if isinstance(name, str)]
+    state.update(head=head, failed=failed, pending=e.payload.get("pending") is True)
+    if e.payload.get("passed") is True:
+        state["attempts"] = 0
+        if state.pop("limited", False):
+            state.pop("attention")
+            state.pop("attention_seq")
+    if state["failed"] and not state["pending"] and state["attempts"] >= CHECK_LIMIT and not state.get("attention"):
+        state.update(attention=LIMIT_REASON, attention_seq=e.seq, limited=True)
+    _set_packet(conn, e, check_fix=_check_summary(state))
+
+
+@_on("pr_check_fix_requested", "pr_check_fix_progress", "pr_check_fix_sending", "pr_check_fix_cancelled")
+def _check_job(conn: sqlite3.Connection, e: Event) -> None:
+    if e.kind == "pr_check_fix_cancelled":
+        conn.execute("UPDATE packets SET restack_job=NULL,updated_seq=?"
+                     " WHERE id=? AND json_extract(restack_job,'$.kind')='check_fix'"
+                     " AND json_extract(restack_job,'$.request_seq')=?",
+                     (e.seq, e.subject, _seq(e.payload.get("request_seq"))))
+        return
+    job = e.payload.get("job")
+    if not isinstance(job, dict):
+        return
+    if e.kind == "pr_check_fix_requested":
+        job = {**job, "request_seq": e.seq}
+    if e.kind == "pr_check_fix_sending":
+        # Charge even an ambiguous send. Receipt recovery never spends another turn.
+        state = _checks(conn, e)
+        state["attempts"] += 1
+        _set_packet(conn, e, check_fix=_json(state))
+    _set_packet(conn, e, restack_job=_json(job))
+
+
 @_on("pr_feedback_requested")
 def _feedback_requested(conn: sqlite3.Connection, e: Event) -> None:
     job = e.payload.get("job")
@@ -1047,19 +1112,23 @@ def _feedback_requested(conn: sqlite3.Connection, e: Event) -> None:
             _set_packet(conn, e, restack_job=_json({**job, "request_seq": e.seq}),
                         feedback_question=None, feedback_outcome=None, feedback_reply=None)
             return
+        # Justin's message supersedes an unsent check fix and resets the streak.
+        conn.execute("UPDATE packets SET check_fix=json_remove(json_set(check_fix,'$.attempts',0),"
+                     " '$.attention','$.attention_seq','$.limited')"
+                     " WHERE id=? AND check_fix IS NOT NULL", (e.subject,))
         _set_packet(conn, e, restack_job=_json({**job, "request_seq": e.seq}),
                     restack_note="PR feedback · waiting for a lane", restack_attention=0,
                     feedback_question=None, feedback_outcome=None, feedback_reply=None)
 
 
-@_on("pr_feedback_delivered")
+@_on("pr_feedback_delivered", "pr_check_fix_delivered")
 def _feedback_delivered(conn: sqlite3.Connection, e: Event) -> None:
     conn.execute("UPDATE packets SET restack_job=json_set(restack_job,'$.turn_id',?), updated_seq=?"
                  " WHERE id=? AND json_extract(restack_job,'$.request_seq')=?",
                  (_str(e.payload.get("turn_id")), e.seq, e.subject, _seq(e.payload.get("request_seq"))))
 
 
-@_on("pr_feedback_finished")
+@_on("pr_feedback_finished", "pr_check_fix_finished")
 def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
     head = _str(e.payload.get("result"))
     reply = _str(e.payload.get("reply")) or None
@@ -1073,6 +1142,17 @@ def _feedback_finished(conn: sqlite3.Connection, e: Event) -> None:
     branch, commit = _str(e.payload.get("base_branch")), _str(e.payload.get("base_commit"))
     if head and branch and commit:
         push.update(base_branch=branch, base_commit=commit)
+    if e.kind == "pr_check_fix_finished":
+        state = _checks(conn, e)
+        state.update(diagnosed_head=_str(e.payload.get("head")), outcome=outcome, diagnosis=reply)
+        if head:
+            state.update(head=head, failed=[], pending=True)
+        elif question:
+            state.update(attention=question, attention_seq=e.seq)
+        elif state["attempts"] >= CHECK_LIMIT:
+            state.update(attention=LIMIT_REASON, attention_seq=e.seq, limited=True)
+        _set_packet(conn, e, restack_job=None, check_fix=_json(state), **push)
+        return
     _set_packet(conn, e, restack_job=None, restack_note=None, restack_attention=0,
                 feedback_question=question, feedback_outcome=outcome, feedback_reply=reply, **push)
 
@@ -1115,6 +1195,7 @@ def _restack_authorized(conn: sqlite3.Connection, e: Event) -> None:
 @_on("pr_opened", "pr_merge_blocked")
 def _pr_opened(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
+    conn.execute("UPDATE packets SET check_fix=NULL WHERE id=? AND pr_url IS NOT ?", (e.subject, _str(p.get("pr_url"))))
     fields = {"state": "pr_open", "pr_url": _str(p.get("pr_url")) or None, "pr_head": _str(p.get("pr_head")) or None,
               "pr_state": _str(p.get("pr_state")) or None, "pr_conflicting": p.get("pr_conflicting") is True}
     if e.kind == "pr_merge_blocked":

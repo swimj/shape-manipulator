@@ -46,6 +46,11 @@ class Notice:
 def _requests(db: sqlite3.Connection, after: int):
     # A new decision, revised brief or stop has its own sequence. Unrelated
     # packet updates mustn't re-announce an old question or a queued answer.
+    checks = ""
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 46:
+        checks = """UNION ALL SELECT json_extract(check_fix,'$.attention_seq'), 'PR checks need you', handle, title, NULL
+            FROM packets WHERE state IN ('pr_open','merge_blocked') AND updated_seq>:after
+                AND json_extract(check_fix,'$.attention') IS NOT NULL"""
     rows = db.execute(f"""
         SELECT CASE
             WHEN state='blocked' THEN max(blocked_seq, coalesce((
@@ -68,6 +73,7 @@ def _requests(db: sqlite3.Connection, after: int):
              OR (state='pr_open' AND restack_attention=1 AND feedback_question IS NULL)
              OR state IN ('failed','merge_blocked'))
         UNION ALL SELECT created_seq, 'Open tension', id, title, NULL FROM tensions WHERE state='open' AND created_seq>:after
+        {checks}
         UNION ALL SELECT created_seq, 'Hand-in', id, summary, source_packet FROM {handins.WITH_SOURCE}
             WHERE state='pending' AND created_seq>:after
         UNION ALL SELECT seq, 'Lesson proposal', '', outcome, NULL FROM lesson_proposals WHERE state='pending' AND seq>:after
