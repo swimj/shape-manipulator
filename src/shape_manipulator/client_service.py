@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, Router
 
-from . import chief_events, client_writes, config, handins, inspection, overview, settings_view
+from . import chief_events, client_chat, client_writes, config, handins, inspection, overview, settings_view
 from .client_store import BATCH, ClientStore, WriteRefused, bearer_hash, directory
 from .store import dumps, open_reader
 
@@ -239,6 +239,8 @@ def application(bind: Settings) -> Router:
     # Only one worker per project, including follow-on work like a restart.
     # A backlog for that project waits in asyncio, outside the thread pool.
     writes: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+    sends: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+    uploads: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def fresh() -> bool:
         return time.monotonic() - last_scan < 10
@@ -265,6 +267,38 @@ def application(bind: Settings) -> Router:
             with suppress(asyncio.CancelledError):
                 await watcher
 
+    async def chat(request: Request, digest: bytes, project: str, action: str | None) -> Response:
+        if request.query_params:
+            return _error(400, "invalid_parameters")
+        if request.method != ("POST" if action else "GET"):
+            return _error(405, "method_not_allowed")
+        bridge = client_chat.Chat(store, digest, project)
+        await bridge.authorize()
+        if not action:
+            body = await run_in_threadpool(bridge.status)
+        elif action == "attach":
+            events = await bridge.attach(await _json(request, 1024))
+            return EventSourceResponse(events, headers=NO_STORE, ping=10, send_timeout=SEND_TIMEOUT)
+        elif action == "message" and request.headers.getlist("content-type") == ["application/octet-stream"]:
+            # Bound buffered uploads per project. Never queue a permission or a
+            # takeover behind a device that's still sending the body.
+            slot = uploads.setdefault(project, asyncio.Lock())
+            if slot.locked():
+                return _error(429, "upload_busy")
+            async with slot:
+                data, payload = await client_chat.upload(request)
+                async with sends.setdefault(project, asyncio.Lock()):
+                    body = await bridge.command(action, data, payload)
+        else:
+            data = await _json(request, 1024 * 1024 if action == "message" else 1024)
+            if action in ("history", "renew"):
+                body = await bridge.command(action, data, None)
+            else:
+                async with sends.setdefault(project, asyncio.Lock()):
+                    body = await bridge.command(action, data, None)
+        await bridge.check()
+        return JSONResponse(body, headers=NO_STORE)
+
     async def handle(request: Request) -> Response:
         if not bind.accepts(request):
             return _error(403, "forbidden")
@@ -284,6 +318,8 @@ def application(bind: Settings) -> Router:
         digest = bearer_hash(headers[0]) if len(headers) == 1 else None
         if not digest or not await asyncio.to_thread(store.authorize, digest):
             return _error(401, "unauthorized")
+        if match := client_chat.PATH.fullmatch(path):
+            return await chat(request, digest, *match.groups())
         if request.method == "POST" and (match := client_writes.PATH.fullmatch(path)):
             if query:
                 return _error(400, "invalid_parameters")
