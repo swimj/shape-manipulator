@@ -205,19 +205,25 @@ final class SnapshotRefresh: ObservableObject {
         } onCancel: { task.cancel() }
     }
 
+    // A path update requests the same contact check as the timer. Leave an
+    // existing check and the selected snapshot alone, even during a burst.
+    func checkHeartbeat(_ poll: @escaping @MainActor () async -> Void) {
+        guard heartbeat == nil else { return }
+        heartbeatStarted = Date()
+        heartbeat = Task {
+            guard !Task.isCancelled else { return }
+            await poll()
+            guard !Task.isCancelled else { return }
+            heartbeat = nil
+            heartbeatStarted = nil
+        }
+    }
+
     func pollHeartbeats(_ poll: @escaping @MainActor () async -> Void) async {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
             guard !Task.isCancelled else { return }
-            guard heartbeat == nil else { continue }
-            heartbeatStarted = Date()
-            heartbeat = Task {
-                guard !Task.isCancelled else { return }
-                await poll()
-                guard !Task.isCancelled else { return }
-                heartbeat = nil
-                heartbeatStarted = nil
-            }
+            checkHeartbeat(poll)
         }
     }
 
