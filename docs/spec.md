@@ -25,7 +25,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
-**Out of v1:** a cloud deployment, a push notification service, and risk-tiered review.
+**Out of v1:** a cloud deployment and risk-tiered review.
 
 ## Runtime on the Mac mini
 
@@ -59,6 +59,8 @@ flowchart TB
   Impl -->|check work and submit hand-ins| MCP
   Device["Paired device"] -->|private HTTPS| Serve["Tailscale Serve"]
   Phone["Home Screen app"] -->|private HTTPS| Serve
+  Client -->|outbound encrypted Web Push| Apple["Apple Push Notification service"]
+  Apple -->|visible notification| Phone
   Serve -->|loopback| Client
   App["Mac app · laptop"] -->|SSH| Decide
   App -->|optional reads and updates| Serve
@@ -142,14 +144,14 @@ Add the HTTPS root to the Home Screen in Safari. Open the installed app
 and enter the code from `sm client pair iPhone` there. Verify its account ID
 with `sm client devices` before granting writes. Each pairing starts read-only.
 
-Serve only `/`, `/icon.png` and `/app.webmanifest` as public files. The
+Serve only `/`, `/icon.png`, `/app.webmanifest` and `/push.js` as public files. The
 standalone manifest and Apple touch icon use the packaged Tangram artwork.
 Load the package's HTML, styles and scripts together at process start.
 Serve one no-store document. Its content security policy allows the exact
-script and style hashes, same-origin connections, images and manifest,
+script and style hashes, same-origin connections, worker, images and manifest,
 and denies framing, form submission and base changes. No external resources,
-service worker, build tool or Node installation is needed. Identify the
-document by a content digest. A stale app receives `409 app_updated` before
+build tool or Node installation is needed. Identify the
+document and notification worker by a content digest. A stale app receives `409 app_updated` before
 any operation and reloads the whole document.
 
 The browser API lives under `/v1/phone/`. Require a single
@@ -241,6 +243,82 @@ the chat and hides the conversation.
   unfinished upload as unconfirmed. Preserve draft text on failure and
   require review of an uncertain outcome before sending again. Clear
   saved drafts and recovery records on sign-out or revocation.
+
+#### iPhone Web Push
+
+Follow [Apple's Web Push requirements](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers).
+On iOS 16.4 or later, open **Notifications** from the Home Screen app's
+device sheet. Prepare the worker and public application server key before
+offering the button. Call `subscribe` with `userVisibleOnly: true` directly
+from the tap. Explain Home Screen installation, denial and how to restore
+permission in Settings. The worker must show a visible notification
+immediately on every push or Safari can revoke access. Keep suppression
+on the mini. The worker only displays alerts and handles taps. It never
+fetches, caches or takes an action.
+
+Use the authenticated browser routes under `/v1/phone/` with the normal
+build, Origin and device checks. No write grant is needed.
+
+* `GET push` returns `enabled` for this pairing and the public VAPID key.
+* `POST push/subscribe` accepts only `endpoint` and `keys` (`p256dh` and
+  `auth`). Validate the P-256 public point, 16-byte secret and exact Apple
+  destination. Keep one subscription per pairing and one pairing per
+  endpoint. Repeating an identical registration preserves coverage.
+* `POST push/test` and `POST push/unsubscribe` take empty JSON objects.
+  Test sends one generic alert. Turning off, signing out, revoking and
+  HTTP 404 or 410 remove the registration and its delivery state. A late
+  response for a replaced subscription cannot remove its successor.
+
+Keep the signing key, cached token, subscriptions and delivery state in
+the mini's private `.client/client.db`. Never log or return them. Use
+[VAPID](https://www.rfc-editor.org/rfc/rfc8292) with the Serve HTTPS
+origin as the subject. Reuse the JWT across requests and restarts.
+Use [aes128gcm](https://www.rfc-editor.org/rfc/rfc8291) and limit the
+encrypted body to 4096 bytes. Connect directly to `web.push.apple.com`
+over verified TLS on port 443. Only the opaque path segment comes from
+the subscription. Allow no proxy, redirects, alternate authorities,
+query strings or fragments. All inbound access stays private.
+
+The client service checks every discovered project for each registered
+phone, independently of open windows. Seed existing requests quietly on
+enablement, service startup and first read of a new or replaced project.
+Keep coverage and unexpired queued groups by subscription, project
+history and source. An unavailable read leaves its previous coverage
+alone. Each source uses its own current identities.
+
+* For work, follow the observer's high water and use the same read-only
+  `current_inbox` snapshot as the phone. Include shaper questions,
+  pending hand-ins and current problems. Omit syncs and routine news.
+  Track notice sequences and Work problems by packet, kind and key.
+  Forget resolved identities. Recognize a return from discussion or
+  deferral even between reads. Count one packet once. Collect a burst
+  for 12 seconds and open a single packet or hand-in by ID, otherwise
+  that project's **Needs you** list.
+* For chat, poll the running host about every two seconds only with
+  a chat grant. The private `client_alerts` socket query never launches,
+  attaches, reads transcripts or extends control. It reports the latest
+  successful text reply since the last user message by stream and end
+  sequence, and still-pending permissions by stream and request ID.
+  Include creation times and activity and viewer identity at emission
+  and observation. Suppress the phone's own open conversation and any
+  actively protected writer. Ignore partial output, tools, interrupts
+  and shutdown. Batch for two seconds, recheck the same grant and open
+  the project's hosted chat. These signals stay out of Inbox and project
+  events. Terminal, sync and research sessions have no such path.
+
+Use a separate bounded worker pool and short network timeouts. Recheck
+live membership, viewing activity and authorization after connecting.
+Shrink or drop a group before sending. Retry transient failures twice
+after 5 and 20 seconds. Limit local and provider lifetime together to two
+minutes for work and one minute for chat. Save the group before sending
+and mark it delivered after acceptance. A crash in between can repeat
+the same tag and Web Push topic so the repeat can replace the first alert.
+
+Show only the project and a fixed description or count. Keep the target
+to project, screen and optional ID. Focus and message an existing window
+or open the root with a fragment. Check against a fresh authenticated
+baseline and fetch current details, including handled items. Never take
+over chat or answer a request from a notification.
 
 #### Read API
 
@@ -3836,6 +3914,7 @@ instance directory. Both sides check the kernel's peer UID. The listener accepts
 status query, reconcile or upgrade request, attachment handshake or device
 command header within five seconds. Device requests use separate
 `client_status`, `client_attach`, `client_command` and `client_receipt` frames.
+The client service also has a private [notification query](#iphone-web-push).
 The service uses the same protocol 3 attachment and replay, adding lease
 fields only for devices. Only a device message with a validated `files` array
 can append a length-delimited binary batch to a private command header. Each line is a UTF-8
@@ -4301,6 +4380,8 @@ shape-manipulator/
     mcp_server.py      # thin MCP layer over core.py
     client_service.py  # private HTTP API and live updates
     client_phone.py    # Home Screen app, same-origin checks and phone views
+    client_push.py     # phone subscriptions, current requests and delivery tracking
+    web_push.py        # VAPID, encryption and direct Apple Web Push delivery
     phone/             # packaged HTML, scripts, styles, icon and manifest
     client_store.py    # device grants, request bindings and bounded update history
     client_writes.py   # confirmed app actions and atomic project receipts
