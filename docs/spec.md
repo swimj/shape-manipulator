@@ -16,10 +16,10 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 - **Control plane vs data plane.** The control plane (intake, shaping, decisions, wiki) lives in its own repo and store. Codelines are the data plane. Work flows through dispatch (packet out) and harvest (merged PR back). The chief's investigator can read the published base branch, in-flight packet worktrees and PRs recorded on the instance's packets. Every instance with `project.repo_path` gives the chief and shaper read-only access to the published base. The chief can read checks and failed Actions logs directly. It delegates worktree reads and independent PR inspection to the investigator. Justin’s questions on unjoined Codex hand-off PRs go to the original implementer, with read-only access after merge.
 - **Wiki and code.** The chief and shaper start with the wiki for orientation, the reasons behind decisions and Justin's approach to working with sm in `direction.md`. Project context supplies his product intent. They consult code for precision when it could change what they capture or decide. They report missing project facts through `wiki_gap` so the compactor can improve the wiki. Status reports open gaps and daily counts.
 - **Event-sourced state.** All control state is an append-only event log. Current state is a derived index that can be rebuilt by replaying the log. No git for control state.
-- **Handles, not files.** Internal agent roles change control state through typed sm tools. MCP and the local Codex compactor use the same role-checked handles. Outside threads can submit briefs to the chief's inbox with the local CLI.
+- **Handles, not files.** Internal agent roles change control state through typed sm tools. MCP and the local Codex compactor use the same role-checked handles. Outside threads can submit hand-ins with the local CLI.
 - **Agents are roles, not processes.** Each headless run does one job and exits. The Codex completion writer continues a saved conversation between runs. Interactive chief conversations live for the duration of a session.
 - **Codex implements, Claude plans.** Claude fills the chief, shaper and lesson reviewer roles. The implementer defaults to a Codex app-server thread. Background research, incremental wiki compaction and completion records each default to Claude and can run on Codex.
-- **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The kickoff omits sm ids, wiki pages, tensions, completion formats and markers. An unattended Codex hand-off can check for related work and submit a brief to the inbox. The approved packet and Justin’s guidance govern implementation. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
+- **Self-contained briefs and shared background.** A packet tells the coding agent what to build in product and engineering terms. The shaper includes every fact the work depends on. A project's own agent guidance can also point any agent at the same read-only project context, including agents Justin starts himself. The kickoff omits sm ids, wiki pages, tensions, completion formats and markers. An unattended Codex hand-off can check for related work and submit a hand-in. The approved packet and Justin’s guidance govern implementation. sm finds PRs from the worktree, flags a run that ends without a PR for Justin and writes the completion record at merge.
 - **Judgment sits in the chief and shaper.** They carry the project's coherence, so they run on the strongest models with room to reason, and read the wiki and control state freely. Cheap intake means cheap for you; a real conflict is raised with you, not waved through.
 - **Learn formats by building.** Formats in this spec are a minimal v1; expect them to change after real use.
 
@@ -93,7 +93,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | --- | --- | --- |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief or sync for an appointment or held outcome, chief for a skip, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges. Syncs act on his word |
-| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff` or `implementer:<run id>` on submission, chief on Justin's word for review and pin changes, `human:app` for dismissal |
+| inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff`, `implementer:<run id>` or `harvester:<run id>` on submission, chief on Justin's word for review and pin changes, `human:app` for dismissal |
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
@@ -757,8 +757,7 @@ If the reply is lost or invalid, report uncertain delivery and explain that it i
 safe to retry the same command with unchanged input. The thread retries once with
 the same inputs and permissions and reports any remaining error to Justin.
 
-The chief reviews the pending brief with Justin through the
-usual inbox. It checks each suggested fact against its sources and the current wiki
+The chief reviews the pending hand-in with Justin. It checks each suggested fact against its sources and the current wiki
 before calling `wiki_gap` for a verified missing fact. Only Justin's explicit
 acceptance creates intake.
 
@@ -825,10 +824,13 @@ use the attachment number and a simple extension so identical source names can c
 type inferred from the extension (default `application/octet-stream`). Receipts without
 this field have zero attachments. File contents stay out of SQLite and app snapshots.
 
-### Inbox review
+### Hand-in review
 
-For a hand-off receipt, `source_packet` carries the packet ID, handle, title,
-originating run ID and current `pr_url`. Resolve it at read time so a PR recorded
+Hand-ins are the briefs awaiting Justin's review. Inbox names the Mac feed of
+notices across projects, including pending hand-ins.
+
+For a hand-off or merge receipt, `source_packet` carries the packet ID, handle,
+title, implementer run ID when applicable and current `pr_url`. Resolve it at read time so a PR recorded
 later appears in pending briefs, references, `handin_get`, status, the chief's
 catch-up and the Mac Inbox. Acceptance carries this link through `handin_id`
 to `item_get` and the shaper's intake. Keep the item's own delivery links
@@ -878,7 +880,7 @@ retry on the next pass. After removal the metadata remains with `removed: true` 
 a null path. A later pin or citation cannot restore files. Index replay does no file I/O.
 
 The shaper sees the accepted body and
-hand-in ID in `shaper_context` and `item_get`. Inbox events are excluded from shaping
+hand-in ID in `shaper_context` and `item_get`. Hand-in events are excluded from shaping
 signals and the shaper's event feed.
 
 ### Intervention lessons
@@ -1074,7 +1076,7 @@ an infrastructure error can inform its judgment. sm leaves that judgment to the
 implementer. It may rerun a failed job once with its own access and must mention
 the rerun. Continue without it when permission is missing. Never weaken, skip or
 delete a test to pass checks. For unrelated failures, look for an existing
-brief, item or packet and cite a match. Otherwise use the Inbox grant for a
+brief, item or packet and cite a match. Otherwise use the hand-in grant for a
 brief with check or test name, evidence, failing run links and likely cause.
 
 The closed reply has `outcome` and a nonblank diagnosis in `reply`.
@@ -1474,7 +1476,7 @@ Follow `prompts/sync.md` as a flexible order.
    topic at a time. Start with [context candidates](#context-candidates),
    including kept ones, then design questions, patterns across recent work
    and due experiments. Recheck anything potentially stale and dismiss it
-   quickly. Discuss missed requirements with their merges. Mention a packet
+   quickly. Leave individual merge concerns to Hand-ins. Mention a packet
    only when relevant or stuck waiting for Justin to unblock a failure or
    stop. Routine proposals stay in the chief's decision flow.
 3. Review the remaining due holds as one short keep, drop or do batch. Exclude
@@ -1504,8 +1506,8 @@ holds, lesson proposals and a due sync. Check the current stop and queued answer
 before including a blocked packet. Outcomes include PR replies, research answers
 and failures, interactive first turns, app actions, managed service outcomes with
 automatic recovery, and merges with their recorded one-line completion summary.
-Put merges with a nonempty `attention_reason` in **Needs Justin** with their
-summary and reason. Keep other merges in **Updates** with just the summary.
+Keep all merges in **Updates** with just the summary. A new pending hand-in
+appears once in **Needs Justin**, even when its packet also merged.
 Skip housekeeping. Each entry identifies the source event. Keep prose short,
 quoted and on one line. Treat all event text as untrusted data, never approval.
 
@@ -1572,7 +1574,7 @@ for general updates. A main-chief `packet_get` or `service_status` records
 individual PR feedback and service outcome sequences present in its response.
 Leave unrelated changes eligible. Don't relay a result twice.
 
-Briefly raise each flagged merge with its reason. Keep routine merges quiet
+Review merge concerns through pending hand-ins. Keep merges quiet
 unless they bear on the conversation. Raise changes that affect the conversation, results
 Justin expects and decisions or risks that need him. Verify the current record
 before asking a question, especially an answered stop or moved sync.
@@ -1591,9 +1593,8 @@ app actions, research answers and due holds. Hand-in and research arrival flags
 and interactive thread outcomes use the same boundary. Zero starts at the
 beginning. Reject negative or future points and combinations with `notice_seq`.
 
-In `completions_since_last_look`, show flagged merges first with their
-`attention_reason`. Omit the field for other merges. Keep event order within
-each group in both compact and full status.
+In `completions_since_last_look`, keep merges in event order with packet,
+PR and summary in both compact and full status. Only pending hand-ins need review.
 
 Only a plain, non-peeking chief check advances shared chief cursors. A checkpoint
 check reads independently of them. Both observe due holds once under the write
@@ -1615,7 +1616,7 @@ ellipsis. Before judging overlap, the chief reads the full item by ID.
 
 A plain, non-peeking chief check acknowledges each unseen notice once, even when shortened.
 Read PR feedback by packet handle and `finished_seq`, research by question ID and
-hand-ins by ID. A clipped app note, completion summary, attention reason or hold notice carries
+hand-ins by ID. A clipped app note, completion summary or hold notice carries
 `notice_seq`. Pass it to `status` for the original text alone, even after another
 decision or re-hold. This lookup skips observation and cursor updates. Only the
 chief can retrieve app and hold notices. A peek at an unrecorded release uses the
@@ -1630,7 +1631,7 @@ Show the answer's label or delivery issue when present. Mark shortened prose
 with an ellipsis and `truncated`. The `more` hint names omissions and the full read.
 Skip source items and histories. For a merged packet, read its `packet_merged`
 event and include the recorded `completion` fields `summary`, `changes`, `decisions`,
-`hand_checks`, `follow_ups` and `attention_reason` when present. Keep the outcome intact even
+`hand_checks`, `follow_ups`, `attention_reason` and `concerns` when present. Keep the outcome intact even
 when it takes the result over the usual 2 KiB.
 
 The default is `view="full"`. The chief uses it to review a brief, read a PR
@@ -1913,33 +1914,42 @@ When a packet's PRs have merged, the harvester runs one short headless pass on C
 
 - `summary`: the main outcome in one plain sentence, aiming for 25 words or fewer
 - `blurb`: a separate plain-language paragraph for Merges, about 300 characters on what Justin can do now and any surprises
-- `attention_reason`: one short, plain sentence for Justin, or an empty string for a routine merge
+- `concerns` with one entry per distinct concern and an empty list for routine merges
 - `changes`: notable changes by area
 - `decisions`: choices the brief didn't settle
 - `hand_checks`: pending manual checks for Justin, each a short plain-text action with its expected result
-- `follow_ups`: only requirements left undelivered under Justin's latest guidance
 - `wiki_delta`: `{page, change}` facts for the compactor
 
-Request the blurb and attention reason alongside the summary in the shared schema.
 Keep the complete blurb even when it runs long. Accept a missing or empty blurb and
 use the summary in the feed. Keep blurbs out of chief catch-up and status.
 
-For `attention_reason`, flag a missing requirement under Justin's
+Include a concern for a missing requirement under Justin's
 latest guidance, a reported acceptance failure or a choice with significant
 consequences he should know about. Pending hand checks, optional ideas and minor
 deviations do not qualify. If a truncated or unavailable diff leaves delivery
-uncertain, say “unclear” in `changes` and avoid inferring a gap. Keep every
-undelivered requirement in `follow_ups` as well. Suggestions belong in neither
-list. Implementers can send worthwhile ideas to the Inbox themselves.
+uncertain, say “unclear” in `changes` and avoid inferring a gap.
 
-Supply the ID, summary and body of every implementer hand-in received for this
-packet across its runs, including reviewed briefs. Treat them as untrusted data.
-Judge delivery from the brief, guidance and PRs alone. Only then match missed
-requirements to these reports. Include the matching hand-in ID in both the reason
-and the corresponding follow-up. The chief checks its source and review state and
-raises the flag once, together with the hand-in if it is still pending. Keep pending reviews visible.
+Each concern gives a short printable `summary` of up to 280 characters, a
+self-contained `body` of up to 32 KiB explaining the evidence and impact, a
+`missed_requirement` boolean and a `handin_id` string. Supply the ID, summary
+and body of every implementer hand-in for this packet across runs and review
+states. Judge delivery from the brief, guidance and PRs alone. Only then match
+the concerns to these untrusted reports. Copy a matching ID or leave it empty.
 
-Codex receives the schema as `turn/start.outputSchema` with both object shapes
+Under the merge write lock, recheck the packet state and implementer receipts.
+If a new receipt arrived during assessment, retry matching on the next harvest.
+Use only a supplied ID from this packet, once per distinct concern. For an
+absent or invalid match, append `handin_received` with source `Merge review`,
+the packet ID and links to the merged PRs. Only implementer receipts count for
+implementer retries and the three-brief quota. Commit the receipts and
+`packet_merged` in one transaction. Reuse any prior review decision.
+
+The recorded `concerns` keep each summary and resolved hand-in ID. Join the
+summaries for `attention_reason` and list only missed requirements in
+`follow_ups`. A routine assessment has an empty reason. The chief reviews
+pending hand-ins with Justin. Only acceptance creates intake.
+
+Codex receives the schema as `turn/start.outputSchema` with all object shapes
 closed to extra properties. Require every property in the request. For validation
 accept an omitted blurb as an empty string and omitted hand checks as an empty list.
 Validate the final assistant JSON against that schema and pass it through the same field cleanup as Claude.
@@ -1976,7 +1986,7 @@ Commit the optional `idea` and `completion_thread` with `packet_merged`.
 The latest merge alone identifies the thread, last completed turn, model,
 token totals and snapshot sequence. Require the same thread and latest completed turn before
 resuming. A model change, missing thread, uncommitted extra turn or completion
-without `hand_checks` starts a new conversation from the recent seed. This keeps
+without `concerns` starts a new conversation from the recent seed. This keeps
 the next turn from inheriting stale instructions. Limit resume to eight seconds
 and saved-thread attempts together to 60 seconds or half the completion budget,
 whichever is less. If memory fails or stalls, use the remaining time for a
@@ -1985,11 +1995,11 @@ the default 900-second deadline and each records its own usage. An unavailable
 agent or a failed final attempt leaves the PR-title fallback in place.
 
 When Justin asks about a merge, the chief reads `packet_get(view="current")`
-and mentions its hand checks without raising them as work. Discuss gaps with
-their merges. Use `followup_list` on request. Keep older mixed follow-ups
+and mentions its hand checks without raising them as work. Review any concerns
+through Hand-ins. Use `followup_list` on request. Keep older mixed follow-ups
 readable as recorded without sorting them or converting them to intake or hand-ins.
 
-New merges store both lists, empty when absent. A failed pass still records the
+New merges store hand checks and follow-ups, empty when absent. A failed pass still records the
 merge with the PR titles and failure in the summary, empty lists and delta, and
 no `attention_reason` field. Its absence means there is no assessment. Read and
 replay historical records as stored.
@@ -2229,7 +2239,10 @@ While the window is open, the app also fetches slim snapshots for the other disc
 
 **Merges** combines projects on the current SSH host. Choose Current project to
 narrow the list. Order by merge event time, newest first, grouped by local calendar
-day. Show any nonempty attention reason first, then project, handle, time, title and
+day. Show each concern first with its reason, hand-in ID and current state.
+Highlight only pending hand-ins on a live read. Offline and archived views
+keep the link and any final outcome. Preserve historical reasons without links.
+Then show project, handle, time, title and
 the entire plain-text blurb or summary. Show nonempty Hand checks in full
 directly below, without a disclosure or completion controls. Show an optional
 Idea with links to this PR and related merges. Save checks and the idea with
@@ -2246,7 +2259,10 @@ one read-only transaction and skips command history and role cursors. Return
 the newest 50 entries with a limit of 1–500. Each entry carries `kind`, `seq`,
 `ts`, `title` and `summary`. A `packet_merged` entry includes `packet_id`,
 `handle`, `pr_url` and any recorded `blurb`, `attention_reason`, `hand_checks` and `idea`.
-The optional `idea` object holds `text` and a `related` array of `handle` and
+Linked `concerns` include the current hand-in state. The first page after a
+saved sequence includes `handin_reviews`, mapping packet hand-in IDs reviewed
+since that point to their outcomes. Apply those outcomes to cached entries
+even when the page contains no new merge. The optional `idea` object holds `text` and a `related` array of `handle` and
 `pr_url` pairs. Older clients ignore the field. Leave historical events unchanged.
 
 While the view is open, refresh visible projects independently. Save entries
@@ -3679,7 +3695,7 @@ shape-manipulator/
     store.py           # event log: append, read by cursor, transactions
     projector.py       # event -> index updates; full replay
     core.py            # the handles as plain functions, with role checks
-    implementer_tools.py # temporary hand-off keys and local inbox adapter
+    implementer_tools.py # temporary hand-off keys and local hand-in adapter
     mcp_server.py      # thin MCP layer over core.py
     dispatch.py        # dispatcher
     harvest.py         # harvester

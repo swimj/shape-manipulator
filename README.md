@@ -169,7 +169,7 @@ when the first turn finishes or fails. The unattended limit defaults to 30
 minutes and ends when you join.
 The checkout stays at its opening commit. Codex can look up current sm records,
 including ones you didn't name, while `sm serve` is running. It can read hand-in
-text and attachment metadata. To send a brief to the chief's inbox, ask for a hand-in.
+text and attachment metadata. Ask the thread to submit a hand-in for review with the chief.
 
 To inspect a rendered page, [set up the app browser](docs/research-browser.md)
 and ask the chief to look at the deployed app in an interactive thread. Use
@@ -429,13 +429,23 @@ has its own total, such as `default · gpt-6.3-astra/high`. Answers that need no
 and all post-merge questions contribute tokens but don't count as rework. A missing model or effort appears
 as `unverified`. Add `--json` for packet-level data and totals.
 
-### Findings from a hand-off
+### Hand-ins
+
+**Hand-ins** are briefs you can accept, dismiss or file as references with the
+chief. The Mac **Inbox** is the feed of notices across projects. You can also
+accept or dismiss a pending hand-in there.
+
+When a PR merges, sm checks the result against the brief and your guidance.
+Each missed requirement, reported acceptance failure or consequential choice
+gets one hand-in. If the implementer already sent one about it, sm links that
+brief and keeps your decision. Otherwise sm files a brief with the packet,
+PR and explanation. Only acceptance creates intake. Manual checks and optional
+ideas stay in Merges.
 
 An unattended Codex hand-off can check for related intake, packets and open
-questions and send up to three briefs to your Inbox across its runs. Look for
-the source packet and its PR in Inbox or `sm status`. Review the brief with Chief.
-Only accepting it creates intake. Manual checks stay in the PR description,
-and questions that block the work still wait for your answer.
+questions and submit up to three hand-ins across its runs. Briefs sm files at
+merge are separate from that limit. Look for the source packet and its PR in
+the Mac Inbox or `sm status`. Questions that block the work still wait for your answer.
 
 ### Hand a thread’s findings to the chief
 
@@ -454,7 +464,7 @@ cp skills/hand-to-sm/SKILL.md "${CODEX_HOME:-$HOME/.codex}/skills/hand-to-sm/"
 
 In a new thread, say “hand this to the sm chief for my-project”, use `/hand-to-sm`
 in Claude Code, or mention `$hand-to-sm` in Codex. The agent writes a self-contained
-brief and returns its inbox ID. Scripts can submit the same way.
+brief and returns its hand-in ID. Scripts can submit the same way.
 
 ```sh
 sm -i my-project handoff --summary "Explain the delayed feed refresh" \
@@ -658,8 +668,7 @@ When a check fails on a hand-off PR after the agent finishes, sm waits for the
 remaining checks and sends the failures and available logs to the original Codex
 thread. The agent fixes problems caused by its PR and pushes to the same branch.
 A review PR stays open for you. On an auto PR the agent merges after checks pass.
-For an unrelated failure, the agent looks for existing work and sends a brief to
-your Inbox if it finds none. An uncertain diagnosis leaves the PR alone.
+For an unrelated failure, the agent looks for existing work and submits a hand-in if it finds none. An uncertain diagnosis leaves the PR alone.
 
 **Work** and `sm status` show failures, queued and running fixes and the diagnosis.
 Attached work, threads you joined and PRs without a resumable Codex hand-off show
@@ -759,8 +768,8 @@ Chief, Inbox, Merges and Project Settings work independently of the snapshot, ev
 
 Open **Merges** (⌘5) for a daily list of what landed across **All projects** on this
 host or just the **Current project**. Read down to **New since your last visit**.
-Each merge shows what you can do now and flags anything that needs your attention
-at the top. When Codex has a suggestion, an **Idea** appears below the blurb.
+Each merge shows what you can do now. At the top, each concern shows its
+reason and the linked hand-in’s current review state. When Codex has a suggestion, an **Idea** appears below the blurb.
 Click a handle there to open its pull request. Older entries use their
 one-sentence summary. Click a merge to open
 the packet in its project. If it has aged out of Work, you can still read the saved

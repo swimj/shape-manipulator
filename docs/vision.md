@@ -69,7 +69,7 @@ Intake is the write path and shaping is compaction; the reader is the agentic co
 
 ### Approval governs implementation
 
-Only approved packets and Justin’s guidance authorize changes to a codeline. An implementer can check intake, packets and open questions to avoid submitting a duplicate finding. Its brief waits in the inbox until Justin reviews it. Acceptance creates intake that still needs shaping and approval.
+Only approved packets and Justin’s guidance authorize changes to a codeline. An implementer can check intake, packets and open questions to avoid submitting a duplicate finding. The brief waits in Hand-ins alongside concerns from merge review. The Mac Inbox shows notices across projects, including pending hand-ins. Acceptance creates intake that still needs shaping and approval.
 
 ### Compaction policy is delegation timing
 
