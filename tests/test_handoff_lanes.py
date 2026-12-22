@@ -10,12 +10,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, config, dispatch, upgrade, upgrade_pending
+from shape_manipulator import agents, cli, codex_app, config, dispatch, restack, upgrade, upgrade_pending
+from shape_manipulator.core import holds_handoff_lane
 from shape_manipulator.overview import snapshot
 
 from test_dispatch_harvest import (
     CHIEF, SHAPER, FakeGh, app_world, approve, ask_format, git, propose, queue_answer, work_on, world,
 )
+from test_restack import StackGitHub, commit_file, open_handoff
 
 
 @pytest.mark.parametrize("invalid", [True, False, "2", 2.0, 0, -1])
@@ -154,7 +156,7 @@ def test_dispatch_fills_review_lanes_and_steers_each_turn(lanes, monkeypatch):
     assert store.verify() == []
 
 
-def test_parallel_reply_and_conflict_claims_precede_urgent_go(lanes):
+def test_conflict_claim_is_independent_of_reply_feedback_and_approval_order(lanes):
     cfg, core, home, _ = lanes
     store, gh = core.store, FakeGh()
     a, b = approve(core), approve(core)
@@ -166,9 +168,13 @@ def test_parallel_reply_and_conflict_claims_precede_urgent_go(lanes):
     store.append("pr_opened", actor="dispatcher", subject=conflict, payload={"branch": "feature"})
     store.append("pr_restack_pending", actor="harvester", subject=conflict,
                  payload={"job": {"stage": "conflict", "base_branch": "main"}})
+    feedback = approve(core)
+    store.append("pr_opened", actor="dispatcher", subject=feedback, payload={"branch": "feedback"})
+    store.append("pr_feedback_requested", actor="human:chief", subject=feedback,
+                 payload={"job": {"stage": "queued", "kind": "feedback"}})
     urgent = approve(core, urgent=True)
     active, attempted = set(), set()
-    for pid in (b, a, conflict):
+    for pid in (conflict, b, a, feedback):
         claim = dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted)
         assert claim.packet["id"] == pid
         active.add(pid)
@@ -177,6 +183,71 @@ def test_parallel_reply_and_conflict_claims_precede_urgent_go(lanes):
     assert dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted) is None
     store.append("run_blocked", actor="dispatcher", subject=a)
     assert dispatch._claim_next(cfg, store, home, "dispatcher", active, attempted).packet["id"] == urgent
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_three_conflicts_run_beside_full_lanes_and_refill_independently(lanes, count, monkeypatch):
+    cfg, core, home, repo = lanes
+    cfg.policy["handoff_lanes"] = count
+    (home / "config.toml").write_text(config.render(cfg))
+    store, gh = core.store, StackGitHub(repo)
+    conflicts = [open_handoff((cfg, core, home, gh), f"topic-{i}", file="shared") for i in range(4)]
+    commit_file(repo, "shared", "new base")
+    git("push", "origin", "main", cwd=repo)
+    handoffs = [approve(core) for _ in range(count)]
+    waiting = approve(core)
+    started = {pid: Event() for pid in [*handoffs, waiting, *conflicts]}
+    finish = {pid: Event() for pid in started}
+
+    def hold(plan):
+        pid = plan.subject
+        assert not started[pid].is_set()
+        started[pid].set()
+        assert finish[pid].wait(30)
+        return agents.RunResult(plan.run_id, 0, "Done", 1)
+
+    def resolve(plan, **kwargs):
+        pid = plan.subject
+        assert pid in conflicts and not holds_handoff_lane(store, pid)
+        assert core._packet(pid)["restack_job"]["stage"] == "agent"
+        for lock in (f"thread-{pid}", f"implementer-{pid}"):
+            with pytest.raises(agents.LockBusy), agents.locked(home, lock):
+                pass
+        plan.reply.before_send()
+        return hold(plan)
+
+    monkeypatch.setattr(codex_app, "latest_completed_turn", lambda *args: "kickoff")
+    monkeypatch.setattr(agents, "execute_app_thread", resolve)
+    with ThreadPoolExecutor(1) as pool:
+        dispatcher = pool.submit(dispatch.dispatch_once, cfg, store, home, cmd=gh,
+                                 run_agent=lambda _, plan: hold(plan), drain=True)
+        try:
+            assert all(started[pid].wait(10) for pid in handoffs)
+            for pid in conflicts:
+                note = restack.request_rebase(cfg, store, home, pid, "human:chief", cmd=gh)
+            assert "conflict limit reached (3 at once)" in note
+            assert all(started[pid].wait(10) for pid in conflicts[:3])
+            fourth = conflicts[-1]
+            assert not started[fourth].is_set() and not started[waiting].is_set()
+            assert core.packet_get(CHIEF, fourth)["restack_note"] == note
+            assert note in cli.board(cfg, store, home)
+            assert next(p for p in snapshot(cfg)["packets"] if p["id"] == fourth)["restack_note"] == note
+            assert dispatch._free_lanes(store, count) == 0
+
+            finish[conflicts[1]].set()
+            assert started[fourth].wait(10) and not started[waiting].is_set()
+            assert "Agent is resolving" in core._packet(fourth)["restack_note"]
+            assert core._packet(conflicts[1])["restack_job"]["stage"] == "verify"
+            assert all(core._packet(pid)["state"] == "running" for pid in handoffs)
+            finish[handoffs[0]].set()
+            assert started[waiting].wait(10)
+            assert all(core._packet(pid)["restack_job"]["stage"] == "agent"
+                       for pid in conflicts if pid != conflicts[1])
+        finally:
+            for signal in finish.values():
+                signal.set()
+        dispatcher.result(timeout=15)
+    assert store.verify() == []
 
 
 def test_restart_reconciles_all_interrupted_kickoffs(lanes, monkeypatch):

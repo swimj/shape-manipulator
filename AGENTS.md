@@ -875,7 +875,9 @@ Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 bef
 to `auto` or in the same batch. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
-replies in reply order, then open PR feedback and rebase conflicts, then eligible approvals in urgent-first queue order.
+replies in reply order, then open PR feedback, then eligible approvals in urgent-first queue order.
+Dispatch rebase conflicts independently, up to three at once per instance. A review
+conflict uses no lane. An auto PR keeps its existing lane.
 The queue starts in go order. Among ordinary hand-offs, the child of a parent with a run start,
 open PR or merge comes first as soon as it is eligible. Competing chains use the parents’
 queue positions. Status, Work and `packet_prioritize` show waiting children in their expected
@@ -931,6 +933,8 @@ each step live and each merged handle with its PR URL. A timeout names the packe
 The harvest lock wait is limited to two minutes and each git or gh call to three minutes.
 If only the retargeted child remains, the command explains that it can be merged normally.
 Selecting a merged packet reports its merge.
+On a rebase conflict, stop, release the locks, wake dispatch and tell Justin to rerun
+`merge-stack` with the affected handle once the conflict is resolved.
 
 The harvester runs every 60 seconds by default. Each instance can set
 `policy.harvest_interval_seconds` to a whole number of at least 30.
@@ -938,8 +942,11 @@ After a harvest pass records merges, it checks the other open, unjoined hand-off
 conflicts under either merge policy. Unknown mergeability carries over to the next pass.
 The chief’s `pr_rebase(id)` and `sm rebase <handle>` also bring a cleanly mergeable PR up to
 date on request. Ordinary PRs use their current base. A mechanical rebase in the packet
-worktree uses a SHA-pinned lease on its recorded branch. A real conflict queues the original
-Codex thread for a hand-off lane to resolve it and push with that lease. Harvest verifies
+worktree uses a SHA-pinned lease on its recorded branch. A real conflict wakes dispatch
+to resume the original Codex thread and push with that lease. Claim under the harvester lock.
+Count unjoined conflict jobs at stage `agent` through reconnects. Keep the packet locks,
+check the saved client message ID before delivery and never resend an ambiguous request.
+Retry with a delay while other work runs. Honor pending upgrades at claim and before sending. Harvest verifies
 the head and target and delivers the PR comment. The turn follows the run’s merge policy.
 
 Justin can ask about, check or revise an open Codex hand-off PR through the chief or
@@ -1217,7 +1224,7 @@ Cut a release once Justin gives the go.
 4. Justin upgrades live installs and the laptop app himself.
 
 `sm upgrade` marks every managed instance as upgrade pending before reinstalling. Each
-dispatcher finishes all its active runs and leaves new packets and blocked-run replies for the
+dispatcher finishes its active runs and leaves new packets, replies and PR turns for the
 new release. `sm upgrade --finish` polls all unfinished instances each round. As soon as
 an instance's LaunchAgents are refreshed and all six role locks are free, it restarts the
 server under those locks, clears that instance's mark and kicks its dispatcher.

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import (
-    command_log, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons, project_context, replies,
+    command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons, project_context, replies,
 )
 from .chief_events import APP_ACTION_BY_EVENT
 from .config import DEFAULT_POLICY, ROLES, Config, LockBusy, load_for_server, packet_route_name
@@ -38,7 +38,8 @@ DIRECTION_INDEX_LINE = f"- [Direction]({DIRECTION_PAGE})\n"
 IN_FLIGHT_STATES = ("approved", "queued", "running", "pr_open")
 STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
     state IN ('running', 'merge_blocked') OR
-    (state = 'pr_open' AND (merge_policy = 'auto' OR json_extract(restack_job,'$.stage') = 'agent')))"""
+    (state = 'pr_open' AND (merge_policy = 'auto' OR
+        (json_extract(restack_job,'$.kind') = 'feedback' AND json_extract(restack_job,'$.stage') = 'agent'))))"""
 HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
     (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
@@ -563,6 +564,8 @@ class Core:
         p = _row(self.store.query_one(f"SELECT {fields} FROM packets p WHERE id = ? OR handle = ?", (ref, ref.lower())))
         if p is None:
             raise HandleError(f"no packet with id or handle {ref!r}")
+        if not current:
+            p["restack_note"] = conflicts.restack_note(self.store.query, p)
         if seen_through is not None:
             _require(p["updated_seq"] <= seen_through, f"Packet {p['handle']} has changed. Refresh and review it again.")
         return p
@@ -659,10 +662,11 @@ class Core:
         keys = (
             "id", "handle", "title", "size", "state", "execution", "urgent", "item_ids", "pr_url",
             "decision_note", "review_note", "revised_seq", "revision_kept_go", "failure", "worktree", "supersedes", "builds_on",
-            "implementer", "model", "reasoning_effort", "service_tier", "restack_note",
+            "implementer", "model", "reasoning_effort", "service_tier",
             "feedback_question", "feedback_outcome", "feedback_reply",
         )
-        return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p)}
+        return {**{k: p.get(k) for k in keys}, "route": self._route(p), "feedback_stage": feedback_stage(p),
+                "restack_note": conflicts.restack_note(self.store.query, p)}
 
     def _compact_packet(self, p: dict) -> dict:
         keys = ("id", "handle", "title", "state", "size", "execution", "revision_kept_go")

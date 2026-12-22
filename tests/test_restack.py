@@ -5,13 +5,16 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from shape_manipulator import agents, cli, codex_app, restack
+from shape_manipulator import agents, cli, codex_app, dispatch, launchd, restack, upgrade_pending
 from shape_manipulator.agents import RunResult
 from shape_manipulator.core import HandleError, blocked_without_tension, holds_handoff_lane
 from shape_manipulator.dispatch import CommandError, dispatch_once, next_packet, run_cmd
@@ -548,7 +551,14 @@ def open_handoff(handoffs, name, file=None, *, thread=True):
 
 
 @pytest.mark.parametrize("case", ["stack", "review", "auto", "missing push", "join before harvest"])
-def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, monkeypatch):
+def test_conflict_uses_original_thread_without_taking_a_lane(case, request, handoffs, monkeypatch):
+    wakes = []
+
+    def kick(home):
+        with agents.locked(home, "harvester"):
+            wakes.append(home)
+
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
     if case == "stack":
         cfg, core, home, gh, root, child = request.getfixturevalue("stack")
         p = core._packet(child)
@@ -564,17 +574,18 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
         commit_file(gh.repo, "child", "base update")
         git("push", "origin", "main", cwd=gh.repo)
         note = core.pr_rebase(CHIEF, child)["note"]
-        assert "waiting for a hand-off lane" in note
+        assert "agent about to start" in note
         assert "already pending" in core.pr_rebase(CHIEF, p["handle"])["note"]
         assert len(core.store.events(kinds=["pr_rebase_requested"])) == 1
+    assert wakes == [home]
     assert core._packet(child)["restack_job"]["stage"] == "conflict"
     wt = Path(p["worktree"])
     assert git("rev-parse", "HEAD", cwd=wt).strip() == old and not git("status", "--porcelain", cwd=wt)
-    other = approve(core)
-    core.store.append("run_started", actor="dispatcher", subject=other)
-    assert dispatch_once(cfg, core.store, home, cmd=gh) == "nothing to dispatch"
-    core.store.append("run_failed", actor="dispatcher", subject=other)
-    approve(core)
+    if case != "auto":
+        other = approve(core)
+        core.store.append("run_started", actor="dispatcher", subject=other)
+    waiting = approve(core)
+    assert next_packet(core.store) is None
     methods = []
     server = Mock(spec=codex_app.AppServer)
 
@@ -597,7 +608,11 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
                              for turn in ("latest", "first")]}
         assert method == "turn/start"
         assert "outputSchema" not in params
-        assert holds_handoff_lane(core.store, child) and next_packet(core.store) is None
+        assert holds_handoff_lane(core.store, child) == (case == "auto")
+        assert next_packet(core.store) is None
+        if case != "auto":
+            core.store.append("run_failed", actor="dispatcher", subject=other)
+            assert next_packet(core.store)["id"] == waiting
         job = core._packet(child)["restack_job"]
         message = params["input"][0]["text"]
         assert job["base_commit"] in message and job["old_base"] in message
@@ -626,6 +641,7 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
     server.next_message.return_value = {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}
     monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
     assert "waiting to verify" in dispatch_once(cfg, core.store, home, cmd=gh)
+    assert holds_handoff_lane(core.store, child) == (case == "auto")
     assert "thread/unarchive" in methods and methods.count("thread/resume") == methods.count("turn/start") == 1
     if case == "auto":
         def delayed(argv, **kwargs):
@@ -651,12 +667,186 @@ def test_conflict_uses_original_thread_and_the_lane(case, request, handoffs, mon
         assert (core._packet(child)["state"] == "merged") == (case == "auto")
     assert not any(call[:2] == ["git", "push"] and f"--force-with-lease=refs/heads/{p['branch']}:{old}" in call
                    for call in gh.calls)
+    assert wakes == ([home, home] if case == "auto" else [home])
     assert core.store.verify() == []
+
+
+@pytest.fixture
+def pending_conflict(handoffs):
+    cfg, core, home, gh = handoffs
+    pid = open_handoff(handoffs, "topic")
+    commit_file(gh.repo, "topic", "new base")
+    git("push", "origin", "main", cwd=gh.repo)
+    core.pr_rebase(CHIEF, pid)
+    return cfg, core, home, gh, pid
+
+
+@pytest.mark.parametrize("case", ["dispatcher crash", "lost ack", "missing receipt", "upgrade before send"])
+def test_conflict_recovers_one_request_across_restart_and_upgrade(pending_conflict, case, monkeypatch):
+    cfg, core, home, gh, pid = pending_conflict
+    store = core.store
+    run = partial(dispatch_once, cfg, store, home, cmd=gh)
+    job = core._packet(pid)["restack_job"]
+    history = [{"id": "kickoff", "status": "completed", "itemsView": "full", "items": []}]
+    server = Mock(spec=codex_app.AppServer)
+    starts, marks = [], []
+
+    def rpc(method, params, **kwargs):
+        if params.get("ephemeral"):
+            return {"model": "codex", "reasoningEffort": "high", "serviceTier": "default"}
+        if method == "thread/list":
+            return {"data": []}
+        if method == "thread/archive":
+            return {}
+        if method == "thread/resume":
+            return {"thread": {"id": params["threadId"]}}
+        if method == "thread/read":
+            return {"thread": {"turns": history}}
+        if method == "thread/turns/list":
+            if case == "upgrade before send" and not marks:
+                marks.append(upgrade_pending.mark(home))
+            return {"data": history}
+        assert method == "turn/start"
+        starts.append(params["clientUserMessageId"])
+        assert starts == [job["run_id"]]
+        assert core._packet(pid)["restack_job"]["sending"]
+        if case != "missing receipt":
+            history[:] = [{"id": "resolution", "status": "completed", "itemsView": "full",
+                           "items": [{"type": "userMessage", "clientId": starts[0]}]}]
+        if case == "dispatcher crash":
+            raise RuntimeError("dispatcher crashed")
+        raise codex_app.AppServerDisconnected("lost acknowledgement")
+
+    server.request.side_effect = rpc
+    monkeypatch.setattr(codex_app, "AppServer", lambda *a, **kw: server)
+    if case == "upgrade before send":
+        assert run() == upgrade_pending.PAUSED and not starts
+        assert not core._packet(pid)["restack_job"].get("sending")
+        marks[0].unlink()
+    if case == "dispatcher crash":
+        with pytest.raises(RuntimeError, match="dispatcher crashed"):
+            run()
+    else:
+        assert "reconnect" in run()
+    claim = core._packet(pid)["restack_job"]
+    assert claim["stage"] == "agent" and claim["previous_turn"] == "kickoff"
+    mark = upgrade_pending.mark(home)
+    store.rebuild_index()
+    assert run() == upgrade_pending.PAUSED
+    assert core._packet(pid)["restack_job"] == claim
+    mark.unlink()
+    if case == "missing receipt":
+        assert "Could not confirm delivery" in run()
+        assert core._packet(pid)["restack_attention"]
+    else:
+        assert "waiting to verify" in run()
+        assert core._packet(pid)["restack_job"]["run_id"] == job["run_id"]
+    assert starts == [job["run_id"]] and store.verify() == []
+
+
+def test_conflict_reconnects_while_a_handoff_is_still_running(pending_conflict, monkeypatch):
+    cfg, core, home, gh, pid = pending_conflict
+    other = approve(core)
+    started, finish, recovered = Event(), Event(), Event()
+    receipts = []
+    monkeypatch.setattr(codex_app, "latest_completed_turn", lambda *a: "kickoff")
+    monkeypatch.setattr(dispatch, "CONFLICT_RETRY_SECONDS", 1)
+    monkeypatch.setattr(restack.implementer, "resume_settings", lambda *a: {})
+
+    def handoff(_, plan):
+        assert plan.subject == other
+        started.set()
+        assert finish.wait(15)
+        return RunResult(plan.run_id, 0, "Question?", 1)
+
+    def resolve(plan, **kwargs):
+        assert started.wait(10)
+        assert core._packet(other)["state"] == "running" and not finish.is_set()
+        receipts.append((plan.reply.client_id, plan.reply.blocked_turn_id))
+        if len(receipts) == 1:
+            plan.reply.before_send()
+            raise codex_app.AppServerDisconnected("mid-turn")
+        assert receipts[0] == receipts[1]
+        recovered.set()
+        return RunResult(plan.run_id, 0, "Pushed", 1, turn_id="resolution")
+
+    monkeypatch.setattr(agents, "execute_app_thread", resolve)
+    with ThreadPoolExecutor(1) as pool:
+        worker = pool.submit(dispatch_once, cfg, core.store, home, cmd=gh, run_agent=handoff, drain=True)
+        try:
+            assert recovered.wait(10)
+        finally:
+            finish.set()
+        worker.result(timeout=10)
+    assert len(receipts) == 2 and core._packet(pid)["restack_job"]["stage"] == "verify"
+    assert core.store.verify() == []
+
+
+def test_conflict_waits_for_harvest_and_backs_off_on_a_busy_worker(pending_conflict, monkeypatch):
+    cfg, core, home, gh, pid = pending_conflict
+    store = core.store
+    with agents.locked(home, "harvester"):
+        assert dispatch_once(cfg, store, home, cmd=gh) == "nothing to dispatch"
+        assert core._packet(pid)["restack_job"]["stage"] == "conflict"
+    clock = SimpleNamespace(now=0)
+    clock.monotonic = lambda: clock.now
+    attempts = []
+    resolve = restack.Restack.resolve
+
+    def record(*args):
+        attempts.append(clock.now)
+        assert len(attempts) <= 3
+        return resolve(*args)
+
+    def sleep(seconds):
+        clock.now += seconds
+        if len(attempts) == 3:
+            clock.mark = upgrade_pending.mark(home)
+
+    clock.sleep = sleep
+    monkeypatch.setattr(dispatch, "time", clock)
+    monkeypatch.setattr(restack.Restack, "resolve", record)
+    with agents.locked(home, f"implementer-{pid}"):
+        assert dispatch_once(cfg, store, home, cmd=gh, drain=True) == upgrade_pending.PAUSED
+    assert attempts == [0, dispatch.CONFLICT_RETRY_SECONDS, 3 * dispatch.CONFLICT_RETRY_SECONDS]
+    assert core._packet(pid)["restack_job"]["stage"] == "agent"
+    clock.mark.unlink()
+
+    # Joining between attempts ends unattended recovery. No review lane
+    # changed hands, so the join shouldn't kick dispatch for this approval.
+    waiting = approve(core)
+    wakes = []
+    monkeypatch.setattr(launchd, "kick_dispatcher", wakes.append)
+    monkeypatch.setattr(cli.os, "chdir", lambda path: None)
+    monkeypatch.setattr(cli, "_interactive", lambda argv, **kwargs: 0)
+    assert cli.main(["attach", pid]) == 0
+    assert core._packet(pid)["joined"] and not wakes
+    assert dispatch._claim_next(cfg, store, home, "dispatcher", (), ()).packet["id"] == waiting
+
+
+def test_conflict_refuses_a_push_after_the_lease_was_pinned(pending_conflict):
+    cfg, core, home, gh, pid = pending_conflict
+    p = core._packet(pid)
+    lease = p["restack_job"]["lease"]
+    ref = "refs/heads/" + p["branch"]
+    git("push", f"--force-with-lease={ref}:{lease}", "origin", f"main:{ref}", cwd=gh.repo)
+    assert "differs from the recorded lease" in dispatch_once(cfg, core.store, home, cmd=gh)
+    assert gh.head(p["branch"]) == gh.head("main") != lease
+    assert core._packet(pid)["restack_attention"] and not core._packet(pid)["restack_job"].get("sending")
 
 
 @pytest.mark.parametrize("stop", ["", "conflict", "failed check"])
 def test_merge_stack_orders_real_squashes_and_stops(stack, stop, monkeypatch, capsys):
     cfg, core, home, gh, root, child = stack
+    wakes = []
+
+    def kick(instance):
+        with (agents.locked(instance, "merge-stack"), agents.locked(instance, "harvester"),
+              agents.locked(instance, f"thread-{child}"), agents.locked(instance, f"join-{child}"),
+              agents.locked(instance, f"implementer-{child}")):
+            wakes.append(instance)
+
+    monkeypatch.setattr(launchd, "kick_dispatcher", kick)
     if stop == "conflict":
         advance(core, root, conflict=True)
     elif stop == "failed check":
@@ -679,6 +869,7 @@ def test_merge_stack_orders_real_squashes_and_stops(stack, stop, monkeypatch, ca
 
     monkeypatch.setattr("shape_manipulator.merge_stack.merge_stack", partial(merge_stack, cmd=run, interval=0))
     assert cli.main(["merge-stack", child_handle]) == (2 if stop else 0)
+    assert wakes == ([home] if stop == "conflict" else [])
     lines = buffer.getvalue().decode().splitlines()
     assert lines[:2] == [f"{handle}: checking PR…" for handle in (parent_handle, child_handle)]
     for handle, pr in zip((parent_handle, child_handle), gh.prs):
@@ -690,6 +881,9 @@ def test_merge_stack_orders_real_squashes_and_stops(stack, stop, monkeypatch, ca
         error = capsys.readouterr().err
         assert f"Stopped at {child_handle}:" in error
         assert ("Restack conflict" if stop == "conflict" else "CI reported FAILURE") in error
+        if stop == "conflict":
+            assert "agent about to start" in error
+            assert f"Rerun sm merge-stack {child_handle} once the conflict is resolved" in error
     else:
         assert lines[-1] == f"Stack complete · {parent_handle}, {child_handle}"
     merges = [argv[3] for argv in gh.calls if argv[:3] == ["gh", "pr", "merge"]]
