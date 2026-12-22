@@ -403,6 +403,8 @@ The shaper can choose a route for hand-offs and attached work, including items
 labelled `attached`. Ask the chief to change the route or pin a model or effort
 before or at go. Switching to attached at go keeps the choice unless you override it.
 An attached packet uses the same settings for its plan and your first `sm attach`.
+If the terminal fails to open and sm says the plan is still waiting, retry
+with the join command in **Needs you**. The retry uses the planning settings.
 When you rejoin, Codex keeps the thread’s own settings, including changes you made
 with `/model`. Work shows the settings used for planning.
 
