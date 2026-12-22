@@ -155,18 +155,33 @@ def _project(name: str, view: str, query: dict[str, str]) -> Response:
         data = _read(cfg, home, view, query)
         if data is None:
             return _error(404, "not_found")
-        # Public projections omit private fields. Also mask credentials copied into
-        # otherwise public text (for example a command in the run activity tail).
-        private = [*cfg.tokens.values(), *(os.environ.get(key) for key in (
-            "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"))]
-        secrets = sorted((json.dumps(s, ensure_ascii=False)[1:-1].encode() for s in private if s),
-                         key=len, reverse=True)
-        body = inspection.redact_pr(secrets, JSONResponse(data).body)
-        return Response(body, media_type="application/json", headers=NO_STORE)
+        return JSONResponse(_public(data, cfg), headers=NO_STORE)
     except BadQuery:
         return _error(400, "invalid_parameters")
     except (Exception, SystemExit):
         return _error(503, "project_unavailable")
+
+
+def _public(data: dict, cfg: config.Config) -> dict:
+    # Also protect credentials pasted into public text such as a wiki page or
+    # activity entry. JSON escaping would hide word boundaries and whitespace.
+    secrets = inspection.pr_secrets(cfg)
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                "CODEX_API_KEY", "OPENAI_API_KEY"):
+        if value := os.environ.get(key):
+            secrets.append(value.encode())
+    secrets.sort(key=len, reverse=True)
+
+    def clean(value):
+        if isinstance(value, str):
+            return inspection.redact_pr(secrets, value.encode()).decode()
+        if isinstance(value, dict):
+            return {clean(k): clean(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [clean(v) for v in value]
+        return value
+
+    return clean(data)
 
 
 async def _pair(request: Request, store: ClientStore) -> Response:
@@ -312,6 +327,9 @@ def healthy(bind: Settings) -> bool:
         with closing(HTTPConnection(bind.host, bind.port, timeout=3)) as conn:
             conn.request("GET", "/v1/health")
             response = conn.getresponse()
-            return response.status == 200 and json.loads(response.read(1024)) == {"service": "sm-client", "version": 1}
+            if response.status != 200:
+                return False
+            data = json.loads(response.read(1024))
+            return isinstance(data, dict) and data.get("service") == "sm-client" and data.get("version") == 1
     except (OSError, ValueError, HTTPException):
         return False

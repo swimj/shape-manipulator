@@ -150,7 +150,7 @@ def test_catalogs_and_redaction(mini, monkeypatch, capsys):
     monkeypatch.setenv("OPENAI_API_KEY", "private-value")
     with closing(Store(cfg.db_path)) as store:
         store.append("page_written", actor="compactor", subject="index.md", payload={
-            "content": f"content {cfg.tokens['chief']} {key} private-value sm-device.dontreturnme",
+            "content": f"content {cfg.tokens['chief']} private-value sm-device.dontreturnme\n{key}\nBearer\texample",
             "source_seqs": [1]})
     monkeypatch.setattr(implementer, "read_catalog", lambda *a: ([], {"model": "test"}))
     monkeypatch.setattr(type(research.FLOW), "models", lambda *a: {})
@@ -160,7 +160,8 @@ def test_catalogs_and_redaction(mini, monkeypatch, capsys):
             response = client.get(f"projects/alpha/settings/{path}")
             assert response.json() == json.loads(command(capsys, "-i", "alpha", "config", "--json", "--catalog", *args))
         response = client.get("projects/alpha/wiki")
-        assert response.json()["wiki"][0]["content"] == "content " + " ".join(["[redacted]"] * 4)
+        assert response.json()["wiki"][0]["content"] == (
+            "content [redacted] [redacted] [redacted]\n[redacted]\nBearer\t[redacted]")
 
 
 def test_pair_once_expiry_boundaries_and_logs(mini, tmp_path, capsys, monkeypatch):
