@@ -29,7 +29,7 @@ the launcher under `$SM_ROOT/.client/`. Its default log is
 the configured loopback port and the plist path printed by the installer.
 Reinstall after changing the Python or tool paths. `sm upgrade --finish`
 refreshes the installed job once, independently of per-project role locks.
-Device hashes and update history stay in place. See the
+Device hashes, grants, request receipts and update history stay in place. See the
 [private HTTPS setup](../../README.md#private-client-service) for Serve and device access.
 
 ### Project jobs

@@ -502,8 +502,11 @@ src/shape_manipulator/
   chief_pages.py         # chief MCP pages and frozen oversized digests
   read_limits.py         # response budgets
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
-  client_service.py      # mini-wide native HTTP reads, device exchange and SSE
-  client_store.py        # device hashes and bounded update history outside project logs
+  client_service.py      # mini-wide HTTP API, device exchange and SSE
+  client_store.py        # device grants, request bindings and bounded update history
+  client_writes.py       # typed decisions and hand-in reviews with transactional receipts
+  client_settings.py     # recoverable file saves and restart outcomes
+  app_actions.py         # shared SSH and client-service action mapping
   cli.py                 # the `sm` command
   settings_view.py       # public config rows and timing notes shared with sm config help
   settings_batch.py      # public batch parsing and validation under the config lock
@@ -910,10 +913,25 @@ Bind only 127.0.0.1. Allow just the loopback authority and the configured
 Tailscale Serve hostname. Reject browser origins. Neither Tailscale headers
 nor agent tokens grant device access. Keep device management local to the
 mini. Only Justin creates a one-use code with `sm client pair NAME`, lists
-devices or revokes an ID. Keep codes and tokens out of arguments, URLs,
+devices with `sm client devices`, changes grants or revokes an ID.
+Every device starts read-only. Use `sm client grant-write ID` for all
+projects and `sm client remove-write ID` to keep just read access.
+Go can launch code on the mini. Keep codes and tokens out of arguments, URLs,
 logs, project events and hand-ins. Store only hashes under `$SM_ROOT/.client`.
 
-Reuse the CLI's public projections with exact instance names, read-only
+Follow [confirmed changes](docs/spec.md#confirmed-changes) and
+[retry and recovery](docs/spec.md#retry-and-recovery). Require explicit
+confirmation, full IDs and a fresh request ID for each new action. Recheck
+the live grant at admission under the project writer or settings lock.
+Bind the ID to the device and fingerprint. Replay before checking packet
+sequence, pending review or settings revision. Return 410 after 30 days
+and keep IDs reserved. Never hold a registry lock across project work.
+Share the app calls and `human:app` events. Commit the device receipt with
+the event. Wake workers only after commit. Record the rebase request before
+Git work. Journal the staged file before replacement and the saved outcome
+before any restart. Recovery must never repeat a save or restart.
+
+For reads reuse the CLI's public projections with exact instance names, read-only
 connections and no role cursor changes. Keep project failures local.
 Never expose attachment paths, config files or a generic command endpoint.
 Keep stream positions separate from each project's event sequence. Save
