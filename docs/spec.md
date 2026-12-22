@@ -2142,9 +2142,13 @@ The workspace displays one full-width view. The toolbar and View menu offer Chie
 
 Chief, Inbox, Merges and Project Settings open independently of the first snapshot. The app saves the project list per host for offline navigation. Only live discovery schedules background reads.
 
-Under Application Support/Shape Manipulator/ReadCache (0700), the app atomically replaces separate JSON files (0600) for each SSH host and instance, using the Inbox filename hash. A snapshot includes packet details, backlog and activity. Wiki and public settings have separate files. Each file includes its fetch time. Unreadable files are discarded. Launch and project switches show the last good data immediately while live reads run. Offline views show “Last updated” and put read errors in the label’s help. Failed, cancelled, incomplete and older reads leave the last good data in place. An equal snapshot sequence can still carry fresh run activity.
+Under Application Support/Shape Manipulator/ReadCache (0700), the app atomically replaces separate JSON files (0600) for each SSH host and instance, using the Inbox filename hash. A snapshot includes packet details, backlog and activity. Wiki and public settings have separate files. Each file includes its fetch time. Unreadable files are discarded. Launch and project switches show the last good data immediately while live reads run. Failed, cancelled, incomplete and older reads leave the last good data in place. An equal snapshot sequence can still carry fresh run activity.
 
-Only a successful selected refresh enables packet and queue actions. A switch, connection loss, changed heartbeat or failed read invalidates them. Confirmation rechecks the selected connection and sequence before submitting.
+A saved view shows a quiet “Updated” time with the date for another day. Keep it readable through new activity, wake, network changes and retries. [Normal Wiki](wiki-normal.png) and [Wiki when the mini is unreachable](wiki-unreachable.png) show the same saved pages.
+
+Track SSH contact separately for each host and instance. On the first failed contact start timing with the Mac’s awake clock. On a further failure after three minutes without contact, show “Can’t reach the mini” once alongside the update time. Any successful contact for that project clears it, including a changed heartbeat, a reply rejecting a command or a Chief relay frame. Cancellation, sleep and path changes alone provide no evidence of failure. Keep transport details in hover help or the SSH log. With no saved read, explain a failed load immediately and offer retry. Surface application errors and uncertain writes even with saved data.
+
+Explain unavailable decisions, hand-in reviews, saves and sends beside their controls. A successful contact alone cannot authorize a write. Only a successful selected refresh enables packet and queue actions. A switch, connection loss, changed heartbeat or failed read invalidates them. Confirmation rechecks the selected connection and sequence before submitting.
 
 Refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R, system wake and network path changes supersede the selected refresh and start a fresh request. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
 
@@ -2179,7 +2183,7 @@ complete. Load older merges extends each history without advancing its sequence.
 Use the saved sequence at the start of the visit as the fixed boundary for New.
 The first successful read establishes a baseline. Show the stopping line after
 the oldest new entry and label individual new entries when project visits differ.
-Failed reads keep the saved data and offline timestamp for that project. A mini
+Failed reads keep the saved data and update time for that project. A mini
 without the command leaves recent merges available in Work.
 
 **Inbox** opens on All projects on the current SSH host. Current project narrows
@@ -2242,7 +2246,9 @@ requests and the newest 200 other notices, read and cleared IDs, waiting set,
 first-fetch progress, banner coverage and the latest complete current rows.
 The history limit and local actions cannot remove waiting work. Overlapping reads
 ignore sequences already covered, including dismissed notices. Restore saved work
-offline. Report a failed project's error with Retry and keep its last known items.
+offline. Keep each project’s last known items on failure. Show Retry for a
+failed first read or application error. Keep the last complete fetch time in memory
+and include it when saving the archive.
 Only report all projects clear after discovery and a complete successful read for
 every project, with no waiting work.
 
@@ -2268,7 +2274,8 @@ reason. Send `sm -i <project> handin <id> accept` or `dismiss` once, with a JSON
 string on standard input. An empty string selects the summary or omits the reason.
 Keep this input out of command history. Return the review state and `applied`.
 If another reviewer won, return the existing outcome with `applied: false` and
-append nothing. Disable actions offline and while a request is outstanding.
+append nothing. Require current Inbox and hand-in reads before accepting or
+dismissing. Disable those actions while a request is outstanding.
 Keep loaded text and drafts in memory. On a lost reply report uncertainty and
 retry only reads. Refresh the project after a decision, allowing an older poll
 to finish first. Remove handled rows on the next complete read and show the
@@ -2368,7 +2375,7 @@ as edit validation. The optional `models` map lists public IDs with `reasoning_e
 `default_effort` when available and `service_tier` when Codex lists tiers. For missing
 pins an ephemeral thread can supply public `defaults` without a turn or config write.
 The app reuses the result across settings reloads in that view. An older mini or a
-failed catalog read leaves text entry available with a notice and a retry button.
+failed catalog read leaves text entry available with a note in the editor and a retry button in Settings.
 When a model has no tier metadata, its tier accepts text under the CLI's syntax check.
 
 The role rows carry the role name, supported agents and defaults. Switching agents
@@ -2491,7 +2498,7 @@ The More menu offers **Start a new conversation** while stopped or connected.
 Confirmation warns that an active turn will end and pending permissions will be
 denied. For a live session the app sends `stop` and waits for `ended` before
 opening a fresh conversation. Loss of the relay or takeover cancels that launch.
-Offline, the transcript stays scrollable with the last update time. The composer
+During reconnects, the transcript stays scrollable with the same quiet update time. The composer
 stays editable and explains that sending is unavailable.
 
 The Chief composer accepts multiline plain text, files and images. Return sends
@@ -2552,7 +2559,7 @@ Opening a packet by ID selects Work. Switching projects or views and returning r
 
 Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted packets offer Run next to mark a packet urgent. The snapshot omits Run next when the first such packet in queue order is ready, regardless of the hand-off lane count. If it is waiting on a parent, Run next stays available on the approvals behind it so you can interrupt the chain. Urgent approvals show an Urgent marker and always offer Clear urgent. An unjoined hand-off with a recorded open PR offers Rebase PR only when the packet is `merge_blocked`, restacking needs Justin’s attention, or harvest observed a conflict. A pending PR job hides the button. The snapshot reads the optional `pr_conflicting` flag from the packet index. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the page without decision buttons.
 
-Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` on the mini over SSH. App commands include `--seen-through` with the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. The decision runs once in its own SSH process. Rebase PR has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any CLI error.
+Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` on the mini over SSH. App commands include `--seen-through` with the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. The decision runs once in its own SSH process. Rebase PR has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
 
 From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted.
 

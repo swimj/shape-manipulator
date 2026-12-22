@@ -243,7 +243,8 @@ final class ChiefChat: ObservableObject {
     private var stoppedSession: String?
     private var lookup: Task<Void, Never>?
     private let makeProcess: (Connection, [String]) throws -> Process
-    private let connection: Connection
+    let connection: Connection
+    @Published private(set) var connectionFailure: ReadFailure?
     private let defaults: UserDefaults
     private let store: ReadStore?
     private var process: Process?
@@ -401,11 +402,12 @@ final class ChiefChat: ObservableObject {
             do {
                 try Task.checkCancellation()
                 let ssh = try makeProcess(connection, ["--status"])
-                let status = try await SSHRead(kind: "chief-host").run(ssh, timeout: 30) {
+                let status = try await SSHRead(kind: "chief-host", connection: connection).run(ssh, timeout: 30) {
                     try JSONDecoder().decode(Status.self, from: $0)
                 }
                 try Task.checkCancellation()
                 lookup = nil
+                connectionFailure = nil
                 opening = false
                 if status.running {
                     // A just-closed SSH relay can still be draining. Wait for it
@@ -432,6 +434,7 @@ final class ChiefChat: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 opening = false
+                connectionFailure = ReadFailure(error)
                 retryLater()
             }
         }
@@ -507,12 +510,14 @@ final class ChiefChat: ObservableObject {
                 await self.lost(ssh)
             }
         } catch {
+            connectionFailure = ReadFailure(error)
             retryLater()
         }
     }
 
     private func incompatible(_ ssh: Process) {
         guard process === ssh else { return }
+        MiniContact.shared.record(connection, reached: true)
         blocked = true
         detach()
         line("Incompatible chief host protocol. Update the app and sm on the mini.")
@@ -520,6 +525,8 @@ final class ChiefChat: ObservableObject {
 
     private func lost(_ ssh: Process) {
         guard process === ssh else { return }
+        MiniContact.shared.record(connection, reached: false)
+        connectionFailure = ReadFailure(TransportFailure(detail: "Chief relay closed without a reply."))
         retryLater()
     }
 
@@ -574,6 +581,7 @@ final class ChiefChat: ObservableObject {
     }
 
     func detach() {
+        connectionFailure = nil
         if stopping { stoppedSession = session }
         closeRelay()
         visible = false
@@ -623,6 +631,8 @@ final class ChiefChat: ObservableObject {
 
     private func receive(_ event: Event, from ssh: Process, handover: Bool) -> Bool {
         guard process === ssh else { return false }
+        MiniContact.shared.record(connection, reached: true)
+        if connectionFailure != nil { connectionFailure = nil }
         guard event.protocol == nil || event.protocol == Self.protocolVersion,
               event.validPayload(resetting: resetting),
               attached || [.attached, .absent, .error].contains(event.type) else {
@@ -937,7 +947,7 @@ final class ChiefChat: ObservableObject {
         if noConversation { return "No previous conversation" }
         if !running {
             if takenOver { return "Connected elsewhere" }
-            return stoppedSession == nil ? "Disconnected · Open Chief (⌘1) to resume" : "Stopped · Open Chief (⌘1) to resume"
+            return stoppedSession == nil ? "Open Chief (⌘1) to resume" : "Stopped · Open Chief (⌘1) to resume"
         }
         if !ready { return "Connecting…" }
         if uploading { return "Uploading…" }
@@ -1230,6 +1240,7 @@ struct WorkspacePanes<Content: View>: View {
 }
 
 struct ChiefView: View {
+    @ObservedObject private var contact = MiniContact.shared
     @ViewState private var height: CGFloat = .infinity
     @ObservedObject var chat: ChiefChat
     var close: (() -> Void)? = nil
@@ -1241,8 +1252,17 @@ struct ChiefView: View {
                 if close != nil { Text("Chief").font(.headline) }
                 if chat.ready && chat.busy { ProgressView().controlSize(.small) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(chat.stateLabel).foregroundStyle(.secondary)
-                    if !chat.ready, let updated = chat.lastUpdated { OfflineStatus(updated: updated) }
+                    if chat.ready || !chat.running || chat.stopping || chat.lastUpdated == nil {
+                        Text(chat.stateLabel).foregroundStyle(.secondary)
+                    }
+                    if !chat.ready, let updated = chat.lastUpdated {
+                        ReadStatus(updated: updated, unreachable: close == nil && contact.unreachable.contains(chat.connection),
+                                   failure: chat.connectionFailure)
+                    }
+                    if let failure = chat.connectionFailure {
+                        ReadProblem(failure: failure, saved: chat.lastUpdated != nil)
+                        if chat.lastUpdated == nil { Button("Retry") { chat.wake() } }
+                    }
                 }
                 Spacer()
                 if chat.running {

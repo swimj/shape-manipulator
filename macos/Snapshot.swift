@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Combine
 
 enum NoticeClass: String, Codable {
     case needsReply = "needs_reply", update
@@ -509,6 +510,34 @@ struct WorkProblem: Codable, Equatable {
     }
 }
 
+// Only completed SSH attempts count. SuspendingClock advances while the Mac is awake.
+// Require another failure at the threshold so one missed poll can never report an outage.
+@MainActor
+final class MiniContact: ObservableObject {
+    static let shared = MiniContact()
+    private var firstFailure: [Connection: SuspendingClock.Instant] = [:]
+    @Published private(set) var unreachable: Set<Connection> = []
+
+    func record(_ connection: Connection, reached: Bool, at now: SuspendingClock.Instant = .now) {
+        guard !Task.isCancelled else { return }
+        if reached {
+            firstFailure.removeValue(forKey: connection)
+            if unreachable.contains(connection) { unreachable.remove(connection) }
+        } else if let start = firstFailure[connection] {
+            if now - start >= .seconds(180), !unreachable.contains(connection) {
+                unreachable.insert(connection)
+            }
+        } else {
+            firstFailure[connection] = now
+        }
+    }
+}
+
+struct TransportFailure: LocalizedError {
+    let detail: String
+    var errorDescription: String? { detail }
+}
+
 enum ConnectionError: LocalizedError {
     case message(String)
     var errorDescription: String? {
@@ -669,6 +698,7 @@ struct SettingsDraft {
     private(set) var edits: [SettingEdit] = []
     var saving = false
     var failure: String?
+    var failureDetail: String?
 
     init(_ base: InstanceSettings) { self.base = base }
 
@@ -962,7 +992,7 @@ struct Connection: Hashable, Codable {
                             decode: (Data) throws -> T) async throws -> T {
         let ssh = try sshProcess(kind, arguments: arguments, sshConfig: sshConfig, selectedPacket: selectedPacket)
         let logKind = kind == "snapshot" ? ([kind] + arguments + ["-i", instance]).joined(separator: " ") : kind
-        return try await SSHRead(kind: logKind).run(ssh, timeout: timeout, decode: decode)
+        return try await SSHRead(kind: logKind, connection: self).run(ssh, timeout: timeout, decode: decode)
     }
 
     func handin(_ id: String) async throws -> HandinDetail {
@@ -975,7 +1005,7 @@ struct Connection: Hashable, Codable {
 
     func reviewHandin(_ id: String, action: HandinAction, value: String) async throws -> HandinResult {
         let ssh = try sshProcess("handin", arguments: [id, action.rawValue])
-        return try await SSHRead(kind: "handin").run(ssh, timeout: 30, input: JSONEncoder().encode(value)) {
+        return try await SSHRead(kind: "handin", connection: self).run(ssh, timeout: 30, input: JSONEncoder().encode(value)) {
             let result = try JSONDecoder().decode(HandinResult.self, from: $0)
             guard result.state != .pending else { throw ConnectionError.message("Missing review outcome.") }
             return result
@@ -1091,6 +1121,7 @@ struct SSHRead {
     static let remoteMarker = "sm-monitor-remote-start"
     private static let logger = Logger(subsystem: "local.shape-manipulator.monitor", category: "ssh")
     let kind: String
+    var connection: Connection?
     private let id = UUID().uuidString
     private let start = Date()
 
@@ -1164,16 +1195,26 @@ struct SSHRead {
             }
             stderr = lines.filter { $0 != Self.remoteMarker }.joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if timedOut { throw ConnectionError.message("SSH \(kind) timed out (\(phase)).") }
+            try Task.checkCancellation()
+            // A remote rejection or malformed payload still proves contact. A cancelled
+            // request says nothing about the connection that replaced it.
+            let reached = phase == "remote shell reached" ||
+                (!timedOut && process.terminationReason == .exit && process.terminationStatus == 0)
+            if let connection {
+                await MiniContact.shared.record(connection, reached: reached)
+            }
+            if timedOut { throw TransportFailure(detail: "SSH \(kind) timed out (\(phase)).") }
             try Task.checkCancellation()
             if process.terminationReason == .uncaughtSignal {
-                throw ConnectionError.message("SSH killed by signal \(process.terminationStatus).")
+                throw TransportFailure(detail: "SSH killed by signal \(process.terminationStatus).")
             }
             guard process.terminationStatus == 0 else {
-                if kind == "config" && phase == "remote shell reached" && !stderr.isEmpty {
+                let detail = "SSH exited with status \(process.terminationStatus)." + (stderr.isEmpty ? "" : " " + stderr)
+                if !reached || process.terminationStatus == 255 { throw TransportFailure(detail: detail) }
+                if kind == "config" && !stderr.isEmpty {
                     throw ConnectionError.message(stderr)
                 }
-                throw ConnectionError.message("SSH exited with status \(process.terminationStatus)." + (stderr.isEmpty ? "" : " " + stderr))
+                throw ConnectionError.message(detail)
             }
             let value = try decode(output.contents())
             try Task.checkCancellation()

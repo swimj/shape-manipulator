@@ -77,14 +77,48 @@ final class ReadStore: Sendable {
     }
 }
 
-struct OfflineStatus: View {
+struct ReadFailure {
+    let detail: String
+    let transport: Bool
+
+    init(_ error: Error, operation: String? = nil) {
+        transport = error is TransportFailure
+        let prefix = operation.map { "\($0) failed at \(Date().formatted(date: .omitted, time: .standard)). " }
+        detail = (prefix ?? "") + error.localizedDescription
+    }
+
+    func message(saved: Bool) -> String? {
+        if !transport { return detail }
+        return saved ? nil : "Couldn’t load data from the mini. Check the SSH connection and try again."
+    }
+}
+
+struct ReadStatus: View {
     let updated: Date
-    var detail: String?
+    var unreachable = false
+    var failure: ReadFailure?
+
+    static func label(_ updated: Date, unreachable: Bool) -> String {
+        let date = updated.formatted(date: Calendar.current.isDateInToday(updated) ? .omitted : .abbreviated,
+                                     time: .shortened)
+        return (unreachable ? "Can’t reach the mini · " : "") + "Updated " + date
+    }
 
     var body: some View {
-        let date = updated.formatted(date: .abbreviated, time: .shortened)
-        Label("Offline · Last updated \(date)", systemImage: "wifi.slash")
+        Text(verbatim: Self.label(updated, unreachable: unreachable))
             .font(.caption).foregroundStyle(.secondary)
-            .help(detail ?? "Showing the last successful read.")
+            .help(failure?.detail ?? "Last successful read.")
+    }
+}
+
+struct ReadProblem: View {
+    let failure: ReadFailure
+    var saved = false
+
+    var body: some View {
+        if let message = failure.message(saved: saved) {
+            Text(verbatim: message).font(.callout).foregroundStyle(.secondary)
+                .textSelection(.enabled).help(failure.detail)
+        }
     }
 }

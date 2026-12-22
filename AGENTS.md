@@ -591,7 +591,7 @@ string on stdin. Reconcile lost replies with reads. Preserve loaded text offline
 Both paths check pending state under the write lock. Report `human:app` reviews in
 chief status and catch-up without asking for a second decision.
 Require successful discovery and complete reads
-before reporting all clear. Keep last known rows beside errors.
+before reporting all clear. Keep last known rows and their last complete read time.
 Filter All projects or Current project. Group updates by project with the latest
 feedback per packet. Keep PR openings, revisions, resolved requests and merges out.
 Use one native selection across groups and projects. Double-click or Return opens
@@ -603,7 +603,14 @@ The toolbar project picker and the **Project** menu share the same selection and
 Ctrl-Tab and Ctrl-Shift-Tab cycle through the menu’s instance list in either direction.
 Use `macos/ReadStore.swift` for separate atomic JSON files under Application Support/Shape
 Manipulator/ReadCache. Keep the directory 0700, files 0600 and host/instance hash like Inbox.
-Restore the project list for navigation only. Show saved reads with their offline timestamp.
+Restore the project list for navigation only. Keep saved views readable with a quiet
+Updated time and a date for other days. Track SSH contact per host and instance in
+`MiniContact`, separately from read freshness. Use `SuspendingClock` to exclude sleep.
+Report an unreachable mini only on continued failure after three awake minutes.
+Any contact for the project clears the message, including a changed heartbeat or
+Chief frame. Keep transport details in hover help or logs. Explain failed first
+loads with retry and keep application errors visible. Explain disabled decisions,
+hand-in reviews, saves and Send beside the controls.
 Discard unreadable files. Keep the last good read and time on failure or sequence regression.
 Only a successful selected snapshot enables decisions. Check the connection and sequence
 again at confirmation and pass `--seen-through`. Both Settings save buttons require a live

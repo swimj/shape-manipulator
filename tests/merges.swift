@@ -100,7 +100,7 @@ let other = Connection(host: "another", instance: "a")
 precondition(MergeItem.saved(packet: "pkt_cc", for: other, store: store) == nil)
 let legacy = MergesModel(store: store) { _, _, _ in throw ConnectionError.message("invalid choice: 'merges'") }
 await legacy.refresh(other)
-precondition(legacy.errors[other]?.contains("Work") == true)
+precondition(legacy.errors[other]?.detail.contains("Work") == true)
 
 // An older banner can be the first visit to merge history.
 let deepLink = MergesModel(store: store) { _, after, before in

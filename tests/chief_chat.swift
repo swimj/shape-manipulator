@@ -1008,12 +1008,15 @@ func checkOfflineChat() async throws {
     precondition(complete.hasPrefix("Chief\nStart"))
     restored.sleep()
     restored.wake()
-    try await eventually { steps.count == 2 }
+    try await eventually { steps.count == 2 && restored.connectionFailure != nil }
+    precondition(!restored.canSubmit && restored.connectionFailure?.message(saved: true) == nil)
+    precondition(!MiniContact.shared.unreachable.contains(project))
     func savedChat() -> ChiefChat {
         ChiefChat(project, defaults: defaults, store: store) { _, _ in fatalError("Unexpected SSH") }
     }
     precondition(savedChat().screen == complete)
     try await eventually { restored.ready && steps.isEmpty }
+    precondition(restored.connectionFailure == nil)
     restored.detach()
     let rebuilt = savedChat()
     precondition(rebuilt.screen == restored.screen && rebuilt.screen.contains("Fresh"))
