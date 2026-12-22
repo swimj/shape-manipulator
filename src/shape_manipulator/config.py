@@ -25,7 +25,7 @@ import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -168,6 +168,37 @@ def validate_merge_policy(value: str) -> str:
     if value not in ("review", "auto"):
         raise ValueError('project.merge_policy must be "auto" or "review"')
     return value
+
+
+def parse_shaper_rule(key: str, value: str) -> int | bool | str:
+    """Parse a public edit. Existing TOML can use fractional hours and minutes."""
+    if key == "policy.shape_on_request":
+        if value not in ("true", "false"):
+            raise ValueError(f"{key} must be true or false")
+        return value == "true"
+
+    limit = key == "policy.max_pending_proposals"
+    if limit and value == "none":
+        return value
+    unit = key.rsplit("_", 1)[-1]
+    positive = limit or unit == "days"
+    expected = "a positive whole number" if positive else "a whole number, 0 or more"
+    if limit:
+        expected += " or none for no limit"
+    try:
+        number = int(value) if value.isdecimal() else -1
+    except ValueError:  # Python's integer digit limit
+        raise ValueError(f"{key} must be {expected}") from None
+    if number < (1 if positive else 0):
+        raise ValueError(f"{key} must be {expected}")
+    if not limit:
+        # Holds schedule a deadline. Shaping looks back from the current time.
+        now = datetime.now(UTC).replace(tzinfo=None)
+        span = datetime.max - now if unit == "days" else now - datetime.min
+        maximum = span // timedelta(**{unit: 1})
+        if number > maximum:
+            raise ValueError(f"{key} must be {expected} (at most {maximum} {unit} for date arithmetic)")
+    return number
 
 
 def validate_handoff_lanes(value: Any, merge_policy: str) -> int:
@@ -465,6 +496,10 @@ class Config:
     @property
     def merge_policy(self) -> str:
         return validate_merge_policy(self.project.get("merge_policy", DEFAULT_MERGE_POLICY))
+
+    def may_propose(self, awaiting: int) -> bool:
+        limit = self.policy["max_pending_proposals"]
+        return limit == "none" or awaiting < limit
 
     @property
     def handoff_lanes(self) -> int:

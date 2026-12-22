@@ -862,7 +862,7 @@ def test_public_settings_cover_cli_edits_and_timing(catalog, monkeypatch, capsys
     _, rows = public_rows(capsys)
     expected = {"project.merge_policy", "policy.handoff_lanes", "policy.chief_shell", "policy.chief_idle_seconds",
                 "policy.chief_permission_mode", "policy.chief_live_notices", "policy.research_thread_timeout_seconds",
-                *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.NAME",
+                *SHAPER_EDITS, *config.ROLE_KEYS, *config.THREAD_KEYS, "service.runbook", "project.context_path", "routes.NAME",
                 "implementer.service_tier"}
     assert set(EDITABLE) == expected
     assert expected | {"routes.default"} == {key for key, row in rows.items() if row.get("editable")}
@@ -966,6 +966,80 @@ def test_app_settings_refuse_project_mismatch(catalog, monkeypatch, capsys):
 def batch(revision, edits, *flags):
     raw = edits if isinstance(edits, str) else json.dumps(edits)
     return cli.main(["-i", "demo", "config", "--if-current=" + revision, "--batch=" + raw, *flags])
+
+
+SHAPER_EDITS = {
+    "policy.max_pending_proposals": "none",
+    "policy.build_bias_hours": "0",
+    "policy.shaper_quiet_minutes": "0",
+    "policy.shaper_min_spacing_minutes": "0",
+    "policy.shape_on_request": "false",
+    "policy.hold_revisit_days": "1",
+    "policy.hold_safety_net_days": "2",
+}
+
+
+def test_shaper_rule_edits(catalog, monkeypatch, capsys):
+    path, factory, _ = catalog
+    monkeypatch.setattr(launchd, "job_installed", lambda *args: True)
+    with config.edit_config(path) as doc:
+        doc["implementer"] = {"model": "first", "reasoning_effort": "high", "service_tier": "default"}
+        doc["policy"].update(build_bias_hours=0.5, shaper_quiet_minutes=1.5, shaper_min_spacing_minutes=0.25)
+    revision, rows = public_rows(capsys)
+    assert rows["policy.max_pending_proposals"]["value"] == "5"
+    assert "none for no limit" in rows["policy.max_pending_proposals"]["note"]
+    assert rows["policy.shape_on_request"]["choices"] == ["true", "false"]
+    assert [rows[key]["value"] for key in SHAPER_EDITS if key.endswith(("hours", "minutes"))] == ["0.5", "1.5", "0.25"]
+    assert all(rows[key]["editable"] and not rows[key]["restart"] for key in SHAPER_EDITS)
+    assert batch(revision, {key: {"value": value} for key, value in SHAPER_EDITS.items()}) == 0
+    history = command_log.recent(path.parent, "config", 1)[0]["args"]["batch"]
+    assert {entry["key"]: entry["value"] for entry in history} == {
+        key: "[redacted]" if value.isdecimal() else value for key, value in SHAPER_EDITS.items()}
+    changed, rows = public_rows(capsys)
+    assert changed != revision and all(rows[key]["value"] == value for key, value in SHAPER_EDITS.items())
+    assert batch(changed, {"policy.max_pending_proposals": {"value": "8"}}) == 0
+    assert config.load(path).policy["max_pending_proposals"] == 8
+    factory.assert_not_called()
+
+
+def test_shaper_rules_across_instances(catalog, capsys):
+    other = config.root() / "other" / "config.toml"
+    config.init(other, project_name="other")
+    for key, value in SHAPER_EDITS.items():
+        assert cli.main(["config", "--all-instances", key, value]) == 0
+        capsys.readouterr()
+        for name in ("demo", "other"):
+            assert cli.main(["-i", name, "config", key]) == 0
+            assert capsys.readouterr().out == f"{key} = {value}\n"
+    assert config.load(other).policy["shape_on_request"] is False
+
+
+@pytest.mark.parametrize("key,value,expected", [
+    ("max_pending_proposals", "0", "none"),
+    ("max_pending_proposals", "unlimited", "positive whole number"),
+    ("max_pending_proposals", "1.5", "none"),
+    ("build_bias_hours", "0.5", "whole number"),
+    ("shaper_quiet_minutes", "-1", "0 or more"),
+    ("shaper_min_spacing_minutes", "none", "0 or more"),
+    ("shape_on_request", "yes", "true or false"),
+    ("hold_revisit_days", "0", "positive whole number"),
+    ("hold_safety_net_days", "1.1", "positive whole number"),
+    *((key.removeprefix("policy."), "9999999999", "at most") for key in SHAPER_EDITS
+      if key.endswith(("days", "hours", "minutes"))),
+])
+def test_invalid_shaper_edits_match_and_leave_config_untouched(catalog, capsys, key, value, expected):
+    path, _, _ = catalog
+    before = path.read_bytes()
+    revision, _ = public_rows(capsys)
+    key = "policy." + key
+    assert cli.main(["config", key, value]) == 1
+    error = capsys.readouterr().err
+    assert key in error and expected in error
+    assert batch(revision, {"policy.chief_shell": {"value": "false"}, key: {"value": value}}) == 1
+    assert capsys.readouterr().err == error
+    assert path.read_bytes() == before
+    batch_log, single_log = command_log.recent(path.parent, "config", 2)
+    assert single_log["args"]["value"] == batch_log["args"]["batch"][1]["value"] == "[redacted]"
 
 
 def test_batch_terminal_live_notices(catalog, capsys):

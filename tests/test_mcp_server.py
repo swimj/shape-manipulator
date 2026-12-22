@@ -1113,6 +1113,42 @@ def test_guidance_add_by_handle_uses_the_authenticated_role(server):
     assert (guidance["actor"], guidance["message"], guidance["status"]) == ("human:chief", replacement, "withdrawn")
 
 
+def test_running_server_tracks_proposal_limit_edits(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SM_HOME", str(tmp_path))
+    cfg, _ = config.init(tmp_path / "config.toml", project_name="demo", port=free_port())
+    core = cli._core(cfg)
+    key = "policy.max_pending_proposals"
+
+    def limit(value):
+        assert cli.main(["config", key, value]) == 0
+        capsys.readouterr()
+        assert cli.main(["config", key]) == 0
+        assert capsys.readouterr().out == f"{key} = {value}\n"
+
+    def propose():
+        item = payload(call(cfg, "chief", "intake_add", {"text": "Label"}))["id"]
+        return call(cfg, "shaper", "packet_propose", {
+            "title": "Label", "size": "S", "body_md": "Change the label", "item_ids": [item],
+            "rationale": "One literal",
+        })
+
+    with serving(cfg, core):
+        limit("8")
+        for _ in range(8):
+            payload(propose())
+        assert propose().is_error
+        limit("none")
+        assert payload(call(cfg, "chief", "config_view"))["policy"]["max_pending_proposals"] == "none"
+        ctx = payload(call(cfg, "shaper", "shaper_context"))["policy"]
+        assert ctx["max_pending_proposals"] == "none" and ctx["pending_proposals"] == 8 and ctx["may_propose"]
+        payload(propose())
+        limit("2")
+        assert propose().is_error
+        ctx = payload(call(cfg, "shaper", "shaper_context"))["policy"]
+        assert ctx["max_pending_proposals"] == 2 and ctx["pending_proposals"] == 9 and not ctx["may_propose"]
+    core.store.close()
+
+
 def test_running_server_reads_policy_on_each_use(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     cfg, _ = config.init(path, project_name="demo", port=free_port())

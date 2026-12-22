@@ -284,6 +284,14 @@ to make an edit work without his say-so.
   A plain alias edit clears that field’s override. The same options apply to service tier.
 - Use `project.merge_policy` and `policy.handoff_lanes`. Multiple lanes require
   `review`. Switching to `auto` requires one lane.
+- Set `policy.max_pending_proposals` to a positive whole number (default 5) or pass
+  `args=["policy.max_pending_proposals", "none"]` to remove the limit. Proposed packets
+  and discussions count. Lowering the limit keeps all waiting packets in place.
+- `policy.build_bias_hours`, `policy.shaper_quiet_minutes` and
+  `policy.shaper_min_spacing_minutes` take whole numbers starting at 0.
+  `policy.shape_on_request` takes `true` or `false` for checks after writes.
+  `policy.hold_revisit_days` and `policy.hold_safety_net_days` take positive whole
+  days for new holds and re-holds. Existing deadlines stay fixed.
 - These settings take effect without a restart.
   When a server restart is needed, use `args=["KEY", "VALUE", "--restart"]`
   (omit VALUE for a saved setting). It waits for active work. Warn Justin about

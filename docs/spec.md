@@ -1584,7 +1584,7 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `followup_list(limit?, after?)` | chief, research | Missed requirements and historical follow-ups as recorded, newest merge first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
 | `shaper_context()` | shaper | New shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
-| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?)` | shaper | packet_proposed moves items to in_packet. Mark shared items partial on every packet. Refused past `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
+| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?)` | shaper | packet_proposed moves items to in_packet. Mark shared items partial on every packet. Refused at or above a numeric `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens items without another live part. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
@@ -1715,7 +1715,7 @@ The bias to build: an item sized S that has been open for at least `build_bias_h
 
 Guardrails (all in config):
 
-- the shaper can propose new packets while fewer than `max_pending_proposals` (default 5) are in `proposed` or `discuss`. Deferring a packet frees its slot. At the limit the shaper can still revise eligible packets, including returning an approved packet for a fresh decision, open tensions, hold and subsume
+- `shaper_context.policy.pending_proposals` counts packets in `proposed` or `discuss`. Deferring a packet frees its slot. Both `may_propose` and `packet_propose` allow new proposals when `max_pending_proposals` is `none` or the count is below the numeric limit (default 5). Lowering the limit keeps all waiting packets. At or above the limit the shaper can still revise eligible packets, including returning an approved packet for a fresh decision, open tensions, hold and subsume.
 - prefer small packets; an L packet must say why it can't be split
 - every proposal cites its item ids and the wiki pages it relied on
 
@@ -2302,8 +2302,13 @@ stage a model before choosing its compatible effort and tier.
 Justin can edit merge policy, hand-off lanes, each role’s agent, model and effort,
 the chief’s starting permission mode, shell access and idle timeout,
 the project context folder, the runbook path under **Managed service**, routes, service tier
-and temporary overrides. Other settings, including
-launchd timers, sync interval and both hold intervals, are read-only. Show the safety net beside the ordinary hold interval.
+and temporary overrides. Under **Shaper**, offer a positive whole number or **No limit**
+for the proposal limit, whole hours for build bias, whole minutes for intake age and
+run spacing, and a boolean for checks after writes. Show both editable hold intervals
+together under **Chief**. These seven rows never suggest a restart. Keep values as
+strings in setting rows, including `none` for no limit. LaunchAgent timers and the
+sync interval stay read-only.
+
 **Update draft** keeps the edits in memory per SSH host and instance. The view marks
 changed rows and lists each old and proposed value. Justin can edit or undo a change,
 or discard the draft. Reloading or switching projects preserves the original draft
@@ -2694,8 +2699,8 @@ Only on Justin's explicit word, the chief changes named settings for its own ins
 through the local `mcp__chief_settings__change` tool. It reads the key with
 `sm config KEY`, shows the value when useful, requests approval for the edit
 and reads it back to report `old -> new`. Sync frequency uses
-`sync_set_interval`. Routes, service tier, merge policy and hand-off
-lanes require no restart. For a required server restart the chief warns Justin about
+`sync_set_interval`. Routes, service tier, merge policy, hand-off lanes,
+shaper rules and hold defaults require no restart. For a required server restart the chief warns Justin about
 the interruption and uses `sm config KEY [VALUE] --restart`. If the restart fails,
 the chief checks which value was saved and reports the failure separately.
 
@@ -2721,6 +2726,11 @@ the chief checks which value was saved and reports the failure separately.
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
 - `[policy]`: `hold_revisit_days`, `hold_safety_net_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
+- Use `sm config`, Project Settings or the chief’s approved settings tool for the following rules. Single and batch edits share validation. Reject durations outside the supported date range. Loading existing fractional hours or minutes preserves them.
+  - `policy.max_pending_proposals` takes a positive whole number or `none` for no limit. Store an integer or the TOML string `"none"`. Use the same values in `config_view.policy` and `shaper_context.policy`.
+  - `policy.build_bias_hours`, `policy.shaper_quiet_minutes` and `policy.shaper_min_spacing_minutes` take whole numbers starting at 0.
+  - `policy.shape_on_request` takes `true` or `false`.
+  - `policy.hold_revisit_days` and `policy.hold_safety_net_days` take positive whole numbers.
 - `sm -i <project> config policy.research_agent codex` sets the background research default. Set it to `claude` to restore the default. Use `sm config policy.research_model MODEL [--effort LEVEL]` to set the pair or `sm config policy.research_effort LEVEL` to edit effort alone. Read both agents’ model choices with `sm config --json --catalog policy.research_model`.
 - Use `sm config policy.research_thread_model MODEL [--effort LEVEL]` for interactive Codex research or `sm config policy.research_thread_effort LEVEL` to change effort alone. Read the choices with `sm config --json --catalog policy.research_thread_model`. Offline settings reads identify unpinned fields as catalog defaults.
 - Use `sm config policy.research_thread_timeout_seconds 1800` to set the unattended first-turn limit for new interactive research threads. Use a positive whole number of seconds.
@@ -2744,7 +2754,7 @@ the chief checks which value was saved and reports the failure separately.
 - Each `[implementer.overrides.<key>]` table stores a `value` and an absolute `until` timestamp alongside the permanent pins. Reads use the override strictly before its expiry and the pin from that instant onward. A replacement override keeps the original pin. Single-instance and bulk views display an active override as `fast (until 23:59, then default)` and include the date for a different day. The chief's `config_view` and `sm config routes` show the effective pair under `default`, with `until` and saved `pinned` values per active field under `overrides`. The shared service tier and its override appear in `config_view.implementer` and `config_view.implementer_overrides`.
 - A plain set through an implementer key replaces the pin and clears that key's override. To restore the pin early, use `sm config implementer.service_tier --clear-override`, optionally with `--all-instances`. Catalog validation checks the effective model, effort and tier combinations affected by an edit, including those that take effect as overlapping overrides expire.
 - A rejected edit leaves the instance config intact, including any defaults that would have been pinned on first use. If the app-server is unavailable, edits that require catalog validation fail. A fully pinned instance can still display its current values. To save an identifier with only the syntax check, use `sm -i <project> config --offline implementer.<key> <value>`. An offline edit saves the requested pin or temporary override and defers discovery of any missing defaults.
-- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief permission mode, live notices, shell and idle settings, role settings, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
+- `sm config --all-instances <key>` lists one value per instance under the instance root in name order. Reads show `(unpinned)` for missing implementer pins. The flag accepts the chief permission mode, live notices, shell and idle settings, role settings, shaper rules and hold defaults, merge policy, hand-off lane count, service runbook, named routes and the three implementer keys. Role tokens and other private settings are outside this allowlist. The CLI rejects combining the flag with `-i` or `--offline`.
 - `sm config --all-instances implementer.service_tier fast` validates the edit against each instance's own settings and Codex catalog. If any validation fails, sm lists the failing instances and reasons and discards all staged edits. Once every instance accepts the value, sm writes each changed config atomically and reports `<instance>: <key> <old> -> <new>` or marks the value `(unchanged)`.
 
 ### Saving a settings batch
@@ -2772,7 +2782,8 @@ batches are refused. The single-key forms remain available.
 Under one config lock, sm checks the revision, stages the edits and validates
 the resulting settings. It checks the final merge policy and lane count together.
 Resolve interactive research edits against the original pair even in a batch that
-changes the default route. Editing only research settings skips hand-off discovery.
+changes the default route. Edits confined to role settings, interactive research
+settings, shaper rules and hold defaults skip hand-off discovery.
 For configured implementer values or named routes, one Codex catalog supplies the
 model, effort and tier checks for the defaults and every route, including each
 combination that will take effect as overrides expire. Failed validation or a

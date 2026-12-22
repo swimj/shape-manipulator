@@ -561,6 +561,13 @@ for line in sys.stdin:
             assert config.load(path).service_runbook == "ops/app.toml"
             assert "(unset)" in await run("service.runbook", "--clear")
             assert config.load(path).service_runbook is None
+            for name, value in (("max_pending_proposals", "none"), ("build_bias_hours", "0"),
+                                ("shaper_quiet_minutes", "45"), ("shaper_min_spacing_minutes", "10"),
+                                ("shape_on_request", "false"), ("hold_revisit_days", "7"),
+                                ("hold_safety_net_days", "20")):
+                key = f"policy.{name}"
+                assert await run(key, value) == f"{key} = {value}\n"
+                assert await run(key) == f"{key} = {value}\n"
             key = "policy.handoff_lanes"
             assert await run(key, "3") == f"{key} = 3\n"
             assert "review" in await run("merge_policy", "auto", code=1)
