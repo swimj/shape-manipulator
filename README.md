@@ -390,7 +390,7 @@ The next shaping context, proposal check and hand-off kickoff
 use the saved routes without a restart. Any `sm config` key accepts `--restart` if you
 want to restart the managed server after active work finishes.
 Use `sm -i <project> routes --since YYYY-MM-DD` to compare token usage, blocked stops, PR
-feedback turns, steer requests and outcomes by route and kickoff settings. Each combination
+feedback turns, automatic check fixes, steer requests and outcomes by route and kickoff settings. Each combination
 has its own total, such as `default · gpt-6.3-astra/high`. Answers that need no change
 and all post-merge questions contribute tokens but don't count as rework. A missing model or effort appears
 as `unverified`. Add `--json` for packet-level data and totals.
@@ -618,6 +618,22 @@ Open the packet in **Work** to see each entry and its delivery state. An unconfi
 message may have arrived. sm checks the receipt without sending it again. Answer a
 blocked hand-off through the chief or join the thread. For a PR, give feedback below.
 
+### Failed PR checks
+
+When a check fails on a hand-off PR after the agent finishes, sm waits for the
+remaining checks and sends the failures and available logs to the original Codex
+thread. The agent fixes problems caused by its PR and pushes to the same branch.
+A review PR stays open for you. On an auto PR the agent merges after checks pass.
+For an unrelated failure, the agent looks for existing work and sends a brief to
+your Inbox if it finds none. An uncertain diagnosis leaves the PR alone.
+
+**Work** and `sm status` show failures, queued and running fixes and the diagnosis.
+Attached work, threads you joined and PRs without a resumable Codex hand-off show
+failures without starting a turn. sm sends once per head. After two consecutive
+turns, another failure goes to **Needs you** with the latest diagnosis. Passing
+checks or your feedback reset the count. Your feedback replaces a queued fix.
+If a fix is running, wait for its result before sending feedback.
+
 ### Asking about, revising or rebasing a hand-off PR
 
 Tell the chief “On k7’s PR, why did you choose Apply?” or run
@@ -653,8 +669,8 @@ checks the other open, unjoined hand-off PRs for conflicts. If GitHub is still c
 answer, harvest checks that PR again on its next pass.
 
 If Git hits a conflict, sm aborts the rebase and wakes the dispatcher to restore the original
-Codex thread. Up to three threads per project can resolve conflicts at once, even with all
-hand-off lanes busy. Work and `sm status` show when the agent is about to start, is resolving
+Codex thread. Conflicts and automatic check fixes share three slots per project, even with all
+hand-off lanes busy. Conflicts go first. Work and `sm status` show when the agent is about to start, is resolving
 the conflict or is waiting for one of those three turns to finish.
 
 The agent pushes to the same PR with the original lease. Under `review`, the fix uses
@@ -822,7 +838,7 @@ still expanded. Back also works if the packet drops out of Work.
 
 On the packet page, choose **Go**, **No-go** or **Defer** on a proposal or discussion, **Undefer** on a parked packet, or **Dismiss** on a failed packet. Check the handle and title before confirming. Go is final and starts work in the packet’s selected mode. You can add a note to no-go or defer. Dismiss asks why you deliberately closed the PR.
 
-An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden while a rebase or PR feedback job is pending. To update a clean PR against its base, use `sm rebase <handle>`.
+An open, unjoined hand-off PR offers **Rebase PR** when the packet is merge-blocked, a restack needs your attention, or harvest found a merge conflict. The button stays hidden while a PR job is pending. To update a clean PR against its base, use `sm rebase <handle>`.
 
 For an approved packet waiting to start, choose **Run next** to mark it urgent. Work hides this button when the first approval in the queue is ready to dispatch. A packet waiting on its parent can still be marked urgent. Urgent approvals run first among eligible packets. Work marks them **Urgent** and offers **Clear urgent** to restore normal priority.
 

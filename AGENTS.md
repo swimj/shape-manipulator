@@ -38,8 +38,8 @@ project codebases ("codelines") and manages the work that flows into them:
   holds. Use `review_hold_seq` only for clear waits, preserving the reason and date.
   Leave experiment reminders and Justin's dates alone, including smart release
   proposals and chief-as-entity.
-- **Implementer hand-ins**: For unattended Codex hand-offs, answer resumes and
-  open-PR feedback, give `sm_implementer` only the list and get tools for items,
+- **Implementer hand-ins**: For unattended Codex hand-offs, answer resumes,
+  check fixes and open-PR feedback, give `sm_implementer` only the list and get tools for items,
   packets and open tensions plus `handin_submit(summary, body)`. Check for
   duplicates. Send a self-contained brief for a nearby bug, design problem,
   unmet requirement or worthwhile next step. Sending none is normal. Keep manual
@@ -503,6 +503,8 @@ src/shape_manipulator/
   service.py             # local deploys, health checks, rollback and service history
   service_runbook.py     # versioned project commands and LaunchAgent entry point
   pr_feedback.py         # feedback requests, PR identity and worktree verification
+  check_fix.py           # failed check observations and automatic PR turn delivery
+  pr_checks.py           # project-scoped check and failed Actions log reader
   merged_feedback.py     # private checkout, read-only inspection, verification and cleanup
   feedback_reply.py      # structured replies, outcome labels, history and rework queries
   restack.py             # hand-off PR rebase, leased push, conflict turn and PR comment
@@ -702,7 +704,7 @@ All snapshot reads skip the CLI command log.
 Work packet pages accept confirmed go, no-go and defer on proposals and discussions, undefer on
 deferred packets and dismiss with a reason on failed packets. An open, unjoined hand-off
 PR offers Rebase PR when the packet is `merge_blocked`, restacking needs attention, or
-harvest observed a conflict. A pending rebase or feedback job hides the button.
+harvest observed a conflict. A pending PR job hides the button.
 Work hides Run next on the first approved, unstarted packet in queue order if it is ready.
 When the first approval waits on a parent, Run next stays available on the packets behind it.
 Urgent approvals still show Clear urgent and the Urgent marker.
@@ -904,15 +906,16 @@ its route currently resolves to or which keys the chief pinned. The page shows a
 for a running packet. Dispatch logs a missing named route or a failed catalog check and uses
 instance defaults. Replies and PR resumes on named or pinned packets use the recorded
 run settings. A hand-off turn runs until the agent finishes or stops, or the harness exits.
-This also applies when Codex resumes for a reply, PR feedback or a rebase conflict.
+This also applies when Codex resumes for a reply, PR feedback, failed checks or a rebase conflict.
 Set `policy.handoff_lanes` to a positive integer (default 1).
 Multiple lanes require `project.merge_policy = "review"`. Set the count to 1 before switching
 to `auto` or in the same batch. An unjoined hand-off occupies a lane during eligible startup and while running.
 Joining, blocking on a question or recording a review PR releases its lane. An auto hand-off
 with a recorded PR holds its lane through harvest. Dispatch fills available lanes with queued
 replies in reply order, then open PR feedback, then eligible approvals in urgent-first queue order.
-Dispatch rebase conflicts independently, up to three at once per instance. A review
-conflict uses no lane. An auto PR keeps its existing lane.
+Dispatch rebase conflicts and automatic check fixes independently, up to three
+combined per instance. Take conflicts first after existing claims. A review PR
+uses no lane for these turns. An auto PR keeps its existing lane.
 The queue starts in go order. Among ordinary hand-offs, the child of a parent with a run start,
 open PR or merge comes first as soon as it is eligible. Competing chains use the parents’
 queue positions. Status, Work and `packet_prioritize` show waiting children in their expected
@@ -979,15 +982,27 @@ The chief’s `pr_rebase(id)` and `sm rebase <handle>` also bring a cleanly merg
 date on request. Ordinary PRs use their current base. A mechanical rebase in the packet
 worktree uses a SHA-pinned lease on its recorded branch. A real conflict wakes dispatch
 to resume the original Codex thread and push with that lease. Claim under the harvester lock.
-Count unjoined conflict jobs at stage `agent` through reconnects. Keep the packet locks,
+Count unjoined conflict and check-fix jobs at stage `agent` through reconnects. Keep the packet locks,
 check the saved client message ID before delivery and never resend an ambiguous request.
 Retry with a delay while other work runs. Honor pending upgrades at claim and before sending. Harvest verifies
 the head and target and delivers the PR comment. The turn follows the run’s merge policy.
 
+Harvest reports failed checks on open PRs. Once checks finish, queue `check_fix` on an
+idle, unjoined Codex hand-off. Recheck the PR before and after collecting bounded,
+redacted logs. Send names, links, SHA and untrusted evidence or the missing-log reason.
+Record sending before delivery. Never resend for that PR head, even after a reset.
+After two consecutive automatic turns, bring the next failure and last diagnosis
+to Justin. Passing checks or his feedback reset the count. Verify `fixed` like a
+feedback push. Leave `unrelated` and `undetermined` unchanged. Ask Justin on
+`needs_decision` or a delivery or verification failure. Keep `check_fix` separate
+from his instructions, PR feedback history and rework count. Show the diagnosis
+in Work, status and packet reads. Test with disposable PRs and Codex threads only.
+
 Justin can ask about, check or revise an open Codex hand-off PR through the chief or
-`sm feedback <handle> "<message>"`. Allow one feedback or rebase job per PR. Restore
-the unjoined thread and check its receipt before sending. Only feedback turns request
-the structured `outcome` and `reply`. Answer curiosity without edits. Check confirmation
+`sm feedback <handle> "<message>"`. Allow one PR job at a time. His feedback or
+a rebase can replace a queued check fix. Refuse while it runs. Restore
+the unjoined thread and check its receipt before sending. Feedback and check fixes
+request the structured `outcome` and `reply`. Answer curiosity without edits. Check confirmation
 and quality questions and fix any gaps. Push changes to the same PR with the pinned
 lease for rewrites. Only a push invokes the original merge policy. Ask Justin about
 decisions and work beyond the brief.
