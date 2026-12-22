@@ -137,6 +137,7 @@ class Conversation:
         self.pending: dict[str, asyncio.Future] = {}
         self.initialized = asyncio.Event()
         self.busy = False
+        self.interrupted = False
         self.partial = False
         self.tail = ""
 
@@ -243,6 +244,7 @@ class Conversation:
                 self.emit("error", text="That permission request is no longer pending.")
                 return "permission_gone"
         elif kind == "interrupt":
+            self.interrupted = self.busy
             self.deny_pending()
             await client.interrupt()
         return "delivered"
@@ -292,6 +294,7 @@ class Conversation:
                 if msg.is_error:
                     raise HostError("Claude could not complete the turn.")
                 self.emit("end")
+                self.interrupted = False
         raise HostError("Claude disconnected.")
 
 

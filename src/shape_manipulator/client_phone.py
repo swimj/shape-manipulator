@@ -61,16 +61,17 @@ def _hash(source: str) -> str:
 
 
 class App:
-    """Load once per service start. One no-store document contains all executable assets."""
+    """Load the shell and its notification worker once per service start."""
 
     def __init__(self):
         style = (FILES / "style.css").read_text()
-        modules = ("transport.js", "views.js", "transcript.js", "chat.js", "app.js")
+        modules = ("transport.js", "views.js", "transcript.js", "chat.js", "notifications.js", "app.js")
+        worker = (FILES / "push.js").read_bytes()
         script = "\n".join((FILES / name).read_text() for name in modules)
         page = (FILES / "index.html").read_text().replace("/* STYLE */", style).replace("/* SCRIPT */", script)
-        self.build = hashlib.sha256(page.encode()).hexdigest()[:24]
+        self.build = hashlib.sha256(page.encode() + worker).hexdigest()[:24]
         policy = (f"default-src 'none'; script-src {_hash(script)}; style-src {_hash(style)}; "
-                  "img-src 'self'; manifest-src 'self'; connect-src 'self'; "
+                  "img-src 'self'; manifest-src 'self'; connect-src 'self'; worker-src 'self'; "
                   "base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'")
         headers = {"Content-Security-Policy": policy, "X-Frame-Options": "DENY",
                    "Referrer-Policy": "same-origin", "X-DNS-Prefetch-Control": "off",
@@ -78,6 +79,7 @@ class App:
                    "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "X-Sm-Build": self.build}
         self.assets = {
             "/": Response(page.replace("@BUILD@", self.build), media_type="text/html", headers=headers),
+            "/push.js": Response(worker, media_type="text/javascript", headers=headers),
             "/icon.png": Response((FILES / "icon.png").read_bytes(), media_type="image/png", headers=headers),
             "/app.webmanifest": Response((FILES / "app.webmanifest").read_bytes(),
                                          media_type="application/manifest+json", headers=headers),

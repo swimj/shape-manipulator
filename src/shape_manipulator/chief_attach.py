@@ -193,7 +193,7 @@ def query(home: Path, kind: str, *, timeout: float = 5, **fields) -> dict | None
             return None
         sock.sendall(encode({"type": kind, **fields}))
         with sock.makefile("rb") as f:
-            return decode(f.readline(4096))
+            return decode(f.readline(FRAME_LIMIT if kind == "client_alerts" else 4096))
 
 
 def notify(home: Path, **fields) -> None:

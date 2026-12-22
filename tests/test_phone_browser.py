@@ -1,5 +1,7 @@
 """Exercise the installed app in Playwright's Chromium headless shell over loopback TLS."""
 
+import base64
+import hashlib
 import os
 import socket
 import subprocess
@@ -11,6 +13,8 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from playwright.sync_api import Error, expect, sync_playwright
 
 from shape_manipulator import agents, client_service, client_store, config
@@ -107,10 +111,15 @@ def mini_https(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def phone(mini_https):
+def phone(mini_https, tmp_path):
     with sync_playwright() as pw:
+        # Service worker installs use Chromium's own certificate checks.
+        # Trust only this fixture's temporary key for the loopback server.
+        cert = x509.load_pem_x509_certificate((tmp_path / "cert").read_bytes())
+        spki = cert.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        pin = base64.b64encode(hashlib.sha256(spki).digest()).decode()
         args = [f"--host-resolver-rules=MAP {HOST}:443 127.0.0.1:{mini_https}, MAP * ~NOTFOUND",
-                "--no-proxy-server"]
+                "--no-proxy-server", "--ignore-certificate-errors-spki-list=" + pin]
         if os.environ.get("SM_PHONE_SINGLE_PROCESS"):
             args.extend(["--single-process", "--disable-gpu"])
         try:
@@ -120,7 +129,7 @@ def phone(mini_https):
                 pytest.skip("Install Chromium with uv run playwright install chromium --only-shell")
             raise
         page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True,
-                                device_scale_factor=2, ignore_https_errors=True, color_scheme="light")
+                                device_scale_factor=2, color_scheme="light")
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.on("console", lambda msg: errors.append(msg.text) if "Content Security Policy" in msg.text else None)

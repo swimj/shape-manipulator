@@ -515,6 +515,8 @@ src/shape_manipulator/
   mcp_server.py          # thin MCP layer over core.py (streamable HTTP, bearer role tokens)
   client_service.py      # mini-wide HTTP API, device exchange and SSE
   client_phone.py        # browser origin checks, packaged app and phone reads
+  client_push.py         # phone subscriptions, work and chat notification delivery
+  web_push.py            # VAPID, payload encryption and direct Apple Web Push
   phone/                 # Home Screen app, CSS, icon and manifest
   client_chat.py         # device chat requests, upload framing and the private host bridge
   client_store.py        # device grants, request bindings and bounded update history
@@ -1023,10 +1025,31 @@ Save draft text per project and device. Never persist file bytes. On reload
 show missing files and flag unfinished uploads for review. Clear drafts
 and pending requests on sign-out or revocation.
 
+Follow [iPhone Web Push](docs/spec.md#iphone-web-push). Subscribe only on
+a tap in the installed app. Serve the same-origin worker at `/push.js`
+and show every push immediately. Keep taps to navigation and fresh reads.
+On the mini use the client registry for keys, subscriptions, coverage and
+short-lived retries. Never log or return secrets or subscription details.
+Keep delivery in its own pool. Connect only to `web.push.apple.com` with
+verified HTTPS, no proxy and no redirects. Recheck grants and current
+requests before sending. Reuse the tag on an uncertain retry. Remove
+expired and revoked registrations.
+
+Use `chief_events.current_inbox` across projects, including hand-ins and
+shaper questions. Cover existing work silently on enable, restart and
+discovery. Keep Mac banner choices separate. For chat use only the
+private `client_alerts` host query with a chat grant. Never launch, attach
+or renew for a check. Track completed replies and pending approvals by
+stream and identity. Suppress visible and actively controlled chats,
+interrupts and stops. Keep all text generic and all delivery state out of
+project events.
+
 Use `uv run playwright install chromium --only-shell` for the phone browser
 tests. Run `uv run pytest tests/test_client_phone.py tests/test_phone_browser.py tests/test_phone_chat.py`
 with disposable projects and fake Claude. Set `SM_PHONE_SCREENSHOTS=output/playwright` for
-phone-sized light and dark captures.
+phone-sized light and dark captures. Run `uv run pytest tests/test_client_push.py tests/test_phone_push.py`
+for the fake push service, worker and hosted chat. Set `SM_PHONE_SINGLE_PROCESS=1`
+if the macOS sandbox blocks Chromium's process rendezvous.
 
 ## Managed project service
 

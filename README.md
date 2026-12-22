@@ -25,7 +25,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports Chief chat, packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. The Mac uses SSH for changes and Chief chat.
+The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports Chief chat, packet decisions, hand-in reviews and [Lock Screen notifications](#iphone-notifications). The Mac app can use the service for reads and live updates. The Mac uses SSH for changes and Chief chat.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -843,6 +843,35 @@ from the mini with `sm client revoke DEVICE_ID`. Pair again to restore access.
   <source media="(prefers-color-scheme: dark)" srcset="docs/phone-packet-dark.png">
   <img src="docs/phone-packet-light.png" width="270" alt="A proposed packet with its acceptance checklist and decision buttons">
 </picture>
+
+#### iPhone notifications
+
+On iOS 16.4 or later, open sm from the Home Screen. Tap the account icon,
+then **Notifications → Turn on notifications**. Tap **Allow**, then
+**Send test notification**. If you declined, enable sm under **Settings →
+Notifications** on the iPhone. Check Lock Screen delivery and Focus there
+if the test doesn't appear. [Apple's Web Push guide](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers)
+describes the Home Screen requirement.
+
+You can close the app or lock the phone. New proposals, questions, blocked
+or failed work and hand-ins across all projects alert within about a minute
+under normal conditions. A burst in one project gives you a count. With
+[chat access](#talk-to-chief-on-the-phone), you also get a heads-up when
+the hosted Chief finishes replying or needs permission while you're away.
+Keep that conversation open on the phone or actively use it on another
+device to keep those chat alerts quiet.
+
+The Lock Screen shows the project and kind of alert. The details stay in
+sm. Tap to open the current packet, hand-in, conversation or project's
+**Needs you** list. You can only answer a permission request inside chat.
+Use **Turn off notifications** to stop alerts on this phone. Sign-out and
+device revocation also stop new sends.
+
+The mini needs outbound HTTPS to `web.push.apple.com`. Apple receives
+the subscription destination, the mini's HTTPS origin for sender
+identification and an encrypted payload. No public listener is needed.
+Keep Tailscale available to open sm. Delivery is best effort. Old alerts
+expire quickly and a push already accepted by Apple can still arrive.
 
 #### Talk to Chief on the phone
 

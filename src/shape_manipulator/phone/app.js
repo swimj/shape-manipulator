@@ -9,6 +9,7 @@ let route = { screen: "inbox" }, filter = "";
 let message = "", busy = false, signedOut = false;
 
 function signIn(text = "") {
+  notificationTarget = null;
   stop();
   leaveChat();
   drafts.clear();
@@ -64,6 +65,7 @@ async function signOut() {
   draw();
   try {
     await request("sign-out", { body: "{}", headers: { "X-Sm-Device": id } });
+    removeSubscription();
     clearDeviceData();
     signIn("Signed out.");
   } catch (e) {
@@ -278,6 +280,7 @@ async function connect() {
     const names = new Set(baseline.projects.map(p => p.project));
     for (const project of projects.keys()) if (!names.has(project)) updateProject({ project, status: "removed" });
     for (const p of baseline.projects) updateProject(p);
+    openNotification();
     draw();
     await streamEvents("updates", { signal: live.signal, headers: { "Last-Event-ID": baseline.cursor } },
       (kind, data) => {

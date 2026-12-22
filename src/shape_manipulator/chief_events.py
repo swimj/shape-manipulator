@@ -352,6 +352,17 @@ def current_inbox(db: sqlite3.Connection, project: str, through: int) -> dict:
     return {"needs_you": current, "attention": attention}
 
 
+def returned_decisions(db: sqlite3.Connection, after: int, through: int) -> set[str]:
+    """A proposal can leave and return between samples with its original Inbox seq."""
+    returned = set()
+    for row in db.execute("""
+            SELECT kind, subject, seq FROM events WHERE seq>? AND seq<=?
+            AND kind IN ('packet_revised','packet_undeferred')""", (after, through)):
+        if row["kind"] == "packet_undeferred" or _banner_fields(db, row, set()).get("decision_seq"):
+            returned.add(row["subject"])
+    return returned
+
+
 def notice_page(cfg: Config, after: int, limit: int, *, waiting_only: bool = False) -> dict:
     from .store import open_reader
 
