@@ -98,7 +98,7 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 | intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension) or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed | shaper and chief (only the chief resolves blocked-run tensions), `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
-| dispatch | packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned | dispatcher, `sm attach` (run_joined), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
+| dispatch | packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
 | completion | packet_merged | harvester |
 | service | service_deploy_started, service_deploy_target, service_deploy_succeeded, service_deploy_failed, service_rollback_started, service_rolled_back, service_rollback_failed, service_restart_started, service_restarted, service_restart_failed | `human:chief` on Justin's word, `human:service` for terminal actions, `system:service` for automatic recovery |
 | context | context_written, context_deleted | chief on Justin's explicit word |
@@ -968,7 +968,7 @@ stateDiagram-v2
 
 You can give a proposed packet a go, no-go, discuss or defer through the chief. You can also give a go, no-go or defer while it is in discussion. The Mac app accepts go, no-go and defer for either state. Defer parks a proposed or discuss packet under the same handle. Its brief, rationale and parent stay intact, and its items stay `in_packet`. The decision records your optional note. Deferring a fast-lane packet also withdraws its conditional go. A deferred packet stays parked until you act. You can give it a go, no-go or discuss directly, or use `undefer` to return it to proposed for a decision, even when the shaper's proposal cap is full. Dispatch skips deferred packets. An approved child of a deferred parent keeps waiting.
 
-The shaper sees deferred packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add items under the [item coverage rules](#item-coverage). Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment leave other live deliveries alone. An abandoned packet is terminal. Its worktree and branches stay in place, and the next approved hand-off can dispatch.
+The shaper sees deferred packets in its context so it can avoid duplicate proposals. It can revise a proposed or discuss packet and add items under the [item coverage rules](#item-coverage). Existing items stay attached. The same packet appears as a revised proposal for your decision, and your go applies to its current brief. An urgent packet awaiting fast-lane review must go through `packet_review` before a revision. Rejection and abandonment leave other live deliveries alone. An abandoned packet is terminal. Its branches stay in place, its checkout follows the packet cleanup policy and the next approved hand-off can dispatch.
 
 When you explicitly confirm that a failed packet’s PR was closed deliberately, you can give the app your reason or ask the chief to record it with `packet_dismiss`. The `packet_dismissed` event moves it to the terminal `dismissed` state and stores your reason in `decision_note`. The original `run_failed` event and failure reason remain available.
 
@@ -2674,6 +2674,55 @@ Rework counts blocked stops, delivered PR feedback turns and steer requests. Exc
 verified `answered` exchanges from the PR count. Keep their recorded usage. The totals
 show the hand-off count, sums and outcome counts for each group.
 
+### Packet worktree cleanup
+
+The minute `sm check-shaper` job and `sm -i <project> worktree-cleanup` use the same
+per-instance lock and process up to three removals or failures per pass. Add
+`--preview` to the cleanup command to list the next batch with estimated bytes
+without changing the store, checkouts, snapshots or trust. Oldest eligible packets
+go first. Failures retry behind fresh candidates. Cleanup takes neither the harvest
+nor the dispatch lock.
+
+`policy.worktree_limit` defaults to 15. Set it with `sm config policy.worktree_limit N`
+to keep the N most recently updated eligible unarchived worktrees by packet update
+sequence, including failed packets. Zero retains none of that pool. The string
+`off` disables removal for all packets, including archives. An archived thread
+becomes eligible upon merge, failure, dismissal or abandonment. An archive at PR
+open alone cannot release the checkout.
+
+Only the exact recorded `<worktree_root>/<packet id>/<repo>` linked checkout of
+the configured repository qualifies. Exclude Codex-managed and research checkouts,
+unfinished packets, open PRs, pending restacks or feedback, parents with outstanding
+children and Git operations in progress. Leave nested repositories, submodules, sparse or hidden index entries
+and Git content filters in place when a Git tree cannot ensure recovery.
+Check for newly opened PRs on failed work. Take the attach, thread, join and implementer locks without waiting and
+recheck eligibility before removal. Query the Codex archive and latest turn, skip
+pins and in-progress or unknown thread states. A separate app-server cannot
+establish whether a desktop client still has a joined or attached thread open
+after `/app`. Keep those worktrees while that uncertainty remains.
+
+Save HEAD, branch or detached state, the index and the working tree including
+non-ignored untracked files. **Ignored files such as `.venv`, `node_modules`,
+build output and `.env` are absent and may require setup again.** Keep snapshots
+indefinitely in `sm-snapshots.git` under the project's common Git directory.
+This private bare repository starts with hard-linked objects and receives local
+fetches. Project pushes, including mirrors, have no snapshot refs to send.
+
+Verify the snapshot and append `worktree_snapshot` with the checkout identity,
+branch search list and allocated size before `git worktree remove`. Harvest also
+searches the saved branches after removal so later PRs on failed work remain
+discoverable. Keep the original packet path and all branches. Remove the empty
+packet folder and matching Codex trust entry. Append `worktree_removed` with
+estimated bytes freed from `du -sk`. A retry can finish the bookkeeping after
+Git removal. On snapshot failure keep the checkout. Report errors in the job or
+CLI output and record packet failures as `worktree_cleanup_failed`.
+
+`sm attach` restores a missing checkout at its original path with the saved
+branch or detached HEAD, restores trust and records `worktree_restored` before
+resuming the thread. Refuse to reset a moved branch or overwrite an occupied
+checkout. Unarchiving in the Codex app does not restore a worktree sm removed.
+Read-only questions after merge continue to use their independent checkout.
+
 ### Joining implementation work
 
 `sm work` prints the board. Run `sm -i <project> attach <handle-or-id>` in a terminal on the mini to join a packet with a recorded thread and worktree. This works during a run, after a planned stop or question, and when revisiting a PR. The command runs the interactive client in the recorded worktree using the resume command for the harness in `run_started`. Older runs default to Codex. A packet that has never started and an older run without a thread report why joining is unavailable.
@@ -2941,7 +2990,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. The laptop status app reads a snapshot over SSH. `KeepAlive` and `RunAtLoad`.
 - The optional `service` LaunchAgent uses `KeepAlive.PathState` for `service/current`. Its launcher reads the selected release's saved runbook and execs the app in that directory. Installation and upgrade refresh the launcher independently of `sm serve` and its role locks. After the declaration is removed, the next refresh retires the installed job and keeps the service directory.
 - The per-instance `chief-host --serve` LaunchAgent has no schedule or automatic restart. A relay can kickstart the job in `gui/<uid>` without killing it. This gives Claude Code the desktop login's Keychain and keeps the conversation independent of SSH, `sm serve` and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
-- Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due and cleans up expired hand-in attachments. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
+- Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due, cleans up expired hand-in attachments and runs one packet worktree cleanup batch. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
 - Harvest checks for merges every minute by default. launchd skips interval firings while the job is running. A concurrent manual harvest exits successfully when the instance's harvester lock is busy. An idle scheduled pass skips GitHub and writes no events, command history or log output. Harvest calls the completion writer only when it finds a merge.
 - At 60 passes per hour, three open PRs needing two lookups each would use about 360 lookups per hour, well within GitHub's authenticated quota for simple PR queries. The 30-second floor caps polling at 120 scheduled passes per hour per instance. [GitHub GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
 - A go, fast-track clearance, reply ready to resume, PR feedback request or rebase conflict wakes the instance’s dispatcher with `launchctl kickstart`. When a hand-off blocks, Justin joins, harvest releases a lane or the shaper revises a queued claim, sm wakes dispatch if a reply or another hand-off can run. A running dispatcher keeps its lock and checks for eligible work. The five-minute timer remains the fallback.
@@ -3122,7 +3171,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 - Only the chief’s own role settings enter its launch fingerprint. Workers resolve settings on the next run. `run_recorded` and `sm runs` use the reported model from Claude JSON, transcript messages or the Codex thread and the requested value if absent. Use the requested effort unless the agent reports one. Mark custom runs as custom. Missing fields in historical records stay unknown except for the research agent default.
 - The shaper without a repo, weekly reviewer and Claude incremental compactor run with only the instance’s MCP tools via `claude -p --restricted --strict-mcp-config --mcp-config <file> --tools "" --allowedTools "mcp__sm"`, with the role prompt via `--append-system-prompt` and the task on stdin (the tool flags are variadic and would swallow a trailing prompt).
 - For the default Codex app-server implementer, the dispatcher creates a detached worktree at the selected target (`worktree_root`, default `<instance>/worktrees/<packet id>/<repo>`) and starts the thread there, named `sm: <packet title>`, with approvals off and `workspace-write` with network access. The first message carries the brief and either the hand-off merge instruction or the attached planning instruction. Attached execution requires the resumable app-server harness. A hand-off can use a configured harness that makes its own worktree (`codex exec --worktree`, `claude -p -w sm-<packet id>`); a hand-off with a dependency or auto policy launches that harness from a detached checkout of its fetched target. The dispatcher identifies the harness's new checkout by its packet-specific name or the worktree paths in that harness's Git setup trace. With concurrent hand-offs, an ambiguous checkout needs Justin. sm finds PRs on the worktree’s current branch and on earlier branches in its stack. It excludes branches checked out in other worktrees. The codeline's own agent guidance governs how the agent sets up, verifies, commits and performs a merge. The agent names its branch unless dispatch supplied a managed stack branch.
-- When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry, which remains after cleanup. Repeated preparation reuses the entry.
+- When sm prepares a worktree for attached work or an app-server hand-off, it sets `projects."<absolute worktree path>".trust_level = "trusted"` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) before opening or handing over the worktree. Codex CLI 0.167.2 still prompts when only the worktrees parent is trusted. Each sm worktree gets its own entry. Cleanup removes only a matching trust-only entry at that exact path. Repeated preparation reuses the entry.
 - For writable dispatcher-owned starts and resumes and for terminal attach, sm lists both the codeline's common Git directory (objects and refs) and the linked worktree's Git directory (index and HEAD) in `sandbox_workspace_write.writable_roots`. Codex requires an explicit entry for the linked worktree's Git directory even though it sits inside the common directory.
 - Hand-off turns run until the agent finishes or stops, or the harness exits. This applies to Codex app-server kickoffs, replies, PR feedback and rebase-conflict turns, and to external implementers such as `codex exec` and `claude -p`.
 - **Runs that end without a PR.** When a dispatcher-owned turn completes, sm checks the worktree's branches for PRs. If it finds none, it records `run_blocked` and runs `notify_command` with an excerpt and the next step. For an attached stop, the recorded question contains the plan and questions, and the notification directs Justin to join. For a hand-off, sm records the question from the app-server's user-input request if present, or the agent's last message. Justin can answer through the chief or join the thread. A harness crash records `run_failed`.

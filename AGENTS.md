@@ -270,6 +270,12 @@ project codebases ("codelines") and manages the work that flows into them:
   Codex archive, records the closure and revokes both keys before
   removing the private checkout and scratch directory. Closed threads appear in the
   list and cannot be joined again.
+- **Packet worktrees** follow [the cleanup policy](docs/spec.md#packet-worktree-cleanup).
+  Run `sm -i <project> worktree-cleanup --preview` for the next batch. Keep joined
+  and attached checkouts while desktop activity is uncertain. Respect the attach,
+  thread, join and implementer locks. Save a private Git snapshot and branch list
+  before removal. Keep snapshot refs out of project pushes. Use `attach` to restore
+  the checkout, branch and trust. Ignored files may need setup again.
 - **Dispatch / harvest**: approved packets go to Codex in a codeline worktree; merged PRs come
   back as completion records. Request a plain-language `blurb` of about 300 characters
   alongside the one-sentence summary. Keep the whole blurb for Merges, accept its

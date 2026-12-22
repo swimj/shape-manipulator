@@ -564,6 +564,38 @@ restore it and continue in the packet worktree. Running and blocked hand-offs, t
 have joined, and attached packets keep their place. An archive error goes to the log and
 harvest continues tracking the PR.
 
+### Packet worktree cleanup
+
+Every minute sm checks finished and failed packets and removes up to three eligible
+worktrees. Archived threads are first eligible when their work is finished. For
+unarchived threads sm keeps the 15 most recently updated eligible packets per project.
+Queued or active work, open PRs, restacks, stacked dependencies, pinned chats and busy
+sessions are protected. sm keeps joined and attached worktrees because a desktop
+session can outlive the terminal lock.
+
+```sh
+sm -i <project> worktree-cleanup --preview    # show the next batch and its sizes
+sm -i <project> worktree-cleanup              # run one batch now
+sm -i <project> config policy.worktree_limit 25
+sm -i <project> config policy.worktree_limit off
+sm -i <project> config policy.worktree_limit --clear  # restore the default of 15
+```
+
+`off` protects archived worktrees too. Zero keeps no extra eligible worktrees.
+sm keeps branches and saves a local Git snapshot of the commit, staging area,
+working edits and untracked files. **Ignored files are excluded.** You may need
+to recreate `.venv`, `node_modules`, build output and `.env`. Snapshots stay in the
+project's Git directory indefinitely and are excluded from project pushes.
+If a snapshot fails, sm keeps the checkout and reports the error in the command
+output and the minute job's log. This includes checkouts with submodules,
+nested repositories or Git content filters that sm cannot safely snapshot. Run `sm -i <project> events --payload` to see
+removal sizes and failure reasons.
+
+Use **`sm -i <project> attach <handle>`** to restore the checkout at the same path
+and resume its thread. Unarchiving in the Codex app alone cannot restore a worktree
+sm removed. If the branch has moved or is checked out elsewhere, sm stops so you
+can resolve the conflict without losing either version.
+
 ### Joining a packet from the Codex desktop or phone app
 
 1. In a terminal on the Mac mini, run `sm -i <project> attach <handle>`. This resumes the packet's thread with its Git writable roots and model settings.
