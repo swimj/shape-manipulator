@@ -188,6 +188,33 @@ Exit terminal Codex before closing the thread with
 hand-ins. See [interactive research](docs/spec.md#interactive-research-threads)
 for app handoff and verification limits.
 
+### Following sm defaults
+
+New instances inherit policy defaults from the installed release. Run
+`sm -i demo config` or open **Project Settings**. A **default** value follows
+future releases. A **saved** value stays put, even if it equals today’s default.
+An older instance may have copied it at setup.
+
+Choose **Reset to default** on a saved, editable policy row and save the draft,
+or run `sm -i demo config policy.max_pending_proposals --clear`. This restores
+the default limit. Choosing `none` saves an unlimited setting. Each reset
+removes one key. If the remaining role settings would conflict, resolve them
+together in one draft.
+
+To review possible copies, including read-only settings, run
+
+```sh
+sm -i demo config cleanup
+sm -i demo config cleanup --if-current REVISION --remove policy.sync_interval_days --remove policy.chief_shell
+```
+
+Use the revision from the list and name only the settings you want to inherit.
+The list compares saved values with current and earlier defaults. A match
+might be intentional. You can also ask the chief to show the list and approve
+a command for your picks. Upgrade mentions the list once per instance and
+leaves your choices alone. After clearing a harvest or custodial timer, run
+`sm -i demo install-launchd` to apply the schedule.
+
 ### Choosing an agent, model and effort
 
 Run `sm -i demo config` or open **Project Settings**. Each role has three independent
@@ -209,8 +236,8 @@ sm -i demo config policy.research_model
 | `compactor`, `completion` when you choose Codex | Codex | `gpt-6.3-astra` | low |
 | `research` when you choose Codex | Codex | `gpt-6.1-terra` | high |
 
-Choose the wiki compactor and completion writer independently. Switching agents resets
-that role’s model and effort. Use `policy.compactor_model` and `policy.compactor_effort`
+Choose the wiki compactor and completion writer independently. Setting a different agent resets
+that role’s model and effort. Clearing the agent alone keeps saved model and effort choices. Use `policy.compactor_model` and `policy.compactor_effort`
 for wiki updates, or `policy.completion_model` and `policy.completion_effort` for merge
 records. Set the corresponding agent back to `claude` to restore its Claude defaults.
 sm checks the Codex login, catalog and permissions before saving these choices and

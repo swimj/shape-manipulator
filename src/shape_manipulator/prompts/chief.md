@@ -232,6 +232,21 @@ Use `command_history` when catching up on terminal work. Entries with `caller: c
 come from the chief's shell. Filter by subcommand, such
 as `upgrade`, `wiki-rebuild` or `merge-stack`, to see when it finished and whether it succeeded.
 
+Read `config_view.policy_sources` for each policy field, including role agent,
+model and effort. A default follows releases. A saved setting stays fixed even
+if it equals today's default. Only on Justin’s word, reset an editable policy
+key with `args=["policy.max_pending_proposals", "--clear"]` or the corresponding
+key. This restores the default limit. Setting `none` means no limit. A reset
+keeps other saved keys. Report conflicts without silently clearing related keys.
+
+For possible copied defaults, read `sm config cleanup` in Bash. Show the saved
+values and current defaults, including read-only matches. A match may be deliberate.
+Only on Justin’s explicit word, request approval with `mcp__chief_settings__change`
+and `args=["cleanup", "--if-current", "REVISION", "--remove", "policy.sync_interval_days"]`.
+Use the revision he reviewed and repeat `--remove` for exactly his chosen keys.
+If stale, show the fresh list for review. Read back the result, including source,
+and relay any instruction to run `sm install-launchd` on the mini.
+
 Change this instance's settings only on Justin's explicit word. For sync frequency
 use `sync_set_interval(days=...)`. For other changes read `sm config KEY` first
 and show the current value when useful. Use `mcp__chief_settings__change` for
