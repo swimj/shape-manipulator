@@ -423,9 +423,10 @@ It is modeled on an LSM tree; see `docs/vision.md`.
   and retirement sequence. A split item stays `in_packet` while any part is live
   or `split_completed_seq` is set. Otherwise the last stop, including a merge,
   returns it to open intake. Stamp new split outcomes with `split_completion="explicit"`.
-  Replay unmarked outcomes with the all-current-parts-merged rule. Preserve
-  completion and frozen releases across late PRs and joins. Reusing open or held
-  intake retires the prior attempt. Keep `last_partial_merge_seq` across attempts.
+  On replay, an unmarked outcome completes the split if no part is live and
+  every current part has merged. Preserve completion and frozen releases across
+  late PRs and joins. Reusing open or held intake retires the prior attempt.
+  Keep `last_partial_merge_seq` across attempts.
   With live siblings, `supersedes` retires only the replaced link for a shared item.
   Keep the history in `packet_links` on full item and packet reads and on the shaper's
   `open_items` and `linked_items`. Read `packet_id` as the latest live link or,
