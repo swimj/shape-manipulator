@@ -658,18 +658,28 @@ Save the redacted blocks, live tail, session and stream UUIDs, sequence, retaine
 prefix length and history cursor together with `ReadStore`. Show the saved screen
 immediately. Keep drafts, files and the visible block in memory. Clear the file on
 a new conversation or a change to the per-connection UUID in user defaults.
-IDs stay hidden. Switching views or projects, closing the window and sleep detach.
+IDs stay hidden. Work and ⌘1 share one Chief view and relay. Only detach when
+the pane disappears, the project changes, the window closes or the Mac sleeps.
 Hidden chats do no polling.
+
+Offer **Discuss with Chief** on proposed, discuss and deferred packet pages.
+Append one unsent line with the handle and title. Preserve the draft and attachments.
+Keep Chief beside Work or below it in narrow windows while Justin browses the list,
+changes packets or refreshes after a decision. Only Discuss adds another reference.
+The hosted chief reads the full packet and related items and offers an independent
+view in light of recent reviews. Discussing a proposal grants no decision authority.
 
 When Chief is visible, restoration, activation, wake, path changes and transport
 retries use `chief-host --status` and only reattach to a running, detached host.
 Back off up to 15 seconds. Use `--if-detached` when advertised to check ownership
 at attachment. Stop and takeover suppress automatic reconnects. Never queue sends
 or retry a write. Warn if a send lost its echo.
-Only choosing Chief explicitly (including ⌘1) can resume a stopped host. Try
+Only choosing Chief explicitly (including ⌘1 or Discuss) can resume a stopped host. Try
 `--reattach` first. If absent, use the saved conversation UUID or the last hosted
 `session` from `--status`. After Stop reopen that specific conversation.
-Only Start a new conversation uses `--attach` without `--resume`.
+Only Start a new conversation uses `--attach` without `--resume`. Confirm a
+fresh start from a running chat, warn about active turns and approvals, send
+`stop` and wait for `ended`. Cancel the launch on disconnect or takeover.
 
 Use `--after` with the last complete sequence for the same stream. Commit a reset
 only after `caught_up`. When explicitly reopening after a matching upgrade end,
@@ -687,13 +697,17 @@ The terminal chief remains the primary interface.
 The Chief composer sends nonblank text or attachments with Return unless an input method
 is composing text. Shift-Return and Option-Return insert newlines. Preserve
 pasted line breaks through `chat.submit()`. The field grows up to 15 lines or
-40% of the chat height, then scrolls. Sending resets it to one line.
+40% of the chat height, then scrolls. Reserve space for approvals by limiting
+the composer to 20% or hiding it in a short pane until Justin answers.
+Sending resets it to one line.
 Use the paperclip, drop files on the field or paste files or images.
 `macos/ChiefAttachments.swift` prepares removable chips and keeps the selected
 bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
 20 MiB total before sending. Keep the draft until the host echoes an upload.
 
-The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. The Wiki view reads
+The app sets `SM_SNAPSHOT_SLIM=1` for compact live snapshots. Pass the open
+packet ID as `SM_SNAPSHOT_PACKET` so a no-go leaves a read-only
+`selected_rejection` on its page, outside the list. The Wiki view reads
 `sm snapshot --wiki` on its own SSH process and caches the pages, compactions and
 rebuild comparison on disk per host and instance. A newer live `wiki_seq` marks that
 copy stale. Wiki and Project Settings keep showing saved content while retrying failed
