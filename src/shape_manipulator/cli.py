@@ -110,7 +110,7 @@ def _invoke(args: argparse.Namespace, cfg: config.Config, role: str, name: str, 
 
 
 def cmd_call(args: argparse.Namespace) -> int:
-    text_key = {"event_query": "subject", "service_deploy": "commit", "handoff_run": "id", "pr_read": "id",
+    text_key = {"event_query": "subject", "service_deploy": "commit", "handoff_run": "id", "pr_read": "id", "pr_checks": "id",
                 "pr_rebase": "id", "pr_feedback": "id",
                 "guidance_add": "packet_id", "guidance_edit": "packet_id", "guidance_withdraw": "packet_id",
                 "packet_decide": "id", "packet_route": "id", "packet_dismiss": "id", "packet_prioritize": "id"}.get(args.handle)
