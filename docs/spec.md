@@ -9,8 +9,8 @@ This spec turns [the vision doc](vision.md) into a buildable v1: shape-manipulat
 v1 runs entirely on one always-on Mac mini, serves one person, and dispatches any number of attached packets alongside the configured number of unjoined hand-offs per instance.
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
-- **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in the main chat in Terminal or the Mac app, in review beside a proposal in Work and in a Codex sync. More interfaces may follow. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
-- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. It uses SSH for changes and Chief chat.
+- **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in Terminal, in the Mac app's hosted chat shared with the phone, in review beside a proposal in Work and in a Codex sync. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
+- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, Chief chat, packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. It uses SSH for changes and Chief chat.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -168,8 +168,8 @@ Never infer the origin or identity from proxy headers.
   native bearer. Keep only its hash in the device registry. Authenticated
   POSTs also carry the paired ID in `X-Sm-Device`. `POST sign-out` with
   `{}` revokes that device and clears the cookie. A 401 ends the session.
-* `GET projects` includes the [baseline](#read-api), `device_id` and
-  `can_write`. Follow `GET updates` via streaming fetch with the baseline
+* `GET projects` includes the [baseline](#read-api), `device_id`, `can_write`
+  and `can_chat`. Follow `GET updates` via streaming fetch with the baseline
   cursor in `Last-Event-ID`. The [update stream](#one-resumable-update-stream)
   adds an `access` event at connection and on grant changes. Monitor idle
   streams, close on backgrounding and take a fresh baseline on foreground,
@@ -196,13 +196,51 @@ Never infer the origin or identity from proxy headers.
   confirming. Show the local grant command for readers. Disable actions on
   disconnect and during refresh. Invalidate a confirmation when the packet
   changes. After a stale response reload and require a new decision.
-* Keep reads, navigation and drafts in memory. Persist only an unfinished
-  confirmed request's path and serialized body under its device ID. After
+* Keep project reads, navigation and decision drafts in memory. Persist an
+  unfinished confirmed request's path and serialized body under its device ID. After
   a lost reply, including across reloads, repeat that POST with the same
   ID and body and `X-Sm-Replay: 1`. Return the committed receipt. If it
   never arrived, reserve the ID and record `409 request_not_received` under
   the writer so even a delayed original cannot run it. Clear recovery data
   on a known outcome or end of access. Never queue offline decisions.
+
+**Hosted Chief on the phone**
+
+The phone controls the Mac app's hosted conversation with the same
+Chief role, tools and permission rules. Use [Chief chat over HTTPS](#chief-chat-over-https) under
+`/v1/phone/projects/{project}/chat` with the browser checks above, including
+on POST streams and binary uploads. The updates stream's `access` event
+reports both grants. Without `can_chat`, show the grant command and keep
+project reads and decisions independent. Removing chat access disconnects
+the chat and hides the conversation.
+
+* Open Chief from a project. **Discuss with Chief** on a packet, hand-in
+  or shaper question opens that project's chat and appends the reference
+  to the draft. It sends nothing and records no decision. Discover on
+  opening the view. Use `follow` for an explicit open of a running host,
+  offer takeover on `occupied` and require a tap for `takeover`, `start`
+  or `resume`. Stop automatic retries on displacement. Renew on interaction
+  only. Confirm Stop during a turn.
+* Close the attachment on leaving the view or backgrounding. Within the
+  view keep the transcript, history cursor, pending permissions and last
+  complete sequence in memory. On foreground or connection loss use
+  `reconnect` and resume exclusively. Check contiguous events against
+  `caught_up.through`. Rebuild pending requests from replay and reminders,
+  wait for catch-up and readiness before answering and drop resolved IDs.
+  Rebuild from zero on a different stream, including after resume.
+* Group deltas for display and render recent blocks first. Use inert
+  formatting nodes for streamed Markdown and scroll code horizontally.
+  Prepend earlier pages without moving the visible text. Follow new text
+  only at the bottom. Fit the composer to the visual viewport. Return
+  inserts a line break. Send requires a tap.
+* Save draft text and at most one pending chat request per device and
+  project. Persist the exact serialized JSON before a send, answer,
+  interrupt or stop. Retry missing replies with `X-Sm-Replay: 1`. Reuse
+  the same bytes for an upload while the page has them. Keep file bytes
+  out of storage. A reload marks missing files for reattachment and an
+  unfinished upload as unconfirmed. Preserve draft text on failure and
+  require review of an uncertain outcome before sending again. Clear
+  saved drafts and recovery records on sign-out or revocation.
 
 #### Read API
 
@@ -402,7 +440,9 @@ leases and permission IDs. None of the chat protocol travels on `/v1/updates`.
 `GET /chat` returns `running` and the current `session` and `stream` UUIDs,
 or the last hosted pair when stopped, if known. The session can be null
 during startup. A live response includes `busy`, `pending` (count), `attached`
-and `protected_seconds` remaining. A clean reload reports `reason:"upgrade"`
+and `protected_seconds` remaining. The optional `owner` identifies the
+Mac's SSH relay (`mac`) or a paired client (`device`) while attached.
+A clean reload reports `reason:"upgrade"`
 while stopped. Discovery never starts Chief, renews a lease or attaches.
 A crash can leave just the launch identity in private `chief-current.json`.
 It permits a deliberate resume and never authorizes automatic handover.
@@ -436,8 +476,9 @@ without extending the deadline. SSH keepalives, status, replay and Chief
 output leave it unchanged. Expiry alone leaves the reader
 connected. The next foreground open can take over immediately. A deliberate SSH attachment always takes
 over. SSH's `--if-detached` still requires a free writer. The displaced client
-receives `taken_over` and disconnects. Suppress automatic retries until Justin
-returns to that device. A stale lease cannot control a later attachment,
+receives `taken_over` with the optional new `owner` and disconnects.
+Suppress automatic retries until Justin returns to that device.
+A stale lease cannot control a later attachment,
 even on the same device.
 
 **Follow and recover output**
@@ -511,6 +552,10 @@ The host reserves the hashed key in the live stream before acting and
 retains the outcome through disconnects and HTTP service restarts. Record
 only the outcome code alongside the binding in the private registry. When
 the reply is lost, repeat the same request with the same device and ID.
+For the browser route, `X-Sm-Replay: 1` limits that retry to receipt
+recovery. If the ID has no binding, reserve it under the same project
+send lock and return `409 request_not_received` for it, even on a late
+arrival of the original. Never dispatch a new action from a retry.
 For an existing binding with no recorded result, query only the original
 host stream for its receipt. Never reissue the action. Return 409
 `delivery_unknown` when neither side can confirm delivery, including an
