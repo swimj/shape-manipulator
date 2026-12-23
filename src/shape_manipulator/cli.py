@@ -1182,6 +1182,8 @@ def cmd_client(args: argparse.Namespace) -> int:
             if not client_service.healthy(bind):
                 return _failure(args, 1, f"Client service unavailable on {bind.host}:{bind.port}")
             print(f"Client service v1 ready on {bind.host}:{bind.port}")
+        elif action == "mini-id":
+            print(client_store.mini_id())
         else:
             store = client_store.ClientStore()
             if action == "pair":
@@ -2069,6 +2071,7 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--render-only", type=Path, metavar="DIR", help="preview the plist without installing")
     client.add_parser("restart", help="restart the installed client LaunchAgent")
     client.add_parser("status", help="check service health over loopback")
+    client.add_parser("mini-id", help="read this mini's client service identifier")
     client.add_parser("pair", help="print a one-use sign-in code valid for five minutes").add_argument("name")
     client.add_parser("devices", help="list device IDs, names, permissions and last use")
     client.add_parser("grant-write", help="allow changes to all projects, including go").add_argument("device_id")

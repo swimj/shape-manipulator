@@ -508,7 +508,7 @@ final class HandinReview: ObservableObject, Identifiable {
     @Published private(set) var sending = false
     @Published private(set) var uncertain = false
     @Published private(set) var stillPending = false
-    @Published private(set) var sshFailure = false
+    @Published private(set) var changeError: String?
     @Published private(set) var readFailed = false
     @Published private(set) var outcome: HandinResult?
     @Published var wording = ""
@@ -556,18 +556,29 @@ final class HandinReview: ObservableObject, Identifiable {
     }
 
     func submit(_ action: HandinAction, in inbox: InboxModel) async {
-        guard canSubmit, inbox.canReview(connection, id: id) else { return }
+        guard canSubmit, inbox.canReview(connection, id: id),
+              ReadTransport.shared.blocked(connection.instance, .handin(id)) == nil else { return }
         sending = true
         stillPending = false
-        sshFailure = false
+        changeError = nil
+        let service = ReadTransport.shared.enabled
         do {
             let value = action == .accept ? (wording == detail?.summary ? "" : wording) : reason
             outcome = try await write(action, value)
         } catch {
-            sshFailure = error is TransportFailure && ReadTransport.shared.enabled
-            uncertain = true
+            if service {
+                // Unfinished service requests have a live receipt status in
+                // the sheet. Don't freeze an unknown result after recovery.
+                if ReadTransport.shared.unfinished(connection.instance, .handin(id)) == nil {
+                    changeError = error.localizedDescription
+                }
+                readFailed = true
+            } else {
+                uncertain = true
+            }
         }
         sending = false
         await inbox.refreshAfterReview(connection)
+        if service && readFailed { await load() }
     }
 }

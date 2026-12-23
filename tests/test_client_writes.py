@@ -322,8 +322,8 @@ def test_interrupted_settings_save_is_discoverable_without_redelivery(mini, tmp_
             doc["policy"]["handoff_lanes"] = 4
     saved = path.stat()
     with running(tmp_path) as client:
-        for _ in range(2):
-            response = client.post(SETTINGS, json=data, headers=auth)
+        for headers in ({**auth, "X-Sm-Replay": "1"}, auth):
+            response = client.post(SETTINGS, json=data, headers=headers)
             result = response.json()
             if stage in ("before", "later-edit"):
                 assert response.status_code == 409
@@ -410,6 +410,40 @@ def test_stale_writes_replay_and_a_failed_receipt_rolls_back_the_action(mini, ap
         assert db.verify() == []
 
 
+def test_native_receipt_only_never_admits_a_late_original(mini, app, monkeypatch):
+    registry = client_store.ClientStore()
+    cfg, _ = mini
+    path = cfg.instance_dir / "config.toml"
+    before = path.stat()
+    monkeypatch.setattr(settings_batch, "stage_public", lambda *_: pytest.fail("staged on lookup"))
+    with closing(Store(cfg.db_path)) as db:
+        seq = db.max_seq()
+        handin = db.query_one("SELECT id FROM handins")[0]
+        review = f"projects/alpha/handins/{handin}/review"
+        for url, data in ((DECIDE, decision(seq)), (SETTINGS, batch(app, restart=True)),
+                          (review, {"request_id": "accept", "confirmed": True, "action": "accept"})):
+            data["mini_id"] = registry.mini_id
+            assert app.post(url, json={**data, "mini_id": "other"}).status_code == 400
+            assert app.post(url, json=data, headers={"X-Sm-Replay": "0"}).status_code == 400
+            missed = app.post(url, json=data, headers={"X-Sm-Replay": "1"})
+            assert missed.status_code == 409 and missed.json() == {"error": "request_not_received"}
+            assert app.post(url, json=data).json() == missed.json()
+        assert db.max_seq() == seq
+        assert path.stat().st_ino == before.st_ino and path.stat().st_mtime_ns == before.st_mtime_ns
+
+
+@pytest.mark.parametrize("fields", [{}, {"reason": ""}, {"reason": " "}])
+def test_native_dismissal_without_reason(mini, app, fields):
+    with closing(Store(mini[0].db_path)) as db:
+        handin = db.query_one("SELECT id FROM handins")[0]
+        url = f"projects/alpha/handins/{handin}/review"
+        data = {"request_id": "review", "confirmed": True, "action": "dismiss", **fields}
+        result = app.post(url, json=data)
+        assert result.json()["state"] == "dismissed" and db.events()[-1].payload["reason"] == ""
+        assert app.post(url, json=data, headers={"X-Sm-Replay": "1"}).json() == result.json()
+        assert len(db.events(kinds=["handin_dismissed"])) == 1
+
+
 def test_strict_routes_and_private_inputs(mini, app):
     cfg, _ = mini
     with closing(Store(cfg.db_path)) as db:
@@ -438,7 +472,7 @@ def test_strict_routes_and_private_inputs(mini, app):
         assert app.post(SETTINGS, json=batch(app, restart="yes")).status_code == 400
         handin = db.query_one("SELECT id FROM handins")[0]
         url = f"projects/alpha/handins/{handin}/review"
-        for fields in ({"action": "dismiss"}, {"action": "dismiss", "reason": " "},
+        for fields in ({"action": "dismiss", "reason": None}, {"action": "dismiss", "summary": " "},
                        {"action": "accept", "summary": 42}, {"action": "accept", "reason": "do it"}):
             assert app.post(url, json={"confirmed": True, "request_id": "review", **fields}).status_code == 400
         assert db.max_seq() == seq and not (cfg.instance_dir / "commands.jsonl").exists()

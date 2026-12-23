@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from shape_manipulator import client_service, client_store
+from shape_manipulator import client_service, client_store, config
 from shape_manipulator.store import Store
 from test_client_service import project
 
@@ -20,11 +20,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Keep catalog discovery local and record only methods, paths and stream positions.
 SERVER = r"""
+import asyncio
 import json
 import uvicorn
 from pathlib import Path
 from starlette.responses import RedirectResponse, JSONResponse, Response
 from shape_manipulator import client_service as service
+from shape_manipulator import agents, launchd, restack, server_restart, settings_batch
+agents.wake_after = lambda *_: None
+restack.finish_rebase = lambda *_: ("", False)
+launchd.job_installed = lambda *_: True
+settings_batch.notify_change = lambda *a, **kw: True
+def restart(*a, **kw):
+    with open("restarts", "a") as log:
+        print("restart", file=log)
+    return int(Path("fail-restart").exists())
+server_restart.restart_servers = restart
 service.settings_view.catalog_view = lambda *_: {"models": {"fixture": {}}}
 service.settings_view.research_catalog = lambda *_: {"codex": {"models": {"fixture": {}}}}
 bind = service.settings()
@@ -52,6 +63,42 @@ async def app(scope, receive, send):
             return await RedirectResponse("/v1/sink")(scope, receive, send)
         if scope["path"] == "/v1/health" and Path("old").exists():
             return await JSONResponse({"service":"sm-client","version":2})(scope, receive, send)
+        if scope["path"] == "/v1/health" and Path("legacy").exists():
+            return await JSONResponse({"service":"sm-client","version":1})(scope, receive, send)
+        if scope["method"] == "POST" and scope["path"].startswith("/v1/projects/"):
+            replay = dict(scope["headers"]).get(b"x-sm-replay")
+            with open("deliveries", "a") as log:
+                print(scope["path"], "lookup" if replay == b"1" else "send", file=log)
+            fault = Path("fault")
+            if fault.exists() and not replay:
+                mode = fault.read_text()
+                fault.unlink()
+                if mode == "forbidden":
+                    return await JSONResponse({"error":"write_forbidden"}, status_code=403)(scope, receive, send)
+                if mode == "gateway":
+                    return await Response(status_code=502)(scope, receive, send)
+                if mode == "delay":
+                    # Let the Mac time out and check the receipt before passing
+                    # on the original bytes, even though its socket has closed.
+                    message = await receive()
+                    await asyncio.sleep(2)
+                    async def late():
+                        return message
+                    async def outcome(message):
+                        if message["type"] == "http.response.body":
+                            assert json.loads(message["body"])["error"] == "request_not_received"
+                            Path("late-refused").touch()
+                    return await serve(scope, late, outcome)
+                async def discard(message):
+                    if message["type"] == "http.response.start":
+                        assert message["status"] == 200
+                await serve(scope, receive, discard)
+                if mode == "quit":
+                    Path("committed").touch()
+                    await asyncio.sleep(3)
+                if mode == "slow":
+                    await asyncio.sleep(2)
+                return await Response(b"{", media_type="application/json")(scope, receive, send)
     await serve(scope, receive, send)
 
 uvicorn.run(app, host=bind.host, port=bind.port, access_log=False, log_level="error", timeout_graceful_shutdown=1)
@@ -82,21 +129,14 @@ def add_notice(cfg, subject):
         db.append("research_finished", actor="test", subject=subject, payload={"state": "answered"})
 
 
-def test_service_reads_and_resume(tmp_path):
-    alpha, beta = project("alpha"), project("beta")
-    project("odd %?#")
-    with (alpha.instance_dir / "config.toml").open("a") as f:
-        f.write('\n[implementer.overrides.model]\nvalue = "active"\nuntil = 2099-01-01T00:00:00Z\n')
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    registry = client_store.ClientStore()
-    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+@contextmanager
+def swift_client(tmp_path, test):
     script = tmp_path / "client.swift"
-    files = "Snapshot ClientService ReadStore Workspace Inbox ClientUpdates Merges Banners SnapshotRefresh".split()
+    files = "Snapshot ClientService ClientChanges ReadStore Workspace Inbox ClientUpdates Merges Banners SnapshotRefresh".split()
     script.write_text("".join((ROOT / "macos" / f"{name}.swift").read_text() for name in files)
-                      + Path(__file__).with_name("client_service.swift").read_text())
-    with (tmp_path / "swift.log").open("w") as log:
+                      + Path(__file__).with_name("client_fixture.swift").read_text()
+                      + Path(__file__).with_name(test).read_text())
+    with (tmp_path / "swift.log").open("a") as log:
         app = subprocess.Popen(["xcrun", "swift", "-D", "SM_CLIENT_TESTS", "-module-cache-path",
                                 str(ROOT / "dist/swift-module-cache"), script],
                                cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
@@ -110,44 +150,59 @@ def test_service_reads_and_resume(tmp_path):
             assert line == phase, (line, (tmp_path / "swift.log").read_text()[:2000])
 
         try:
-            send(f"http://127.0.0.1:{port}")
-            wait("unreachable")
-            with running(tmp_path):
-                (tmp_path / "old").touch()
-                send()
-                wait("incompatible")
-                (tmp_path / "old").unlink()
-                send(registry.pair("Disposable Mac"))
-                wait("seeded")
-                add_notice(beta, "q-1")
-                wait("seen")
-                (alpha.instance_dir / "config.toml").touch()
-                wait("config")
-                cursor = registry.projects()["cursor"]
-            add_notice(beta, "q-2")
-            with running(tmp_path):
-                wait("stopped")
-                # Force retention loss and replace an instance with a *higher*
-                # sequence, so sequence comparison alone cannot detect the reset.
-                beta.db_path.rename(beta.db_path.with_suffix(".old"))
-                with closing(Store(beta.db_path)) as db:
-                    for _ in range(15):
-                        db.append("sync_due", actor="clock", subject="")
-                client_service._observe(registry)
-                with registry._connect() as db:
-                    db.execute("DELETE FROM updates WHERE seq < (SELECT max(seq) FROM updates)")
-                send()
-                wait("reloaded")
-                alpha.db_path.rename(alpha.db_path.with_suffix(".old"))
-                Store(alpha.db_path).close()
-                wait("reset")
-                registry.revoke(registry.devices()[0]["id"])
-                wait("revoked")
-                assert app.wait(timeout=10) == 0
+            yield app, send, wait
         finally:
             if app.poll() is None:
                 app.kill()
                 app.wait()
+
+
+def test_service_reads_and_resume(tmp_path):
+    alpha, beta = project("alpha"), project("beta")
+    project("odd %?#")
+    with (alpha.instance_dir / "config.toml").open("a") as f:
+        f.write('\n[implementer.overrides.model]\nvalue = "active"\nuntil = 2099-01-01T00:00:00Z\n')
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    registry = client_store.ClientStore()
+    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+    with swift_client(tmp_path, "client_service.swift") as (app, send, wait):
+        send(f"http://127.0.0.1:{port}")
+        send(registry.mini_id)
+        wait("unreachable")
+        with running(tmp_path):
+            (tmp_path / "old").touch()
+            send()
+            wait("incompatible")
+            (tmp_path / "old").unlink()
+            send(registry.pair("Disposable Mac"))
+            wait("seeded")
+            add_notice(beta, "q-1")
+            wait("seen")
+            (alpha.instance_dir / "config.toml").touch()
+            wait("config")
+            cursor = registry.projects()["cursor"]
+        add_notice(beta, "q-2")
+        with running(tmp_path):
+            wait("stopped")
+            # Force retention loss and replace an instance with a *higher*
+            # sequence, so sequence comparison alone cannot detect the reset.
+            beta.db_path.rename(beta.db_path.with_suffix(".old"))
+            with closing(Store(beta.db_path)) as db:
+                for _ in range(15):
+                    db.append("sync_due", actor="clock", subject="")
+            client_service._observe(registry)
+            with registry._connect() as db:
+                db.execute("DELETE FROM updates WHERE seq < (SELECT max(seq) FROM updates)")
+            send()
+            wait("reloaded")
+            alpha.db_path.rename(alpha.db_path.with_suffix(".old"))
+            Store(alpha.db_path).close()
+            wait("reset")
+            registry.revoke(registry.devices()[0]["id"])
+            wait("revoked")
+            assert app.wait(timeout=10) == 0
     requests = [json.loads(line) for line in (tmp_path / "requests").read_text().splitlines()]
     paths = [path for _, path, _ in requests]
     assert "/v1/sink" not in paths and not any("heartbeat" in path for path in paths)
@@ -155,3 +210,88 @@ def test_service_reads_and_resume(tmp_path):
     assert ["GET", "/v1/updates", cursor] in requests
     assert paths.count("/v1/projects") >= 3
     assert not any(b"sm-device." in (tmp_path / name).read_bytes() for name in ("requests", "swift.log", "server.log"))
+
+
+def test_confirmed_changes_with_ssh_offline_and_relaunch(tmp_path):
+    alpha = project("alpha")
+    project("beta")
+    with config.edit_config(alpha.instance_dir / "config.toml") as doc:
+        doc["project"]["repo_path"] = str(tmp_path)
+    with closing(Store(alpha.db_path)) as db:
+        for name in ("failed", "rebase", "other"):
+            db.append("packet_proposed", actor="shaper", subject="pkt_" + name,
+                      payload={"handle": name, "title": name, "body_md": "Brief", "execution": "handoff"})
+        db.append("run_failed", actor="dispatcher", subject="pkt_failed")
+        db.append("pr_merge_blocked", actor="harvester", subject="pkt_rebase",
+                  payload={"pr_url": "https://example.test/pull/12", "branch": "topic"})
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    registry = client_store.ClientStore()
+    (client_store.directory() / "server.toml").write_text(f"port = {port}\n")
+    issued = registry.exchange(registry.pair("Mac"))
+    device = issued["device_id"]
+    # Only the test build can launch this stub. Run the real remote shell line
+    # with the pinned executable replaced by a local fixture.
+    ssh = tmp_path / "ssh"
+    ssh.write_text("""#!/bin/sh
+for arg do remote=$arg; done
+case "$remote" in *'/bin/cat'*) exit 255;; esac
+export HOME="$PWD"
+exec /bin/sh -c "$remote"
+""")
+    ssh.chmod(0o700)
+    sm = tmp_path / ".local/bin/sm"
+    sm.parent.mkdir(parents=True)
+    sm.write_text("""#!/bin/sh
+if [ "$1" = client ] && [ "$2" = mini-id ]; then
+    [ ! -f offline ] || exit 255
+    cat identity
+    exit
+fi
+echo "$3" >> ssh-writes
+[ ! -f offline ] || exit 255
+if [ "$3" = handin ]; then echo '{"applied":true,"state":"accepted"}'; fi
+""")
+    sm.chmod(0o700)
+    (tmp_path / "identity").write_text(registry.mini_id)
+    with running(tmp_path):
+        for phase in ("first", "resume"):
+            with swift_client(tmp_path, "client_changes.swift") as (app, send, wait):
+                send(phase)
+                send(f"http://127.0.0.1:{port}")
+                send(device)
+                send(issued["token"])
+                send(registry.mini_id)
+                if phase == "first":
+                    wait("reader")
+                    assert registry.set_write(device, True) and registry.set_chat(device, True)
+                    wait("writer")
+                    assert registry.set_write(device, False) and registry.set_chat(device, False)
+                    wait("removed")
+                    assert registry.set_write(device, True)
+                    wait("committed")
+                    # Kill the process before it can read the save + restart result.
+                    app.kill()
+                    app.wait()
+                    assert not (tmp_path / "ssh-writes").exists()
+                else:
+                    wait("recovered")
+                    assert app.wait(timeout=15) == 0
+    assert (tmp_path / "late-refused").exists()
+    assert (tmp_path / "ssh-writes").read_text().splitlines() == ["decide", "handin", "config"]
+    assert (tmp_path / "restarts").read_text().splitlines() == ["restart", "restart"]
+    deliveries = (tmp_path / "deliveries").read_text().splitlines()
+    assert [d.rsplit(" ", 1)[1] for d in deliveries if "pkt_rebase" in d] == ["send", "lookup"]
+    assert deliveries[-2:] == [
+        "/v1/projects/alpha/settings send", "/v1/projects/alpha/settings lookup"]
+    with closing(Store(alpha.db_path)) as db:
+        for kind in ("packet_go", "packet_deferred", "packet_undeferred", "packet_no_go",
+                     "packet_dismissed", "pr_rebase_requested", "item_added"):
+            assert len([e for e in db.events(kinds=[kind]) if e.actor == "human:app"]) == 1, kind
+        assert len(db.events(kinds=["packet_reprioritized"])) == 2
+        assert db.verify() == []
+    assert config.load(alpha.instance_dir / "config.toml").handoff_lanes == 4
+    for name in ("requests", "deliveries", "swift.log", "server.log"):
+        log = (tmp_path / name).read_text()
+        assert issued["token"] not in log and "private-words" not in log

@@ -134,9 +134,14 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     func configure(host: String, interval: RefreshInterval, account: ServiceAccount? = nil) {
         let saved = ServiceAccount.load(host)
         var choice = account ?? saved
-        // Revocation may arrive while Preferences is open.
-        if saved.revoked && choice.deviceID == saved.deviceID { choice.revoked = true }
-        if self.host != host || transport.account != choice || (account != nil && transport.problem != nil) {
+        // Verification or revocation may finish while Preferences is open.
+        if choice.deviceID != nil && choice.deviceID == saved.deviceID {
+            let enabled = choice.enabled
+            choice = saved
+            choice.enabled = enabled
+        }
+        if self.host != host || transport.account != choice ||
+            (account != nil && (transport.problem != nil || transport.verificationIssue != nil)) {
             if account != nil { choice.save(host) }
             transport.select(host, account: choice)
             reset()
@@ -428,6 +433,13 @@ private struct Overview: View {
                     Button("Preferences…") { settings = true }
                 }.padding(8)
             }
+            if let notice = transport.notices.last {
+                HStack {
+                    Text(verbatim: notice.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(notice.needsReview ? "I’ve checked" : "Dismiss") { transport.dismiss(notice) }
+                }.padding(8)
+            }
             if transport.problem == nil,
                instance.isEmpty || (view.usesSnapshot && (view != .wiki || snapshot?.includedWiki != nil)) {
                 if unreachable, let saved = snapshots[connection] {
@@ -553,6 +565,15 @@ private struct Overview: View {
             projectKeyMonitor = nil
         }
         .onReceive(monitor.batches) { apply($0) }
+        .onReceive(transport.$notices) { notices in
+            // A late receipt may finish after a tab or project switch. Keep
+            // any edits Justin has made since the original confirmation.
+            for (project, draft) in settingsDrafts {
+                if let id = draft.pendingSave, notices.contains(where: { $0.id == id && $0.saved }) {
+                    settingsDrafts[project] = nil
+                }
+            }
+        }
         .onReceive(monitor.disconnections) { failure in
             refreshes.cancel()
             snapshots.invalidate()
@@ -1003,6 +1024,8 @@ private struct DecisionConfirmation: View {
     @ViewState private var note = ""
     @ViewState private var submitting = false
     @ViewState private var error: String?
+    @ObservedObject private var transport = ReadTransport.shared
+    private var blocked: String? { transport.blocked(decision.connection.instance, .packet(decision.packet.id)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1017,13 +1040,15 @@ private struct DecisionConfirmation: View {
             if let error {
                 ScrollView { Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled) }
                     .frame(maxHeight: 100)
+            } else if let blocked, !submitting {
+                Text(verbatim: blocked).font(.callout).textSelection(.enabled)
             }
             HStack {
                 if submitting {
                     ProgressView().controlSize(.small)
                     Button("Refresh", action: refresh).keyboardShortcut("r")
                 }
-                if !submitting, error == nil, !canSubmit() {
+                if !submitting, error == nil, blocked == nil, !canSubmit() {
                     Text("Refresh and review the packet before confirming.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1032,7 +1057,7 @@ private struct DecisionConfirmation: View {
                 if error == nil {
                     Button(decision.action.label, action: submit)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!canSubmit() || submitting || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(blocked != nil || !canSubmit() || submitting || (decision.action == .dismiss && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
@@ -1041,7 +1066,7 @@ private struct DecisionConfirmation: View {
     }
 
     private func submit() {
-        guard !submitting else { return }
+        guard !submitting, blocked == nil else { return }
         guard canSubmit() else {
             error = "Refresh the packet and review it before confirming."
             return
@@ -1053,7 +1078,7 @@ private struct DecisionConfirmation: View {
                 dismiss()
             } catch {
                 self.error = error is TransportFailure
-                    ? ReadTransport.shared.actionWarning + "The mini didn’t confirm the decision. Check the packet before trying again."
+                    ? "The mini didn’t confirm the decision. Check the packet before trying again."
                     : error.localizedDescription
             }
             submitting = false
@@ -1084,13 +1109,13 @@ private struct PreferencesForm: View {
             HStack {
                 Text("Preferences").font(.title2)
                 Spacer()
-                Text(transport.problem != nil ? "Service reads paused" :
-                     transport.enabled ? "Reading via client service" : "Reading via SSH").foregroundStyle(.secondary)
+                Text(transport.problem != nil ? "Client service paused" :
+                     transport.enabled ? "Using client service" : "Using SSH").foregroundStyle(.secondary)
             }
             Form {
                 TextField("SSH host", text: $host, prompt: Text("user@mini or SSH alias"))
                 if account.deviceID != nil || account.revoked {
-                    Picker("Read using", selection: $account.enabled) {
+                    Picker("Connection", selection: $account.enabled) {
                         Text("Client service").tag(true)
                         Text("SSH").tag(false)
                     }.pickerStyle(.segmented)
@@ -1106,17 +1131,29 @@ private struct PreferencesForm: View {
                         if transport.host == selected, transport.problem == .keychain {
                             Button("Retry Keychain") { account.enabled = true; apply(account) }
                         }
+                        if transport.host == selected, transport.verificationIssue != nil || transport.problem == .differentMini {
+                            Button("Retry check") { account.enabled = true; apply(account) }
+                        }
                         Button("Sign Out") { authenticate(pair: false) }
+                    }
+                    if transport.host == selected, let access = transport.access {
+                        Text("Service permissions").font(.headline)
+                        Text("Write \(access.can_write ? "allowed" : "off") · Chief chat \(access.can_chat ? "allowed" : "off")")
+                        Text(verbatim: "Device \(access.device_id)").font(.caption.monospaced()).textSelection(.enabled)
+                    } else {
+                        Text("Select the client service and apply to check write and chat permissions.").font(.caption)
                     }
                 }
                 Picker("SSH auto-refresh", selection: $interval) {
                     ForEach(RefreshInterval.allCases, id: \.self) { Text($0.label).tag($0) }
                 }.disabled(account.enabled)
             }
-            Text(canPair ? "Run sm client pair Laptop on this SSH host. Signing in links its saved projects to this address. Changes and Chief still use SSH." :
-                 "Changes and Chief use SSH. Sign Out removes the Keychain item and switches reads to SSH.")
+            Text(canPair ? "Run sm client pair Laptop on this SSH host. Sign In checks that both addresses reach the same mini before sending the code." :
+                 "Sign Out removes the Keychain item and selects SSH.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let message = error ?? (transport.host == selected ? transport.problem?.errorDescription : nil) {
+            Text("The selected connection handles reads, packet decisions, hand-in reviews and settings saves, including server restarts. Chief chat always uses SSH.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let message = error ?? (transport.host == selected ? transport.writeProblem : nil) {
                 Text(verbatim: message).font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
@@ -1399,6 +1436,8 @@ private struct PacketDetail: View {
     let canDecide: Bool
     let confirm: (Packet, PacketAction) -> Void
     @ViewState private var activityExpanded = false
+    @ObservedObject private var transport = ReadTransport.shared
+    private var blocked: String? { transport.blocked(snapshot.project, .packet(packet.id)) }
 
     private var prLinks: AttributedString {
         var links = AttributedString()
@@ -1533,8 +1572,10 @@ private struct PacketDetail: View {
                             Button(action.label) { confirm(packet, action) }
                         }
                     }
-                    .disabled(!canDecide)
-                    if !canDecide {
+                    .disabled(!canDecide || blocked != nil)
+                    if let blocked {
+                        Text(verbatim: blocked).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    } else if !canDecide {
                         Text("Waiting for the latest packet before you can decide.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -2243,11 +2284,13 @@ private struct HandinSheet: View {
     @ViewState private var dismissing = false
 
     @ObservedObject private var contact = MiniContact.shared
+    @ObservedObject private var transport = ReadTransport.shared
+    private var blocked: String? { transport.blocked(review.connection.instance, .handin(review.id)) }
     private var online: Bool {
         discovered && inbox.verified([review.connection]) && !contact.unreachable.contains(review.connection)
     }
     private var enabled: Bool {
-        online && review.canSubmit && inbox.canReview(review.connection, id: review.id)
+        blocked == nil && online && review.canSubmit && inbox.canReview(review.connection, id: review.id)
     }
 
     var body: some View {
@@ -2263,11 +2306,14 @@ private struct HandinSheet: View {
                 if let brief = review.detail { content(brief) }
             }
             Divider()
+            if let error = review.changeError {
+                Text(verbatim: error).foregroundStyle(.orange).textSelection(.enabled)
+            }
             if let result = review.outcome {
                 Label(message(result), systemImage: "checkmark.circle")
             } else {
-                if review.sshFailure {
-                    Text("Changes still need SSH. Check the SSH host and connection.").foregroundStyle(.orange)
+                if let blocked, !review.sending {
+                    Text(verbatim: blocked).font(.callout).textSelection(.enabled)
                 }
                 if review.uncertain {
                     Text("Result uncertain. The mini didn’t confirm the action. It won’t be sent again automatically.")

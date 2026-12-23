@@ -723,6 +723,7 @@ struct SettingsDraft {
     var saving = false
     var failure: String?
     var failureDetail: String?
+    var pendingSave: UUID?
 
     init(_ base: InstanceSettings) { self.base = base }
 
@@ -782,6 +783,7 @@ struct SettingsDraft {
     }
 
     mutating func remove(_ key: String, research: [String: ModelCatalog] = [:]) {
+        pendingSave = nil
         failure = nil
         guard let row = edit(for: key)?.setting else { return }
         edits.removeAll { $0.key == key }
@@ -837,6 +839,7 @@ struct SettingsDraft {
     }
 
     mutating func stage(_ edit: SettingEdit, replacing key: String, research: [String: ModelCatalog] = [:]) {
+        pendingSave = nil
         guard edit.setting.editable == true, key == edit.key || !contains(edit.key) else { return }
         var edit = edit
         if edit.clear && edit.key.hasPrefix("policy.") {
@@ -892,8 +895,11 @@ struct SettingsDraft {
         return base.implementerValue(key)
     }
 
+    var changes: [String: SettingEdit.Payload] {
+        Dictionary(uniqueKeysWithValues: edits.filter { $0.automatic == nil }.map { ($0.key, $0.payload) })
+    }
+
     func arguments(restart: Bool) throws -> [String] {
-        let changes = Dictionary(uniqueKeysWithValues: edits.filter { $0.automatic == nil }.map { ($0.key, $0.payload) })
         let data = try JSONEncoder().encode(changes)
         var args = ["--if-current=" + base.revision, "--batch=" + String(decoding: data, as: UTF8.self)]
         if restart && !restartKeys.isEmpty { args.append("--restart") }
@@ -984,7 +990,11 @@ struct Connection: Hashable, Codable {
     func ssh(_ remote: String, config: URL?, socket: String? = nil, master: Bool = false) throws -> Process {
         guard Self.validHost(host) else { throw ConnectionError.message("Enter an SSH host.") }
         let ssh = Process()
+        #if SM_CLIENT_TESTS
+        ssh.executableURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "ssh")
+        #else
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        #endif
         let options = config.map { ["-F", $0.path] } ?? []
         ssh.arguments = options + ["-T", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=\(master ? 3 : 15)", "-o", "ServerAliveCountMax=2",
@@ -997,7 +1007,7 @@ struct Connection: Hashable, Codable {
     func sshProcess(_ kind: String, arguments: [String] = [], sshConfig: URL? = nil,
                     selectedPacket: String? = nil, socket: String? = nil, write: Bool = false) throws -> Process {
         var words = [kind] + arguments
-        if kind != "instances" {
+        if kind != "instances" && kind != "client" {
             guard !instance.isEmpty, instance.rangeOfCharacter(from: .controlCharacters) == nil else {
                 throw ConnectionError.message("Choose a project instance.")
             }
@@ -1023,6 +1033,25 @@ struct Connection: Hashable, Codable {
         }
         let remote = once + "echo \(SSHRead.remoteMarker) >&2; " + slim + caller + "exec \"$HOME/.local/bin/sm\" " + quoted.joined(separator: " ")
         return try ssh(remote, config: sshConfig, socket: socket)
+    }
+
+    // Preferences may be pairing a host other than the active one. Use the
+    // same pinned sm and host checks without switching the shared SSH master.
+    static func miniID(_ host: String) async throws -> String {
+        let connection = Connection(host: host, instance: "")
+        let process = try connection.sshProcess("client", arguments: ["mini-id"])
+        do {
+            return try await SSHRead(kind: "client").run(process, timeout: 30) { data in
+                let id = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard id.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil else { throw ClientError.update }
+                return id
+            }
+        } catch is TransportFailure {
+            throw ClientError.unchecked
+        } catch {
+            try Task.checkCancellation()
+            throw ClientError.update
+        }
     }
 
     private func command<T>(_ kind: String, arguments: [String] = [], sshConfig: URL?,
@@ -1061,8 +1090,15 @@ struct Connection: Hashable, Codable {
         }
     }
 
+    @MainActor
     func reviewHandin(_ id: String, action: HandinAction, value: String) async throws -> HandinResult {
-        try await command("handin", arguments: [id, action.rawValue], sshConfig: nil,
+        let body = ChangeBody(action: action.rawValue, summary: action == .accept ? value : nil,
+                              reason: action == .dismiss ? value : nil)
+        if let reply = try await ReadTransport.shared.change(self, target: .handin(id), body: body) {
+            guard case .success(_, let review?) = reply else { throw ConnectionError.message("Missing review outcome.") }
+            return review
+        }
+        return try await command("handin", arguments: [id, action.rawValue], sshConfig: nil,
                           write: true, input: JSONEncoder().encode(value)) {
             let result = try JSONDecoder().decode(HandinResult.self, from: $0)
             guard result.state != .pending else { throw ConnectionError.message("Missing review outcome.") }
@@ -1070,7 +1106,10 @@ struct Connection: Hashable, Codable {
         }
     }
 
+    @MainActor
     func decide(_ action: PacketAction, packetID: String, note: String, through seq: Int, sshConfig: URL? = nil) async throws {
+        let body = ChangeBody(action: action.rawValue, note: action.takesNote && !note.isEmpty ? note : nil, seen_through: seq)
+        if try await ReadTransport.shared.change(self, target: .packet(packetID), body: body) != nil { return }
         var arguments = [packetID, action.rawValue, "--seen-through=\(seq)"]
         if action.takesNote && !note.isEmpty { arguments.append("--note=" + note) }
         // Rebasing can wait for harvest, fetch and push before returning the result.
@@ -1096,7 +1135,10 @@ struct Connection: Hashable, Codable {
         }
     }
 
+    @MainActor
     func save(_ draft: SettingsDraft, restart: Bool) async throws {
+        let body = ChangeBody(revision: draft.base.revision, edits: draft.changes, restart: restart && !draft.restartKeys.isEmpty)
+        if try await ReadTransport.shared.change(self, target: .settings, body: body) != nil { return }
         try await command("config", arguments: draft.arguments(restart: restart), sshConfig: nil,
                           timeout: restart ? nil : 30, write: true) { _ in () }
     }
@@ -1398,8 +1440,8 @@ struct SSHRead {
             throw RetryDirect()
         } catch {
             let outcome = error is CancellationError ? "abandoned" : error.localizedDescription
-            if kind == "config" {
-                log("\(phase) · settings request failed")
+            if kind == "config" || kind == "client" {
+                log("\(phase) · \(kind) request failed")
             } else {
                 log("\(phase) · \(outcome)" + (stderr.isEmpty || outcome.contains(stderr) ? "" : " · " + stderr))
             }

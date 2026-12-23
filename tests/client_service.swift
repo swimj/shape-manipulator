@@ -1,41 +1,16 @@
-// test_mac_client.py supplies a private loopback server and the one-use code on stdin.
-actor TestCredentials: DeviceCredentials {
-    var token: String?
-    var denied = false
-    func deny(_ value: Bool) { denied = value }
-    func read(_ host: String, _ endpoint: ServiceEndpoint) throws -> String {
-        guard let token, !denied else { throw ClientError.keychain }
-        return token
-    }
-    func save(_ token: String, host: String, endpoint: ServiceEndpoint) { self.token = token }
-    func remove(_ host: String, _ endpoint: ServiceEndpoint) { token = nil }
-}
-
-func signal(_ phase: String) {
-    print(phase)
-    fflush(stdout)
-}
-
-@MainActor
-func until(_ condition: () -> Bool, line: Int = #line) async throws {
-    let end = ContinuousClock.now + .seconds(15)
-    while !condition() {
-        precondition(ContinuousClock.now < end, "Timeout waiting at \(line)")
-        try await Task.sleep(for: .milliseconds(20))
-    }
-}
-
 let address = readLine()!
+let miniID = readLine()!
 let suite = "sm-read-test.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: suite)!
 defer { defaults.removePersistentDomain(forName: suite) }
 let vault = TestCredentials()
-let route = ReadTransport(defaults: defaults, credentials: vault)
+let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "mac")
+let route = ReadTransport(defaults: defaults, credentials: vault, changeDirectory: directory.appending(path: "journal"),
+                          sshIdentity: { _ in miniID })
 ReadTransport.shared = route
 let a = Connection(host: "fixture", instance: "alpha")
 let b = Connection(host: "fixture", instance: "beta")
 SharedSSH.app.select("forbidden") // Any attempted SSH read fails before launching ssh.
-let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appending(path: "mac")
 let store = ReadStore(directory: directory.appending(path: "views"))
 let archive = NoticeStore(directory: directory.appending(path: "inbox"))
 let inbox = InboxModel(store: archive, defaults: defaults)
@@ -183,18 +158,6 @@ let id = notices.needs_you!.first { $0.kind == "handin_received" }!.reference!
 let handin = try await b.handin(id)
 precondition(handin.body == "longer text" && handin.attachments.first?.name == "note.txt")
 
-// Reads don't depend on SSH. A confirmed decision still uses it, once.
-let blocked = directory.appending(path: "offline-ssh")
-store.flush()
-try Data("Host *\n  ProxyCommand /usr/bin/false\n".utf8).write(to: blocked)
-SharedSSH.app.select(a.host)
-do {
-    try await a.decide(.go, packetID: "pkt_open", note: "", through: snapshot.through_seq, sshConfig: blocked)
-    fatalError("A decision bypassed SSH")
-} catch is TransportFailure {
-    precondition(route.actionWarning.contains("SSH"))
-}
-SharedSSH.app.select("forbidden")
 var cache = LiveSnapshotCache(store: store)
 cache.record(snapshot, for: a)
 cache.record(try await b.read(), for: b, background: true)
@@ -220,6 +183,14 @@ for expected in ["HTTP 504", "dropped"] {
 }
 let live = stream()
 try await until { inbox.verified([a, b]) && changes.count == 1 }
+precondition(route.writeProblem?.contains("sm client grant-write " + account.deviceID!) == true)
+precondition(route.writeProblem?.contains("Go can start agents") == true)
+do {
+    try await a.decide(.go, packetID: "pkt_open", note: "", through: snapshot.through_seq)
+    fatalError("A read-only device submitted a decision")
+} catch let error as ConnectionError {
+    precondition(error.localizedDescription == route.writeProblem)
+}
 precondition(banners.isEmpty)
 signal("seeded")
 try await until { changes.last?.changed == ["beta"] && banners.count == 1 }

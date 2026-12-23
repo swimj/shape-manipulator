@@ -607,10 +607,14 @@ The launchd installer, wiki compactor and weekly comparison are implemented. The
 
 ## Mac app
 
-Follow [the Mac read contract](docs/spec.md#native-mac-client). Use
-`macos/ClientService.swift` for pairing, login Keychain access and the read
-transport. SSH is the default. Bind a pairing to its SSH host, exact
-Tailscale HTTPS origin and optional `mini_id`. Use the same host and
+Follow [the Mac contract](docs/spec.md#native-mac-client). Use
+`macos/ClientService.swift` for pairing, login Keychain access and transport
+selection. SSH is the default. Check the service's `mini_id` against
+`sm client mini-id` over SSH before sending the code. Verify the pairing
+response and bind the check to the SSH host and exact Tailscale HTTPS origin.
+Check existing unverified pairings on open. Refuse mismatches. If verification
+can't finish, existing pairings keep reads only. A passed check survives
+SSH outages. Use the same host and
 instance keys for both transports. Normalize bare `.ts.net` hostnames to HTTPS
 before checking the origin. Keep safe, specific service transport failures
 through sign-in, reads and stream retries. Use CFNetwork’s URL-specific
@@ -619,8 +623,19 @@ change routing or display raw network errors. Selecting SSH keeps the sign-in. S
 Out deletes it. Keep codes and credentials out of preferences, arguments,
 URLs, logs and saved reads. Refuse redirects. Keychain access can prompt
 after an ad-hoc update. On denial offer Retry Keychain. On 401 stop reads
-until another sign-in. Never switch automatically. Decisions, reviews,
-saves and Chief stay on SSH, including their stale-view and delivery checks.
+until another sign-in. Never switch automatically. Reads, packet decisions,
+hand-in reviews and settings saves with resets and an optional restart use
+the selected connection. Chief chat stays on SSH. In service mode check
+live write and chat grants on the project list and opt in to stream access
+events. Show both in Preferences. Give readers the exact grant-write command
+with their device ID and warn that Go can start agents on the mini.
+
+Use `macos/ClientChanges.swift` for the recovery journal and typed outcomes.
+Require receipt-only support and include the verified mini ID. Commit the
+private body and target to disk before sending. After a lost reply use
+only `X-Sm-Replay: 1`, including on relaunch. Keep unresolved requests
+private and scoped to the pairing. Report missing and unknown outcomes
+separately. Never repeat an uncertain restart.
 
 `macos/ClientUpdates.swift` follows one stream for every project, even
 with the window closed. Replay through a current baseline on wake or
@@ -681,8 +696,9 @@ Combine a blocked stop and its tension. Answer shaper questions in Chief.
 Keep each hand-in separate. Only rows with `can_review` open a review sheet.
 Read the hand-in endpoint or `sm handin <id> show` on demand. Keep text inert, list file metadata only
 and open the source packet in Work with a read-only fallback for finished packets.
-Discuss with Chief prepares a draft. Send `accept` or `dismiss` once with a JSON
-string on stdin. Reconcile lost replies with reads. Preserve loaded text offline.
+Discuss with Chief prepares a draft. Send `accept` or `dismiss` once via the
+review endpoint or over SSH with a JSON string on stdin. Reconcile lost
+replies with receipts or reads. Preserve loaded text offline.
 Both paths check pending state under the write lock. Report `human:app` reviews in
 chief status and catch-up without asking for a second decision.
 Require successful discovery and complete reads
@@ -708,8 +724,9 @@ loads with retry and keep application errors visible. Explain disabled decisions
 hand-in reviews, saves and Send beside the controls.
 Discard unreadable files. Keep the last good read and time on failure or sequence regression.
 Only a successful selected snapshot enables decisions. Check the connection and sequence
-again at confirmation and pass `--seen-through`. Both Settings save buttons require a live
-read matching the draft revision. Only retry reads.
+again at confirmation and pass `seen_through` or `--seen-through`. Both Settings
+save buttons require a live read matching the draft revision. Only retry reads
+and receipt lookups.
 For SSH reads while the window is open, refresh the other discovered projects on the current
 host one at a time at the chosen interval. Background reads update each project's saved
 snapshot and fetch time. A failed read keeps the cached data and retries at that interval.
@@ -752,10 +769,11 @@ and temporary overrides share one in-memory draft per SSH host and instance. Edi
 old and proposed values. Model menus use draft values. Reloads keep the original
 revision and draft. Discard restores the loaded values. Save confirms all edits
 and offers one server restart for the marked rows on managed instances.
-The app sends one `sm config --if-current REVISION --batch JSON` command.
-The CLI checks the revision and validates the final policy, pins, overrides and
-routes under the config lock before one atomic write. The app keeps rejected drafts
-and displays the CLI error. The project picker flags drafts and More views
+Send one settings POST or one `sm config --if-current REVISION --batch JSON`
+over SSH. Check the revision and validate the final policy, pins, overrides and
+routes under the config lock before one atomic write. Keep rejected drafts
+and display the public error. Report service saves and restarts separately.
+The project picker flags drafts and More views
 shows the selected project's save status. The chief host stops when idle if launch settings changed.
 Reopen Chief to resume with the new settings. Terminal chats pick them up on launch or resume. Timers and other
 policy outside the CLI edit list stay read-only.
@@ -830,7 +848,7 @@ Work hides Run next on the first approved, unstarted packet in queue order if it
 When the first approval waits on a parent, Run next stays available on the packets behind it.
 Urgent approvals still show Clear urgent and the Urgent marker.
 The optional snapshot field `app_actions` lists the available buttons.
-The app calls `sm -i <project> decide <handle-or-id> <action> --seen-through SEQ [--note TEXT]` over SSH.
+Use the service decision endpoint or `sm -i <project> decide <handle-or-id> <action> --seen-through SEQ [--note TEXT]` over SSH.
 These writes use the chief’s handles with actor `human:app`. Chief status lists new
 app actions for the chief to mention and check against its discussion with Justin.
 Both CLI status formats show the actions and preserve the chief’s app-action cursor.
@@ -963,7 +981,9 @@ leaves the timers unchanged.
 Follow the [v1 contract](docs/spec.md#private-client-service). `sm client install`
 opts the mini into one LaunchAgent per `SM_ROOT`. Upgrade refreshes it once.
 Use `sm client status` to check loopback health and `sm client restart`
-after editing `.client/server.toml`. The Mac app needs only a read-only pairing.
+after editing `.client/server.toml`. Keep stream access events opt-in for
+native clients. On Mac hand-in dismissals allow a blank reason. Continue
+requiring a reason on the phone.
 
 Bind only 127.0.0.1. Allow just the loopback authority and the configured
 Tailscale Serve hostname. Reject browser headers on native routes. Neither Tailscale headers
@@ -987,7 +1007,9 @@ and keep IDs reserved. Never hold a registry lock across project work.
 Share the app calls and `human:app` events. Commit the device receipt with
 the event. Wake workers only after commit. Record the rebase request before
 Git work. Journal the staged file before replacement and the saved outcome
-before any restart. Recovery must never repeat a save or restart.
+before any restart. Recovery must never repeat a save or restart. Reserve
+missed receipt-only requests under the same writer or config lock so a
+delayed original can't execute.
 
 Follow [Chief chat over HTTPS](docs/spec.md#chief-chat-over-https).
 Use the existing GUI host for both transports. Keep SSH protocol 3.
