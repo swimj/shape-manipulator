@@ -579,7 +579,8 @@ src/shape_manipulator/
   chief_events.py        # shared live chief and paged Mac Inbox notice selection
   chief_catchup.py       # prompt and tool hooks, per-conversation receipt checks
   chief_digest.py        # bounded catch-up from one SQLite snapshot
-  chief_launch.py        # immutable diagnostics for each interactive chief boot
+  chief_launch.py        # diagnostics for each interactive chief boot
+  chief_timing.py        # private hosted startup durations and optional probe completion
   chief_host.py          # Claude Agent SDK, authentication, redaction and permission decisions
   chief_session.py       # GUI LaunchAgent, replay, attachment and idle reload
   chief_supervision.py   # restore a missing hosted conversation from sm serve
@@ -1342,6 +1343,11 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   in `gui/<uid>`. The chief host runs Claude and keeps the conversation live across
   SSH disconnects and server restarts. At login and every five seconds,
   `sm serve` checks for a missing host. Follow [the host rules](docs/spec.md#chief-host-sessions).
+  Load the SDK and tool schemas alongside checkout preparation. Join before
+  building the grants. Keep the fetched base, pinned scratch, history boundary
+  and authentication checks ahead of ready. Only the version and parent probes
+  may finish later. Finalize the private launch record once with their status
+  and numeric millisecond timings. Keep samples out of the protocol and decisions.
   Reserve each automatic launch under the lifetime lock before kickstart.
   Use the private hosted UUIDs, require a known non-Stop and respect timeout
   expiry. Never use a forced kickstart. Resume without a writer, lease or user

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import time
+
+_CLI_START = time.monotonic()
+
 import argparse
 import hashlib
 import json
@@ -13,7 +17,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import time
 from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -716,7 +719,11 @@ def cmd_chief_host(args: argparse.Namespace) -> int:
     launch_override = args.resume is not None or args.continue_session or args.allow_bash is not None
     if args.after or args.stream or args.keepalive or (args.serve and launch_override):
         return _failure(args, 2, "Invalid chief-host options")
-    from . import chief_host
+    from .chief_timing import Timings
+
+    args._timings = Timings(_CLI_START)
+    with args._timings.measure("host_import"):
+        from . import chief_host
 
     return chief_host.start(args, _prepare_chief)
 
@@ -731,11 +738,15 @@ def cmd_chief(args: argparse.Namespace) -> int:
         return _interactive(launch.argv())
 
 
-def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[ChiefLaunch, config.Config]:
+def _prepare_chief(args: argparse.Namespace, stack: ExitStack, *, runtime=None) -> int | tuple[ChiefLaunch, config.Config]:
     from . import agents, chief_copy, chief_launch
+    from .chief_timing import Timings
     from .dispatch import CommandError
 
-    cfg = config.load()
+    hosted_timings = getattr(args, "_timings", None) if getattr(args, "serve", False) else None
+    timings = hosted_timings or Timings()
+    with timings.measure("config"):
+        cfg = config.load()
     hosted = args.command == "chief-host"
     allow_bash = cfg.policy["chief_shell"] if args.allow_bash is None else args.allow_bash
     instance_dir = config.config_path().parent.absolute()
@@ -743,13 +754,18 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     snapshot = None
     launch_id = None
     if not args.dry_run:
+        def record(error=None):
+            return chief_launch.record(cfg, instance_dir, session, allow_bash, snapshot, error, check,
+                                       hosted=hosted, timings=hosted_timings)
+
         check = chief_launch.SessionCheck("not_checked")
         if session.resume_arg is not None:
             workspace = chief_copy.launch_dir(instance_dir, allow_bash)
             cwd = workspace if workspace.is_dir() and not workspace.is_symlink() else instance_dir
-            check = chief_launch.session_check(session.id, cwd, session.resume_arg)
+            with timings.measure("session_check"):
+                check = chief_launch.session_check(session.id, cwd, session.resume_arg)
             if check.status == "running":
-                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check, hosted=hosted)
+                record()
                 if hosted:
                     return _failure(args, 1, "Chief conversation is already running")
                 where = "in another terminal" if check.interactive else "in the background"
@@ -767,27 +783,29 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
             uid = None  # Terminal --resume also accepts a free-form selector.
         if uid:
             try:
-                stack.enter_context(agents.locked(instance_dir, f"chief-{uid}"))
+                with timings.measure("session_lock"):
+                    stack.enter_context(agents.locked(instance_dir, f"chief-{uid}"))
             except config.LockBusy:
                 check = chief_launch.SessionCheck("running", "sm")
-                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check, hosted=hosted)
+                record()
                 return _failure(args, 1, "Chief conversation is already running")
         publishing = False
         preparation_error = None
         try:
-            imported = chief_copy.prepare_memory(instance_dir)
-            if allow_bash:
-                chief_copy.prepare_shell(instance_dir, with_code=bool(cfg.project.get("repo_path")))
+            with timings.measure("workspace"):
+                imported = chief_copy.prepare_memory(instance_dir)
+                if allow_bash:
+                    chief_copy.prepare_shell(instance_dir, with_code=bool(cfg.project.get("repo_path")))
             if imported:
                 print(f"Both chief memory directories contained files. Imported chief-memory/ into {imported}.",
                       file=sys.stderr, flush=True)
             if cfg.project.get("repo_path"):
                 publishing = True
-                snapshot = chief_copy.refresh(cfg, instance_dir)
+                with timings.measure("publish"):
+                    snapshot = chief_copy.refresh(cfg, instance_dir, timings=timings)
         except (CommandError, OSError, ValueError) as exc:
             preparation_error = exc
-        launch_id = chief_launch.record(cfg, instance_dir, session, allow_bash, snapshot,
-                                       preparation_error if publishing else None, check, hosted=hosted)
+        launch_id = record(preparation_error if publishing else None)
         if preparation_error:
             return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
         if snapshot and args.command == "chief":
@@ -795,11 +813,18 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     try:
         scratch = endpoint = None
         if allow_bash and not args.dry_run:
-            scratch = stack.enter_context(chief_copy.scratch(cfg, instance_dir, snapshot))
-            endpoint = stack.enter_context(chief_config.listen(instance_dir))
-        launch = chief_launch_config(cfg, instance_dir, allow_bash, snapshot, session=session,
-                                     launch_id=launch_id, prepare_uploads=not args.dry_run,
-                                     read_socket=endpoint, scratch=scratch, hosted=hosted)
+            with timings.measure("scratch"):
+                scratch = stack.enter_context(chief_copy.scratch(cfg, instance_dir, snapshot))
+            with timings.measure("read_socket"):
+                endpoint = stack.enter_context(chief_config.listen(instance_dir))
+        if runtime is not None:
+            # The fingerprint and grants must be built against the actual SDK tool definitions.
+            with timings.measure("runtime_wait"):
+                runtime.result()
+        with timings.measure("launch_config"):
+            launch = chief_launch_config(cfg, instance_dir, allow_bash, snapshot, session=session,
+                                         launch_id=launch_id, prepare_uploads=not args.dry_run,
+                                         read_socket=endpoint, scratch=scratch, hosted=hosted)
     except (OSError, RuntimeError) as exc:
         return _failure(args, 1, exc, "Could not prepare chief session: ")
     if args.dry_run:
@@ -812,16 +837,17 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     # Check the inode before truncation. A second link in a readable tree
     # would expose the bearer under a name the sandbox cannot anticipate.
     try:
-        fd = os.open(launch.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        with os.fdopen(fd, "w") as f:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                return _failure(args, 1, "The chief MCP config must be a private regular file without links.")
-            os.fchmod(fd, 0o600)
-            f.truncate(0)
-            client = mcp_client_config(cfg, "chief", chief_channel=cfg.policy["chief_live_notices"],
-                                       hosted=hosted, conversation=uid)
-            f.write(json.dumps(client, indent=2))
+        with timings.measure("mcp_config"):
+            fd = os.open(launch.mcp_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with os.fdopen(fd, "w") as f:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return _failure(args, 1, "The chief MCP config must be a private regular file without links.")
+                os.fchmod(fd, 0o600)
+                f.truncate(0)
+                client = mcp_client_config(cfg, "chief", chief_channel=cfg.policy["chief_live_notices"],
+                                           hosted=hosted, conversation=uid)
+                f.write(json.dumps(client, indent=2))
     except OSError as exc:
         return _failure(args, 1, exc, "Could not prepare chief MCP config: ")
     return launch, cfg

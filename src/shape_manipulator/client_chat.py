@@ -15,7 +15,7 @@ from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
-from . import chief_attach as wire, chief_devices, chief_uploads, config, inspection
+from . import chief_attach as wire, chief_devices, chief_timing, chief_uploads, config, inspection
 from .client_store import ClientStore, WriteRefused, WriteRequest
 
 PATH = re.compile(r"/v1/projects/([^/]+)/chat(?:/(attach|message|permission|interrupt|stop|history|renew))?")
@@ -122,6 +122,7 @@ async def _connect(home: Path, start: bool):
 
 class Chat:
     def __init__(self, store: ClientStore, digest: bytes, project: str, *, mac: bool = False):
+        self.started = time.monotonic()
         self.store, self.digest, self.project = store, digest, project
         self.mac = mac
 
@@ -149,6 +150,7 @@ class Chat:
         return result
 
     def status(self) -> dict:
+        started = time.monotonic()
         reply = wire.query(self.home, "client_status", timeout=3)
         if reply is not None:
             if reply.get("type") != "status":
@@ -156,6 +158,7 @@ class Chat:
             if reply["running"]:
                 return self.public(reply)
         end = wire.stopped_status(self.home)
+        chief_timing.sample(self.home, "stopped_status", started, service_start=self.started)
         response = {"type": "status", "running": False}
         if wire.is_uuid(end.get("stream")) and wire.is_uuid(end.get("session")):
             response.update(stream=end["stream"], session=end["session"])

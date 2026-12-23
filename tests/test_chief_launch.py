@@ -155,3 +155,26 @@ def test_resume_checks_selected_session(tmp_path, monkeypatch, capsys, option, l
         assert result == 0 and len(commands) == 1
         assert commands[0][-4:] == ["--resume", sid if option == "--resume" else str(transcript),
                                     "--system-prompt-snapshot", "off"]
+
+
+def test_host_timing_samples_are_recent_local_durations_only(tmp_path, monkeypatch):
+    from shape_manipulator import chief_timing
+
+    monkeypatch.setattr(chief_timing.time, "monotonic", lambda: 120.)
+    chief_timing.sample(tmp_path, "stopped_status", 119.75, service_start=119.5)
+    monkeypatch.setattr(chief_timing.time, "monotonic", lambda: 121.)
+    chief_timing.sample(tmp_path, "host_connect", 120.25)
+    timings = chief_timing.Timings(120.5)
+    timings.opening(tmp_path)
+    assert timings.ms == {"service_access": 250, "stopped_status": 250, "host_connect": 750}
+
+    # Another launch cannot claim the earlier kick or an old status sample.
+    later = chief_timing.Timings(140.)
+    later.opening(tmp_path)
+    assert not later.ms
+    (tmp_path / ".chief-stopped_status").write_text('["private",120.0,null]')
+    (tmp_path / ".chief-host_connect").unlink()
+    (tmp_path / ".chief-host_connect").symlink_to("missing")
+    invalid = chief_timing.Timings(120.5)
+    invalid.opening(tmp_path)
+    assert not invalid.ms

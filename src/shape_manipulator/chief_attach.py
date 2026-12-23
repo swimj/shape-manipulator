@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
-from . import chief_uploads, config, launchd
+from . import chief_timing, chief_uploads, config, launchd
 from .store import open_reader
 
 SOCKET = "chief.sock"
@@ -189,7 +189,8 @@ def private_home(home: Path) -> None:
 
 def connect(home: Path, sock: socket.socket, start: bool) -> bool:
     private_home(home)
-    deadline = time.monotonic() + 15
+    started = time.monotonic()
+    deadline = started + 15
     next_kick = 0
     while True:
         try:
@@ -205,6 +206,8 @@ def connect(home: Path, sock: socket.socket, start: bool) -> bool:
                     sock.connect(str(alias / SOCKET))
             if not same_user(sock):
                 raise PermissionError
+            if next_kick:
+                chief_timing.sample(home, "host_connect", started)
             return True
         except (FileNotFoundError, ConnectionRefusedError):
             if not start:
@@ -356,9 +359,11 @@ def run(args) -> int:
 
     try:
         if args.status:
+            started = time.monotonic()
             reply = query(home, "status")
             if reply is None or (reply.get("type") == "status" and not reply["running"]):
                 reply = stopped_status(home)
+                chief_timing.sample(home, "stopped_status", started)
             if reply.get("type") != "status":
                 raise ConnectionError
             if reply.get("running") and "sm_version" not in reply and is_uuid(reply.get("session")):

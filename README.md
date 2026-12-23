@@ -1348,6 +1348,14 @@ Run `sm -i <project> chief-host --status` to check the chief host's sm version,
 conversation ID, attachment, pending requests and detached idle time. After three
 failed restarts, status and chat show the reason. Resolve it and choose **Resume**.
 
+After a slow hosted start, run
+`sm -i <project> call chief_launch | python3 -c 'import json,sys; print(json.load(sys.stdin).get("timings_ms", "No timings yet"))'`
+on the mini. Use it before another launch in that project. The millisecond
+durations overlap. Compare `process_to_ready` with `publish` (including
+`fetch`), `scratch`, `runtime_wait` and `claude_start`. Only `runtime_wait`
+counts time still waiting for SDK and tool loading after workspace preparation.
+[Startup timings](docs/spec.md#chief-host-sessions) describe which steps apply.
+
 By default the host stays up indefinitely. A saved `policy.chief_idle_seconds`
 still stops it after that many seconds detached and idle or waiting for approval.
 Expiry denies waiting approvals. A working turn has no deadline. To set a two-hour

@@ -11,22 +11,19 @@ import shutil
 import signal
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stderr, suppress
+from contextlib import AsyncExitStack, ExitStack, redirect_stderr, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from claude_agent_sdk import (
-    AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ClaudeSDKError, PermissionResultAllow,
-    PermissionResultDeny, RateLimitEvent, ResultMessage, SystemMessage, TextBlock, ToolUseBlock,
-)
-from claude_agent_sdk.types import StreamEvent
-
 from . import chief_config, chief_limits, chief_reads, chief_shell, chief_uploads, config, inspection
 from .chief_attach import FRAME_LIMIT, decode, valid_request
+from .chief_timing import Timings
 
 if TYPE_CHECKING:
+    from claude_agent_sdk import ClaudeAgentOptions
+
     from .cli import ChiefLaunch
 
 
@@ -46,8 +43,23 @@ def emit(kind: str, **fields) -> None:
     print(json.dumps({"type": kind, **fields}), flush=True)
 
 
+def _load_runtime(timings):
+    # Import and compile schemas only. No Claude process, settings or grants.
+    with timings.measure("sdk_import"):
+        import claude_agent_sdk
+    with timings.measure("tool_schemas"):
+        from .mcp_server import registered_tools
+
+        registered_tools()
+
+
 def prepare(args, builder, stack):
-    result = builder(args, stack)
+    if getattr(args, "serve", False):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            runtime = pool.submit(_load_runtime, args._timings)
+            result = builder(args, stack, runtime=runtime)
+    else:
+        result = builder(args, stack)
     if isinstance(result, int):
         if getattr(args, "_error", None) == "Chief conversation is already running":
             raise HostError("Chief conversation is already running. Close it before resuming.")
@@ -97,6 +109,8 @@ def start(args, builder) -> int:
 
 
 def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
+    from claude_agent_sdk import ClaudeAgentOptions
+
     binary = shutil.which("claude")
     if not binary:
         raise HostError("Claude Code is missing from PATH on the mini.")
@@ -116,6 +130,8 @@ def options(launch: ChiefLaunch, permission) -> ClaudeAgentOptions:
 
 
 async def _messages(client):
+    from claude_agent_sdk import ClaudeSDKError
+
     while True:
         try:
             async for message in client.receive_messages():
@@ -130,7 +146,8 @@ async def _messages(client):
 
 
 class Conversation:
-    def __init__(self, tokens, publish=emit):
+    def __init__(self, tokens, publish=emit, *, timings=None):
+        self.timings = timings or Timings()
         self.emit = publish
         self.tokens = tuple(t for t in tokens if t)
         self.upload_session: str | None = None
@@ -172,6 +189,8 @@ class Conversation:
             self.emit("text", text=self.clean(text[:len(text) - len(self.tail)]))
 
     async def permission(self, tool, inputs, context):
+        from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+
         # SDK control requests run concurrently with the session event reader.
         await self.initialized.wait()
         command = None
@@ -250,6 +269,11 @@ class Conversation:
         return "delivered"
 
     async def receive(self, client, session_id, db_path: Path, writer: ThreadPoolExecutor):
+        from claude_agent_sdk import (
+            AssistantMessage, RateLimitEvent, ResultMessage, SystemMessage, TextBlock, ToolUseBlock,
+        )
+        from claude_agent_sdk.types import StreamEvent
+
         async for msg in _messages(client):
             if isinstance(msg, SystemMessage) and msg.subtype == "init":
                 if msg.data.get("apiKeySource") != "none":
@@ -299,16 +323,21 @@ class Conversation:
 
 
 async def serve(launch: ChiefLaunch, conversation: Conversation, inputs):
+    from claude_agent_sdk import ClaudeSDKClient
+
     uploads = chief_reads.session_uploads(launch.session.id)
     if uploads and str(uploads) in launch.settings["permissions"].get("additionalDirectories", ()):
         conversation.upload_session = launch.session.id
-    async with ClaudeSDKClient(options=options(launch, conversation.permission)) as client:
-        info = await client.get_server_info()
-        account = (info or {}).get("account") or {}
-        plan = account.get("subscriptionType")
-        if (account.get("apiProvider") != "firstParty" or account.get("apiKeySource") not in (None, "none")
-                or plan not in ("Claude Pro", "Claude Max", "Claude Team", "Claude Enterprise")):
-            raise HostError("No confirmed Claude subscription. Check the mini’s Claude Code login.")
+    async with AsyncExitStack() as stack:
+        with conversation.timings.measure("claude_start"):
+            client = await stack.enter_async_context(ClaudeSDKClient(options=options(launch, conversation.permission)))
+        with conversation.timings.measure("subscription_check"):
+            info = await client.get_server_info()
+            account = (info or {}).get("account") or {}
+            plan = account.get("subscriptionType")
+            if (account.get("apiProvider") != "firstParty" or account.get("apiKeySource") not in (None, "none")
+                    or plan not in ("Claude Pro", "Claude Max", "Claude Team", "Claude Enterprise")):
+                raise HostError("No confirmed Claude subscription. Check the mini’s Claude Code login.")
         conversation.emit("ready", session=launch.session.id, plan=plan)
         writer = ThreadPoolExecutor(max_workers=1)
         tasks = [asyncio.create_task(inputs(client)),

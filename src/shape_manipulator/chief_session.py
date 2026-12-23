@@ -20,6 +20,7 @@ from uuid import uuid4
 from . import chief_attach as wire, chief_guidance, chief_host, chief_supervision, config, launchd, upgrade_pending
 from .chief_devices import Devices, LEASE_SECONDS
 from .chief_history import History
+from .chief_timing import Timings
 
 INDEX_STRIDE = 256
 REPLAY_EVENTS = 2048
@@ -28,8 +29,10 @@ RECHECK_SECONDS = 30
 
 
 class Session:
-    def __init__(self, home: Path, transcript):
+    def __init__(self, home: Path, transcript, timings: Timings | None = None):
         self.home = home
+        self.timings = timings or Timings()
+        self.selected = self.listening = self.timings.start
         self.sm_version = version("shape-manipulator")  # The installation can change while we run.
         self.target_version = self.sm_version
         self.server_definitions: str | None = None
@@ -76,6 +79,8 @@ class Session:
         else:
             (self.home / wire.CURRENT).unlink(missing_ok=True)
         (self.home / wire.LAST_END).unlink(missing_ok=True)
+        self.selected = time.monotonic()
+        self.timings.elapsed("listener_to_selection", self.listening)
         self.started.set()
 
     def background_start(self):
@@ -448,7 +453,10 @@ class Session:
             self.writer, self.live = writer, False
             self.devices.assign(grant, automatic=automatic)
             self.check_idle()
+            started = time.monotonic()
             await self.catch_up(writer, after, known_stream=stream is not None)
+            if not self.client and "initial_replay" not in self.timings.ms:
+                self.timings.elapsed("initial_replay", started)
             if grant:
                 # Output only. All device commands carry the lease on separate connections.
                 await reader.read(1)
@@ -496,6 +504,10 @@ class Session:
     def drive(self, client):
         # Bind synchronously in the same event-loop turn that publishes ready.
         self.client = client
+        self.timings.elapsed("selection_to_ready", self.selected)
+        self.timings.elapsed("process_to_ready", self.timings.start)
+        if self.timings.boot:
+            self.loop.run_in_executor(None, self.timings.save)
         if self.attempts:
             self.loop.call_later(chief_supervision.STABLE_SECONDS, self.stable)
         self.check_idle()
@@ -517,9 +529,10 @@ class Session:
                     self.record_current()
                 timeout = cfg.policy["chief_idle_seconds"]
                 self.timeout = None if timeout == "off" else timeout
-                self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish)
+                self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish, timings=self.timings)
                 if args.resume:
-                    self.history = await asyncio.to_thread(History.capture, stack, self.home, launch.session.id)
+                    with self.timings.measure("history_pin"):
+                        self.history = await asyncio.to_thread(History.capture, stack, self.home, launch.session.id)
                 if not self.stopped.is_set():
                     await chief_host.serve(launch, self.chat, self.drive)
             return 0
@@ -527,6 +540,9 @@ class Session:
             self.stop(str(exc))
         except Exception:
             self.stop("Chief host failed. Check the mini’s chief launch diagnostics.")
+        finally:
+            if self.client is None:
+                await asyncio.to_thread(self.timings.save)
         return 1
 
 
@@ -541,9 +557,11 @@ async def run(home: Path, args, builder) -> int:
             sock.bind(wire.SOCKET)
         try:
             path.chmod(0o600)
-            session = Session(home, transcript)
+            session = Session(home, transcript, args._timings)
             # Queue racing relays before consuming a guarded handover.
             sock.listen()
+            session.listening = time.monotonic()
+            session.timings.elapsed("process_to_listener", session.timings.start)
             session.background_start()
             session.loop.add_signal_handler(signal.SIGTERM, session.stop, "Chief host was terminated.")
             server = await asyncio.start_unix_server(session.handle, sock=sock, limit=wire.FRAME_LIMIT)
