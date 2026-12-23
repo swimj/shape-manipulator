@@ -769,41 +769,76 @@ See the [launchd guide](ops/launchd/README.md) for logs and previewing the job.
 
 ### Private HTTPS from another device
 
-Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
-on the mini with HTTPS enabled and tailnet access restricted to your devices.
-Check `tailscale serve status` first so you don't replace an existing site.
-Keep Funnel off. It exposes services to the public internet.
+Give sm its own [Tailscale Service](https://tailscale.com/docs/features/tailscale-services).
+Reserve the hostname for sm on every port because browsers share cookies
+across ports. You configure Tailscale yourself, outside sm.
 
-For an unused HTTPS root, run the following [Serve commands](https://tailscale.com/docs/reference/tailscale-cli/serve)
-on the mini.
+1. **Check the mini first.** Run `tailscale serve status` and note the sites
+   and paths already served. Never replace the site at the mini's main HTTPS
+   address. Leave the [Mac update feed](macos/UPDATES.md#update-site) under
+   `/shape-manipulator/` at its original address. Installed apps have it built in.
 
-```sh
-tailscale serve --bg http://127.0.0.1:8736
-tailscale serve status
-```
+2. **Before tagging the mini**, have local access ready in case you lose remote
+   access. A Service host needs a [tag](https://tailscale.com/docs/features/tags).
+   Tagging replaces user ownership, so rules based on your user may stop
+   applying. Check how you reach the mini, including ordinary key-based SSH.
+   Make sure the access rules allow those connections to the new tag.
+   A tagged mini loses
+   [Taildrop](https://tailscale.com/docs/features/taildrop) and can't use
+   [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh) to
+   connect to user-owned devices. Once ready, apply the tag to the mini.
 
-In `~/.shape-manipulator/.client/server.toml`, set `serve_host` to the
-exact lowercase hostname in the reported HTTPS URL. Leave out the scheme,
-path and port. Use the same directory under `SM_ROOT` if customized.
+3. **Create the Service.** In the Tailscale admin console, enable
+   [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates)
+   and go to **Services → Advertise → Define a Service**. Certificate names
+   are public, so choose an unused name that gives nothing away, such as
+   `sm`. Set the endpoint to `tcp:443` and select **Add service**. Allow only
+   your own devices to reach `svc:sm` and keep Funnel off.
+   On the mini, advertise the Service with [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
 
-```toml
-serve_host = "mini.example-tailnet.ts.net"
-port = 8736
-```
+   ```sh
+   tailscale serve --service=svc:sm --https=443 127.0.0.1:8736
+   ```
 
-Run `sm client restart` and `sm client status`. From a terminal on another tailnet device,
-check that `GET https://<serve-host>/v1/health` succeeds and
-`GET https://<serve-host>/v1/projects` returns 401 without signing in.
-Use the HTTPS URL for remote requests. Keep the mini's listener on loopback.
+   In **Services**, approve the mini as a host if approval is pending.
+
+4. **Configure sm.** In `~/.shape-manipulator/.client/server.toml` (or
+   `$SM_ROOT/.client/server.toml`), set `serve_host` to the exact lowercase
+   Service hostname printed by Serve. Omit the scheme, port and path.
+
+   ```toml
+   serve_host = "sm.example-tailnet.ts.net"
+   ```
+
+   Keep the listener on loopback. Run `sm client restart`, then `sm client status`.
+
+5. **Check before pairing.** From another tailnet device, substitute your
+   Service hostname and run these checks without signing in.
+
+   ```sh
+   curl -i https://sm.example-tailnet.ts.net/v1/health
+   curl -i https://sm.example-tailnet.ts.net/v1/projects
+   ```
+
+   Expect HTTP 200 with `sm-client` for health and 401 for projects. Open a
+   fresh SSH connection to the mini and recheck the existing sites and update
+   feed at their original addresses.
+
+**If `curl` works but the Mac app can't connect**, check the laptop's system
+proxy settings. The app follows them by default and `curl` doesn't. You may
+need a `*.ts.net` proxy exception.
+
+**After the mini restarts**, the client service starts when the desktop user
+logs in. It may be unavailable until then. This restart scenario is untested.
 
 ### iPhone Home Screen app
 
-Use the private HTTPS root above. Reserve that hostname for sm. A browser
-can send its cookie to other HTTPS services on the same hostname, even on
-different ports. Keep the phone connected to the tailnet.
+Set up [private HTTPS](#private-https-from-another-device) first.
+Keep the phone connected to the tailnet.
 
-1. In Safari, open `https://<serve-host>/`. Tap **Share → Add to Home Screen**,
-   leave **Open as Web App** on if offered, then tap **Add**.
+1. In Safari, open the Service URL, such as `https://sm.example-tailnet.ts.net/`.
+   Tap **Share → Add to Home Screen**, leave **Open as Web App** on if
+   offered, then tap **Add**.
 2. Open **sm** from the Home Screen. Pair here so the installed app has its
    own sign-in. [WebKit copies cookies when you add the app on iOS 17.2 and
    later](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/).
@@ -1008,13 +1043,14 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. The app remembers the project list so you can switch projects offline.
 
 For live reads, set up the [private client service](#private-client-service) and
-Tailscale Serve on the **same mini**. Keep the SSH host in Preferences. The
-first sign-in associates that host's saved projects and SSH actions with the
-mini you pair. Use a different host or alias for a different mini.
+its [Tailscale Service](#private-https-from-another-device) on the **same mini**.
+Keep the SSH host in Preferences. The first sign-in associates that host's
+saved projects and SSH actions with the mini you pair. Use a different host
+or alias for a different mini.
 
 1. Run `sm client pair Laptop` in a private terminal on that mini.
-2. In **Preferences**, enter the service hostname, such as
-   `mini.example-tailnet.ts.net`. The app adds `https://` if you leave it off.
+2. In **Preferences**, enter the Tailscale Service hostname, such as
+   `sm.example-tailnet.ts.net`. The app adds `https://` if you leave it off.
    Only port 443 is supported. Leave out paths and queries. Paste the one-use
    code within five minutes and choose **Sign In**.
 3. Check **Reading via client service** and the project menu. The service
@@ -1031,10 +1067,9 @@ served by Tailscale Serve. An HTTP 502, 503 or 504 means a server answered
 but the client service behind it may be stopped. Run `sm client status` on
 the mini. A problem loading one project is reported separately.
 
-The app uses the Mac’s system proxy settings. If a proxy may apply to this
-address, the message suggests trying `*.ts.net` in the laptop’s proxy
-exceptions. The hint alone doesn’t establish the cause. The app leaves
-those settings alone.
+If a proxy may apply to the Service URL, the app suggests trying a
+[`*.ts.net` proxy exception](#private-https-from-another-device). The hint
+alone doesn't establish the cause. The app leaves those settings alone.
 
 Use **Read using** and **Apply** to switch between the client service and
 SSH without losing the sign-in, selection, saved views or Inbox history.

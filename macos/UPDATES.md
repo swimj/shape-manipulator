@@ -23,6 +23,10 @@ Releases run as the standard account `smrelease`, so the signing key stays out o
 
 ## Update site
 
+Keep the feed and ZIPs at their existing address under `/shape-manipulator/`
+on the mini when you [give the client service its own Tailscale name](../README.md#private-https-from-another-device).
+Installed apps have the feed URL built in.
+
 The feed and ZIPs live in `smrelease`'s `~/Library/Application Support/Shape Manipulator Updates/site`. From an administrator account, serve that directory at the path the apps are built with:
 
 ```sh
