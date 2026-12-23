@@ -87,9 +87,56 @@ def test_only_implementer_tools(instance, tmp_path, caplog):
         assert verifier.caller(key) is None
         with pytest.raises(RoleError):
             core.handin_submit(caller, "Stale", "key")
+        with pytest.raises(RoleError):
+            core.pending_handin_list(caller)
+        with pytest.raises(RoleError):
+            core.pending_handin_get(caller, receipt)
         assert httpx.post(cfg.mcp_url, headers={"Authorization": f"Bearer {key}"},
                           json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
     assert key not in caplog.text and key not in str(core.store.events())
+
+
+def test_pending_agent_briefs_across_packets(instance):
+    cfg, core = instance
+    pid, other = approve(core), approve(core)
+    start(core, pid)
+    store = core.store
+    source = {"id": other, "handle": core._packet(other)["handle"]}
+
+    def receive(id, actor, label, **extra):
+        # Include packet and attachment metadata even on synthetic receipts so
+        # neither a matching source label nor a packet link can authorize reads.
+        store.append("handin_received", subject=id, actor=actor, payload={
+            "summary": id, "body": f"Details of {id}", "source": label, "packet_id": other,
+            "attachments": [{"name": "private.txt", "size": 4, "type": "text/plain"}], **extra})
+
+    receive("hin_agent", "implementer:other", "Codex hand-off", run_id="other")
+    receive("hin_review", "harvester:run", "Merge review")
+    receive("hin_outside", "outside:handoff", "Merge review")
+    receive("hin_research", "outside:handoff", "Codex hand-off", research_submission="fingerprint")
+    receive("hin_ref", "implementer:other", "Codex hand-off")
+    core.handin_reference(CHIEF, "hin_ref", "Private note")
+    verifier = mcp_server.RoleTokenVerifier(cfg, core)
+    with serving(cfg, core), grant(cfg, pid) as key:
+        caller = verifier.caller(key)
+        before = store.max_seq()
+        expected = [dict(id=id, summary=id, source_packet=source) for id in ("hin_agent", "hin_review")]
+        assert payload(call(cfg, key, "pending_handin_list")) == expected
+        for brief in expected:
+            detail = payload(call(cfg, key, "pending_handin_get", {"id": brief["id"]}))
+            assert detail == {**brief, "body": f"Details of {brief['id']}"}
+        assert store.max_seq() == before
+        core.handin_accept(CHIEF, "hin_agent")
+        core.handin_dismiss(CHIEF, "hin_review", "Already fixed")
+        before = store.max_seq()
+        assert payload(call(cfg, key, "pending_handin_list")) == []
+        for id in ("hin_outside", "hin_research", "hin_ref", "hin_agent", "hin_review", "hin_unknown"):
+            assert call(cfg, key, "pending_handin_get", {"id": id}).is_error
+        assert store.max_seq() == before
+    with pytest.raises(RoleError):
+        core.pending_handin_list(caller)
+    with pytest.raises(RoleError):
+        core.pending_handin_get(caller, "hin_agent")
 
 
 def test_only_the_active_unattended_turn_can_use_a_key(instance):
@@ -313,6 +360,9 @@ def test_stdio_survives_server_restart_and_returns_limit(instance):
                 receipt, = core.store.events(kinds=["handin_received"])
                 assert receipt.subject == result["id"]
                 with serving(cfg, core):
+                    brief, = payload(await client.call_tool("pending_handin_list", {}))
+                    assert brief["id"] == result["id"]
+                    assert payload(await client.call_tool("pending_handin_get", result))["body"] == submission["body"]
                     for i in (2, 3):
                         payload(await client.call_tool("handin_submit", {**submission, "body": str(i)}))
                     last = await client.call_tool("handin_submit", {**submission, "body": "4"})

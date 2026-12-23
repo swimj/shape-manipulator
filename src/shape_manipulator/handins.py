@@ -27,6 +27,15 @@ PACKET_RECEIPTS = """
     WHERE e.actor GLOB 'implementer:*' AND json_extract(e.payload, '$.packet_id')=? ORDER BY h.created_seq
 """
 
+# Both duplicate checks use the receipt actor. Outside submitters choose their own source text.
+PENDING_AGENT_BRIEFS = """(
+    SELECT h.id, h.summary, h.body, h.created_seq,
+           json_object('id', p.id, 'handle', p.handle) AS source_packet
+    FROM handins h JOIN events e ON e.seq=h.created_seq
+    JOIN packets p ON p.id=json_extract(e.payload, '$.packet_id')
+    WHERE h.state='pending' AND (e.actor GLOB 'implementer:*' OR e.actor GLOB 'harvester:*')
+)"""
+
 WITH_SOURCE = f"""(
     SELECT h.*, e.ts AS received_at, json_extract(e.payload, '$.attachments') AS attachments, {SOURCE_PACKET}
     FROM handins h JOIN events e ON e.seq=h.created_seq

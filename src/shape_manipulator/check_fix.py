@@ -83,7 +83,10 @@ def prompt(job: dict, *, auto: bool) -> str:
     return f"""Automatic notification from sm. Checks failed on your open PR {job['pr_url']}
 at head {job['lease']}. Diagnose all failures within the original brief. Nobody is watching live.
 
+{agents.INBOX_INSTRUCTION}
+
 {agents.CHECK_INSTRUCTION}
+Use the reply for PR notes when leaving the PR unchanged.
 
 If this PR caused a failure, fix it, verify, commit and push to {shlex.quote(job['branch'])}.
 Use an ordinary push. For rewritten history use {lease} and stop if the lease fails.
