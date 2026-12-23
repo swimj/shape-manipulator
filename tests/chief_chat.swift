@@ -35,6 +35,78 @@ defer { defaults.removePersistentDomain(forName: suite) }
 
 let sid = "636cfe17-40c7-43d1-b047-a8c966b6bbed"
 let connection = Connection(host: "mini", instance: "demo")
+
+// Measure the shared SwiftUI transcript offscreen. Only the test needs the
+// macOS 15 geometry readout. The app uses macOS 14 scroll APIs.
+@available(macOS 15, *)
+@MainActor
+func checkTranscriptScroll() async throws {
+    _ = NSApplication.shared
+    let chat = ChiefChat(connection, defaults: defaults) { _, _ in fatalError("Unexpected relay") }
+    let transcript = chat.transcript
+    transcript.append(.chief, String(repeating: "Reply ", count: 12))
+    var viewport = CGRect.zero
+    var height: CGFloat = 0
+    let host = NSHostingView(rootView: ChiefTranscriptView(chat: chat, transcript: transcript)
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
+            viewport = geometry.visibleRect
+            height = geometry.contentSize.height
+        })
+    host.setFrameSize(CGSize(width: 400, height: 220))
+    func waitForLayout(_ condition: () -> Bool) async throws {
+        try await eventually {
+            host.layoutSubtreeIfNeeded()
+            return condition()
+        }
+    }
+    var atBottom: Bool { abs(viewport.maxY - height) <= 1 }
+    try await waitForLayout { height > 0 }
+    let startHeight = height
+    let lines = String(repeating: "A line of code.\n", count: 4)
+    transcript.append(.chief, "\n\n```\n" + lines + "```")
+    try await waitForLayout { height > startHeight }
+    let list = String(repeating: "\n- " + String(repeating: "wrap ", count: 18), count: 4)
+    let codeHeight = height
+    transcript.append(.chief, "\n" + list)
+    try await waitForLayout { height > codeHeight && atBottom }
+    host.setFrameSize(CGSize(width: 330, height: 150))
+    try await waitForLayout { viewport.height == 150 && atBottom }
+
+    func findScroll(_ view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = findScroll(child) { return scroll }
+        }
+        return nil
+    }
+    let scroll = findScroll(host)!
+    func userScroll(gap: CGFloat) {
+        // Without a window AppKit leaves the document frame empty. Supply
+        // SwiftUI's measured size and simulate a user scroll on this clip.
+        scroll.documentView!.setFrameSize(CGSize(width: viewport.width, height: height))
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: height - viewport.height - gap))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    }
+    userScroll(gap: 60)
+    try await waitForLayout { abs(height - viewport.maxY - 60) < 1 }
+    let reading = viewport
+    let before = height
+    transcript.append(.chief, list)
+    try await waitForLayout { height > before }
+    precondition(viewport == reading && !atBottom)
+    userScroll(gap: 0)
+    try await waitForLayout { atBottom }
+    let paused = height
+    transcript.append(.chief, list)
+    try await waitForLayout { height > paused && atBottom }
+    for kind in [ChiefBlock.Kind.tools, .notice, .user] {
+        let previous = height
+        transcript.append(kind, "Next")
+        try await waitForLayout { height != previous && atBottom }
+    }
+}
+if #available(macOS 15, *) { try await checkTranscriptScroll() }
+
 let absent = #"echo '{"type":"absent","running":false}'"#
 let available = #"echo '{"type":"status","running":true,"attached":false}'"#
 let first = fixture(#"""

@@ -68,8 +68,6 @@ final class ChiefBlock: ObservableObject, Identifiable {
 @MainActor
 final class ChiefTranscript: ObservableObject {
     @Published private(set) var blocks: [ChiefBlock] = []
-    enum Update { case live, initialHistory }
-    let extended = PassthroughSubject<Update, Never>()
     // Keep the reading position with this transcript, including across detaches.
     var readingBlock: ChiefBlock.ID?
     private var tail: ChiefBlock?
@@ -88,10 +86,8 @@ final class ChiefTranscript: ObservableObject {
     func append(_ kind: ChiefBlock.Kind, _ value: String) {
         if kind == .chief, let tail, tail.kind == .chief {
             tail.text.append(value)
-            extended.send(.live)
         } else if kind == .tools, let tail, tail.kind == .tools {
             tail.tools.append(value)
-            extended.send(.live)
         } else {
             let block = kind == .tools ? ChiefBlock(kind, tools: [value]) : ChiefBlock(kind, text: value)
             blocks.append(block)
@@ -105,9 +101,7 @@ final class ChiefTranscript: ObservableObject {
 
     func prepend(_ page: ChiefTranscript) {
         // Keep the live tail, including a reply still streaming into it.
-        let initial = !hasMessages
         blocks.insert(contentsOf: page.blocks, at: 0)
-        if initial { extended.send(.initialHistory) }
     }
 }
 
@@ -955,58 +949,79 @@ final class ChiefChat: ObservableObject {
     }
 }
 
+// Only user-initiated scrolling changes whether we follow. In particular,
+// AppKit doesn't send didLiveScroll when a reply grows or the pane shrinks.
+private struct ChiefScrollObserver: NSViewRepresentable {
+    @Binding var following: Bool
+
+    final class Probe: NSView {
+        var following: Binding<Bool> = .constant(true)
+
+        @objc func scrolled(_ notification: Notification) {
+            guard let scroll = enclosingScrollView, notification.object as? NSScrollView === scroll else { return }
+            let clip = scroll.contentView
+            let gap = clip.isFlipped
+                ? clip.documentRect.maxY - clip.bounds.maxY
+                : clip.bounds.minY - clip.documentRect.minY
+            let atBottom = gap <= 1
+            if following.wrappedValue != atBottom { following.wrappedValue = atBottom }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        NotificationCenter.default.addObserver(probe, selector: #selector(Probe.scrolled(_:)),
+                                               name: NSScrollView.didLiveScrollNotification, object: nil)
+        return probe
+    }
+
+    func updateNSView(_ probe: Probe, context: Context) {
+        probe.following = $following
+    }
+}
+
 private struct ChiefTranscriptView: View {
     @ObservedObject var chat: ChiefChat
     @ObservedObject var transcript: ChiefTranscript
     @ViewState private var visibleBlock: ChiefBlock.ID?
     @ViewState private var atTop = true
-    @ViewState private var atBottom: Bool
+    @ViewState private var following: Bool
 
     init(chat: ChiefChat, transcript: ChiefTranscript) {
         self.chat = chat
         self.transcript = transcript
         _visibleBlock = ViewState(initialValue: transcript.readingBlock)
-        _atBottom = ViewState(initialValue: transcript.readingBlock == nil)
+        _following = ViewState(initialValue: transcript.readingBlock == nil)
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                // Keep the paging control outside the targets so the first
-                // visible message stays anchored even at the very top.
-                if chat.hasEarlier {
-                    Button(chat.loadingHistory ? "Loading…" : "Load earlier messages") { chat.loadEarlier() }
-                        .buttonStyle(.link).disabled(!chat.ready || chat.loadingHistory)
-                        .padding(.bottom, 14)
-                }
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(transcript.blocks) { block in
-                        ChiefBlockView(block: block)
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
-                }
-                .scrollTargetLayout()
-                .onGeometryChange(for: Bool.self) { geometry in
-                    (geometry.bounds(of: .scrollView)?.minY ?? 0) <= 1
-                } action: { reachedTop in
-                    if reachedTop && !atTop { chat.loadEarlier() }
-                    atTop = reachedTop
-                }
-                .onGeometryChange(for: Bool.self) { geometry in
-                    (geometry.bounds(of: .scrollView)?.maxY ?? geometry.size.height) >= geometry.size.height - 1
-                } action: { atBottom = $0 }
+        ScrollView {
+            // Keep the paging control outside the targets so the first
+            // visible message stays anchored even at the very top.
+            if chat.hasEarlier {
+                Button(chat.loadingHistory ? "Loading…" : "Load earlier messages") { chat.loadEarlier() }
+                    .buttonStyle(.link).disabled(!chat.ready || chat.loadingHistory)
+                    .padding(.bottom, 14)
             }
-            // Stable block identities anchor the viewport when older blocks
-            // are inserted. Only follow the live tail when already reading it.
-            .scrollPosition(id: $visibleBlock, anchor: .top)
-            .onDisappear { transcript.readingBlock = atBottom ? nil : visibleBlock }
-            .onChange(of: transcript.blocks.last?.id, initial: true) {
-                if atBottom { proxy.scrollTo("bottom") }
+            LazyVStack(alignment: .leading, spacing: 14) {
+                ForEach(transcript.blocks) { block in
+                    ChiefBlockView(block: block)
+                }
             }
-            .onReceive(transcript.extended.receive(on: RunLoop.main)) { update in
-                if update == .initialHistory || atBottom { proxy.scrollTo("bottom") }
+            .scrollTargetLayout()
+            .background(ChiefScrollObserver(following: $following))
+            .onGeometryChange(for: Bool.self) { geometry in
+                (geometry.bounds(of: .scrollView)?.minY ?? 0) <= 1
+            } action: { reachedTop in
+                if reachedTop && !atTop { chat.loadEarlier() }
+                atTop = reachedTop
             }
         }
+        // Anchor size changes during layout, including wrapping inside a
+        // single block. Keep the top visible ID for paging and restoration.
+        .defaultScrollAnchor(following ? .bottom : nil)
+        .scrollPosition(id: $visibleBlock, anchor: .top)
+        .onDisappear { transcript.readingBlock = following ? nil : visibleBlock }
     }
 }
 
