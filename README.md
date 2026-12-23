@@ -135,10 +135,19 @@ order of work visible across chats and in `sm status`.
 Say “We should let people expire a link” while you're building albums.
 The Chief can save it for Sharing and add further thoughts to the same
 idea. Saved ideas need no date and stay out of Backlog and ordinary shaping,
-even when you ask for a pass. Everyday fixes and current work flow as usual.
+even when you ask for a pass. Everyday fixes that only need a quick go keep moving.
 Ask what's saved for any stage or after the arc. You can move, start or drop
 an idea. The shaper can propose one early if it's useful now, independent
 and needs little from you. A rejected attempt returns to its place.
+
+**One hands-on piece at a time.** With an arc, the Chief saves ideas that
+need your input while you're already working on something hands-on.
+An attached packet counts from go. Tell the Chief when you're doing design
+work outside a packet and when you're done. On your next message after a
+place opens up, the Chief suggests one next step across your chats. You can
+correct the call or say “start this too” at any time. Ask the Chief to
+raise the hands-on limit, or set it to `none` to remove it. If side fixes
+seem to be taking over, the Chief points out what's waiting.
 
 When a stage looks done the Chief tells you why, what's uncertain and what's
 waiting for the next stage. Confirm to bring those ideas into shaping, naming
@@ -419,6 +428,7 @@ The same controls work for these rules. Changes apply on next use without a rest
 
 | Setting | Accepted value | Effect |
 | --- | --- | --- |
+| `policy.max_hands_on` | Positive whole number or `none` | With an arc, pace hands-on work and proposals together. Defaults to one. |
 | `policy.build_bias_hours` | Whole hours from 0 | Age at which small items with no open question should become proposals |
 | `policy.shaper_quiet_minutes` | Whole minutes from 0 | Minimum age for ordinary intake to trigger shaping |
 | `policy.shaper_min_spacing_minutes` | Whole minutes from 0 | Minimum time between ordinary shaping runs |
