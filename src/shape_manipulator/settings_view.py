@@ -9,7 +9,7 @@ from pathlib import Path
 from . import adapters, config, inspection, research
 
 # The parser and the editor share these canonical keys.
-CHIEF = "The host stops when idle. Reopen Chief to apply changes."
+CHIEF = "The host stops when idle. Changes apply when Chief resumes."
 CHIEF_LAUNCH = CHIEF + " Terminal chiefs pick up changes at launch or resume."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 SHAPER_RULES = {
@@ -28,7 +28,7 @@ EDITABLE = {
     "project.context_path": ("Absolute path outside the instance and checkout. Defaults to <repo_path>-context. "
                              "Saving publishes there and updates an existing binding immediately."),
     "service.runbook": ("Path from the repository root. The server reads it on next use. "
-                        "Reopen Chief after the host stops when idle. Relaunch terminal chiefs. "
+                        "Chief loads the tools on resume after an idle stop. Relaunch terminal chiefs. "
                         "Run sm install-launchd to add or retire the job."),
     "policy.worktree_limit": "Keep this many recent unarchived worktrees. Enter off to disable all automatic removal.",
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
@@ -224,7 +224,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         ),
         group(
             "Chief",
-            "The chief helps you plan work. Reopen Chief after an idle stop or relaunch in Terminal to apply changes.",
+            "The chief helps you plan work. Changes apply on hosted resume or terminal launch.",
             *role_rows("chief", "Chief"),
             row("policy.chief_permission_mode", "Starting permission mode", choices=list(config.CHIEF_PERMISSION_MODES)),
             row("policy.chief_shell", "Shell access", choices=["true", "false"]),
