@@ -122,6 +122,7 @@ precondition(route.enabled && !route.active)
 await vault.deny(false)
 route.select(a.host, account: account)
 let client = try await route.service(on: a.host)!
+precondition(route.awaitingAccess && route.writeProblem != nil)
 do { _ = try await client.get(["redirect"]); fatalError("followed a redirect") } catch ClientError.redirect {}
 do {
     _ = try await client.get(["unavailable"])
@@ -161,13 +162,41 @@ precondition(handin.body == "longer text" && handin.attachments.first?.name == "
 var cache = LiveSnapshotCache(store: store)
 cache.record(snapshot, for: a)
 cache.record(try await b.read(), for: b, background: true)
+// Discussing a hand-in can switch to a saved project without another
+// event. Schedule its selected read even when there are no active runs.
+precondition(!cache.needsSelectedRead(a, discovered: names))
+cache.invalidate()
+precondition(!cache.needsSelectedRead(b, discovered: nil))
+precondition(!cache.needsSelectedRead(b, discovered: ["alpha"]))
+precondition(cache.needsSelectedRead(b, discovered: names))
+let syncing = ActionRead(current: cache.canDecide(b, through: cache[b]!.value.through_seq),
+                         running: true, failed: false)
+precondition(syncing.display(after: .milliseconds(200)) == .quiet)
+precondition(syncing.display(after: .seconds(1)) == .syncing)
+precondition(syncing.display(after: .seconds(8)) == .delayed)
+let failed = ActionRead(current: false, running: false, failed: true)
+precondition(failed.display(after: .zero) == .failed)
+precondition(ActionRead(current: false, running: false, failed: false).display(after: .seconds(1)) == .idle)
+precondition(ActionRead(current: false, running: true, failed: true).display(after: .seconds(1)) == .syncing)
+cache.record(try await b.read(), for: b)
+precondition(!cache.needsSelectedRead(b, discovered: names))
+let current = ActionRead(current: cache.canDecide(b, through: cache[b]!.value.through_seq),
+                         running: true, failed: false)
+precondition(current == .ready && current.display(after: .seconds(10)) == .quiet)
+
 var changes: [UpdateCheckpoint.Batch] = []
 var disconnected: [ReadFailure] = []
+var connecting = false
 @MainActor
 func stream() -> Task<Void, Never> {
     let updates = ClientUpdates(host: a.host, inbox: inbox, store: store, transport: route)
-    updates.updated = { changes.append($0) }
-    updates.disconnected = { disconnected.append($0) }
+    updates.connecting = { connecting = true }
+    updates.updated = { batch in
+        if batch.baseline { precondition(connecting) }
+        connecting = false
+        changes.append(batch)
+    }
+    updates.disconnected = { connecting = false; disconnected.append($0) }
     return Task { await updates.follow() }
 }
 // The fixture first returns a gateway reply, then ends a valid stream cleanly.
@@ -183,6 +212,9 @@ for expected in ["HTTP 504", "dropped"] {
 }
 let live = stream()
 try await until { inbox.verified([a, b]) && changes.count == 1 }
+// The two previous streams saved this same cursor before disconnecting.
+precondition(changes[0].baseline && changes[0].changed == Set(names))
+precondition(!route.awaitingAccess)
 precondition(route.writeProblem?.contains("sm client grant-write " + account.deviceID!) == true)
 precondition(route.writeProblem?.contains("Go can start agents") == true)
 do {
@@ -259,10 +291,11 @@ let delayed = InboxModel(store: NoticeStore(directory: directory.appending(path:
 }
 let first = delayed.refresh(a)
 try await until { release != nil }
+precondition(delayed.refreshing(a) && !delayed.refreshing(b))
 delayed.changed(a)
 delayed.changed(a)
 release?.resume()
 await first.value
-try await until { requests.count >= 2 }
+try await until { requests.count >= 2 && !delayed.refreshing(a) }
 precondition(requests == [0, 1])
 signal("revoked")

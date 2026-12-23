@@ -67,6 +67,12 @@ struct LiveSnapshotCache {
         if sequence != entries[connection]?.value.through_seq { invalidate() }
     }
 
+    // Navigation from another project's hand-in can select a cached
+    // project without a stream change or a heartbeat. Don't wait for one.
+    func needsSelectedRead(_ connection: Connection, discovered: [String]?) -> Bool {
+        live != connection && discovered?.contains(connection.instance) == true
+    }
+
     func canDecide(_ connection: Connection, through sequence: Int) -> Bool {
         live == connection && entries[connection]?.value.through_seq == sequence
     }

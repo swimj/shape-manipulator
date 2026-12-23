@@ -526,6 +526,10 @@ final class ReadTransport: ObservableObject {
         chatChanged.send()
     }
 
+    // The initial project list supplies access. Keep writes blocked while
+    // the UI shows that read's progress, including any connection failure.
+    var awaitingAccess: Bool { active && verificationIssue == nil && access == nil }
+
     var writeProblem: String? {
         guard enabled else { return nil }
         if let reason = problem ?? verificationIssue { return reason.localizedDescription }

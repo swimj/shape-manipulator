@@ -53,6 +53,7 @@ final class ClientUpdates {
     private let transport: ReadTransport
     private var checkpoint: UpdateCheckpoint
     private var backoff = 1
+    var connecting: () -> Void = {}
     var updated: (UpdateCheckpoint.Batch) -> Void = { _ in }
     var disconnected: (ReadFailure) -> Void = { _ in }
 
@@ -135,6 +136,7 @@ final class ClientUpdates {
     func follow() async {
         var reload = checkpoint.list.cursor.isEmpty
         while !Task.isCancelled, transport.active {
+            connecting()
             do {
                 guard let service = try await transport.service(on: root.host) else { return }
                 do {

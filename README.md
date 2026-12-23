@@ -1115,7 +1115,7 @@ Short SSH commands across projects share one connection to that host. The app ma
 
 Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Hover over the time for details. If there’s no saved copy, you can retry a failed load immediately.
 
-Packet decisions, hand-in reviews and Settings saves wait for a current read. Look beside a disabled action for the reason. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
+Packet decisions, hand-in reviews and Settings saves wait for a current read. “Syncing…” beside an action means the app is getting fresh data automatically. Reduce Motion hides the spinner. If the read fails or takes more than eight seconds, choose Retry to read again. This won’t send a decision or save anything. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
 
 Before sending a confirmed change through the service, the Mac saves a private
 recovery copy in `PendingChanges` beside the read cache. If the reply goes

@@ -725,6 +725,11 @@ Contact clears the message. With SSH reads this includes a heartbeat or
 Chief frame. Keep SSH contact separate during service reads. Keep transport details in hover help or logs. Explain failed first
 loads with retry and keep application errors visible. Explain disabled decisions,
 hand-in reviews, saves and Send beside the controls.
+Use `ActionReadStatus` for actions waiting on fresh data. Keep quick reads
+quiet, respect Reduce Motion and offer read-only Retry after eight seconds,
+on failure or when idle. Preserve specific write blocks. On both transports
+refresh a discovered selection without a live snapshot when idle, respecting
+failure backoff. Include project switches from hand-in discussions.
 Discard unreadable files. Keep the last good read and time on failure or sequence regression.
 Only a successful selected snapshot enables decisions. Check the connection and sequence
 again at confirmation and pass `seen_through` or `--seen-through`. Both Settings

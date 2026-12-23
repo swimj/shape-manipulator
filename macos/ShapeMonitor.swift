@@ -72,6 +72,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     let batches = PassthroughSubject<UpdateCheckpoint.Batch, Never>()
     let disconnections = PassthroughSubject<ReadFailure, Never>()
     @Published private(set) var connected = false
+    @Published private(set) var connecting = false
     private var transport: ReadTransport { .shared }
     private var deliveries: [Connection: Task<Void, Never>] = [:]
     private var generation = UUID()
@@ -119,6 +120,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
     @objc private func reset() {
         polling?.cancel()
         connected = false
+        connecting = false
         inbox.stop()
         for timer in timers.values { timer.cancel() }
         timers.removeAll()
@@ -168,6 +170,7 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
         guard !host.isEmpty else { return }
         if transport.enabled {
             let stream = ClientUpdates(host: host, inbox: inbox, store: .shared, transport: transport)
+            stream.connecting = { [weak self] in self?.connecting = true }
             stream.updated = { [weak self] batch in
                 guard let self else { return }
                 self.projects = Set(batch.names.map { Connection(host: self.host, instance: $0) })
@@ -176,10 +179,12 @@ private final class NotificationDelegate: NSObject, NSApplicationDelegate, Obser
                     self.timers.removeValue(forKey: project)?.cancel()
                     self.merges[project] = nil
                 }
+                self.connecting = false
                 self.connected = true
                 self.batches.send(batch)
             }
             stream.disconnected = { [weak self] failure in
+                self?.connecting = false
                 self?.connected = false
                 self?.disconnections.send(failure)
             }
@@ -390,7 +395,9 @@ private struct Overview: View {
     @ViewState private var pendingRefresh = false
     @ViewState private var serviceBackground = PendingSnapshots()
     private var service: Bool { transport.enabled }
+    @ViewState private var sleeping = false
     private var ready: Bool { !service || (monitor.connected && transport.active) }
+
     @ViewState private var projectKeyMonitor: Any?
     @ViewState private var discoveryError: ReadFailure?
     @ViewState private var heartbeatError: ReadFailure?
@@ -413,6 +420,19 @@ private struct Overview: View {
     @ViewState private var workspace = Workspace()
     private var connection: Connection { Connection(host: host, instance: instance) }
     private var snapshot: Snapshot? { snapshots[connection]?.value }
+
+    private var discoveryRead: ActionRead {
+        ActionRead(current: ready && discovered != nil && discoveryError == nil,
+                   running: service ? monitor.connecting && transport.active : refreshes.loading,
+                   failed: discoveryError != nil || transport.problem != nil)
+    }
+
+    private var snapshotRead: ActionRead {
+        if !ready || discovered == nil { return discoveryRead }
+        return ActionRead(current: snapshotLive,
+                          running: refreshes.loading || pendingRefresh || (service && monitor.connecting),
+                          failed: hasReadError || unreachable)
+    }
 
     private var snapshotLive: Bool {
         guard ready, !pendingRefresh, let snapshot, discovered?.contains(instance) == true, !hasReadError, !unreachable else { return false }
@@ -517,7 +537,7 @@ private struct Overview: View {
             #endif
         }
         .sheet(item: $confirmation) { decision in
-            DecisionConfirmation(decision: decision, canSubmit: {
+            DecisionConfirmation(decision: decision, read: snapshotRead, retry: { refresh() }, canSubmit: {
                 decision.connection == connection && snapshotLive
                     && snapshots.canDecide(connection, through: decision.through)
             }) {
@@ -546,6 +566,7 @@ private struct Overview: View {
             }
         }
         .onAppear {
+            sleeping = false
             monitor.windowOpen = true
             monitor.openOverview = { [openWindow] in openWindow(id: "overview", value: "overview") }
             monitor.configure(host: host, interval: refreshInterval)
@@ -587,10 +608,12 @@ private struct Overview: View {
             await refreshes.pollHeartbeats { await heartbeat(connection) }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            sleeping = true
             snapshots.invalidate()
             chiefs.existing(connection)?.sleep()
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            sleeping = false
             snapshots.invalidate()
             connectionChange += 1
             chiefs.existing(connection)?.wake()
@@ -698,17 +721,19 @@ private struct Overview: View {
     private var hasReadError: Bool { readError != nil }
 
     private var nextRefresh: ContinuousClock.Instant? {
-        guard !host.isEmpty else { return nil }
+        guard !host.isEmpty, !sleeping, ready, let idle = refreshes.idleSince else { return nil }
+        if hasReadError { return idle + .seconds(15) }
+        if service && monitor.connecting { return nil } // Replay resets before using the project list.
+        if snapshots.needsSelectedRead(connection, discovered: discovered) { return idle }
         if service {
-            guard ready, let idle = refreshes.idleSince else { return nil }
-            if hasReadError || (view == .work && snapshot?.hasActiveRun == true) { return idle + .seconds(15) }
+            if view == .work && snapshot?.hasActiveRun == true { return idle + .seconds(15) }
             if view == .work, let saved = snapshots[connection],
                let expiry = saved.value.override_expires_at.flatMap(snapshotDate) {
                 return idle + .seconds(max(15, expiry.timeIntervalSince(saved.fetchedAt) + 1))
             }
             return nil
         }
-        return refreshes.idleSince?.advanced(by: .seconds(hasReadError ? 15 : refreshInterval.rawValue))
+        return idle + .seconds(refreshInterval.rawValue)
     }
 
     private func autoRefresh(at deadline: ContinuousClock.Instant?) async {
@@ -749,7 +774,7 @@ private struct Overview: View {
     private var content: some View {
         if view == .settings {
             ProjectSettings(connection: connection, connectionChange: connectionChange, ready: ready,
-                            serviceFailure: service ? discoveryError : nil, reconnect: monitor.reconnect,
+                            serviceRead: discoveryRead, serviceFailure: service ? discoveryError : nil, reconnect: monitor.reconnect,
                             drafts: $settingsDrafts) { [connection] in
                 if connection == self.connection {
                     snapshots.invalidate()
@@ -773,7 +798,8 @@ private struct Overview: View {
         } else if view == .inbox {
             InboxView(model: inbox, reveal: $reveal, currentOnly: $inboxCurrentOnly,
                       selected: connection, projects: projects, discovered: ready && discovered != nil,
-                      discoveryError: discoveryError, ready: ready, reconnect: monitor.reconnect) { target, id, source in
+                      discoveryError: discoveryError, discoveryRead: discoveryRead, retryDiscovery: { refresh() },
+                      ready: ready, reconnect: monitor.reconnect) { target, id, source in
                 workspace[target].openPacket(id, source: source)
                 if target != connection { select(target.instance) }
                 // The notice can arrive ahead of the snapshot, even on the selected project.
@@ -790,7 +816,7 @@ private struct Overview: View {
         } else if let snapshot {
             switch view {
             case .work:
-                WorkView(snapshot: snapshot, canDecide: snapshotLive, state: $workspace[connection]) { [connection] packet, action in
+                WorkView(snapshot: snapshot, read: snapshotRead, retry: { refresh() }, state: $workspace[connection]) { [connection] packet, action in
                     confirmation = PacketDecision(connection: connection, packet: packet, action: action,
                                                   through: snapshot.through_seq)
                 } discuss: { [connection] packet in
@@ -1008,6 +1034,50 @@ private struct Overview: View {
     }
 }
 
+struct ActionReadStatus: View {
+    let read: ActionRead
+    let retry: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var elapsed = Duration.zero
+    @ViewState private var attempt = 0
+
+    var body: some View {
+        HStack(spacing: 5) {
+            switch read.display(after: elapsed) {
+            case .quiet: EmptyView()
+            case .syncing:
+                if !reduceMotion { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+                Text("Syncing…")
+            case .delayed: retryPrompt("Sync is taking longer than usual.")
+            case .failed: retryPrompt("Couldn’t sync.")
+            case .idle: retryPrompt("Data isn’t current.")
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .task(id: read) {
+            elapsed = .zero
+            guard read == .syncing || read == .idle else { return }
+            do {
+                try await Task.sleep(for: ActionRead.grace)
+                elapsed = ActionRead.grace
+                guard read == .syncing else { return }
+                try await Task.sleep(for: ActionRead.timeout - ActionRead.grace)
+                elapsed = ActionRead.timeout
+            } catch { return }
+        }
+        .id(attempt)
+    }
+
+    @ViewBuilder
+    private func retryPrompt(_ message: String) -> some View {
+        Text(message)
+        Button("Retry") {
+            attempt += 1
+            retry()
+        }.controlSize(.small)
+    }
+}
+
 private struct PacketDecision: Identifiable {
     let id = UUID()
     let connection: Connection
@@ -1018,6 +1088,8 @@ private struct PacketDecision: Identifiable {
 
 private struct DecisionConfirmation: View {
     let decision: PacketDecision
+    let read: ActionRead
+    let retry: () -> Void
     let canSubmit: () -> Bool
     let refresh: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -1049,7 +1121,11 @@ private struct DecisionConfirmation: View {
                     Button("Refresh", action: refresh).keyboardShortcut("r")
                 }
                 if !submitting, error == nil, blocked == nil, !canSubmit() {
-                    Text("Refresh and review the packet before confirming.").font(.caption).foregroundStyle(.secondary)
+                    if read == .ready {
+                        Text("Refresh and review the packet before confirming.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ActionReadStatus(read: read, retry: retry)
+                    }
                 }
                 Spacer()
                 Button(error == nil ? "Cancel" : "Close") { dismiss() }
@@ -1437,7 +1513,8 @@ private struct RunActivityRow: View {
 private struct PacketDetail: View {
     let packet: Packet
     let snapshot: Snapshot
-    let canDecide: Bool
+    let read: ActionRead
+    let retry: () -> Void
     let confirm: (Packet, PacketAction) -> Void
     @ViewState private var activityExpanded = false
     @ObservedObject private var transport = ReadTransport.shared
@@ -1575,13 +1652,13 @@ private struct PacketDetail: View {
                         ForEach(packet.actions, id: \.self) { action in
                             Button(action.label) { confirm(packet, action) }
                         }
+                        .disabled(read != .ready || blocked != nil)
+                        if blocked == nil || transport.awaitingAccess {
+                            ActionReadStatus(read: read, retry: retry)
+                        }
                     }
-                    .disabled(!canDecide || blocked != nil)
-                    if let blocked {
+                    if let blocked, !transport.awaitingAccess {
                         Text(verbatim: blocked).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    } else if !canDecide {
-                        Text("Waiting for the latest packet before you can decide.")
-                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if let entries = packet.activity, let started = packet.run_started_at.flatMap(snapshotDate) {
@@ -1698,7 +1775,8 @@ private struct WorkSection<Content: View>: View {
 
 struct WorkView: View {
     let snapshot: Snapshot
-    let canDecide: Bool
+    let read: ActionRead
+    let retry: () -> Void
     @Binding var state: ProjectViewState
     let confirm: (Packet, PacketAction) -> Void
     let discuss: (Packet) -> Void
@@ -1778,7 +1856,7 @@ struct WorkView: View {
                     .padding(.horizontal, 20).padding(.vertical, 10)
                     Divider()
                     if let packet {
-                        PacketDetail(packet: packet, snapshot: snapshot, canDecide: canDecide, confirm: confirm).id(id)
+                        PacketDetail(packet: packet, snapshot: snapshot, read: read, retry: retry, confirm: confirm).id(id)
                     } else {
                         Text("This packet is no longer available.").foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2083,6 +2161,8 @@ private struct InboxView: View {
     let projects: [String]
     let discovered: Bool
     let discoveryError: ReadFailure?
+    let discoveryRead: ActionRead
+    let retryDiscovery: () -> Void
     let ready: Bool
     let reconnect: () -> Void
     let open: (Connection, String, Packet?) -> Void
@@ -2179,7 +2259,7 @@ private struct InboxView: View {
             ToolbarItemGroup { actions(for: targets, in: items) }
         }
         .sheet(item: $reviewing, onDismiss: { listFocused = true }) { review in
-            HandinSheet(review: review, inbox: model, discovered: discovered && discoveryError == nil,
+            HandinSheet(review: review, inbox: model, discoveryRead: discoveryRead, retryDiscovery: retryDiscovery,
                         open: open, discuss: discuss)
         }
     }
@@ -2281,7 +2361,8 @@ private struct InboxView: View {
 private struct HandinSheet: View {
     @ObservedObject var review: HandinReview
     @ObservedObject var inbox: InboxModel
-    let discovered: Bool
+    let discoveryRead: ActionRead
+    let retryDiscovery: () -> Void
     let open: (Connection, String, Packet?) -> Void
     let discuss: (Connection, String) -> Void
     @Environment(\.dismiss) private var close
@@ -2291,8 +2372,34 @@ private struct HandinSheet: View {
     @ObservedObject private var transport = ReadTransport.shared
     private var blocked: String? { transport.blocked(review.connection.instance, .handin(review.id)) }
     private var online: Bool {
-        discovered && inbox.verified([review.connection]) && !contact.unreachable.contains(review.connection)
+        discoveryRead == .ready && inbox.verified([review.connection]) && !contact.unreachable.contains(review.connection)
     }
+    private var reviewRead: ActionRead {
+        if discoveryRead != .ready { return discoveryRead }
+        let project = review.connection
+        let pending = inbox.canReview(project, id: review.id)
+        return ActionRead(current: online && pending && review.canSubmit,
+                          running: review.loading || inbox.refreshing(project),
+                          failed: review.readFailed || inbox.errors[project] != nil || contact.unreachable.contains(project))
+    }
+
+    private func retryReview() {
+        if discoveryRead != .ready {
+            retryDiscovery()
+            if transport.enabled { return } // The baseline refreshes every Inbox.
+        }
+        // Becoming online triggers the detail read below. Queue a new Inbox
+        // read behind a slow one instead of just joining the stalled request.
+        if !online {
+            inbox.changed(review.connection)
+        } else {
+            Task {
+                await inbox.refresh(review.connection).value
+                if online { await review.load() }
+            }
+        }
+    }
+
     private var enabled: Bool {
         blocked == nil && online && review.canSubmit && inbox.canReview(review.connection, id: review.id)
     }
@@ -2316,7 +2423,7 @@ private struct HandinSheet: View {
             if let result = review.outcome {
                 Label(message(result), systemImage: "checkmark.circle")
             } else {
-                if let blocked, !review.sending {
+                if let blocked, !review.sending, !transport.awaitingAccess {
                     Text(verbatim: blocked).font(.callout).textSelection(.enabled)
                 }
                 if review.uncertain {
@@ -2325,21 +2432,10 @@ private struct HandinSheet: View {
                 } else if review.stillPending {
                     Text("No confirmation received. The last read shows this hand-in is still pending.")
                 }
-                if review.loading || review.sending {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(review.sending ? "Saving decision…" : "Checking hand-in…")
-                    }
-                } else if !online || review.readFailed || !inbox.canReview(review.connection, id: review.id) {
-                    HStack {
-                        Text(review.readFailed ? "Couldn’t read the hand-in." : "Review needs a current Inbox and hand-in.")
-                        Button("Retry read") {
-                            Task {
-                                await inbox.refresh(review.connection).value
-                                await review.load()
-                            }
-                        }
-                    }
+                if review.sending {
+                    ProgressView("Saving decision…").controlSize(.small)
+                } else if blocked == nil || transport.awaitingAccess || (review.detail == nil && transport.active) {
+                    ActionReadStatus(read: reviewRead, retry: retryReview)
                 }
                 if review.detail != nil {
                     if dismissing {

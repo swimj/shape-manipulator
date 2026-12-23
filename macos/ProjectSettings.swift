@@ -4,6 +4,7 @@ struct ProjectSettings: View {
     let connection: Connection
     let connectionChange: Int
     let ready: Bool
+    let serviceRead: ActionRead
     let serviceFailure: ReadFailure?
     let reconnect: () -> Void
     @Binding var drafts: [Connection: SettingsDraft]
@@ -17,6 +18,7 @@ struct ProjectSettings: View {
     @ObservedObject private var transport = ReadTransport.shared
     private var blocked: String? { transport.blocked(connection.instance, .settings) }
     private var unreachable: Bool { contact.unreachable.contains(connection) }
+    @ViewState private var reading = false
     @ViewState private var attempt = 0
     @ViewState private var catalog: ModelCatalog?
     @ViewState private var research: [String: ModelCatalog] = [:]
@@ -27,6 +29,16 @@ struct ProjectSettings: View {
     private var draft: SettingsDraft? { drafts[connection] }
     private var needsResearchCatalog: Bool {
         (draft?.base ?? settings)?.groups.contains { $0.rows.contains { $0.modelEfforts == true } } == true
+    }
+
+    private var saveRead: ActionRead {
+        if !ready { return serviceRead }
+        return ActionRead(current: read?.live == true && !unreachable, running: reading,
+                          failed: failure != nil || unreachable)
+    }
+
+    private func reload() {
+        if ready { attempt += 1 } else { reconnect() }
     }
 
     private var stale: Bool {
@@ -49,9 +61,8 @@ struct ProjectSettings: View {
                     Button("Retry catalogs") { catalogAttempt += 1 }
                         .help("Some model choices are unavailable. You can still enter values manually.")
                 }
-                Button("Reload settings", systemImage: "arrow.clockwise") {
-                    if ready { attempt += 1 } else { reconnect() }
-                }.disabled((settings == nil && failure == nil && serviceFailure == nil) || draft?.saving == true)
+                Button("Reload settings", systemImage: "arrow.clockwise", action: reload)
+                    .disabled((settings == nil && failure == nil && serviceFailure == nil) || draft?.saving == true)
             }.padding()
             if unreachable, let saved = read?.latest {
                 ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: serviceFailure ?? failure).padding(.bottom, 8)
@@ -60,7 +71,7 @@ struct ProjectSettings: View {
                 ReadProblem(failure: failure, saved: settings != nil).padding(.horizontal)
             }
             Divider()
-            if let blocked, draft?.saving != true {
+            if let blocked, draft?.saving != true, !transport.awaitingAccess {
                 Text(verbatim: blocked).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
             }
             if let draft {
@@ -72,8 +83,8 @@ struct ProjectSettings: View {
                              "Unsaved changes (\(draft.edits.count))" : "Checking save…").fontWeight(.semibold)
                     }
                     Spacer()
-                    if !draft.saving, !stale, read?.live != true || unreachable || !ready {
-                        Text("Waiting for current settings to save.").font(.caption).foregroundStyle(.secondary)
+                    if !draft.saving, !stale, blocked == nil || transport.awaitingAccess {
+                        ActionReadStatus(read: saveRead, retry: reload)
                     }
                     Button("Discard") { drafts[connection] = nil }
                     Button("Save…") { confirming = true }
@@ -121,9 +132,11 @@ struct ProjectSettings: View {
             read?.invalidate()
             guard ready else { return }
             while !Task.isCancelled {
+                reading = true
                 do {
                     let result = try await connection.settings()
                     try Task.checkCancellation()
+                    reading = false
                     try read?.record(result)
                     if failure != nil, catalog == nil, !loadingCatalog { catalogAttempt += 1 }
                     failure = nil
@@ -131,6 +144,7 @@ struct ProjectSettings: View {
                     try await Task.sleep(for: .seconds(60))
                 } catch {
                     guard !Task.isCancelled else { return }
+                    reading = false
                     let detail = error.localizedDescription
                     if detail.contains("unrecognized arguments: --json") {
                         failure = ReadFailure(ConnectionError.message("Settings requires a newer version of sm on the mini."))
@@ -233,6 +247,7 @@ struct ProjectSettings: View {
         }
         .sheet(isPresented: $confirming) {
             ConfirmSettings(instance: connection.instance, draft: current, blocked: blocked,
+                            read: saveRead, retry: reload,
                             canSave: ready && !unreachable && read?.canSave(current) == true) { restart in
                 save(current, restart: restart)
             }
@@ -289,6 +304,8 @@ private struct ConfirmSettings: View {
     let instance: String
     let draft: SettingsDraft
     let blocked: String?
+    let read: ActionRead
+    let retry: () -> Void
     let canSave: Bool
     let save: (Bool) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -312,8 +329,12 @@ private struct ConfirmSettings: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                if !canSave {
-                    Text("Review current settings before saving.").font(.caption).foregroundStyle(.secondary)
+                if !canSave && blocked == nil {
+                    if read == .ready {
+                        Text("Review current settings before saving.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ActionReadStatus(read: read, retry: retry)
+                    }
                 }
                 Button("Save") { save(restart) }.keyboardShortcut(.defaultAction).disabled(!canSave || blocked != nil)
             }
