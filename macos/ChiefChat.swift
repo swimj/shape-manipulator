@@ -182,6 +182,9 @@ final class ChiefChat: ObservableObject {
         let if_detached: Bool?
         let owner: String?
         let deliberate_stop: Bool?
+        let restarting: Bool?
+        let reason: String?
+        let text: String?
     }
 
     // The cursor always describes the blocks alongside it, including a partially
@@ -481,6 +484,16 @@ final class ChiefChat: ObservableObject {
             return false
         }
         guard visible, foreground, !sleeping else { pause("Stopped"); return false }
+        if status.reason == "failed" {
+            pause(status.text.map(Self.publicText) ?? "Chief couldn’t restart on the mini.")
+            return false
+        }
+        if status.restarting == true {
+            // The mini owns these retries. Rediscover the successor and its owner.
+            retryLater()
+            return false
+        }
+        // An older mini or a configured idle expiry can still need a client launch.
         guard resumeAttempts < 3 else {
             blocked = true
             pause(lastResumeError ?? "Chief couldn’t stay connected after three attempts.")
@@ -871,7 +884,7 @@ final class ChiefChat: ObservableObject {
                     connect(["--attach", "--resume", id, "--stream", stream], resuming: id, handover: true)
                 } else if requestedCursor, event.stream == nil {
                     discover(fromStart: true)
-                } else if event.reason == nil {
+                } else if event.reason == nil || event.reason == "idle" || event.reason == "failed" {
                     findConversation(automatic: false)
                 } else {
                     detach()

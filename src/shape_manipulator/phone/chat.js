@@ -249,6 +249,13 @@ class ChiefChat {
     this.retry = setTimeout(() => this.open("reconnect"), 5000);
   }
 
+  reconnectLater() {
+    this.pause();
+    this.phase = "reconnecting";
+    this.retry = setTimeout(() => this.open("reconnect"), 1500);
+    this.render();
+  }
+
   async open(mode) {
     if (chat !== this || !connected || !device.can_chat) return;
     this.pause();
@@ -263,6 +270,8 @@ class ChiefChat {
         if (this.connection !== live) return;
         this.status = status;
         if (!status.running) {
+          if (status.restarting) return this.reconnectLater();
+          this.problem = status.text || "";
           this.phase = "stopped";
           this.render();
           return;
@@ -283,15 +292,12 @@ class ChiefChat {
       if (e.message === "chat_forbidden") return this.forbidden();
       if (e.message === "occupied") return this.lost(this.status.owner);
       if (e.message === "invalid_cursor") this.log.reset();
-      this.pause();
       if (e.message === "host_unavailable" || e.status === 400 || e.status === 404) {
+        this.pause();
         this.phase = "failed";
         this.problem = "Couldn’t open Chief. Check the installation and Claude login on the mini.";
-      } else {
-        this.phase = "reconnecting";
-        this.retry = setTimeout(() => this.open("reconnect"), 1500);
-      }
-      this.render();
+        this.render();
+      } else this.reconnectLater();
     }
   }
 
@@ -300,6 +306,12 @@ class ChiefChat {
     const wasBusy = this.busy;
     if (kind === "taken_over") return this.lost(frame.owner);
     if (kind === "ended") {
+      if (frame.reason === "upgrade" || (frame.deliberate_stop === false && !frame.reason)) {
+        if (frame.reason === "upgrade" && this.caught && frame.stream === log.stream && frame.session === this.session) {
+          this.reload = frame;
+        }
+        return this.reconnectLater();
+      }
       this.pause();
       this.status = frame;
       this.phase = "stopped";
@@ -308,7 +320,17 @@ class ChiefChat {
       return;
     }
     if (kind === "attached") {
-      if (frame.stream !== log.stream) log.reset(frame.stream);
+      if (frame.stream !== log.stream) {
+        // Keep history strictly before the old live turns only after a confirmed handover.
+        this.continued = this.reload && this.reload.stream === log.stream &&
+          frame.continued_from === log.stream && frame.session === this.reload.session && log.blocks.length > 0;
+        if (this.continued) {
+          log.stream = frame.stream;
+          log.seq = 0;
+        } else log.reset(frame.stream);
+        this.reload = null;
+      }
+      this.session = frame.session;
       this.status = frame;
       this.lease = frame.lease;
       this.phase = "catching";
@@ -326,7 +348,10 @@ class ChiefChat {
         if (frame.seq !== log.seq + 1) throw new Error("Missing event");
       }
       if (kind === "ready") {
-        log.before = frame.before || 0;
+        this.session = frame.session;
+        const end = frame.before || 0;
+        if (!this.continued) log.before = end;
+        else if (log.before > end) log.before = 0;
         if (this.caught) this.phase = "live";
       }
       if (["user", "text", "tool", "permission"].includes(kind)) this.busy = true;
