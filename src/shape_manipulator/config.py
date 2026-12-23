@@ -78,7 +78,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "chief_permission_mode": "auto",
     "chief_shell": True,
     "chief_live_notices": False,
-    "chief_idle_seconds": 12 * 3600,
+    "chief_idle_seconds": "off",
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
     "shaper_custodial_interval_hours": 24,
@@ -217,9 +217,9 @@ def validate_chief_permission_mode(value: Any) -> str:
     return value
 
 
-def validate_chief_idle_seconds(value: Any) -> int:
-    if type(value) is not int or value <= 0:
-        raise ValueError("policy.chief_idle_seconds must be a positive whole number")
+def validate_chief_idle_seconds(value: Any) -> int | str:
+    if value != "off" and (type(value) is not int or value <= 0):
+        raise ValueError("policy.chief_idle_seconds must be a positive whole number or off")
     return value
 
 

@@ -581,7 +581,8 @@ src/shape_manipulator/
   chief_digest.py        # bounded catch-up from one SQLite snapshot
   chief_launch.py        # immutable diagnostics for each interactive chief boot
   chief_host.py          # Claude Agent SDK, authentication, redaction and permission decisions
-  chief_session.py       # on-demand GUI LaunchAgent, replay, attachment and idle timeout
+  chief_session.py       # GUI LaunchAgent, replay, attachment and idle reload
+  chief_supervision.py   # restore a missing hosted conversation from sm serve
   chief_history.py       # bounded pages from a resumed chief's Claude transcript
   chief_attach.py        # private socket protocol and the Mac app's SSH relay
   chief_devices.py       # device lease, host receipt lookup and command admission
@@ -782,8 +783,8 @@ over SSH. Check the revision and validate the final policy, pins, overrides and
 routes under the config lock before one atomic write. Keep rejected drafts
 and display the public error. Report service saves and restarts separately.
 The project picker flags drafts and More views
-shows the selected project's save status. The chief host stops when idle if launch settings changed.
-Chief resumes with the new settings. Terminal chats pick them up on launch or resume. Timers and other
+shows the selected project's save status. Hosted Chief reloads changed launch settings
+automatically when idle. Terminal chats pick them up on launch or resume. Timers and other
 policy outside the CLI edit list stay read-only.
 
 The Mac app's **Chief** chat view uses the selected connection without a
@@ -806,7 +807,9 @@ view in light of recent reviews. Discussing a proposal grants no decision author
 
 With either chat visible in the foreground, check on restoration, activation,
 wake and connection changes. Reconnect or resume the mini’s last hosted pair
-only with an explicit `deliberate_stop: false` for a stopped host. Record Stop
+only with an explicit `deliberate_stop: false` for a stopped host. During
+`restarting` rediscover the successor. On `reason="failed"` show the mini's
+reason and wait for an explicit open. Record Stop
 on either transport in the private end record and return it in both status
 responses. Never displace a writer automatically. After Stop, an unknown stop
 or three unsuccessful launches, show Resume. For another owner show Take over.
@@ -1078,8 +1081,9 @@ Use the same hosted conversation as the Mac app. Check `can_chat`
 independently of `can_write`. Open from a project or append a packet,
 hand-in or shaper question reference with **Discuss with Chief**. Leave
 the draft unsent and the decision open. Use `follow` on an explicit open,
-`reconnect` after a drop or wake and a deliberate tap for start, resume or
-takeover. Stop retries on displacement. Keep the lease with real interaction
+`reconnect` after a drop, reload or wake and a deliberate tap for start, resume or
+takeover. Keep the prefix and history cursor only after a matching clean reload
+end and `continued_from`. Stop retries on displacement. Keep the lease with real interaction
 only. Track complete frames in order, refresh permissions by ID and wait
 for catch-up and readiness before answering. Keep the transcript in memory.
 Save draft text per project and device. Never persist file bytes. On reload
@@ -1336,8 +1340,15 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
 - **`sm -i <project> chief-host --attach [--resume <uuid>]`** connects to the
   instance's private `chief.sock` or kickstarts its `chief-host --serve` LaunchAgent
   in `gui/<uid>`. The chief host runs Claude and keeps the conversation live across
-  SSH disconnects and server restarts. `--status` includes the chief host's launch-time
-  `sm_version`. With no chief host, the SSH relay reports the last end record or the hosted UUIDs left after a crash.
+  SSH disconnects and server restarts. At login and every five seconds,
+  `sm serve` checks for a missing host. Follow [the host rules](docs/spec.md#chief-host-sessions).
+  Reserve each automatic launch under the lifetime lock before kickstart.
+  Use the private hosted UUIDs, require a known non-Stop and respect timeout
+  expiry. Never use a forced kickstart. Resume without a writer, lease or user
+  input. Stop after three unsuccessful starts, including hard crashes, until
+  Justin reopens Chief. Clear attempts after 30 seconds ready.
+  `--status` includes the chief host's launch-time `sm_version` and readiness.
+  With no chief host, report the last end record or the hosted UUIDs left after a crash.
   The Mac app ignores transcript modification times. The terminal chief uses them
   for `sm chief --continue`.
   `--reattach --stream <uuid> --after <seq>` never launches Claude. It can reach
@@ -1350,7 +1361,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   or pending permission and set the stop flag in one event-loop turn. After clean
   shutdown, write the old stream, session UUID and `reason="upgrade"` to
   `chief-end.json` before removing the socket. Verify that record under the host lock
-  for `--attach --resume <uuid> --stream <old-uuid>`. Consume it on launch.
+  for either a background start or `--attach --resume <uuid> --stream <old-uuid>`.
+  Consume it on launch. Accept a racing guarded resume of that same pair
+  on the running continuation without displacing another writer.
   An ordinary attachment takes over. Optional `--reattach --if-detached` refuses
   an existing writer in the same event-loop turn as assigning the new one.
   The attach handshake requires protocol 3. On resume, pin that UUID's main
@@ -1365,8 +1378,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   those reads. Discovery can stream a reset. Restore pending requests after
   replay. EOF detaches. A `stop`
   frame, Claude exit or error, or idle timeout ends the host and denies pending
-  requests. The timeout applies after `policy.chief_idle_seconds` (default 43200)
-  detached and idle or waiting for permission. A working turn has no deadline.
+  requests. `policy.chief_idle_seconds` defaults to `off`. A saved positive
+  timeout counts seconds detached and idle or waiting for permission.
+  A working turn has no deadline. Persist deliberate Stop before acknowledging it.
 - **Chief chat uploads.** Over SSH the app's `upload` header and length-delimited bytes
   share the chat SSH process. The relay uses the attached stream's conversation
   UUID from host status and writes unique `sm-<random hex>-<safe name>` files
@@ -1382,7 +1396,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   and a per-UUID lock with the terminal chief. It appends the hosted guidance to the
   `claude_code` preset. Its private `mcp-chief-host.json` supplies `X-SM-Surface: hosted`
   so `status` and `chief_reload` match the launch prompt. The header grants no access.
-  Keep both chief MCP files protected. A hosted chief explains how Chief resumes after an idle stop
+  Keep both chief MCP files protected. A hosted chief explains automatic reload
   when needed and never asks Justin to run a terminal command.
   Keep stdout for JSON lines. Strip Anthropic key, token, endpoint and Claude OAuth
   overrides before any Claude probes. Require the first-party subscription and

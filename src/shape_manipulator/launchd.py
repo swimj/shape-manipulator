@@ -78,6 +78,13 @@ def kick_dispatcher(home: Path) -> None:
         pass  # The five-minute timer also checks for work.
 
 
+def kick_chief(home: Path) -> None:
+    """Both client and unattended starts must use the desktop login. Never replace a running job."""
+    target = f"gui/{os.getuid()}/{job_label(home, 'chief-host')}"
+    subprocess.run(["launchctl", "kickstart", target], check=True, timeout=5,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def job_templates(cfg: Config) -> dict:
     """The jobs and intervals this instance is configured to install."""
     jobs = plistlib.loads((files("shape_manipulator") / "launchd-jobs.plist").read_bytes())

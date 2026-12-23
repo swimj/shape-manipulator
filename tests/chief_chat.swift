@@ -1278,6 +1278,50 @@ func checkAutomaticResume() async throws {
 }
 try await checkAutomaticResume()
 
+// A supervised restart needs only discovery. Keep the witnessed prefix,
+// and show the mini's final reason instead of starting another retry cycle.
+@MainActor
+func checkSupervisedResume() async throws {
+    let project = Connection(host: "mini", instance: "supervised")
+    let restarting = #"echo '{"type":"status","running":false,"restarting":true,"deliberate_stop":false,"session":"\#(sid)","stream":"\#(old)"}'"#
+    let restored = #"echo '{"type":"status","running":true,"attached":false,"if_detached":true,"session":"\#(sid)","stream":"\#(next)"}'"#
+    let failed = #"echo '{"type":"status","running":false,"deliberate_stop":false,"reason":"failed","text":"Chief stopped after 3 restart attempts.","session":"\#(sid)","stream":"\#(next)"}'"#
+    var steps = [
+        (discoverArgs, oldChat + upgradeEnd),
+        (["--status"], restarting),
+        (["--status"], restored),
+        (["--reattach", "--after", "0", "--stream", next, "--if-detached"], nextHello + """
+        echo '{"seq":1,"type":"ready","session":"\(sid)","before":100}'
+        echo '{"type":"caught_up","through":1,"ready":true,"busy":false}'
+        read -r request || exit 0
+        """),
+        (["--status"], failed)
+    ]
+    let chat = ChiefChat(project, defaults: defaults) { _, args in
+        let (expected, script) = steps.removeFirst()
+        precondition(args == relayArgs(expected))
+        return fixture(script)
+    }
+    chat.reattach()
+    try await eventually { steps.count == 1 && chat.ready }
+    precondition(chat.screen == before)
+    chat.wake()
+    try await eventually { !chat.running }
+    precondition(chat.stateLabel == "Chief stopped after 3 restart attempts.")
+    precondition(chat.screen == before && chat.composerHint.contains("Resume") && steps.isEmpty)
+    steps = [
+        (["--reattach", "--after", "1", "--stream", next],
+         #"echo '{"type":"absent","running":false,"reason":"failed","session":"\#(sid)","stream":"\#(next)"}'"#),
+        (["--status"], failed),
+        (ordinaryResume, oldChat + "read -r request || exit 0")
+    ]
+    chat.reattach()
+    try await eventually { chat.ready }
+    precondition(steps.isEmpty && chat.screen == before)
+    chat.detach()
+}
+try await checkSupervisedResume()
+
 // Work and ⌘1 share the same relay and composer. No packet reference goes
 // across the pipe until submitted, even if opening it resumes a stopped host.
 let reviewPackets = try JSONDecoder().decode([Packet].self, from: Data(#"""

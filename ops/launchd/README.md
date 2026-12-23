@@ -61,13 +61,16 @@ private MCP token. Review pending proposals with the chief or `sm status`.
 
 The `chief-usage` job runs `sm record-chief` hourly. It picks up open and resumed chief sessions. If you keep Claude Code history in a custom `CLAUDE_CONFIG_DIR`, install the jobs with that variable set. Run `sm -i <project> runs` to see each interval's tokens, estimated cost and code reads.
 
-The chief host LaunchAgent (`chief-host`) uses the same Claude configuration directory and starts only
-when the Mac app or `sm -i <project> chief-host --attach` requests a chat. It runs in
-the desktop login for Keychain access. Use `sm -i <project> chief-host --status`
-to inspect the running version and session. Settings saves and server starts wake
-the host to check its launch inputs. A changed launch, including an sm upgrade,
-triggers a handover once the turn and any pending approvals finish. The app
-resumes the same conversation when connected. Unchanged inputs leave the host running.
+The chief host LaunchAgent (`chief-host`) uses the same Claude configuration directory
+and the desktop login's Keychain. Start the first conversation in Chief. From then on
+the project's `sm serve` checks at login and every five seconds for a missing host.
+It kickstarts the same job after a crash or an idle reload, including an upgrade.
+Reload waits for the turn and any pending approvals to finish. A detached host
+stays running unless you set a timeout. Stop and timeout expiry leave it down.
+Use `sm -i <project> chief-host --status` to inspect the running version, session
+and readiness or the last stop. After three failed attempts, check the reason
+in chat or status, correct the problem and choose **Resume**.
+
 A forced kickstart would terminate the conversation. If an upgrade defers a changed
 chief host job definition, press **Stop** in the Mac app when the chat is idle
 and run `sm -i <project> install-launchd` to load that definition.

@@ -10,6 +10,7 @@ from .settings_view import display
 # Add the outgoing value here whenever a built-in policy default changes.
 # Keep retired names so an old init file can be cleaned up without a migration.
 EARLIER_DEFAULTS = {
+    "chief_idle_seconds": (43200,),
     "shaper_interval_hours": (3,),
     "shape_request_check_minutes": (10,),
 }

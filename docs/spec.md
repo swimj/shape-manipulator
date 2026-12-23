@@ -29,7 +29,9 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 ## Runtime on the Mac mini
 
-Each long-lived MCP server fronts one SQLite store. The client service runs alongside the instances. You, the server or launchd start other processes on demand or on a timer.
+Each long-lived MCP server fronts one SQLite store and supervises the project's
+hosted Chief once it has a conversation. The client service runs alongside the instances.
+You, the server or launchd start other processes on demand or on a timer.
 
 ```mermaid
 flowchart TB
@@ -50,6 +52,7 @@ flowchart TB
     Client -->|confirmed public batch| Settings
     Client -->|granted chat via private host socket| Chief
     MCP["MCP server<br/>sm serve · scoped access · localhost only"] --> Store[("Event log + index<br/>SQLite · the only control state")]
+    MCP -->|restore hosted chat via GUI LaunchAgent| Chief
   end
   subgraph DP["Data plane · codelines"]
     Dispatcher["Dispatcher<br/>script · launches eligible packets"] -->|launches| Impl["Implementer<br/>Codex thread in a worktree"]
@@ -236,7 +239,9 @@ the chat and hides the conversation.
   `reconnect` and resume exclusively. Check contiguous events against
   `caught_up.through`. Rebuild pending requests from replay and reminders,
   wait for catch-up and readiness before answering and drop resolved IDs.
-  Rebuild from zero on a different stream, including after resume.
+  During `restarting`, rediscover and reconnect. On a different stream
+  start at zero. Keep the displayed prefix and back cursor only for
+  [a confirmed reload](#chief-host-sessions). On failure show the reason.
 * Group deltas for display and render recent blocks first. Use inert
   formatting nodes for streamed Markdown and scroll code horizontally.
   Prepend earlier pages without moving the visible text. Follow new text
@@ -549,7 +554,9 @@ and `protected_seconds` remaining. The optional `owner` identifies the
 Mac's SSH relay (`mac`) or a paired client (`device`) while attached.
 A clean reload reports `reason:"upgrade"`
 while stopped. Discovery never starts Chief, renews a lease or attaches.
-Stopped status includes `deliberate_stop` when known. A crash can leave
+Stopped status includes `deliberate_stop` when known. While `restarting:true`,
+rediscover the successor and check its owner. On `reason:"failed"`, display
+the public `text` and require an explicit open. A crash can leave
 the launch identity and a false flag in private `chief-current.json`.
 This permits a guarded resume without confirming transcript continuity.
 Ignore terminal transcript timestamps and arbitrary conversation selectors.
@@ -561,13 +568,15 @@ one `mode` in the JSON body.
 | --- | --- | --- |
 | `start` | None | Start fresh only while stopped, on Justin's request. |
 | `resume` | `stream`, `session` | Explicitly reopen the last stopped conversation. Match both UUIDs under the host lock. |
-| `auto_resume` | `stream`, `session` | Match the stopped pair and require `deliberate_stop: false` under the host lock. Never replace a writer or renew an activity lease. |
+| `auto_resume` | `stream`, `session` | Match the stopped pair, require `deliberate_stop: false` and check remaining attempts under the host lock. Never replace a writer or renew an activity lease. |
 | `follow` | `stream`, optional `after` | Open the running stream in the foreground. Claim control if free, already yours or inactive. |
 | `takeover` | Same as follow | On explicit request, take control immediately. |
 | `reconnect` | Same as follow | Recover a dropped connection. Never replace another device or SSH writer, even if inactive. |
 
-Only start, resume and auto_resume can kickstart the project's on-demand job in
-`gui/<uid>`. Claude uses the desktop login and the host's usual launch and
+Of the chat requests only start, resume and auto_resume can kickstart the
+project's job in `gui/<uid>`. If the [supervisor](#chief-host-sessions)
+already resumed the pair on a clean reload, resume and auto_resume can
+attach to that continuation if free. Claude uses the desktop login and the host's usual launch and
 permission checks. On 409 `stream_changed`, refresh discovery. An invalid
 cursor returns 409 `invalid_cursor`. On 409 `occupied`, offer takeover.
 A missing or incompatible host can return 503 `host_unavailable`. Check the
@@ -608,7 +617,8 @@ Each SSE event name equals the JSON data's `type`. Keep complete frames only.
   Merge unnumbered pending reminders by ID. Remove on `resolved`. A dropped
   connection never answers a request. If the summary is insufficient, inspect
   it in the Mac app before deciding.
-* `ended` closes the host. On transport loss reconnect to the existing
+* `ended` closes the host. After a reload rediscover and reconnect to the
+  successor, even on the phone. On transport loss reconnect to the existing
   stream. Refresh discovery if it has changed. For a new stream, rebuild from
   replay and history. Only keep a prefix across a confirmed upgrade when the
   old end, conversation and `continued_from` agree. Follow the Mac history
@@ -3308,8 +3318,8 @@ never retries a write or falls back to individual edits on an older mini.
 A requested SSH `--restart` waits without a deadline for active work to finish.
 Show the service's save and restart outcomes separately. Never repeat a restart
 when the result is unknown. A failed
-restart leaves the saved batch in place. With changed launch settings, the host stops
-when idle. Chief applies settings on resume. Terminal chats use them at launch or resume.
+restart leaves the saved batch in place. Hosted Chief automatically reloads
+changed launch settings when idle. Terminal chats use them at launch or resume.
 Timer changes need a LaunchAgent refresh.
 
 The Mac app's experimental **Chief** chat view presents one chat per SSH host and
@@ -3351,11 +3361,12 @@ Use the selected transport exclusively.
 
 Automatic resume requires a stopped status with both UUIDs and
 `deliberate_stop: false`. A Stop on either device survives relaunch. If the
-flag is true or missing, explain why the chat is paused and show **Resume**.
-Back off dropped connections from one to 15 seconds. Allow three automatic
-resume attempts until the chat has stayed ready for 30 seconds or Justin
-tries explicitly. A handshake alone does not reset the limit. On exhaustion
-show the reason and **Resume**. On displacement or an occupied host show
+flag is true or missing or the mini reports `reason="failed"`, explain why
+the chat is paused and show **Resume**. Back off dropped connections from
+one to 15 seconds. While `restarting`, let the mini handle launch attempts.
+For idle expiry and older installations allow three automatic client launches
+until the chat has stayed ready for 30 seconds or Justin tries explicitly.
+On exhaustion show the reason and **Resume**. On displacement or an occupied host show
 **Take over**, even for an idle owner. Never take control automatically.
 
 Choosing Chief, including clicking the selected tab or pressing ⌘1, and
@@ -3846,12 +3857,12 @@ there are matches. Never prompt or clear matches as part of upgrade.
 
 | When edits take effect | Settings |
 | --- | --- |
-| Hosted resume after an idle stop, or terminal launch or resume | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets the idle timeout for a detached chief host. |
+| Automatic hosted reload when idle, or terminal launch or resume | Chief model, effort and starting permission mode apply at launch or resume. `policy.chief_shell` controls Bash and Monitor together. `policy.chief_idle_seconds` sets an optional idle timeout for a detached chief host. |
 | Next terminal chief launch or resume | `policy.chief_live_notices` selects live channels. The hosted chief always uses prompt catch-ups. |
 | Context publication | Saving `project.context_path` republishes and refreshes an existing clone binding. |
 | Next interactive research thread | Open reads the thread model, effort, unattended timeout and saved service tier. Existing threads keep their settings. |
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
-| Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Chief loads changes on resume after an idle stop. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
+| Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Hosted Chief automatically reloads changes when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | App diagnostics | The server rechecks approvals on each call. Adding or removing the declaration changes the chief tool version. Chief discovers tools on hosted or terminal resume. New research runs and threads pick up the current grant. |
 | Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
@@ -3884,7 +3895,7 @@ there are matches. Never prompt or clear matches as part of upgrade.
 - `[policy].chief_permission_mode` accepts `auto` (the default even when the key is absent) or `manual`. Choose **Starting permission mode** under **Chief** in Project Settings or use `sm -i <project> config policy.chief_permission_mode manual`. Omit the value to read it. Changing modes within Claude Code affects only that session.
 - `[policy].chief_shell` is a boolean that defaults to true. Use `sm -i <project> config policy.chief_shell false` to disable the shell or `true` to enable it. Omit the value to read the setting. `sm chief --no-bash` and `sm chief --allow-bash` override it for one launch.
 - `[policy].chief_live_notices` is a boolean, default false. Choose **Live notices in the terminal** under **Chief** in Project Settings or use `sm -i <project> config policy.chief_live_notices true` to let the terminal chief receive live notices. Set it to `false` for [prompt catch-ups](#chief-catch-up). No server restart is required.
-- `[policy].chief_idle_seconds` is a positive whole number of seconds, default 43200 (12 hours). Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>`.
+- `[policy].chief_idle_seconds` defaults to `"off"`. Saved positive whole seconds apply until changed. Set it with `sm -i <project> config policy.chief_idle_seconds <seconds>` or use `--clear` to inherit the default.
 - `[policy].handoff_lanes` is a positive integer, default 1. Set it with `sm -i <project> config policy.handoff_lanes <n>`. Values above 1 require the `review` merge policy. To switch to `auto`, set the count to 1 beforehand or in the same batch. The chief can read the effective count in `config_view` under `policy.handoff_lanes`. Reducing the count lets active turns finish and limits further claims.
 - `[policy].harvest_interval_seconds` sets the per-instance harvester timer in whole seconds. It defaults to 60 and accepts values of 30 or more. The chief can read the effective value in `config_view` under `timer_seconds.harvester`.
 - `[agents]`: the command lines for the shaper, reviewer, compactor, completion writer and implementer. A whole command overrides the built-in launch for that role.
@@ -4043,7 +4054,7 @@ runs `policy.notify_command`. Project output stays in the service log.
 - `sm client install` registers a single optional `sm client serve` job for `SM_ROOT` with `RunAtLoad` and `KeepAlive`. Its private launcher uses the installed Python and tool path. `--render-only DIR` previews the job. `sm client restart` kickstarts it and `sm client status` checks loopback health and observer freshness. `sm upgrade --finish` refreshes and restarts it once when installed, independently of instance jobs.
 - `sm -i <project> serve`: the MCP server over streamable HTTP, for agent tools. `KeepAlive` and `RunAtLoad`.
 - The optional `service` LaunchAgent uses `KeepAlive.PathState` for `service/current`. Its launcher reads the selected release's saved runbook and execs the app in that directory. Installation and upgrade refresh the launcher independently of `sm serve` and its role locks. After the declaration is removed, the next refresh retires the installed job and keeps the service directory.
-- The per-instance `chief-host --serve` LaunchAgent has no schedule or automatic restart. A relay can kickstart the job in `gui/<uid>` without killing it. This gives Claude Code the desktop login's Keychain and keeps the conversation independent of SSH, `sm serve` and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
+- The per-instance `chief-host --serve` LaunchAgent runs in `gui/<uid>`. A relay or the instance's `sm serve` can kickstart it without killing it. This gives Claude Code the desktop login's Keychain and keeps a running conversation independent of SSH and server restarts during upgrade. The job uses the installed launcher and the same optional `CLAUDE_CONFIG_DIR` as chief usage recording.
 - Each instance runs `sm check-shaper` every minute and `sm tick shaper --custodial` every 24 hours by default. The minute job starts a separate tick when a pass is due, cleans up expired hand-in attachments and runs one packet worktree cleanup batch. A manual `sm tick shaper` uses the same signal check, and `--force` always runs a pass under the role lock. Dispatch checks every five minutes. The compactor checks every ten minutes. Research checks its queue every minute. The weekly lesson job runs `sm tick reviewer` under the reviewer lock.
 - Harvest checks for merges every minute by default. launchd skips interval firings while the job is running. A concurrent manual harvest exits successfully when the instance's harvester lock is busy. An idle scheduled pass skips GitHub and writes no events, command history or log output. Harvest calls the completion writer only when it finds a merge.
 - At 60 passes per hour, three open PRs needing two lookups each would use about 360 lookups per hour, well within GitHub's authenticated quota for simple PR queries. The 30-second floor caps polling at 120 scheduled passes per hour per instance. [GitHub GraphQL rate limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
@@ -4058,17 +4069,43 @@ runs `policy.notify_command`. Project output stays in the service log.
 
 The chief host runs Claude on the mini and owns one live conversation for
 the Mac app and [authorized devices](#chief-chat-over-https) in this instance.
+At desktop login and every five seconds, the project's `sm serve` checks
+whether the installed host needs a restart. The check uses the private
+`chief-end.json` or, after a crash, `chief-current.json`. Require a hosted
+session and stream UUID, a known `deliberate_stop: false` and no timeout
+expiry or exhausted retries. Never select a conversation from Claude history.
+Skip the check while upgrade is pending or the lifetime lock is busy.
+
+Under the lifetime lock, reserve one attempt by atomically writing the pair,
+attempt count and `kick_at` time to the end record. Release the lock before
+asking launchd to kickstart the GUI job. Allow 15 seconds for a kick that
+never reaches the host. A host that takes the lock with a valid reservation
+selects that UUID before accepting clients. It uses the ordinary authentication,
+active-session check, per-UUID lock and resume path. It claims no device,
+creates no lease, sends no message and starts no model turn. A busy UUID
+stays with its owner. Restarting the server leaves a running host alone.
+
+Carry attempts into the current record before consuming the reservation.
+Count failed kicks, startup errors and short-lived hosts, including hard
+crashes. Client automatic resumes also spend an attempt. Clear the count
+after 30 seconds ready, a clean reload or an explicit open. After three
+unsuccessful attempts leave Chief stopped. Both status routes expose
+`reason="failed"` with a public explanation. An explicit resume or fresh
+conversation clears the failure or deliberate Stop.
+
 `sm -i <project> chief-host --attach` connects to the chief host or asks launchd to
-start it. The first valid attachment selects a new conversation or supplies a resume
-UUID. The job exits after 30 seconds if no attachment arrives. A request to resume
-a different conversation while the host is running fails without taking over.
+start it. Without a reservation, the first valid attachment selects a new conversation
+or supplies a resume UUID. Only these launches exit after 30 seconds without an attachment.
+A request to resume a different conversation while the host is running
+fails without taking over.
 `--reattach` only connects to an existing session. `--status` returns JSON with
-the running state, host's launch-time `sm_version`, conversation and stream UUIDs,
+the running state, readiness, host's launch-time `sm_version`, conversation and stream UUIDs,
 attachment state, turn activity, pending request count and seconds on the detached
 idle clock. For a host without a version field the relay looks up the session's
 launch diagnostics. With no host the SSH relay reports `running: false` and
 includes the last end record from `chief-end.json` if present, falling back
-to the UUIDs left in `chief-current.json` after a crash.
+to the UUIDs left in `chief-current.json` after a crash. Stopped status
+signals `restarting: true` when the mini will restore the conversation.
 Status never starts a conversation, takes over or extends the deadline.
 A running host can advertise `if_detached: true`. The optional `--if-detached`
 flag on `--reattach` or a resume with both UUIDs adds that field to the protocol 3 request. The host checks
@@ -4201,13 +4238,17 @@ prefix. A confirmed handover continues from the app's existing back cursor so
 the previous host's live turns cannot also arrive as history.
 
 EOF or loss of the relay or device stream detaches. A detached host starts the idle clock when
-no turn is running or a permission is waiting. Reattaching cancels that deadline.
+no turn is running or a permission is waiting. By default it can stay that way indefinitely,
+including while a pending approval blocks a reload. Only a positive saved
+`policy.chief_idle_seconds` arms a deadline. Reattaching cancels it.
+Expiry records `reason="idle"` and leaves the host down until a client resumes it.
 A working turn has no timeout. A `stop` frame, Claude exit or error, or idle expiry
 ends the host. It denies pending approvals, closes the SDK, releases the conversation
 lock and launch resources, removes the socket and reports `ended`. For status
 and reconnect, the chief host writes the last stream and conversation UUIDs
 and a public explanation to `chief-end.json`. Record `deliberate_stop: true`
-only for an accepted SSH or device Stop and false for other exits. Both status
+only for an accepted SSH or device Stop and false for other exits. Persist
+Stop immediately, before acknowledging it or waiting for SDK shutdown. Both status
 routes return that flag. A legacy clean `reason="upgrade"` also establishes
 false. Never infer intent from display text. After a crash the next lock
 holder can replace the stale socket. The anonymous wire transcript disappears
@@ -4218,9 +4259,11 @@ The chief host publishes it atomically after releasing the conversation lock and
 removing the socket. The attached Mac app and any waiting upgrade caller receive the same `ended`
 frame. A later `--reattach` for that stream sees the record in `absent`. Neither
 discovery without a stream nor a different stream gets this authorization.
-For every guarded handover the relay checks the record before kickstart and the
-fresh host verifies both UUIDs and the reason under its lifetime lock. The first
-accepted launch consumes the record, including a manual launch. The host uses
+For every guarded handover the relay or supervisor checks the record before
+kickstart and the fresh host verifies both UUIDs and the reason under its lifetime
+lock. The first accepted launch consumes the record, including a manual launch.
+The successor retains `continued_from` for that pair so a racing attachment
+can continue even after the record disappears. The host uses
 the ordinary resume path with current settings, guidance, tools and authentication
 checks. A Stop, timeout, error or crash never authorizes a handover.
 
@@ -4320,8 +4363,8 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
   The returned instructions supersede earlier sm guidance wherever they
   conflict. The chief echoes the new guidance version on its next `status` call.
 - The hosted chief keeps ordinary reloads silent. For a missing or stale tool version,
-  `status` and `chief_reload` explain how Chief resumes after the host stops
-  when idle. Hosted guidance and read refusals give no terminal steps.
+  `status` and `chief_reload` explain automatic reload on the mini once idle.
+  Hosted guidance and read refusals give no terminal steps.
   A terminal chief announces a guidance reload briefly. For missing or stale tools it
   asks Justin to exit and run `sm -i <project> chief --continue`.
   For `--continue`, sm selects the most recently updated interactive transcript for the

@@ -87,9 +87,15 @@ class Devices:
         existing = mode not in ("start", "resume", "auto_resume")
         if mode == "auto_resume" and host.writer:
             return {"outcome": "occupied"}
-        if host.started.is_set() != existing:
+        if (mode in ("resume", "auto_resume") and stream == host.continued_from
+                and data["session"] == host.conversation_id):
+            # The supervisor won between stopped discovery and this request.
+            # Only a free, confirmed continuation can accept the old pair.
+            if host.writer:
+                return {"outcome": "occupied"}
+        elif host.started.is_set() != existing:
             return None
-        if existing:
+        elif existing:
             if stream != host.stream:
                 return None
             # Only a foreground follow can claim an inactive owner's lease.
@@ -99,7 +105,7 @@ class Devices:
                 return {"outcome": "occupied"}
         elif mode in ("resume", "auto_resume"):
             end = wire.last_conversation(host.home)
-            if mode == "auto_resume" and end.get("deliberate_stop") is not False:
+            if mode == "auto_resume" and not wire.can_resume(host.home, stream, data["session"]):
                 return None
             if end.get("stream") != stream or end.get("session") != data["session"]:
                 return None

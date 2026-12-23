@@ -13,9 +13,10 @@ from PIL import Image
 from playwright.sync_api import expect
 
 import test_chief_host
-from shape_manipulator import chief_attach as wire, chief_reads, client_chat, client_store
+from shape_manipulator import chief_attach as wire, chief_reads, chief_supervision, client_chat, client_store
 from shape_manipulator.store import Store
 from test_chief_host import Client, binary, detached, instance, wait_for
+from test_chief_supervision import installed
 from test_client_chat import mini, serve
 from test_phone_browser import QUESTION, SUMMARY, TITLE, capture, mini_https, phone, sample, seed
 
@@ -185,6 +186,43 @@ def test_live_chat_and_recovery(granted, mini, binary, tmp_path):
     expect(button(page, "Resume conversation")).to_be_visible()
     assert host.wait(timeout=8) == 0
     assert page.evaluate("Object.keys(localStorage)") == []
+
+
+def test_phone_follows_reload_and_shows_stopped_reason(granted, mini, installed, binary, monkeypatch):
+    page = granted
+    _, home, _ = mini
+    modes = []
+    page.on("request", lambda r: modes.append(r.post_data_json["mode"]) if r.url.endswith("/attach") else None)
+    host = serve(mini)
+    open_chat(page)
+    button(page, "Start Chief").click()
+    field = page.get_by_label("Message Chief")
+    binary.with_name("reply").write_text(json.dumps(["One answer."]))
+    field.fill("One question")
+    button(page, "Send").click()
+    expect(page.locator(".answer article")).to_have_text("One answer.")
+    field.fill("My draft")
+    wait_for(lambda: not wire.query(home, "status")["busy"])
+    assert wire.query(home, "upgrade", sm_version="next")["reason"] == "upgrade"
+    assert host.wait(timeout=8) == 0
+    expect(page.get_by_text("Reconnecting…", exact=True)).to_be_visible()
+    chief_supervision.check(home)
+    expect(button(page, "Send")).to_be_enabled(timeout=10000)
+    expect(field).to_have_value("My draft")
+    expect(page.locator(".mine")).to_have_text(["One question"])
+    expect(page.locator(".answer article")).to_have_text(["One answer."])
+    assert modes == ["start", "reconnect"]
+
+    # Lose the host and all remaining attempts before the next discovery.
+    installed[0].kill()
+    installed[0].wait(timeout=5)
+    monkeypatch.setenv("TEST_ACCOUNT", '{"apiProvider":"other"}')
+    for _ in range(2):
+        chief_supervision.check(home)
+        assert installed[-1].wait(timeout=8) == 1
+    expect(button(page, "Resume conversation")).to_be_visible(timeout=10000)
+    expect(page.get_by_text("Chief stopped after 3 restart attempts.", exact=False)).to_be_visible()
+    expect(field).to_have_value("My draft")
 
 
 def test_mac_handover_permission_and_no_reconnect(granted, mini, detached, tmp_path, monkeypatch):
