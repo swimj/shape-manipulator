@@ -131,3 +131,31 @@ struct ReadProblem: View {
         }
     }
 }
+
+// Only describe the read that gates this action. A routine refresh of live
+// data, or a read for another project, shouldn't show any activity here.
+enum ActionRead: Equatable {
+    case ready, syncing, failed, idle
+
+    init(current: Bool, running: Bool, failed: Bool) {
+        if current { self = .ready }
+        else if running { self = .syncing }
+        else { self = failed ? .failed : .idle }
+    }
+
+    static let grace = Duration.milliseconds(300)
+    static let timeout = Duration.seconds(8)
+
+    enum Display { case quiet, syncing, delayed, failed, idle }
+
+    func display(after elapsed: Duration) -> Display {
+        switch self {
+        case .ready: return .quiet
+        case .failed: return .failed
+        case .syncing, .idle:
+            guard elapsed >= Self.grace else { return .quiet }
+            if self == .idle { return .idle }
+            return elapsed < Self.timeout ? .syncing : .delayed
+        }
+    }
+}

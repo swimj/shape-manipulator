@@ -3001,6 +3001,22 @@ Track read transport contact separately for each host and instance. On the first
 
 Explain unavailable decisions, hand-in reviews, saves and sends beside their controls. A successful contact alone cannot authorize a write. Only a successful selected refresh enables packet and queue actions. A switch, connection loss, changed heartbeat or failed read invalidates them. Confirmation rechecks the selected connection and sequence before submitting.
 
+For packet decisions, settings saves and hand-in reviews, show “Syncing…”
+beside the action during a required read, reconnect or queued follow-up.
+Keep the first 300 ms quiet. Use a small spinner unless Reduce Motion is on.
+After eight seconds replace it with a delay message and Retry. A failed
+read shows a failure and Retry even during automatic backoff. If no read
+is scheduled, explain that the data isn’t current and offer Retry without
+animation. Keep specific reasons for other blocks. Retry uses ⌘R’s refresh
+for packets, reloads settings for a save and checks the Inbox and hand-in
+for a review. Reconnect or repeat discovery as needed. Never retry the write.
+
+On either transport, schedule a selected read as soon as the app is awake,
+connected and idle with a discovered project lacking a live snapshot. This
+includes switching projects through Discuss with Chief. Respect the failure
+retry interval. A service baseline refreshes all listed projects even when
+the saved cursor already matches.
+
 In SSH mode refreshing discovers new instances and reloads the selected project's snapshot. The app waits five minutes after each refresh by default. Preferences (⌘,) stores the SSH host and auto-refresh interval of 15 seconds, 1 minute, 5 minutes or 20 minutes across launches. Refresh, ⌘R and system wake supersede the selected refresh and start a fresh request. A network path change checks the selected heartbeat and each project's notices, joining any such reads in progress. It leaves working reads and the refresh schedule alone. With no selection, try discovery if idle. A view waiting for its first snapshot shows elapsed wait time after five seconds. Read errors include their time. The app retries a failed refresh of the selected project after 15 seconds.
 
 With SSH reads and the window open, the app also fetches slim snapshots for the other discovered instances on the current host. It reads them one at a time, starting with missing entries and then the earliest due. Each instance is due again one chosen interval after its last attempt. A successful background read updates only that instance's cache. A failure preserves its snapshot and fetch time. Changing hosts stops background reads for the old host. Discovery removes departed projects from the refresh schedule and live cache. A fresh selected read takes priority over a background read for the same instance and waits for the cancelled SSH process to exit before starting its own.

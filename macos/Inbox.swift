@@ -258,7 +258,7 @@ final class InboxModel: ObservableObject {
     @Published private var archives: [Connection: NoticeArchive] = [:]
     @Published private(set) var errors: [Connection: ReadFailure] = [:]
     @Published private var complete: Set<Connection> = []
-    private var fetching: [Connection: Task<Void, Never>] = [:]
+    @Published private var fetching: [Connection: Task<Void, Never>] = [:]
     private var pending: Set<Connection> = []
     private var retries: [Connection: Task<Void, Never>] = [:]
     private var reviews: [InboxItem.ID: HandinReview] = [:]
@@ -327,6 +327,8 @@ final class InboxModel: ObservableObject {
         guard let archive = archives[connection] else { return false }
         return archive.seeding != true || archive.through > 0
     }
+
+    func refreshing(_ connection: Connection) -> Bool { fetching[connection] != nil }
 
     func verified(_ connections: [Connection]) -> Bool {
         !connections.isEmpty && connections.allSatisfy { complete.contains($0) && errors[$0] == nil }
