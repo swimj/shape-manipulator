@@ -1,0 +1,165 @@
+"""One project plan, plus durable homes for intake. Call mutations under the store write lock."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from typing import TYPE_CHECKING
+
+from .ids import new_id
+
+if TYPE_CHECKING:
+    from .store import Store
+
+PLAN_FIELDS = {"goal", "in_scope", "out_of_scope", "stages", "current"}
+RESERVED = {"side", "after", "current", "later", "open", "start"}
+
+
+def read(db: sqlite3.Connection) -> tuple[dict | None, int]:
+    row = db.execute("SELECT plan, seq FROM project_arc").fetchone()
+    return (json.loads(row[0]), row[1]) if row else (None, 0)
+
+
+def check_version(db: sqlite3.Connection, seq: int) -> dict:
+    from .core import HandleError
+
+    plan, revision = read(db)
+    if not plan or type(seq) is not int or revision != seq:
+        raise HandleError("The arc or its saved ideas changed. Read arc_get again before deciding.")
+    return plan
+
+
+def later(plan: dict) -> list[str]:
+    keys = [stage["id"] for stage in plan["stages"]]
+    return keys[keys.index(plan["current"]) + 1:]
+
+
+def placement(plan: dict | None, place: str | None) -> dict:
+    """Resolve relative names once, in the event. Never infer a new home during replay."""
+    from .core import HandleError
+
+    if plan is None:
+        if place is None or place == "open":
+            return {}
+        raise HandleError("No active arc. Omit place for ordinary intake.")
+    if place is None or place == "current":
+        place = plan["current"]
+    if place not in (plan["current"], "side", "after", *later(plan)):
+        raise HandleError("Use current, a later stage ID, after or side. Check arc_get for the current order.")
+    return {"arc_id": plan["id"], "place": place, "saved": place not in ("side", plan["current"])}
+
+
+def capture(db: sqlite3.Connection, place: str | None = None) -> dict:
+    plan, _ = read(db)
+    return placement(plan, place)
+
+
+def _plan(fields: dict | None, old: dict | None) -> dict:
+    from .core import HandleError
+
+    if not isinstance(fields, dict) or set(fields) != PLAN_FIELDS:
+        raise HandleError("Supply the full plan with goal, in_scope, out_of_scope, stages and current")
+    for key in ("goal", "in_scope", "out_of_scope"):
+        if not isinstance(fields[key], str) or not fields[key].strip():
+            raise HandleError(f"{key} must be nonempty text")
+    stages = fields["stages"]
+    if not isinstance(stages, list) or not stages:
+        raise HandleError("Supply at least one stage")
+    keys = set()
+    for stage in stages:
+        if (not isinstance(stage, dict) or set(stage) != {"id", "name"}
+                or not isinstance(stage["name"], str) or not stage["name"].strip()
+                or not isinstance(stage["id"], str) or not re.fullmatch("[a-z][a-z0-9_-]{0,39}", stage["id"])
+                or stage["id"] in RESERVED or stage["id"] in keys):
+            raise HandleError("Give each stage a name and unique stable lowercase ID (1–40 letters, digits, "
+                              "hyphens or underscores, starting with a letter). Avoid reserved place names.")
+        keys.add(stage["id"])
+    if not isinstance(fields["current"], str) or fields["current"] not in keys:
+        raise HandleError("current must be a stage ID in this plan")
+    return {**(old or {"id": new_id("arc"), "progress": "", "unknowns": ""}), **fields}
+
+
+def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
+          moves: dict[str, str] | None) -> dict:
+    """Reconcile saved homes (including live early attempts) with the confirmed plan."""
+    from .core import HandleError
+
+    if action == "create":
+        old, _ = read(store.conn)
+        if old:
+            raise HandleError("An arc is already active. Edit or replace it explicitly.")
+    else:
+        old = check_version(store.conn, seq)
+    if action in ("create", "replace", "edit"):
+        new = _plan(plan, old if action == "edit" else None)
+    elif action == "advance" and plan is None:
+        remaining = later(old)
+        if not remaining:
+            raise HandleError("Already at the last stage. Ask Justin whether to finish.")
+        new = {**old, "current": remaining[0]}
+    elif action == "finish" and plan is None:
+        new = None
+    else:
+        raise HandleError("Use create, edit or replace with a plan, or advance or finish without one")
+    if old and new and old["current"] != new["current"]:
+        new.update(progress="", unknowns="")
+
+    # No placement is guessed for a lost home, even if its key appears in a replacement.
+    if moves is None:
+        moves = {}
+    if not isinstance(moves, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in moves.items()):
+        raise HandleError("moves must map item IDs to destinations")
+    retained = new if action != "replace" else None
+    remaining = set(later(retained)) | {"after"} if retained else set()
+    missing, changes = [], {}
+    for item, home, state in store.query("SELECT id, place, state FROM items WHERE save_on_return=1 ORDER BY created_seq"):
+        if item in moves:
+            dest = placement(new, moves[item])
+        elif home in remaining:
+            continue
+        elif retained and home == retained["current"]:
+            dest = placement(new, "current")
+        else:
+            missing.append(item)
+            continue
+        if state == "open" and dest.get("saved"):
+            dest["start"] = True  # Redirect an early start's fallback without cancelling it.
+        changes[item] = dest
+    if missing:
+        raise HandleError("Show Justin the affected ideas in arc_get. Supply moves for " + ", ".join(missing))
+    if moves.keys() - changes.keys():
+        raise HandleError("Only saved ideas and their early attempts can be redirected here. Check arc_get.")
+    subject = (new or old)["id"]
+    event = store.append("arc_changed", actor=actor, subject=subject, payload={"action": action, "plan": new})
+    for item, dest in changes.items():
+        event = store.append("item_moved", actor=actor, subject=item, payload={**dest, "plan_change": True})
+    return {"id": subject, "seq": event.seq, "current": new and new["current"]}
+
+
+def short(value: str, limit: int = 120) -> str:
+    text = " ".join(value.split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def summary(plan: dict) -> dict:
+    stage = next(s for s in plan["stages"] if s["id"] == plan["current"])
+    return {"goal": short(plan["goal"]), "current": stage["id"], "stage": short(stage["name"]),
+            "progress": short(plan["progress"]), "unknowns": short(plan["unknowns"]),
+            "last_stage": not later(plan)}
+
+
+def inventory(store: Store, *, preview: bool = False) -> list[dict]:
+    rows = store.query("""SELECT id, place, state, substr(text,1,121) AS text FROM items
+                          WHERE save_on_return=1 AND (?=0 OR state='saved')
+                          ORDER BY created_seq LIMIT ?""", (preview, 9 if preview else -1))
+    return [{**dict(row), "text": short(row["text"])} for row in rows]
+
+
+def shaping(store: Store, plan: dict) -> dict:
+    # Never inject the full inventory, bodies, or notes into a routine pass.
+    saved = inventory(store, preview=True)
+    names = {stage["id"]: stage["name"] for stage in plan["stages"]}
+    return {**summary(plan), "in_scope": short(plan["in_scope"]), "out_of_scope": short(plan["out_of_scope"]),
+            "next": [{"id": key, "name": short(names[key], 60)} for key in later(plan)[:4]],
+            "saved": saved[:8], "more_saved": len(saved) > 8}

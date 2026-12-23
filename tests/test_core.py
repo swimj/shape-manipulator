@@ -50,6 +50,11 @@ SPEC_ROLES = {
     "guidance_add": {"chief"},
     "guidance_edit": {"chief"},
     "guidance_withdraw": {"chief"},
+    "arc_get": {"chief", "shaper", "sync"},
+    "arc_write": {"chief"},
+    "arc_progress": {"chief"},
+    "item_move": {"chief"},
+    "item_append": {"chief"},
     "intake_add": {"chief"},
     "pending_handin_list": {"implementer"},
     "pending_handin_get": {"implementer"},
@@ -123,6 +128,7 @@ SPEC_ROLES = {
 }
 
 SYNC_WRITES = {
+    "arc_write", "arc_progress", "item_move", "item_append",
     "intake_add", "item_label", "item_hold", "item_drop", "direction_write", "context_write", "context_delete",
     "candidate_add", "candidate_edit", "candidate_review", "candidate_merge", "sync_schedule",
 }
@@ -132,6 +138,11 @@ for name, roles in SPEC_ROLES.items():
 
 # Plausible arguments for each handle; the role check must fire before validation.
 EXAMPLE_ARGS = {
+    "arc_get": {},
+    "arc_write": {"action": "finish", "seq": 1},
+    "arc_progress": {"seq": 1, "progress": "Running", "unknowns": "Coverage"},
+    "item_move": {"id": "itm_test", "place": "after"},
+    "item_append": {"id": "itm_test", "text": "More"},
     "open_sync_thread": {},
     "open_research_thread": {"title": "Investigate", "framing": "Explore the options."},
     "research_thread_servers": {},

@@ -9,7 +9,7 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 
-from . import chief_events, handins, replies
+from . import arcs, chief_events, handins, replies
 
 MAX_BYTES = 4096
 MAX_ROWS = 20
@@ -17,6 +17,7 @@ CHIEF_ACTIONS = {
     "packet_go": "go", "packet_no_go": "no-go", "packet_discuss": "discuss",
     "packet_deferred": "defer", "packet_undeferred": "undefer",
     "tension_resolved": "answered", "guidance_added": "guidance", "run_steer_requested": "guidance",
+    "item_moved": "moved idea", "item_appended": "added to saved idea",
     "item_added": "added intake", "item_dropped": "dropped intake", "item_completed": "completed split item",
 }
 APP_ACTIONS = {**chief_events.APP_ACTION_BY_EVENT, **handins.APP_ACTIONS, "packet_reprioritized": "priority changed"}
@@ -104,13 +105,22 @@ def _chief_actions(db: sqlite3.Connection, after: int):
                        WHEN 'item_completed' THEN json_extract(e.payload,'$.reason')
                        WHEN 'guidance_added' THEN json_extract(e.payload,'$.message')
                        WHEN 'run_steer_requested' THEN json_extract(e.payload,'$.message')
-                       WHEN 'item_added' THEN NULL ELSE json_extract(e.payload,'$.note') END,1,181),
+                       WHEN 'item_appended' THEN json_extract(e.payload,'$.text')
+                       WHEN 'item_moved' THEN CASE WHEN json_extract(e.payload,'$.start') THEN 'started early'
+                                                  ELSE json_extract(e.payload,'$.place') END
+                       WHEN 'item_added' THEN CASE WHEN json_extract(e.payload,'$.saved')
+                            THEN 'saved for ' || json_extract(e.payload,'$.place')
+                            ELSE json_extract(e.payload,'$.place') END
+                       ELSE json_extract(e.payload,'$.note') END,1,181),
                e.kind='packet_undeferred' AND p.state='proposed' AND e.seq=(
                    SELECT max(seq) FROM events WHERE subject=e.subject AND kind IN
                        ('packet_undeferred','packet_revised','packet_reproposed_after_go'))
         FROM events e LEFT JOIN packets p ON p.id=e.subject
         LEFT JOIN tensions t ON t.id=e.subject LEFT JOIN items i ON i.id=e.subject
-        WHERE e.seq>? AND e.actor='human:chief' AND e.kind IN ({','.join('?' for _ in CHIEF_ACTIONS)})
+        WHERE e.seq>? AND (e.actor='human:chief' OR (e.actor GLOB 'human:sync:*' AND
+                (e.kind IN ('item_appended','item_moved') OR (e.kind='item_added' AND json_extract(e.payload,'$.saved')))))
+            AND e.kind IN ({','.join('?' for _ in CHIEF_ACTIONS)})
+            AND (e.kind!='item_moved' OR json_extract(e.payload,'$.plan_change') IS NOT 1)
         ORDER BY e.seq DESC""", (after, *CHIEF_ACTIONS))
     for seq, kind, ref, title, detail, pending in rows:
         label = "Chief " + CHIEF_ACTIONS[kind]
@@ -181,13 +191,31 @@ def _outcomes(db: sqlite3.Connection, after: int):
                 yield Notice(seq, label, subject, needs_justin="failed" in label)
 
 
+def _arc_line(db: sqlite3.Connection, actions_after: int) -> str:
+    # Reserve room even on a full page, on resumption and in actions-only mode.
+    if db.execute("PRAGMA user_version").fetchone()[0] < 48:
+        return ""
+    plan, seq = arcs.read(db)
+    if not plan:
+        if db.execute("SELECT 1 FROM events WHERE kind='arc_changed' AND seq>? LIMIT 1", (actions_after,)).fetchone():
+            return "Arc finished. No active arc."
+        return ""
+    info = arcs.summary(plan)
+    fields = {key: arcs.short(value, 72) for key, value in info.items() if value and isinstance(value, str)}
+    if info["last_stage"]:
+        fields["last_stage"] = True
+    quoted = json.dumps(fields, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+    return f"Arc #{seq} (arc_get for scope and saved ideas) {quoted}"
+
+
 def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
            actions_after: int | None = None, actions_only: bool = False) -> str:
     """Newest first within each group. Count the entire gap even after filling the page."""
     if actions_after is None:
         actions_after = after
     start = actions_after if actions_only else min(after, actions_after)
-    if start == through:
+    arc = _arc_line(db, actions_after)
+    if start == through and not arc:
         return ""
     groups = {"sync": "Syncs", True: "Needs Justin", False: "Updates"}
     counts = Counter()
@@ -207,7 +235,7 @@ def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
         counts[key] += 1
         if len(newest[key]) < MAX_ROWS:
             newest[key].append(notice)
-    if not counts:
+    if not counts and not arc:
         return ""
 
     heading = f"sm Chief activity through #{through}" if actions_only else f"sm catch-up through_seq={through}"
@@ -216,8 +244,10 @@ def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
     recovery = (f"Read status(since_seq={start}) for current requests and event_query(after={start}) "
                 f"through #{through} for history. Follow next_after.")
     lines = [header]
+    if arc:
+        lines.append(arc)
     # Reserve the headings, omission counts and recovery instructions.
-    remaining = MAX_BYTES - len((header + recovery).encode()) - 160
+    remaining = MAX_BYTES - len((header + arc + recovery).encode()) - 160
     slots = MAX_ROWS
     for key, heading in groups.items():
         if not counts[key]:
@@ -234,6 +264,6 @@ def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
             counts[key] -= 1
         if counts[key]:
             lines.append(f"{counts[key]} more omitted")
-    if counts.total() or any("…" in line for line in lines):
+    if counts.total() or any("…" in line for line in lines if line != arc):
         lines.append(recovery)
     return "\n".join(lines)

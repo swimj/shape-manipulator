@@ -20,6 +20,7 @@ from playwright.sync_api import Error, expect, sync_playwright
 from shape_manipulator import agents, client_service, client_store, config
 from shape_manipulator.core import receive_handin
 from shape_manipulator.store import Store, utc_iso
+from test_arcs import seed_arc
 
 HOST = "mini.test.ts.net"
 BRIEF = """## Goal
@@ -175,6 +176,7 @@ def test_phone(phone, tmp_path):
 
     with closing(sample("field-notes")) as notes, closing(sample("atlas")) as atlas:
         seed(notes, atlas)
+        seed_arc(notes)
         pair("invalid")
         shows("Invalid or expired")
         pair(registry.pair("iPhone"))
@@ -182,6 +184,7 @@ def test_phone(phone, tmp_path):
         shows(QUESTION)
         shows(SUMMARY)
         shows("Live")
+        expect(page.get_by_text("Expire shared links")).to_have_count(0)
         assert page.evaluate("document.cookie") == ""
         cookie, = page.context.cookies()
         assert cookie["httpOnly"] and cookie["secure"] and cookie["sameSite"] == "Strict"

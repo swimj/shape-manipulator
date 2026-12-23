@@ -28,7 +28,7 @@ from uuid import UUID
 import tomlkit
 
 from . import (
-    app_actions, chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context,
+    app_actions, arcs, chief_config, command_log, config, feedback_reply, handin_files, handins, lessons, project_context,
     upgrade_pending,
 )
 from .core import (
@@ -241,7 +241,16 @@ def board(cfg: config.Config, store: Store, instance_dir: "Path") -> str:
     def n(count: int, word: str) -> str:
         return f"{count} {word}" + ("" if count == 1 else "s")
 
-    out = [f"{name}: {n(items, 'idea')} in intake, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
+    plan, _ = arcs.read(store.conn)
+    intake = f"{n(items, 'idea')} in intake"
+    if plan:
+        saved = store.query_one("SELECT COUNT(*) FROM items WHERE state='saved'")[0]
+        intake += f", {saved} saved"
+    out = [f"{name}: {intake}, {n(len(tensions), 'open question')}, {n(gaps, 'wiki gap')}", ""]
+    if plan:
+        arc = arcs.summary(plan)
+        out.extend([f"Arc: {arc['goal']} · {arc['stage']}", f"Progress: {arc['progress'] or '—'}",
+                    f"Unknowns: {arc['unknowns'] or '—'}", ""])
     sync = sync_status(store, datetime.now(UTC))
     timing = sync["next_at"] or "unscheduled"
     out.extend([f"Next sync: {timing}" + (" (due)" if sync["due"] else ""), ""])

@@ -113,6 +113,8 @@ agenda and asks what's top of mind. Steer the order. Discuss one topic at a
 time, usually starting with possible changes to project context or
 `direction.md`. Adopt, reword, keep or drop each. Review design questions,
 patterns and due experiments, then take the remaining due ideas together.
+If you have an arc, the Chief checks for overlooked ideas, new scope and
+finished work that didn't help the goal.
 For packet decisions, fast-track, recording answers to open questions, settings
 changes or deployments, use another Chief chat in Terminal or the Mac app.
 
@@ -124,6 +126,24 @@ Ask in Terminal or the Mac app to close the thread when done, or use
 `sm -i <project> research-thread close <id>`. This revokes access and frees the
 slot for a new sync. Closing an unfinished sync doesn't mark it held.
 The gist stays available through `sm -i <project> call status notice_seq=<seq>`.
+
+**Give a project an arc.** Tell the Chief your goal, what's in and out, the
+stages in order and where you are. Later stages can be just a few words.
+Your release vision still sets the bar for the release. The arc keeps the
+order of work visible across chats and in `sm status`.
+
+Say “We should let people expire a link” while you're building albums.
+The Chief can save it for Sharing and add further thoughts to the same
+idea. Saved ideas need no date and stay out of Backlog and ordinary shaping,
+even when you ask for a pass. Everyday fixes and current work flow as usual.
+Ask what's saved for any stage or after the arc. You can move, start or drop
+an idea. The shaper can propose one early if it's useful now, independent
+and needs little from you. A rejected attempt returns to its place.
+
+When a stage looks done the Chief tells you why, what's uncertain and what's
+waiting for the next stage. Confirm to bring those ideas into shaping, naming
+any you want kept back. You decide when the arc or release is done and where
+remaining ideas go. See [project arcs](docs/spec.md#project-arc).
 
 When an idea needs other work first, tell the chief which packets or intake items
 to wait for. A packet tracks one attempt. An item follows its deliveries, retries

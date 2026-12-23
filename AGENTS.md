@@ -14,6 +14,25 @@ mapping tables a reader must replay. Always remove superseded wording; git histo
 shape-manipulator is a personal **control plane** for agentic development. It sits beside real
 project codebases ("codelines") and manages the work that flows into them:
 
+- **Project arc** follows the [arc rules](docs/spec.md#project-arc).
+  Use `arc_get` for the goal, scope, ordered stage IDs and names, current
+  stage, progress, unknowns and saved previews. On Justin's explicit word
+  use `arc_write` at the reviewed seq. Keep IDs through renames and reordering.
+  The Chief can maintain `arc_progress` independently. Sync preparation stays
+  read-only and sync edits require his word. Reserve a short current view in
+  prompt catch-up, status and shaping. Keep release vision in project context.
+  Choose `current`, `side` for everyday work, a later stage ID or `after` on
+  capture and briefly say where. Keep the latter two `saved` without a date,
+  question, wake or Backlog row. Use `item_append` to preserve the original
+  text. List by state or place. On his word drop or use `item_move` to
+  redirect or start early. Restore a saved home when early work returns to
+  intake. Only propose early with `early_reason` explaining why it needs little
+  input, depends on no unfinished work and is useful now.
+  Show evidence, unknowns and next-stage ideas before asking to advance.
+  Release them atomically on confirmation except his redirects. Require his
+  destinations for displaced homes, including early attempts, before removing
+  a stage, replacing or ending the arc. At the last stage ask whether the arc
+  or release is finished.
 - **Intake**: ideas captured cheaply, in any order. On Justin's request the Chief can
   include labels at capture or add and remove them in any state with `item_label`.
   “File this as attached” means include the reserved label `attached`. On Justin's word the Chief can
@@ -31,7 +50,7 @@ project codebases ("codelines") and manages the work that flows into them:
   holds. Each `item_revisit_due` freezes the release trigger and outcomes and wakes
   the shaper once run spacing permits. Chief status lists holds that came
   due since its last look for Justin to review together. He can keep an idea by re-holding
-  it, drop it, or move it into shaping. On his word the Chief can drop held ideas with
+  it, drop it, or move it into shaping. On his word the Chief can drop held or saved ideas with
   `item_drop`. In Terminal or the Mac app it can also drop open intake. The reason
   stays on the terminal `dropped` item. `sm upgrade`
   records an `item_held` event with the existing reason and a default deadline from
@@ -89,7 +108,7 @@ project codebases ("codelines") and manages the work that flows into them:
   on each `packet_propose` or `packet_revise` and name the part in each rationale.
   A revision can mark an existing member partial and preserves earlier marks.
   Only share an unfinished `in_packet` item with at least one live packet and partial
-  coverage on every live link. Otherwise require open or held intake. Reuse the
+  coverage on every live link. Otherwise require open or held intake or a justified early proposal. Reuse the
   original ID across passes. Check merged work in `packet_links` even on retired
   links. Mark the last part partial too. When the merged work covers the request,
   the shaper or the Chief on Justin's explicit word calls `item_complete(id, reason)`
@@ -188,7 +207,9 @@ project codebases ("codelines") and manages the work that flows into them:
   Follow `prompts/sync.md`. Prepare from live reads and dated events since the
   last meeting, preserving cursors. Stop at a short agenda and a question
   about what's top of mind. Let Justin steer. Take one topic at a time, usually
-  candidates, design questions, patterns and due experiments. Batch the other
+  candidates, design questions, patterns and due experiments. Refresh the arc
+  on each message. Check for overlooked saved ideas, work added to the arc
+  since the last sync and finished work outside it. Batch the other
   due holds. The sync lacks tools for packet decisions, fast-track, recording
   tension answers, changing settings and deployment. Use another Chief chat
   for those. Recap and wait for final thoughts before
@@ -436,10 +457,10 @@ It is modeled on an LSM tree; see `docs/vision.md`.
 - **Item coverage.** `item_packets` records each link, its creation sequence, partial flag
   and retirement sequence. A split item stays `in_packet` while any part is live
   or `split_completed_seq` is set. Otherwise the last stop, including a merge,
-  returns it to open intake. Stamp new split outcomes with `split_completion="explicit"`.
+  returns it to open intake or its still-saved home. Stamp new split outcomes with `split_completion="explicit"`.
   On replay, an unmarked outcome completes the split if no part is live and
   every current part has merged. Preserve completion and frozen releases across
-  late PRs and joins. Reusing open or held intake retires the prior attempt.
+  late PRs and joins. Reusing open, saved or held intake retires the prior attempt.
   Keep `last_partial_merge_seq` across attempts.
   With live siblings, `supersedes` retires only the replaced link for a shared item.
   Keep the history in `packet_links` on full item and packet reads and on the shaper's
@@ -521,6 +542,7 @@ src/shape_manipulator/
   project_context.py     # context reads, index, atomic publication and clone-local binding
   core.py                # every handle as a plain function, with role checks
   replies.py             # shared display state for the answer to a hand-off stop
+  arcs.py                # project plan, stage placement and compact arc reads
   holds.py               # intake wait graph, release snapshots and one-time review
   config.py              # instance selection, config.toml, role tokens, ports
   chief_pages.py         # chief MCP pages and frozen oversized digests
@@ -1534,8 +1556,9 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   An item can wake the shaper when it reaches that age even if newer ideas keep arriving or
   a pass saw it while it was young. The shaper sees all open intake and includes a younger
   item only when it clearly relates to an eligible item being shaped. An explicit
-  `request_shape` makes every open item eligible for that pass. A split returning
-  to intake with merged work is eligible at once. A reopening or a late merge
+  `request_shape` makes every open item eligible for that pass. Saved ideas
+  remain quiet. A saved idea opening or a split returning to open intake with
+  merged work is eligible at once. A reopening or a late merge
   on an open split wakes the shaper once after run spacing, independent of the
   original intake age.
 

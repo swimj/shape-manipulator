@@ -46,7 +46,11 @@ with the new instance name.
      The first `direction_write` adds the index link.
    - Agree on a first sync time with Justin. The chief records it with
      `sync_schedule(at=...)`, including the UTC offset.
-   - Ask the chief to capture Justin's first idea with `intake_add`.
+   - If Justin has a plan, have the Chief record his [project arc](spec.md#project-arc)
+     with the goal, scope, ordered stages and current stage. Keep his release
+     vision in project context.
+   - Ask the chief to capture Justin's first idea with `intake_add`. With an arc,
+     it can save the idea for a later stage or after the arc without starting work.
    - For a [managed local app](service.md), ask the chief for a project packet
      covering the runbook and retirement of any existing launcher. After merge,
      approve the `service.runbook` setting and repeat `sm -i my-project install-launchd`

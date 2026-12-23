@@ -13,6 +13,7 @@ import pytest
 
 from shape_manipulator import client_service, client_store, config
 from shape_manipulator.store import Store
+from test_arcs import seed_arc
 from test_client_service import project
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Mac app and URLSession")
@@ -160,7 +161,9 @@ def swift_client(tmp_path, test, *, extra=()):
 
 def test_service_reads_and_resume(tmp_path):
     alpha, beta = project("alpha"), project("beta")
-    project("odd %?#")
+    odd = project("odd %?#")
+    with closing(Store(odd.db_path)) as store:
+        seed_arc(store)
     with (alpha.instance_dir / "config.toml").open("a") as f:
         f.write('\n[implementer.overrides.model]\nvalue = "active"\nuntil = 2099-01-01T00:00:00Z\n')
     with socket.socket() as sock:

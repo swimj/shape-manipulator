@@ -6,7 +6,7 @@ import os
 import time
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-PREFIXES = ("itm", "pkt", "ten", "run", "hin", "cand")
+PREFIXES = ("itm", "pkt", "ten", "run", "hin", "cand", "arc")
 
 
 def ulid(ts_ms: int | None = None) -> str:

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import (
-    command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
+    arcs, command_log, conflicts, diagnostics, handin_files, handins, holds, implementer_tools, inspection, lessons,
     pr_checks, project_context, replies,
 )
 from .chief_events import APP_ACTION_BY_EVENT
@@ -44,7 +44,7 @@ STARTED_HANDOFF_LANE = """execution = 'handoff' AND joined = 0 AND (
 HOLDS_HANDOFF_LANE = f"""(({STARTED_HANDOFF_LANE}) OR
     (execution = 'handoff' AND joined = 0 AND state = 'queued' AND waiting_on IS NULL))"""
 AWAITING_DECISION_STATES = ("proposed", "discuss")
-ITEM_STATES = ("open", "held", "in_packet", "subsumed", "dropped")
+ITEM_STATES = ("open", "saved", "held", "in_packet", "subsumed", "dropped")
 HANDIN_SUMMARY_CHARS = 280
 HANDIN_BODY_BYTES = 32 * 1024
 RESEARCH_REPORT_BYTES = 16 * 1024
@@ -52,10 +52,10 @@ ITEMS_WITH_BRIEFS = f"""(SELECT i.*, h.id AS handin_id, h.body, {handins.SOURCE_
                         LEFT JOIN handins h ON h.item_id = i.id
                         LEFT JOIN events e ON e.seq = h.created_seq)"""
 EXPLICIT_SHAPE_REQUEST = "kind = 'shape_requested' AND subject NOT GLOB 'ten_*'"
-EXTERNAL_WORK = """e.ledger NOT IN ('inbox', 'research', 'sync', 'service', 'candidate')
+EXTERNAL_WORK = """e.ledger NOT IN ('inbox', 'research', 'sync', 'service', 'candidate', 'arc')
                    AND e.actor NOT GLOB 'research:*'"""
 VISIBLE_TO_SHAPER = """NOT EXISTS (SELECT 1 FROM items i WHERE i.id = e.subject
-                                    AND (i.state = 'dropped' OR (i.revisit_due_seq IS NULL AND i.revisit_at > ?)))"""
+                                    AND (i.state IN ('saved','dropped') OR (i.revisit_due_seq IS NULL AND i.revisit_at > ?)))"""
 PACKET_SIZES = ("S", "M", "L")
 DECISIONS = {
     "go": ("packet_go", ("proposed", "discuss", "deferred")),
@@ -70,7 +70,7 @@ LESSONS_BY_STATE = """
     FROM interventions i LEFT JOIN packets p ON p.id = i.packet_id
     WHERE i.state = ? ORDER BY i.seq
 """
-JSON_COLUMNS = {"evidence", "referenced_by", "restack_job", "check_fix", "implementer", "refs", "labels", "item_ids",
+JSON_COLUMNS = {"additions", "evidence", "referenced_by", "restack_job", "check_fix", "implementer", "refs", "labels", "item_ids",
                 "wiki_refs", "source_seqs", "completion", "wiki_delta"}
 TENSION_FIELDS = ("id", "title", "body", "item_ids", "packet_id", "blocked_seq", "suggested_reply", "state", "resolution")
 CURRENT_PACKET_FIELDS = (
@@ -303,8 +303,18 @@ def _completion_notice(event: Event) -> dict:
     return {"packet_id": event.subject, "summary": completion.get("summary")}
 
 
+def _place(item: dict) -> dict:
+    if not item.get("place"):
+        return {}
+    fields = {"place": item["place"], "arc_id": item["arc_id"]}
+    if item.get("early") or (item.get("save_on_return") and item["state"] != "saved"):
+        fields["early"] = True
+    return fields
+
+
 def _item_preview(item: dict) -> dict:
-    return _preview({key: item[key] for key in ("id", "text", "state", "labels")}, "text")
+    preview = {key: item[key] for key in ("id", "text", "state", "labels")}
+    return _preview({**preview, **_place(item)}, "text")
 
 
 def candidate_status(store: Store) -> dict:
@@ -634,7 +644,7 @@ class Core:
         return [self._item(i) for i in item_ids]
 
     def _check_packet_items(self, item_ids: list[str], execution: str, partial_item_ids: list[str] | None,
-                            *, existing: list[str] | None = None) -> list[str]:
+                            *, existing: list[str] | None = None, early_reason: str | None = None) -> list[str]:
         """Validate the requested links under the write lock and return only new members."""
         items = self._check_items(item_ids) if item_ids or existing is None else []
         if partial_item_ids is not None:
@@ -644,9 +654,14 @@ class Core:
             _require(set(partial_item_ids) <= set(item_ids), "partial_item_ids must be a subset of item_ids")
         if existing:
             items = [i for i in items if i["id"] not in existing]
+        if any(i["state"] == "saved" for i in items):
+            _require(existing is None, "Saved ideas need a separate early proposal")
+            _nonempty(early_reason, "early_reason for saved ideas")
+        else:
+            _require(early_reason is None, "early_reason requires a saved idea")
         for item in items:
             _require(not item["split_completed_seq"], f"item {item['id']} is already complete")
-            if item["state"] in ("open", "held"):
+            if item["state"] in ("open", "held", "saved"):
                 if item["last_partial_merge_seq"] and item["id"] not in (partial_item_ids or []):
                     raise HandleError(f"item {item['id']} has merged work. Include it in partial_item_ids "
                                       "for every remaining part, including the last.")
@@ -1063,24 +1078,75 @@ class Core:
             result["tools_require_restart"] = notice
         return result
 
+    @handle("chief", "shaper", "sync")
+    def arc_get(self, caller: Caller, brief: bool = False) -> dict:
+        with self.store.transaction() as conn:
+            plan, seq = arcs.read(conn)
+            if brief:
+                return {"arc": arcs.summary(plan) if plan else None, "seq": seq}
+            return {"arc": plan, "seq": seq, "saved": arcs.inventory(self.store) if plan else []}
+
+    @handle("chief", "sync", writes=True)
+    def arc_write(self, caller: Caller, action: str, seq: int = 0, plan: dict | None = None,
+                  moves: dict[str, str] | None = None) -> dict:
+        with self.store.transaction():
+            return arcs.write(self.store, caller.actor, action, seq, plan, moves)
+
+    @handle("chief", "sync", writes=True)
+    def arc_progress(self, caller: Caller, seq: int, progress: str, unknowns: str) -> dict:
+        for note in (progress, unknowns):
+            _require(isinstance(note, str) and len(note) <= 400, "Keep progress and unknowns to 400 characters each")
+        with self.store.transaction() as conn:
+            plan = arcs.check_version(conn, seq)
+            ev = self.store.append("arc_progressed", actor=caller.actor, subject=plan["id"],
+                                   payload={"progress": progress, "unknowns": unknowns})
+            return {"id": plan["id"], "seq": ev.seq}
+
+    @handle("chief", "sync", writes=True)
+    def item_append(self, caller: Caller, id: str, text: str) -> dict:
+        _nonempty(text, "text")
+        with self.store.transaction():
+            item = self._item(id)
+            _require(item["state"] == "saved", "Only a saved idea can be extended")
+            ev = self.store.append("item_appended", actor=caller.actor, subject=id, payload={"text": text})
+            return {"id": id, "seq": ev.seq, "place": item["place"], "state": "saved"}
+
+    @handle("chief", "sync", writes=True)
+    def item_move(self, caller: Caller, id: str, place: str) -> dict:
+        with self.store.transaction() as conn:
+            item = self._item(id)
+            _require(item["state"] in ("open", "saved"), "Only open and saved ideas can move")
+            plan, _ = arcs.read(conn)
+            _require(plan is not None, "No active arc")
+            _nonempty(place, "place")
+            if place == "start":
+                _require(item["state"] == "saved", "Only a saved idea can start early")
+                dest = {**arcs.placement(plan, item["place"]), "start": True}
+            else:
+                dest = arcs.placement(plan, place)
+            ev = self.store.append("item_moved", actor=caller.actor, subject=id, payload=dest)
+            return {"id": id, "seq": ev.seq, "place": dest["place"], "state": self._item(id)["state"]}
+
     @handle("chief", "sync", writes=True)
     def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None,
-                   labels: list[str] | None = None) -> dict[str, Any]:
-        return self._add_item(caller, text, refs, labels)
+                   labels: list[str] | None = None, place: str | None = None) -> dict[str, Any]:
+        with self.store.transaction():
+            return self._add_item(caller, text, refs, labels, place=place)
 
     def _add_item(self, caller: Caller, text: str, refs: list[str] | None, labels: list[str] | None,
-                  handin_id: str | None = None) -> dict[str, Any]:
+                  handin_id: str | None = None, place: str | None = None) -> dict[str, Any]:
         _nonempty(text, "text")
         refs = refs or []
         _require(isinstance(refs, list) and all(isinstance(r, str) for r in refs), "refs must be a list of strings")
         item_id = new_id("itm")
-        payload = {"text": text, "refs": refs}
+        dest = arcs.capture(self.store.conn, place)
+        payload = {"text": text, "refs": refs, **dest}
         if handin_id is not None:
             payload["handin_id"] = handin_id
         if normalized := _labels(labels):
             payload["labels"] = sorted(normalized)
         ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
-        return {"id": item_id, "seq": ev.seq}
+        return {"id": item_id, "seq": ev.seq, **dest}
 
     @handle("implementer")
     def pending_handin_list(self, caller: Caller) -> list[dict[str, Any]]:
@@ -1144,11 +1210,12 @@ class Core:
         return row
 
     @handle("chief", writes=True)
-    def handin_accept(self, caller: Caller, id: str, text: str | None = None) -> dict[str, Any]:
+    def handin_accept(self, caller: Caller, id: str, text: str | None = None,
+                      place: str | None = None) -> dict[str, Any]:
         with self.store.transaction():
             row = self._pending_handin(caller, id)
             return self._add_item(caller, row["summary"] if text is None else text,
-                                  row["refs"], row["labels"], handin_id=id)
+                                  row["refs"], row["labels"], handin_id=id, place=place)
 
     @handle("chief", writes=True)
     def handin_dismiss(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
@@ -1437,6 +1504,7 @@ class Core:
                 _require(since_seq <= newest, f"since_seq {since_seq} is past the newest event ({newest})")
             last_look = start(cursor_role)
             now = self.clock()
+            plan, _ = arcs.read(self.store.conn) if caller.role != "research" else (None, 0)
             sync = sync_status(self.store, now) if caller.role in ("chief", "sync") else None
             candidates = candidate_status(self.store) if caller.role == "chief" else None
             held_items, due_holds = self._status_holds(caller, utc_iso(now), peek, compact,
@@ -1551,6 +1619,9 @@ class Core:
                     _preview(entry, "question", "reason")
             for entry in (inbox or []) + (sources or []):
                 _preview(entry, "summary", "source")
+        if plan:
+            result["arc"] = arcs.summary(plan)
+            result["items"]["saved"] = count("saved")
         if sync is not None:
             result["sync"] = sync
         if candidates is not None:
@@ -1624,7 +1695,8 @@ class Core:
         p["steers"] = packet_steers(self.store, p["id"])
         p["guidance"] = _rows(self.store.query(PACKET_GUIDANCE, (p["id"],)))
         p["items"] = [
-            {k: i[k] for k in ("id", "text", "state", "refs", "labels", "packet_id", "split_completed_seq")}
+            {**{k: i[k] for k in ("id", "text", "state", "refs", "labels", "packet_id", "split_completed_seq")},
+             **_place(i), **({"additions": i["additions"]} if i["additions"] else {})}
             for i in _rows(
                 self.store.query(
                     f"SELECT * FROM items WHERE id IN ({_placeholders(p['item_ids'])})", p["item_ids"]
@@ -1775,6 +1847,9 @@ class Core:
 
     def _item_view(self, item: dict[str, Any]) -> dict[str, Any]:
         out = {k: item[k] for k in ("id", "text", "refs", "labels", "state", "packet_id", "subsumed_by", "note", "revisit_at")}
+        out.update(_place(item))
+        if item["additions"]:
+            out["additions"] = item["additions"]
         if item["split_completed_seq"]:
             out["split_completed_seq"] = item["split_completed_seq"]
         if source := item.get("source_packet"):
@@ -1800,9 +1875,10 @@ class Core:
 
     @handle("chief", "shaper", "research", "implementer")
     def item_list(self, caller: Caller, state: str | None = None, label: str | None = None,
-                  after: int = 0, limit: int = DEFAULT_ROWS, full: bool = False) -> dict[str, Any]:
+                  after: int = 0, limit: int = DEFAULT_ROWS, full: bool = False,
+                  place: str | None = None) -> dict[str, Any]:
         if state is None:
-            states: tuple[str, ...] = ("open", "held")
+            states: tuple[str, ...] = ("open", "held") if place is None else ITEM_STATES
         else:
             _require(state in ITEM_STATES, f"state must be one of {ITEM_STATES}")
             states = (state,)
@@ -1811,10 +1887,19 @@ class Core:
         if label is not None:
             sql += " AND EXISTS (SELECT 1 FROM json_each(items.labels) WHERE value = ?)"
             params.append(_label(label))
-        with self.store.transaction():
+        with self.store.transaction() as conn:
+            if place is not None:
+                plan, _ = arcs.read(conn)
+                _require(plan is not None, "No active arc")
+                keys = [s["id"] for s in plan["stages"]]
+                _require(place in ("current", "later", "side", "after", *keys), "Unknown place. Check arc_get.")
+                places = arcs.later(plan) if place == "later" else [plan["current"] if place == "current" else place]
+                sql += " AND arc_id=? AND place IN (SELECT value FROM json_each(?))"
+                params.extend([plan["id"], dumps(places)])
             rows, page = self._page("items", sql, params, after, limit)
         out = []
-        detailed = caller.role != "implementer" and (full or caller.role == "shaper")
+        detailed = caller.role != "implementer" and (full or (
+            caller.role == "shaper" and state != "saved" and place is None))
         if caller.paged:
             page["_positions"] = [r["created_seq"] for r in rows]
         for item in rows:
@@ -1894,10 +1979,7 @@ class Core:
             if t["packet_id"] and caller.role != "chief":
                 raise RoleError("only the chief can record Justin's answer to a blocked run")
             for text in follow_ups:
-                item_id = new_id("itm")
-                self.store.append("item_added", actor=caller.actor, subject=item_id,
-                                  payload={"text": text, "refs": [id]})
-                item_ids.append(item_id)
+                item_ids.append(self._add_item(caller, text, [id], None)["id"])
             ev = self.store.append(
                 "tension_resolved", actor=caller.actor, subject=id, payload={"resolution": resolution}
             )
@@ -2082,6 +2164,8 @@ class Core:
             held_not_due = self.store.query_one("SELECT COUNT(*) FROM items WHERE revisit_at IS NOT NULL"
                                                 " AND revisit_due_seq IS NULL")[0]
             background = project_context.overview(self.store)
+            plan, _ = arcs.read(conn)
+            arc = arcs.shaping(self.store, plan) if plan else None
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
                 AND {EXTERNAL_WORK}
                 AND e.kind NOT IN ('shaper_input_measured', 'hold_review_requested')
@@ -2090,8 +2174,14 @@ class Core:
             item.pop("revisit_due_seq")
             created_at = item.pop("created_at")
             delivered = item.pop("last_partial_merge_seq") is not None
+            activated = item.pop("activated_seq")
             if item["state"] == "open":
-                item["eligible"] = delivered or created_at <= cutoff
+                item["eligible"] = bool(activated) or delivered or created_at <= cutoff
+            item.update(_place(item))
+            item.pop("save_on_return")
+            for key in ("place", "arc_id", "additions"):
+                if not item[key]:
+                    del item[key]
             item["age_hours"] = round((as_of - datetime.fromisoformat(created_at)).total_seconds() / 3600, 2)
             item["idle_hours"] = self._age_hours(item["updated_seq"])
         awaiting = self._awaiting_count()
@@ -2127,7 +2217,7 @@ class Core:
             "newly_blocked": blocked_without_tension(self.store),
             "newly_resolved": [
                 {**{k: t[k] for k in TENSION_FIELDS},
-                 "follow_up_ids": [i["id"] for i in self._follow_ups(t["id"]) if i["state"] != "dropped"]}
+                 "follow_up_ids": [i["id"] for i in self._follow_ups(t["id"]) if i["state"] not in ("dropped", "saved")]}
                 for t in _rows(self.store.query(
                     "SELECT * FROM tensions WHERE state = 'resolved' AND updated_seq > ? AND updated_seq <= ?"
                     " ORDER BY updated_seq", (cursor, through),
@@ -2153,6 +2243,8 @@ class Core:
                 "may_propose": settings.may_propose(awaiting),
             },
         }
+        if arc:
+            context["arc"] = arc
         if hold_review:
             context["hold_review"] = hold_review
         if background is not None:
@@ -2204,6 +2296,7 @@ class Core:
         builds_on: str | None = None,
         route: str = "default",
         partial_item_ids: list[str] | None = None,
+        early_reason: str | None = None,
     ) -> dict[str, Any]:
         _require(execution in EXECUTIONS, f"execution must be one of {EXECUTIONS}")
         _nonempty(title, "title")
@@ -2214,7 +2307,11 @@ class Core:
         self._check_route(route, cfg)
         packet_id = new_id("pkt")
         with self.store.transaction():
-            self._check_packet_items(item_ids, execution, partial_item_ids)
+            self._check_packet_items(item_ids, execution, partial_item_ids, early_reason=early_reason)
+            if early_reason:
+                _require(builds_on is None or self._packet(builds_on)["state"] == "merged",
+                         "An early proposal cannot depend on unfinished work")
+                rationale += f"\n\nWhy now: {early_reason}"
             holds.observe(self.store, utc_iso(self.clock()))
             awaiting = self._awaiting_count()
             limit = cfg.policy["max_pending_proposals"]
@@ -2308,9 +2405,10 @@ class Core:
     def tension_open(self, caller: Caller, title: str, body: str | None = None, item_ids: list[str] | None = None,
                      packet_id: str | None = None, suggested_reply: str | None = None) -> dict[str, Any]:
         _nonempty(title, "title")
-        if item_ids:
-            self._check_items(item_ids)
         with self.store.transaction():
+            if item_ids:
+                for item in self._check_items(item_ids):
+                    _require(item["state"] != "saved", "Saved ideas cannot open tensions")
             payload = {"title": title, "body": body, "item_ids": item_ids or []}
             if suggested_reply is not None:
                 payload["suggested_reply"] = _nonempty(suggested_reply, "suggested_reply")
@@ -2527,8 +2625,8 @@ class Core:
             item = self._item(id)
             _require(not item["split_completed_seq"], f"item {id} is already complete")
             # Live links, including recovered retired ones, keep the item in_packet.
-            _require(item["state"] in ("open", "held"),
-                     f"item {id} is {item['state']}. Completion requires open or held intake with no live parts.")
+            _require(item["state"] in ("open", "saved", "held"),
+                     f"item {id} is {item['state']}. Completion requires open, saved or held intake with no live parts.")
             merge_seq = item["last_partial_merge_seq"]
             _require(merge_seq is not None, "completion requires at least one merged partial packet")
             # The last merge can differ from the latest link or the most recently updated PR.
@@ -2546,8 +2644,10 @@ class Core:
         _nonempty(reason, "reason")
         with self.store.transaction():
             item = self._item(id)
-            _require(caller.role != "sync" or item["state"] == "held", "a sync can only drop held ideas")
-            _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be dropped")
+            _require(caller.role != "sync" or item["state"] in ("held", "saved"),
+                     "a sync can only drop held or saved ideas")
+            _require(item["state"] in ("open", "saved", "held"),
+                     f"item {id} is {item['state']}. Only open, held or saved ideas can be dropped")
             now = utc_iso(self.clock())
             holds.observe(self.store, now)
             ev = self.store.append("item_dropped", actor=caller.actor, subject=id, ts=now, payload={"reason": reason})
@@ -2560,7 +2660,7 @@ class Core:
         with self.store.transaction():
             item, newer = self._item(id), self._item(by)
             _require(item["state"] in ("open", "held"), f"item {id} is {item['state']}; only open or held items can be subsumed")
-            _require(newer["state"] not in ("subsumed", "dropped"), f"item {by} is itself {newer['state']}")
+            _require(newer["state"] not in ("subsumed", "dropped", "saved"), f"item {by} is itself {newer['state']}")
             now = utc_iso(self.clock())
             holds.observe(self.store, now)
             ev = self.store.append("item_subsumed", actor=caller.actor, subject=id, ts=now, payload={"by": by, "rationale": rationale})
@@ -2605,7 +2705,8 @@ class Core:
         with self.store.transaction():
             handle = self._new_handle(packet_id)
             self.store.append(
-                "item_added", actor=caller.actor, subject=item_id, payload={"text": text, "refs": [], "fast_track": True}
+                "item_added", actor=caller.actor, subject=item_id,
+                payload={"text": text, "refs": [], "fast_track": True, **arcs.capture(self.store.conn)}
             )
             ev = self.store.append(
                 "packet_proposed",

@@ -39,6 +39,11 @@ NEEDS_YOU = """(state = 'proposed' AND go_on_clear = 0)
     OR state IN ('blocked', 'merge_blocked', 'failed')"""
 
 INDEX_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS project_arc (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    plan        TEXT NOT NULL,           -- current snapshot with ordered, stable stage keys
+    seq         INTEGER NOT NULL         -- plan or saved inventory changed
+);
 CREATE TABLE IF NOT EXISTS context_candidates (
     id          TEXT PRIMARY KEY,
     target      TEXT NOT NULL,
@@ -96,7 +101,12 @@ CREATE TABLE IF NOT EXISTS items (
     text        TEXT NOT NULL,
     refs        TEXT NOT NULL,           -- JSON list
     labels      TEXT NOT NULL,           -- sorted JSON list
-    state       TEXT NOT NULL,           -- open | held | in_packet | subsumed | dropped
+    state       TEXT NOT NULL,           -- open | saved | held | in_packet | subsumed | dropped
+    arc_id      TEXT,
+    place       TEXT,                    -- stable stage key, after or side
+    save_on_return INTEGER NOT NULL DEFAULT 0,
+    activated_seq INTEGER,               -- explicit early start or release, independent of capture age
+    additions   TEXT NOT NULL DEFAULT '[]',
     packet_id   TEXT,
     subsumed_by TEXT,
     note        TEXT,                    -- hold, drop, completion or subsumption reason
@@ -111,6 +121,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS items_pending_revisit ON items(revisit_at)
     WHERE revisit_at IS NOT NULL AND revisit_due_seq IS NULL;
 CREATE INDEX IF NOT EXISTS items_due_seq ON items(revisit_due_seq) WHERE revisit_due_seq IS NOT NULL;
+CREATE INDEX IF NOT EXISTS items_saved ON items(created_seq) WHERE save_on_return = 1;
 CREATE INDEX IF NOT EXISTS items_open_created ON items(created_seq) WHERE state = 'open';
 CREATE TABLE IF NOT EXISTS hold_prerequisites (
     item_id TEXT NOT NULL,
@@ -338,9 +349,10 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 47
+INDEX_VERSION = 48
 
 INDEX_TABLES: dict[str, str] = {
+    "project_arc": "id",
     "chief_sync": "id",
     "context_candidates": "id",
     "research_questions": "id",
@@ -442,6 +454,12 @@ def _end_pending_steers(conn: sqlite3.Connection, e: Event, reason: str) -> None
 
 def _set_item(conn: sqlite3.Connection, e: Event, item_id: str, *, revisit_at: str | None = None,
               revisit_kind: str | None = None, **cols: Any) -> None:
+    if conn.execute("SELECT 1 FROM items WHERE id=? AND save_on_return=1", (item_id,)).fetchone():
+        conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
+        if cols.get("state") in ("subsumed", "dropped") or cols.get("split_completed_seq"):
+            cols["save_on_return"] = 0
+        elif cols.get("state") == "open":
+            cols.update(state="saved", activated_seq=None)
     # Every disposition replaces the previous hold, including a re-hold.
     conn.execute("DELETE FROM hold_prerequisites WHERE item_id = ?", (item_id,))
     sets = ", ".join(f"{c} = ?" for c in cols)
@@ -464,7 +482,7 @@ def _link_items(conn: sqlite3.Connection, e: Event, added: list[str]) -> None:
             UPDATE item_packets SET retired_seq = ?
             WHERE item_id = ? AND retired_seq IS NULL AND (
                 packet_id = (SELECT supersedes FROM packets WHERE id = ?)
-                OR EXISTS (SELECT 1 FROM items WHERE id = ? AND state IN ('open', 'held')))
+                OR EXISTS (SELECT 1 FROM items WHERE id = ? AND state IN ('open', 'saved', 'held')))
         """, (e.seq, item_id, e.subject, item_id))
         conn.execute("""
             INSERT OR IGNORE INTO item_packets (item_id, packet_id, created_seq, partial)
@@ -509,6 +527,9 @@ def _refresh_packet_items(conn: sqlite3.Connection, e: Event) -> None:
             new_state, latest = "open", None
         else:
             new_state = "in_packet"  # Whole-item failures and dismissals stay with the packet.
+        if not live and not partial and status in ("merged", "dismissed"):
+            if conn.execute("UPDATE items SET save_on_return=0 WHERE id=? AND save_on_return=1", (item_id,)).rowcount:
+                conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
         if (new_state, latest) != (state, packet_id):
             _set_item(conn, e, item_id, state=new_state, packet_id=latest)
 
@@ -628,15 +649,59 @@ def _handin_pin_changed(conn: sqlite3.Connection, e: Event) -> None:
                  (pinned, deadline, e.seq if deadline else None, e.subject))
 
 
+@_on("arc_progressed")
+def _arc_progressed(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("""UPDATE project_arc SET plan=json_set(plan, '$.progress', ?, '$.unknowns', ?), seq=?
+                    WHERE json_extract(plan, '$.id')=?""",
+                 (_str(e.payload.get("progress")), _str(e.payload.get("unknowns")), e.seq, e.subject))
+
+
+@_on("arc_changed")
+def _arc(conn: sqlite3.Connection, e: Event) -> None:
+    if e.payload.get("action") == "finish":
+        conn.execute("DELETE FROM project_arc")
+    elif isinstance(plan := e.payload.get("plan"), dict):
+        conn.execute("INSERT OR REPLACE INTO project_arc VALUES (1, ?, ?)", (_json(plan), e.seq))
+
+
+@_on("item_moved")
+def _item_moved(conn: sqlite3.Connection, e: Event) -> None:
+    p = e.payload
+    saved = p.get("saved") is True
+    active = not saved or p.get("start") is True
+    # A move can also redirect the fallback of an active delivery. Never
+    # disturb a packet, hold sequence, release snapshot or deadline here.
+    conn.execute("""
+        UPDATE items SET arc_id=?, place=?, save_on_return=?,
+            state=CASE WHEN state IN ('open','saved') THEN ? ELSE state END,
+            activated_seq=CASE WHEN state='saved' AND ? THEN ? WHEN NOT ? THEN NULL ELSE activated_seq END,
+            updated_seq=CASE WHEN state IN ('open','saved') THEN ? ELSE updated_seq END
+        WHERE id=?
+    """, (_str(p.get("arc_id")) or None, _str(p.get("place")) or None, saved,
+          "open" if active else "saved", active, e.seq, active, e.seq, e.subject))
+    conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
+
+
+@_on("item_appended")
+def _item_appended(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("UPDATE items SET additions=json_insert(additions, '$[#]', ?), updated_seq=? WHERE id=?",
+                 (_str(e.payload.get("text")), e.seq, e.subject))
+    conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
+
+
 @_on("item_added")
 def _item_added(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     labels = sorted(_string_set(p.get("labels")))
     inserted = conn.execute(
-        "INSERT OR IGNORE INTO items (id, text, refs, labels, state, created_seq, updated_seq)"
-        " VALUES (?, ?, ?, ?, 'open', ?, ?)",
-        (e.subject, _str(p.get("text")), _json(_list(p.get("refs"))), _json(labels), e.seq, e.seq),
+        "INSERT OR IGNORE INTO items (id, text, refs, labels, state, arc_id, place, save_on_return, created_seq, updated_seq)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (e.subject, _str(p.get("text")), _json(_list(p.get("refs"))), _json(labels),
+         "saved" if p.get("saved") is True else "open", _str(p.get("arc_id")) or None,
+         _str(p.get("place")) or None, p.get("saved") is True, e.seq, e.seq),
     )
+    if inserted.rowcount and p.get("saved") is True:
+        conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
     if inserted.rowcount and isinstance(p.get("handin_id"), str):
         conn.execute("UPDATE handins SET state='accepted', item_id=? WHERE id=? AND state='pending'",
                      (e.subject, p["handin_id"]))
