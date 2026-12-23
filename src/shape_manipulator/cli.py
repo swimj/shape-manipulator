@@ -654,7 +654,8 @@ def chief_launch_config(cfg: config.Config, instance_dir: Path, allow_bash: bool
     # Use the CLI definitions on both paths to preserve investigator-only MCP servers and omitClaudeMd.
     flags = {"agents": json.dumps(definitions), "agent": "chief"}
     catchup = {"type": "command", "timeout": 1,
-               "command": shlex.join([sys.executable, "-I", "-m", "shape_manipulator.chief_catchup", db])}
+               "command": shlex.join([sys.executable, "-I", "-m", "shape_manipulator.chief_catchup",
+                                      db, str(instance_dir)])}
     settings["hooks"]["PostToolUse"] = [{
         "matcher": POST_TOOL_MATCHER,
         "hooks": [catchup],
@@ -2202,7 +2203,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "service_tier accepts a nonempty identifier without whitespace.")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.epilog += ("\n\nPolicy values show (default) or (saved), even when equal. Use KEY --clear to inherit again.\n"
-                 "Setting policy.max_pending_proposals to none removes the limit. Clearing restores the default.\n"
+                 "Setting policy.max_pending_proposals or policy.max_hands_on to none removes the limit. Clearing restores the default.\n"
                  "sm config cleanup lists saved current and earlier defaults, including read-only settings.\n"
                  "sm config cleanup --if-current REVISION --remove KEY [--remove KEY ...] clears only your picks.\n"
                  "Run sm install-launchd after clearing a launchd interval.")

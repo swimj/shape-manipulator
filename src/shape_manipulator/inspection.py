@@ -61,7 +61,7 @@ def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | st
         return public_identifier(cfg, value, r"[\w.-]+/[\w.-]+")
     if key == "chief_permission_mode":
         return public_identifier(cfg, value)
-    if key == "max_pending_proposals" and value == "none":
+    if key in ("max_pending_proposals", "max_hands_on") and value == "none":
         return value
     if key == "chief_idle_seconds" and value == "off":
         return value

@@ -452,7 +452,8 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def arc_get(ctx: Context, brief: bool = False, after: int | str = 0) -> dict:
         """Read the current arc, revision seq and saved previews including early attempts.
-        brief=true gives just the summary and seq. Chiefs follow next_after. [chief, sync, shaper]"""
+        Both views include hands_on for an active arc. brief=true omits inventory and scope.
+        Chiefs follow next_after. [chief, sync, shaper]"""
         return await call(ctx, "arc_get", brief=brief, after=after)
 
     @registry.add_tool
@@ -477,18 +478,32 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "item_append", id=id, text=text)
 
     @registry.add_tool
+    async def hands_on_work(ctx: Context, title: str | None = None, finish_seq: int | None = None) -> dict:
+        """With an arc, record non-packet work Justin says he is doing by title.
+        When done supply only its start_seq from arc_get as finish_seq. [chief, sync]"""
+        return await call(ctx, "hands_on_work", title=title, finish_seq=finish_seq)
+
+    @registry.add_tool
+    async def item_attention(ctx: Context, id: str, hands_on: bool) -> dict:
+        """Classify open intake. Saves hands-on work quietly at capacity. Only the Chief can
+        correct saved ideas. Keep the home and respect explicit starts. [chief, sync, shaper]"""
+        return await call(ctx, "item_attention", id=id, hands_on=hands_on)
+
+    @registry.add_tool
     async def item_move(ctx: Context, id: str, place: str) -> dict:
         """On Justin's word move open or saved intake to current, a later stage ID, after or side.
-        Use start to begin early and keep its home on rejection or abandonment. [chief, sync]"""
+        Use start to override pacing or begin early and keep its home on rejection or abandonment. [chief, sync]"""
         return await call(ctx, "item_move", id=id, place=place)
 
     @registry.add_tool
     async def intake_add(ctx: Context, text: str, refs: list[str] | None = None,
-                         labels: list[str] | None = None, place: str | None = None) -> dict[str, Any]:
-        """With an arc choose current (default), side, a later stage ID or after. The latter two stay saved.
+                         labels: list[str] | None = None, place: str | None = None,
+                         hands_on: bool | None = None) -> dict[str, Any]:
+        """With an arc set hands_on for work needing Justin’s attention. Choose current (default), side,
+        a later stage ID or after. The latter two stay saved.
         Capture an idea with optional refs and labels. Use the reserved label "attached" to
         require attached execution when shaping this item. Other labels are free-form metadata. [chief, sync]"""
-        return await call(ctx, "intake_add", text=text, refs=refs, labels=labels, place=place)
+        return await call(ctx, "intake_add", text=text, refs=refs, labels=labels, place=place, hands_on=hands_on)
 
     @registry.add_tool
     async def pending_handin_list(ctx: Context) -> list[dict[str, Any]]:
@@ -516,10 +531,12 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "handin_get", after=after, id=id)
 
     @registry.add_tool
-    async def handin_accept(ctx: Context, id: str, text: str | None = None, place: str | None = None) -> dict[str, Any]:
+    async def handin_accept(ctx: Context, id: str, text: str | None = None, place: str | None = None,
+                            hands_on: bool | None = None) -> dict[str, Any]:
         """On Justin's decision, accept a pending hand-in and return the new intake item id.
-        Choose place as in intake_add. Supply text for a clarified summary. The item retains the body, refs, labels and attachments. [chief]"""
-        return await call(ctx, "handin_accept", id=id, text=text, place=place)
+        Choose place and hands_on as in intake_add. Supply text for a clarified summary.
+        The item retains the body, refs, labels and attachments. [chief]"""
+        return await call(ctx, "handin_accept", id=id, text=text, place=place, hands_on=hands_on)
 
     @registry.add_tool
     async def handin_dismiss(ctx: Context, id: str, reason: str) -> dict[str, Any]:

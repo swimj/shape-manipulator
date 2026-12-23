@@ -13,6 +13,9 @@ if TYPE_CHECKING:
     from .store import Store
 
 PLAN_FIELDS = {"goal", "in_scope", "out_of_scope", "stages", "current"}
+# Read the same membership before a release in the projector and on every policy check.
+PACED_PACKET = """(execution='attached' OR hands_on) AND state IN
+    ('approved','queued','running','blocked','pr_open','merge_blocked','proposed','discuss')"""
 RESERVED = {"side", "after", "current", "later", "open", "start"}
 
 
@@ -55,6 +58,27 @@ def capture(db: sqlite3.Connection, place: str | None = None) -> dict:
     return placement(plan, place)
 
 
+def pacing(db: sqlite3.Connection, limit: int | str) -> dict:
+    """One attention budget per active arc. A proposal reserves its place until a decision."""
+    active = [{"start_seq": seq, "title": short(title)}
+              for seq, title in db.execute("SELECT seq, title FROM hands_on_sessions ORDER BY seq")]
+    pending = []
+    for handle, title, state in db.execute(f"""
+        SELECT handle, substr(title,1,121), state FROM packets WHERE {PACED_PACKET} ORDER BY created_seq
+    """):
+        group = pending if state in ("proposed", "discuss") else active
+        group.append({"handle": handle, "title": short(title), "state": state})
+    return {"limit": limit, "active": active, "pending": pending,
+            "may_propose": limit == "none" or len(active) + len(pending) < limit}
+
+
+def pace(db: sqlite3.Connection, dest: dict, hands_on: bool | None, limit: int | str) -> dict:
+    if not dest or hands_on is None:
+        return dest
+    saved = dest["saved"] or (hands_on and not pacing(db, limit)["may_propose"])
+    return {**dest, "saved": saved, "hands_on": hands_on}
+
+
 def _plan(fields: dict | None, old: dict | None) -> dict:
     from .core import HandleError
 
@@ -81,7 +105,7 @@ def _plan(fields: dict | None, old: dict | None) -> dict:
 
 
 def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
-          moves: dict[str, str] | None) -> dict:
+          moves: dict[str, str] | None, limit: int | str) -> dict:
     """Reconcile saved homes (including live early attempts) with the confirmed plan."""
     from .core import HandleError
 
@@ -111,18 +135,21 @@ def write(store: Store, actor: str, action: str, seq: int, plan: dict | None,
     if not isinstance(moves, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in moves.items()):
         raise HandleError("moves must map item IDs to destinations")
     retained = new if action != "replace" else None
-    remaining = set(later(retained)) | {"after"} if retained else set()
+    remaining = set(later(retained)) | {"after", "side"} if retained else set()
     missing, changes = [], {}
-    for item, home, state in store.query("SELECT id, place, state FROM items WHERE save_on_return=1 ORDER BY created_seq"):
+    for item, home, state, hands_on in store.query(
+            "SELECT id, place, state, hands_on FROM items WHERE save_on_return=1 ORDER BY created_seq"):
         if item in moves:
             dest = placement(new, moves[item])
-        elif home in remaining:
+        elif home in remaining or (retained and home == old["current"] == retained["current"]):
             continue
         elif retained and home == retained["current"]:
             dest = placement(new, "current")
         else:
             missing.append(item)
             continue
+        if state == "saved" and hands_on:
+            dest = pace(store.conn, dest, True, limit)
         if state == "open" and dest.get("saved"):
             dest["start"] = True  # Redirect an early start's fallback without cancelling it.
         changes[item] = dest
@@ -150,10 +177,11 @@ def summary(plan: dict) -> dict:
 
 
 def inventory(store: Store, *, preview: bool = False) -> list[dict]:
-    rows = store.query("""SELECT id, place, state, substr(text,1,121) AS text FROM items
+    rows = store.query("""SELECT id, place, state, hands_on, substr(text,1,121) AS text FROM items
                           WHERE save_on_return=1 AND (?=0 OR state='saved')
                           ORDER BY created_seq LIMIT ?""", (preview, 9 if preview else -1))
-    return [{**dict(row), "text": short(row["text"])} for row in rows]
+    return [{"id": row["id"], "place": row["place"], "state": row["state"], "text": short(row["text"]),
+             **({"hands_on": bool(row["hands_on"])} if row["hands_on"] is not None else {})} for row in rows]
 
 
 def shaping(store: Store, plan: dict) -> dict:

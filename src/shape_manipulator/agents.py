@@ -218,13 +218,13 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
 
     instance_dir = cfg.instance_dir or cfg.db_path.parent
     if (name in ("intake_add", "handin_accept") and result.get("saved")
-            or name == "item_move" and result.get("state") == "saved"):
+            or name in ("item_move", "item_attention") and result.get("state") == "saved"):
         return
     if not HANDLES[name].writes or name in (
         "open_sync_thread", "open_research_thread", "close_research_thread", "research_thread_allow", "research_thread_remove",
         "research_thread_browser",
         "research_ask", "research_report", "handin_submit",
-        "arc_progress", "item_append",
+        "arc_progress", "item_append", "hands_on_work",
         "candidate_add", "candidate_edit", "candidate_review", "candidate_merge",
         "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
     ):

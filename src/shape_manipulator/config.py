@@ -81,6 +81,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "chief_idle_seconds": "off",
     "build_bias_hours": 4,
     "max_pending_proposals": 5,
+    "max_hands_on": 1,
     "shaper_custodial_interval_hours": 24,
     "shaper_quiet_minutes": 60,  # Minimum age of each ordinary intake item for automatic shaping.
     "shaper_min_spacing_minutes": 15,
@@ -179,7 +180,7 @@ def parse_shaper_rule(key: str, value: str) -> int | bool | str:
             raise ValueError(f"{key} must be true or false")
         return value == "true"
 
-    limit = key == "policy.max_pending_proposals"
+    limit = key in ("policy.max_pending_proposals", "policy.max_hands_on")
     if limit and value == "none":
         return value
     unit = key.rsplit("_", 1)[-1]
@@ -714,6 +715,9 @@ def from_document(path: Path, data: dict) -> Config:
         value = policy.get(key, DEFAULT_POLICY[key])
         if type(value) is not int or value <= 0:
             raise ValueError(f"policy.{key} must be a positive whole number")
+    limit = policy.get("max_hands_on", DEFAULT_POLICY["max_hands_on"])
+    if limit != "none" and (type(limit) is not int or limit < 1):
+        raise ValueError("policy.max_hands_on must be a positive whole number or none")
     limit = policy.get("worktree_limit", DEFAULT_POLICY["worktree_limit"])
     if limit != "off" and (type(limit) is not int or limit < 0):
         raise ValueError("policy.worktree_limit must be a nonnegative integer or off")

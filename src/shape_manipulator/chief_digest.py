@@ -9,7 +9,7 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 
-from . import arcs, chief_events, handins, replies
+from . import arcs, chief_events, config, handins, replies
 
 MAX_BYTES = 4096
 MAX_ROWS = 20
@@ -191,9 +191,51 @@ def _outcomes(db: sqlite3.Connection, after: int):
                 yield Notice(seq, label, subject, needs_justin="failed" in label)
 
 
-def _arc_line(db: sqlite3.Connection, actions_after: int) -> str:
+def _attention(db: sqlite3.Connection, plan: dict, session: str, retry: bool,
+               claims: dict[str, int], limit: int | str) -> dict:
+    work = arcs.pacing(db, limit)
+    active, pending = work["active"], work["pending"]
+    fields = {"limit": limit, "active": len(active), "pending": len(pending),
+              "may_propose": work["may_propose"]}
+    if active:
+        fields["working_on"] = [{**entry, "title": arcs.short(entry["title"], 32)} for entry in active[:2]]
+
+    seen = {kind: (seq, owner) for kind, seq, owner in db.execute(
+        "SELECT kind, seq, session_id FROM chief_arc_notices")}
+
+    def due(kind: str, seq: int) -> bool:
+        previous, owner = seen[kind]
+        return seq > previous or (retry and seq == previous and owner == session)
+
+    opening, since, count = db.execute("SELECT opening_seq, side_since, side_count FROM project_arc").fetchone()
+    if work["may_propose"] and due("opening", opening):
+        claims["opening"] = opening
+        fields["suggest_next"] = opening
+        idea = db.execute("""SELECT id, substr(text,1,61) FROM items WHERE arc_id=? AND place=?
+                             AND state='saved' AND hands_on ORDER BY created_seq LIMIT 1""",
+                          (plan["id"], plan["current"])).fetchone()
+        if idea:
+            fields["saved_here"] = {"id": idea[0], "text": arcs.short(idea[1], 60)}
+        failed = db.execute("""SELECT p.handle FROM events e JOIN packets p ON p.id=e.subject
+                               WHERE e.seq=? AND p.state='failed'""", (opening,)).fetchone()
+        if failed:
+            fields["failed"] = failed[0]
+    if count >= 3 and due("side", since):
+        waiting = db.execute("""SELECT id, substr(text,1,61) FROM items WHERE arc_id=? AND place=?
+                                AND state IN ('saved','open') ORDER BY created_seq LIMIT 1""",
+                             (plan["id"], plan["current"])).fetchone()
+        if waiting:
+            claims["side"] = since
+            fields["consecutive_side_merges"] = count
+            fields["waiting_here"] = {"id": waiting[0], "text": arcs.short(waiting[1], 60)}
+    return fields
+
+
+def _arc_line(db: sqlite3.Connection, actions_after: int, session: str, retry: bool,
+              claims: dict[str, int], limit: int | str) -> str:
     # Reserve room even on a full page, on resumption and in actions-only mode.
-    if db.execute("PRAGMA user_version").fetchone()[0] < 48:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version < 48:
         return ""
     plan, seq = arcs.read(db)
     if not plan:
@@ -201,7 +243,9 @@ def _arc_line(db: sqlite3.Connection, actions_after: int) -> str:
             return "Arc finished. No active arc."
         return ""
     info = arcs.summary(plan)
-    fields = {key: arcs.short(value, 72) for key, value in info.items() if value and isinstance(value, str)}
+    fields = {key: arcs.short(value, 64) for key, value in info.items() if value and isinstance(value, str)}
+    if version >= 49:
+        fields["hands_on"] = _attention(db, plan, session, retry, claims, limit)
     if info["last_stage"]:
         fields["last_stage"] = True
     quoted = json.dumps(fields, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
@@ -209,12 +253,14 @@ def _arc_line(db: sqlite3.Connection, actions_after: int) -> str:
 
 
 def digest(db: sqlite3.Connection, after: int, through: int, session: str, *,
-           actions_after: int | None = None, actions_only: bool = False) -> str:
+           actions_after: int | None = None, actions_only: bool = False,
+           claims: dict[str, int] | None = None, retry: bool = False,
+           limit: int | str = config.DEFAULT_POLICY["max_hands_on"]) -> str:
     """Newest first within each group. Count the entire gap even after filling the page."""
     if actions_after is None:
         actions_after = after
     start = actions_after if actions_only else min(after, actions_after)
-    arc = _arc_line(db, actions_after)
+    arc = _arc_line(db, actions_after, session, retry, claims if claims is not None else {}, limit)
     if start == through and not arc:
         return ""
     groups = {"sync": "Syncs", True: "Needs Justin", False: "Updates"}

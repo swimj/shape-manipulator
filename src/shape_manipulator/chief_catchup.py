@@ -13,13 +13,13 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
-from . import chief_events
+from . import chief_events, config
 from .chief_digest import digest
 
 # Leave ample room for interpreter startup and stdout before Claude's one-second timeout.
 BUDGET = 0.45
 WRITE_TOOLS = {"packet_decide", "tension_resolve", "guidance_add", "intake_add", "item_drop", "item_complete",
-               "handin_accept", "fast_track", "lesson_decide", "item_move", "item_append"}
+               "handin_accept", "fast_track", "lesson_decide", "item_move", "item_attention", "item_append"}
 POST_TOOL_MATCHER = ("^(ScheduleWakeup|mcp__sm__(" +
                      "|".join(sorted(WRITE_TOOLS | {"status", "packet_get", "service_status"})) + "))$")
 AUTOMATED = ("<task-notification>", "<channel ", "<teammate-message", "<tick>", "[sm timed check]")
@@ -138,7 +138,7 @@ def _tool(db: sqlite3.Connection, event: dict, session: str) -> None:
                    (session, through, session))
 
 
-def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: bool) -> str:
+def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: bool, home: Path) -> str:
     path = Path(event["transcript_path"])
     if not path.is_absolute() or path.name != session + ".jsonl":
         return ""
@@ -151,12 +151,25 @@ def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: boo
     after = row["through_seq"] if row else 0
     actions_after = row["actions_after"] if row else 0
     pending = row and row["pending_seq"]
-    if pending and _received(path, row):
+    received = pending and _received(path, row)
+    if received:
         actions_after = max(actions_after, pending)
         if not row["pending_only"]:
             after = max(after, pending)
     through = db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
-    content = digest(db, after, through, session, actions_after=actions_after, actions_only=actions_only)
+    limit = config.DEFAULT_POLICY["max_hands_on"]
+    has_pacing = db.execute("PRAGMA user_version").fetchone()[0] >= 49
+    if has_pacing and db.execute("SELECT 1 FROM project_arc").fetchone():
+        if cfg := config.load_for_server(home):
+            limit = cfg.policy["max_hands_on"]
+    claims = {}
+    content = digest(db, after, through, session, actions_after=actions_after, actions_only=actions_only,
+                     claims=claims, retry=bool(pending and not received), limit=limit)
+    # Only the original chat can retry a staged but undelivered suggestion.
+    if has_pacing and received:
+        db.execute("UPDATE chief_arc_notices SET session_id=NULL WHERE session_id=?", (session,))
+    for kind, seq in claims.items():
+        db.execute("UPDATE chief_arc_notices SET seq=?, session_id=? WHERE kind=?", (seq, session, kind))
     if content:
         try:
             offset = path.stat().st_size
@@ -180,7 +193,7 @@ def _prompt(db: sqlite3.Connection, event: dict, session: str, actions_only: boo
     return content
 
 
-def hook(path: Path, event: dict, *, actions_only: bool = False) -> str:
+def hook(path: Path, event: dict, *, actions_only: bool = False, home: Path | None = None) -> str:
     if event.get("agent_type") != "chief" or event.get("agent_id"):
         return ""
     name = event["hook_event_name"]
@@ -195,7 +208,7 @@ def hook(path: Path, event: dict, *, actions_only: bool = False) -> str:
         if name == "PostToolUse":
             _tool(db, event, session)
         elif name == "UserPromptSubmit":
-            content = _prompt(db, event, session, actions_only)
+            content = _prompt(db, event, session, actions_only, home or path.parent)
             if time.monotonic() >= deadline:
                 raise TimeoutError
             return content
@@ -204,7 +217,9 @@ def hook(path: Path, event: dict, *, actions_only: bool = False) -> str:
 
 def main() -> None:
     try:
-        if content := hook(Path(sys.argv[1]), json.load(sys.stdin), actions_only="--actions-only" in sys.argv[2:]):
+        args = sys.argv[2:]
+        home = Path(args[0]) if args and args[0] != "--actions-only" else None
+        if content := hook(Path(sys.argv[1]), json.load(sys.stdin), actions_only="--actions-only" in args, home=home):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                     "additionalContext": content}}), flush=True)
     except Exception:

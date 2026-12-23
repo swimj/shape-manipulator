@@ -197,6 +197,10 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     out = dict(row)
+    if "execution" in out and "hands_on" in out:
+        # The stored flag marks extra input for a hand-off. Attached always counts.
+        if out.pop("hands_on"):
+            out["hands_on"] = True
     if source := out.pop("source_packet", None):
         out["source_packet"] = json.loads(source)
     for k in JSON_COLUMNS & out.keys():
@@ -307,6 +311,10 @@ def _place(item: dict) -> dict:
     if not item.get("place"):
         return {}
     fields = {"place": item["place"], "arc_id": item["arc_id"]}
+    if item.get("hands_on") is not None:
+        fields["hands_on"] = bool(item["hands_on"])
+    if item.get("start_now"):
+        fields["start_now"] = True
     if item.get("early") or (item.get("save_on_return") and item["state"] != "saved"):
         fields["early"] = True
     return fields
@@ -644,7 +652,7 @@ class Core:
         return [self._item(i) for i in item_ids]
 
     def _check_packet_items(self, item_ids: list[str], execution: str, partial_item_ids: list[str] | None,
-                            *, existing: list[str] | None = None, early_reason: str | None = None) -> list[str]:
+                            *, existing: list[str] | None = None, early_reason: str | None = None) -> list[dict]:
         """Validate the requested links under the write lock and return only new members."""
         items = self._check_items(item_ids) if item_ids or existing is None else []
         if partial_item_ids is not None:
@@ -681,7 +689,7 @@ class Core:
             labelled = [i["id"] for i in items if "attached" in i["labels"]]
             _require(not labelled, f'Items labelled "attached" cannot join a hand-off ({", ".join(labelled)}). '
                      'Propose them with execution="attached".')
-        return [i["id"] for i in items]
+        return items
 
     def _packets(self, states: tuple[str, ...]) -> list[dict[str, Any]]:
         return _rows(
@@ -1082,15 +1090,34 @@ class Core:
     def arc_get(self, caller: Caller, brief: bool = False) -> dict:
         with self.store.transaction() as conn:
             plan, seq = arcs.read(conn)
-            if brief:
-                return {"arc": arcs.summary(plan) if plan else None, "seq": seq}
-            return {"arc": plan, "seq": seq, "saved": arcs.inventory(self.store) if plan else []}
+            result = {"arc": arcs.summary(plan) if brief and plan else plan, "seq": seq}
+            if plan:
+                result["hands_on"] = arcs.pacing(conn, self._settings().policy["max_hands_on"])
+            if not brief:
+                result["saved"] = arcs.inventory(self.store) if plan else []
+            return result
+
+    @handle("chief", "sync", writes=True)
+    def hands_on_work(self, caller: Caller, title: str | None = None, finish_seq: int | None = None) -> dict:
+        with self.store.transaction() as conn:
+            plan, _ = arcs.read(conn)
+            _require(plan is not None, "No active arc")
+            if finish_seq is None:
+                _nonempty(title, "title")
+                kind, fields = "hands_on_started", {"title": title}
+            else:
+                _require(title is None and type(finish_seq) is int and 0 < finish_seq < 2**63
+                         and conn.execute("SELECT 1 FROM hands_on_sessions WHERE seq=?", (finish_seq,)).fetchone(),
+                         "Supply just the start_seq of an active session as finish_seq. Check arc_get.")
+                kind, fields = "hands_on_finished", {"start_seq": finish_seq}
+            ev = self.store.append(kind, actor=caller.actor, subject=plan["id"], payload=fields)
+            return {"seq": ev.seq, "hands_on": arcs.pacing(conn, self._settings().policy["max_hands_on"])}
 
     @handle("chief", "sync", writes=True)
     def arc_write(self, caller: Caller, action: str, seq: int = 0, plan: dict | None = None,
                   moves: dict[str, str] | None = None) -> dict:
         with self.store.transaction():
-            return arcs.write(self.store, caller.actor, action, seq, plan, moves)
+            return arcs.write(self.store, caller.actor, action, seq, plan, moves, self._settings().policy["max_hands_on"])
 
     @handle("chief", "sync", writes=True)
     def arc_progress(self, caller: Caller, seq: int, progress: str, unknowns: str) -> dict:
@@ -1120,30 +1147,60 @@ class Core:
             _require(plan is not None, "No active arc")
             _nonempty(place, "place")
             if place == "start":
-                _require(item["state"] == "saved", "Only a saved idea can start early")
                 dest = {**arcs.placement(plan, item["place"]), "start": True}
+                if item["state"] == "saved":
+                    dest["saved"] = True
             else:
                 dest = arcs.placement(plan, place)
+                if item["hands_on"] or "attached" in item["labels"]:
+                    dest = arcs.pace(conn, dest, True, self._settings().policy["max_hands_on"])
+            ev = self.store.append("item_moved", actor=caller.actor, subject=id, payload=dest)
+            return {"id": id, "seq": ev.seq, "place": dest["place"], "state": self._item(id)["state"]}
+
+    @handle("chief", "sync", "shaper", writes=True)
+    def item_attention(self, caller: Caller, id: str, hands_on: bool) -> dict:
+        with self.store.transaction() as conn:
+            plan, _ = arcs.read(conn)
+            _require(plan is not None, "No active arc")
+            item = self._item(id)
+            _require(item["state"] == "open" or (caller.role != "shaper" and item["state"] == "saved"),
+                     "Classify open intake. Only the Chief can correct saved ideas.")
+            _require(type(hands_on) is bool and (hands_on or "attached" not in item["labels"]),
+                     "Use a boolean. Remove the attached label before marking hands-off.")
+            dest = arcs.placement(plan, item["place"] if item["arc_id"] == plan["id"] else None)
+            if item["start_now"]:
+                dest.update(start=True, saved=bool(item["save_on_return"]), hands_on=hands_on)
+            else:
+                dest = arcs.pace(conn, dest, hands_on, self._settings().policy["max_hands_on"])
             ev = self.store.append("item_moved", actor=caller.actor, subject=id, payload=dest)
             return {"id": id, "seq": ev.seq, "place": dest["place"], "state": self._item(id)["state"]}
 
     @handle("chief", "sync", writes=True)
     def intake_add(self, caller: Caller, text: str, refs: list[str] | None = None,
-                   labels: list[str] | None = None, place: str | None = None) -> dict[str, Any]:
+                   labels: list[str] | None = None, place: str | None = None,
+                   hands_on: bool | None = None) -> dict[str, Any]:
         with self.store.transaction():
-            return self._add_item(caller, text, refs, labels, place=place)
+            return self._add_item(caller, text, refs, labels, place=place, hands_on=hands_on)
 
     def _add_item(self, caller: Caller, text: str, refs: list[str] | None, labels: list[str] | None,
-                  handin_id: str | None = None, place: str | None = None) -> dict[str, Any]:
+                  handin_id: str | None = None, place: str | None = None,
+                  hands_on: bool | None = None) -> dict[str, Any]:
         _nonempty(text, "text")
         refs = refs or []
         _require(isinstance(refs, list) and all(isinstance(r, str) for r in refs), "refs must be a list of strings")
         item_id = new_id("itm")
         dest = arcs.capture(self.store.conn, place)
+        normalized = _labels(labels)
+        if dest:
+            _require(hands_on is None or type(hands_on) is bool, "hands_on must be a boolean")
+            if "attached" in normalized:
+                hands_on = True
+            if hands_on is not None:
+                dest = arcs.pace(self.store.conn, dest, hands_on, self._settings().policy["max_hands_on"])
         payload = {"text": text, "refs": refs, **dest}
         if handin_id is not None:
             payload["handin_id"] = handin_id
-        if normalized := _labels(labels):
+        if normalized:
             payload["labels"] = sorted(normalized)
         ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
         return {"id": item_id, "seq": ev.seq, **dest}
@@ -1211,11 +1268,11 @@ class Core:
 
     @handle("chief", writes=True)
     def handin_accept(self, caller: Caller, id: str, text: str | None = None,
-                      place: str | None = None) -> dict[str, Any]:
+                      place: str | None = None, hands_on: bool | None = None) -> dict[str, Any]:
         with self.store.transaction():
             row = self._pending_handin(caller, id)
             return self._add_item(caller, row["summary"] if text is None else text,
-                                  row["refs"], row["labels"], handin_id=id, place=place)
+                                  row["refs"], row["labels"], handin_id=id, place=place, hands_on=hands_on)
 
     @handle("chief", writes=True)
     def handin_dismiss(self, caller: Caller, id: str, reason: str) -> dict[str, Any]:
@@ -1505,6 +1562,7 @@ class Core:
             last_look = start(cursor_role)
             now = self.clock()
             plan, _ = arcs.read(self.store.conn) if caller.role != "research" else (None, 0)
+            attention = arcs.pacing(self.store.conn, settings.policy["max_hands_on"]) if plan else None
             sync = sync_status(self.store, now) if caller.role in ("chief", "sync") else None
             candidates = candidate_status(self.store) if caller.role == "chief" else None
             held_items, due_holds = self._status_holds(caller, utc_iso(now), peek, compact,
@@ -1621,6 +1679,7 @@ class Core:
                 _preview(entry, "summary", "source")
         if plan:
             result["arc"] = arcs.summary(plan)
+            result["hands_on"] = attention
             result["items"]["saved"] = count("saved")
         if sync is not None:
             result["sync"] = sync
@@ -2166,6 +2225,7 @@ class Core:
             background = project_context.overview(self.store)
             plan, _ = arcs.read(conn)
             arc = arcs.shaping(self.store, plan) if plan else None
+            attention = arcs.pacing(conn, policy["max_hands_on"]) if plan else None
             event_rows = self.store.query(f"""SELECT e.* FROM events e WHERE e.seq > ? AND e.seq <= ?
                 AND {EXTERNAL_WORK}
                 AND e.kind NOT IN ('shaper_input_measured', 'hold_review_requested')
@@ -2179,6 +2239,10 @@ class Core:
                 item["eligible"] = bool(activated) or delivered or created_at <= cutoff
             item.update(_place(item))
             item.pop("save_on_return")
+            if not item["start_now"]:
+                item.pop("start_now")
+            if item["hands_on"] is None:
+                item.pop("hands_on")
             for key in ("place", "arc_id", "additions"):
                 if not item[key]:
                     del item[key]
@@ -2245,6 +2309,7 @@ class Core:
         }
         if arc:
             context["arc"] = arc
+            context["hands_on"] = attention
         if hold_review:
             context["hold_review"] = hold_review
         if background is not None:
@@ -2281,6 +2346,19 @@ class Core:
         except (OSError, ValueError) as exc:
             raise HandleError(str(exc)) from exc
 
+    def _check_attention(self, members: list[dict], *, attached: bool = False, early: bool = False) -> bool:
+        """Recheck new demands on Justin even when the shaping snapshot is stale."""
+        if not attached and not any(i["hands_on"] or "attached" in i["labels"] for i in members):
+            return False
+        if arcs.read(self.store.conn)[0] is None:
+            return False
+        _require(not early, "Only hands-off work can be proposed early. Wait for Justin to start it.")
+        if not all(i["start_now"] for i in members):
+            limit = self._settings().policy["max_hands_on"]
+            _require(arcs.pacing(self.store.conn, limit)["may_propose"],
+                     "Hands-on work is full. Use item_attention(hands_on=true) to save open ideas quietly.")
+        return True
+
     @handle("shaper", writes=True)
     def packet_propose(
         self,
@@ -2307,7 +2385,8 @@ class Core:
         self._check_route(route, cfg)
         packet_id = new_id("pkt")
         with self.store.transaction():
-            self._check_packet_items(item_ids, execution, partial_item_ids, early_reason=early_reason)
+            members = self._check_packet_items(item_ids, execution, partial_item_ids, early_reason=early_reason)
+            paced = self._check_attention(members, attached=execution == "attached", early=bool(early_reason))
             if early_reason:
                 _require(builds_on is None or self._packet(builds_on)["state"] == "merged",
                          "An early proposal cannot depend on unfinished work")
@@ -2339,6 +2418,7 @@ class Core:
                     "rationale": rationale,
                     "wiki_refs": wiki_refs or [],
                     "execution": execution,
+                    **({"hands_on": True} if paced and execution == "handoff" else {}),
                     "route": route,
                     "supersedes": supersedes,
                     "builds_on": self._parent_id(builds_on, packet_id) if builds_on is not None else None,
@@ -2385,10 +2465,13 @@ class Core:
                 _require(minor is None, f"packet {p['handle']} is {p['state']}. Omit minor for a pending proposal")
                 kind = "packet_revised"
             held_lane = holds_handoff_lane(self.store, p["id"])
-            added = self._check_packet_items(item_ids or [], p["execution"], partial_item_ids, existing=p["item_ids"])
+            members = self._check_packet_items(item_ids or [], p["execution"], partial_item_ids, existing=p["item_ids"])
+            added = [i["id"] for i in members]
             if added:
                 holds.observe(self.store, utc_iso(self.clock()))
             payload = {"body_md": body_md, "rationale": rationale, "added_item_ids": added}
+            if p["execution"] == "handoff" and not p.get("hands_on") and self._check_attention(members):
+                payload["hands_on"] = True
             if partial_item_ids:
                 payload["partial_item_ids"] = partial_item_ids
             if route is not None:
@@ -2407,8 +2490,11 @@ class Core:
         _nonempty(title, "title")
         with self.store.transaction():
             if item_ids:
-                for item in self._check_items(item_ids):
+                members = self._check_items(item_ids)
+                for item in members:
                     _require(item["state"] != "saved", "Saved ideas cannot open tensions")
+                if packet_id is None:
+                    self._check_attention([i for i in members if i["state"] == "open"])
             payload = {"title": title, "body": body, "item_ids": item_ids or []}
             if suggested_reply is not None:
                 payload["suggested_reply"] = _nonempty(suggested_reply, "suggested_reply")

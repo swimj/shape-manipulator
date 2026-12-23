@@ -36,6 +36,7 @@ PUBLIC_SETTINGS = {
     "policy.chief_shell": ("true", "false"),
     "policy.chief_live_notices": ("true", "false"),
     "policy.shape_on_request": ("true", "false"),
+    "policy.max_hands_on": ("none",),
     "policy.max_pending_proposals": ("none",),
     "policy.research_agent": RESEARCH_AGENTS,
     "implementer.reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),

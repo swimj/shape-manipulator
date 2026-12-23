@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from . import chief_events, holds, projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
-    "arc": frozenset({"arc_changed", "arc_progressed"}),
+    "arc": frozenset({"arc_changed", "arc_progressed", "hands_on_started", "hands_on_finished"}),
     "candidate": frozenset({"candidate_added", "candidate_edited", "candidate_reviewed", "candidate_merged"}),
     "sync": frozenset({"sync_scheduled", "sync_held", "sync_skipped", "sync_due"}),
     "research": frozenset({"research_thread_opened", "research_thread_closed", "research_thread_finished",
@@ -119,6 +119,12 @@ CREATE TABLE IF NOT EXISTS chief_catchups (
     context_hash TEXT,
     status_after TEXT,
     timer_hash   TEXT
+);
+-- Reserve each arc suggestion for one prompt, independently of conversation checkpoints.
+CREATE TABLE IF NOT EXISTS chief_arc_notices (
+    kind       TEXT PRIMARY KEY,
+    seq        INTEGER NOT NULL,
+    session_id TEXT
 );
 -- Status covers project notices but cannot acknowledge another chat's actions.
 CREATE TABLE IF NOT EXISTS chief_action_cursors (
@@ -397,6 +403,9 @@ class Store:
         with self.transaction() as conn:
             if conn.execute("PRAGMA user_version").fetchone()[0] == projector.INDEX_VERSION:
                 return
+            # Do not surface historical openings when upgrading an existing instance.
+            conn.executemany("INSERT OR IGNORE INTO chief_arc_notices(kind, seq) VALUES (?, ?)",
+                             [(kind, self.max_seq()) for kind in ("opening", "side")])
             projector.drop(conn)
             statement = ""
             for line in projector.INDEX_SCHEMA.splitlines(keepends=True):
