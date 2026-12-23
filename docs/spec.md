@@ -57,7 +57,7 @@ flowchart TB
     GH --> Harvester["Harvester<br/>script · polls each packet's PRs"]
   end
   Impl -->|check work and submit hand-ins| MCP
-  Device["Paired device"] -->|private HTTPS| Serve["Tailscale Serve"]
+  Device["Paired device"] -->|private HTTPS| Serve["Tailscale Serve for svc:sm"]
   Phone["Home Screen app"] -->|private HTTPS| Serve
   Client -->|outbound encrypted Web Push| Apple["Apple Push Notification service"]
   Apple -->|visible notification| Phone
@@ -94,15 +94,19 @@ Bind only `127.0.0.1`, by default on 8736. The optional
 `$SM_ROOT/.client/server.toml` accepts `port`, `host` (only that address)
 and `serve_host` (one exact lowercase DNS name under `.ts.net`).
 Accept a single Host header matching the loopback address and port or
-the configured Serve name with optional `:443`. Disable proxy header
+the configured hostname with optional `:443`. Disable proxy header
 interpretation. The native API refuses requests with `Origin`, `Sec-Fetch-Site`
 or the phone build header. Only the [phone app](#phone-web-app) accepts
-browser requests, on the configured Serve name.
-Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
-for private HTTPS from other devices. The trusted local user controls the
-service, the pairing terminal and the Serve configuration. Restrict tailnet
-access to Justin's devices. Neither loopback access nor Tailscale identity
-headers confer any project access.
+browser requests, on the configured hostname.
+
+For [private HTTPS](../README.md#private-https-from-another-device), use
+Tailscale Serve with a dedicated Tailscale Service on `tcp:443`. For example,
+`svc:sm` gives sm its own hostname, `sm.example-tailnet.ts.net`. Set
+`serve_host` to that hostname. Keep the Mac update feed at its existing
+address on the mini. The trusted local user controls the pairing terminal
+and configures Tailscale outside sm. Restrict access to Justin's devices
+and keep Funnel off. Neither loopback access nor Tailscale identity headers
+confer any project access.
 
 1. On the mini, `sm client pair NAME` prints a random 144-bit, URL-safe code.
    The local name identifies the intended device. Deliver the code privately.
@@ -138,8 +142,8 @@ They contain no project information.
 
 #### Phone web app
 
-Use a dedicated Tailscale Serve hostname. Keep other HTTPS services off
-that hostname because cookies span ports. Follow the [iPhone setup](../README.md#iphone-home-screen-app).
+Reserve the [Service hostname](#transport-and-device-sign-in) for sm on
+every port because cookies span ports. Follow the [iPhone setup](../README.md#iphone-home-screen-app).
 Add the HTTPS root to the Home Screen in Safari. Open the installed app
 and enter the code from `sm client pair iPhone` there. Verify its account ID
 with `sm client devices` before granting writes. Each pairing starts read-only.
@@ -2835,7 +2839,9 @@ host for another mini. Switching modes preserves the sign-in, project,
 navigation, saved views, Inbox history, cleared IDs and banner coverage.
 Sign Out removes the local credential and explicitly selects SSH.
 
-Accept a bare Tailscale Serve hostname or its HTTPS origin on port 443.
+Accept a bare Tailscale hostname or its HTTPS origin on port 443.
+For the [dedicated Service](../README.md#private-https-from-another-device),
+enter the Service hostname, such as `sm.example-tailnet.ts.net`.
 Trim surrounding whitespace, fold case and save `https://` plus the lowercase
 `.ts.net` hostname, omitting an optional `:443` and trailing slash. Refuse other
 schemes, credentials, paths, queries and fragments. Check v1 health before
