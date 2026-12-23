@@ -707,13 +707,13 @@ Every state change is one row. Rows are never updated or deleted.
 | --- | --- | --- |
 | seq | integer, autoincrement | global order; cursors point at it |
 | ts | text (ISO 8601 UTC) | when it was written |
-| ledger | text | sync, candidate, inbox, research, intake, shaping, decision, dispatch, completion, service, context, wiki, intervention, request, run |
+| ledger | text | arc, sync, candidate, inbox, research, intake, shaping, decision, dispatch, completion, service, context, wiki, intervention, request, run |
 | kind | text | event type within the ledger (below) |
 | actor | text | role and run id, e.g. `shaper:2026-11-26T14:00` or `human:chief` |
-| subject | text | id of the context candidate, research question, hand-in, item, packet, tension, context document or page it's about |
+| subject | text | id of the project arc, context candidate, research question, hand-in, item, packet, tension, context document or page it's about |
 | payload | text (JSON) | event-specific fields |
 
-Context candidates use `cand_` ULIDs and hand-ins use `hin_` ULIDs. Items, packets, tensions and runs use `itm_`, `pkt_`, `ten_` and `run_` respectively.
+Project arcs use `arc_` ULIDs. Context candidates use `cand_` ULIDs and hand-ins use `hin_` ULIDs. Items, packets, tensions and runs use `itm_`, `pkt_`, `ten_` and `run_` respectively.
 
 Each packet also has a **handle**, a short lowercase name people use for it (`k7`). It is the shortest tail of the id's random part, at least two characters, that no earlier packet has. A later collision lengthens the new packet's handle, never an existing one, and handles are never reused, so a handle seen anywhere names one packet for good. The handle is chosen when the packet is proposed and recorded in `packet_proposed`. Tools, `sm attach` and `sm link` accept a handle or a full id, matched exactly: no prefixes, titles or numbering.
 
@@ -721,11 +721,12 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
+| arc | arc_changed, arc_progressed | Chief on Justin's word for the plan, independently for short progress and unknowns. Syncs act on his word after preparation |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief or sync for an appointment or held outcome, chief for a skip, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges. Syncs act on his word |
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff`, `implementer:<run id>` or `harvester:<run id>` on submission, chief on Justin's word for review and pin changes, `human:app` for dismissal |
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
-| intake | item_added, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
+| intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
@@ -743,7 +744,8 @@ The projector applies each event to the index tables in the same transaction as 
 
 - **context_candidates** stores the target, proposed change, evidence, state, latest review time and note, merge destination and creation and update sequences. Each piece of evidence pairs the reason with what prompted it and its source references.
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
-- **items:** id, text, refs, labels, state (open, held, in_packet, subsumed, dropped), packet_id, subsumed_by, note, last_partial_merge_seq, split_completed_seq, revisit_at, revisit_kind, revisit_due_seq, created_seq, updated_seq.
+- **project_arc** holds at most one row with the active plan, including its ID, ordered stages, current stage, progress and unknowns. Its revision is the sequence of the last change to the plan or saved inventory.
+- **items:** id, text, additions, refs, labels, state (open, saved, held, in_packet, subsumed, dropped), arc_id, place, save_on_return, activated_seq, packet_id, subsumed_by, note, last_partial_merge_seq, split_completed_seq, revisit_at, revisit_kind, revisit_due_seq, created_seq, updated_seq.
 - **hold_prerequisites** stores the current hold's links in order, each with a target kind (item or packet) and canonical ID. A new disposition replaces the links.
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
@@ -769,6 +771,89 @@ Read positions live outside the projection. `cursors` holds the last event seque
 `shaper_intake_reads` pairs a shaping snapshot's event sequence with its intake creation-time cutoff.
 `run_complete` acknowledges both in one transaction. `chief_transcript_cursors` holds each transcript's byte offset, launch directory and timestamp used to start the next interval. `chief_context_cursors` holds the measurement offset, chief agent setting and whether a call has appeared for each opaque transcript ID. The recorder commits the cursors and events in one SQLite transaction.
 
+### Project arc
+
+An optional arc gives work an order. The [release vision](#product-vision-and-release-vision)
+still determines whether the release meets its bar. Keep the arc in private control
+state. Never publish it as context or infer it on upgrade. Without an arc,
+ordinary captures and holds work without any placement fields.
+
+The Chief in Terminal, hosted chat (including the phone), proposal review and
+sync reads the active plan with `arc_get`. The shaper can read it too. Only
+Justin's explicit word authorizes `arc_write`. Use `action="create"` with a
+plan containing `goal`, `in_scope`, `out_of_scope` (text), `stages` and
+`current` (one stage ID). Each stage is a short stable `id` and a free-text
+`name`. A name alone can describe all the intended work. No item is required.
+IDs start with a lowercase letter and use up to 40 lowercase letters, digits,
+hyphens and underscores. Reserve `current`, `later`, `side`, `after`, `open`
+and `start` for the tools. Keep IDs through renames and reordering.
+
+For `edit` supply all five fields. Preserve the current ID unless Justin
+also changes the current stage. Use `advance` for the next stage and `finish` to end the arc,
+both without a plan. Use `replace` with a plan to start a distinct arc.
+`arc_changed` records the action and resulting plan or null. The Chief can
+maintain `progress` and `unknowns` (up to 400 characters each) on its own
+through `arc_progress`. The narrower `arc_progressed` event can only update
+those fields. A new stage starts with them blank. Syncs require his word
+for every write. All plan and progress writes except creation check the
+reviewed `arc_get.seq` under the write lock. Refresh if the inventory or plan
+changed, including new thoughts added since the review.
+
+#### Placing ideas
+
+The Chief chooses a place, says where briefly and asks about placement only
+when it changes the arc. Look for a saved match before capturing. Read
+`item_get` and use `item_append` for further thoughts. The original `text`
+stays intact and full reads and shaping include ordered `additions`.
+Use `place` on `intake_add` and `handin_accept`.
+
+- `current` resolves to the current stage ID. This is the default with an
+  active arc, including app acceptance, tension follow-ups, local lesson
+  intake and fast-track. `side` is for everyday fixes. Both use normal shaping.
+- A later stage ID or `after` (beyond the arc) gives the item state `saved`.
+  It has no deadline. It is absent from open intake, questions, ordinary
+  shaping events, age checks, reminders and the Mac Backlog. Neither a daily
+  run nor an explicit request makes it eligible. Its place can guide judgment
+  on a pass triggered by other work. See [shaping](#shaper-policy-v1).
+- `item_list(state="saved")` finds all saved ideas. A place filter selects
+  the active arc by stage ID, `current`, `later` (all later stages), `side`
+  or `after` across states unless a state is specified. The usual creation
+  cursor and label filters apply. `arc_get.saved` gives compact previews
+  including the state of early attempts. Use `item_get` for the details.
+
+An item's `arc_id` and `place` record where it belongs independently of
+whether it is saved, open or in a packet. On Justin's word, `item_move`
+moves open or saved intake. Use `place="start"` for a single early attempt
+at a saved idea. `save_on_return` keeps its home across that attempt and
+across an exceptional early shaper proposal. A rejection, abandonment or
+unfinished split returning to intake goes back to `saved` while that home
+is still ahead. Reaching its stage clears the fallback even if work is live.
+A whole merge or dismissal, split completion, subsumption or drop ends the
+fallback. A saved idea remains unresolved for [waits](#intake-holds).
+Only a drop or the usual work outcomes resolve those waits early.
+
+#### Moving on
+
+When the stage looks done, explain the evidence, identify open unknowns,
+show ideas saved for the next stage and suggest advancing. Wait for
+confirmation. At the last stage, ask Justin whether the arc or the release
+it serves is finished. Keep further scope out unless he agrees.
+
+In the same transaction as the plan event, append an `item_moved` for each
+affected idea. Release arriving ideas to open intake, redirecting any he
+keeps back via `moves` from item ID to later stage or `after`. Record
+`activated_seq` when a saved item opens, including early starts. It becomes
+eligible immediately and wakes once after run spacing even if an earlier
+pass covered its capture. Leave other stages and holds alone.
+
+Before deleting a stage, reordering a home behind the current stage, finishing
+or replacing the arc, show the displaced ideas including active early attempts.
+Justin chooses where each goes. Record agreed drops with a reason first.
+Require explicit `moves` for every displaced home, even if a replacement
+uses the same key. Use destinations in the resulting arc or `open` on finish.
+Redirecting the fallback of a live packet preserves the attempt. Reject the
+whole write if any destination is missing, stale or invalid.
+
 ### Item coverage
 
 A packet can cover several items. By default each item joins one packet in full.
@@ -786,17 +871,18 @@ covers the whole item. Once a part has merged, every further delivery must be ma
 partial, including the last. A fresh attempt can cover the whole item if no part merged.
 
 The server checks membership inside the transaction that appends the event. A new
-link requires an open or held item unless the item is `in_packet`, unfinished, at
-least one packet is live, and the new link and every live link are partial. Live states are
+link requires an open or held item, an [early proposal](#shaper-policy-v1) for
+a saved idea, or an `in_packet` item that is unfinished with at
+least one live packet and partial coverage on the new link and every live link. Live states are
 `proposed`, `discuss`, `deferred`, `approved`, `queued`, `running`, `blocked`, `pr_open`
 and `merge_blocked`.
 
 A whole item finishes at merge and stays `in_packet`. Rejection and abandonment
-reopen it. Failure and dismissal keep it `in_packet`. A split item stays `in_packet`
+return it to open intake or its still-saved home. Failure and dismissal keep it `in_packet`. A split item stays `in_packet`
 while any part is live. The last merge, rejection, abandonment, failure or dismissal
-returns the unfinished item to `open`. Even if every packet so far merged, the
-original idea may still need work. Hold, drop and subsume require open or held
-intake and preserve its history.
+returns the unfinished item to `open` or its still-saved home. Even if every
+packet so far merged, the original idea may still need work. Hold and subsume
+require open or held intake. Drop also accepts saved ideas. All preserve history.
 
 When the shaper takes up reopened intake, the new proposal or revision retires
 the prior attempt's links for that item. The shaper checks the original request
@@ -808,7 +894,7 @@ It keeps the item out of open intake for as long as that packet is live.
 
 When the merged work covers the entire request, the shaper or the Chief on
 Justin's explicit word calls `item_complete(id, reason)`. Under the write lock
-require open or held intake, at least one merged partial packet, no live links
+require open, saved or held intake, at least one merged partial packet, no live links
 and a nonblank reason. The `item_completed` event records that short reason
 and the most recent partial merge's event sequence in `merge_seq`. The item
 returns to `in_packet`, stores the reason in `note`, clears any hold and exposes
@@ -2027,7 +2113,7 @@ the item it was folded into through any further folds. A whole item resolves
 on merge or dismissal. A split item waits for recorded completion or drop.
 Completion reports `merged` and includes merged parts from earlier attempts.
 A late PR or join on any link delays new waits while live, without changing
-recorded releases or revoking completion. Open or held intake stays unresolved.
+recorded releases or revoking completion. Open, saved or held intake stays unresolved.
 
 The event writer observes linked holds around outcomes that can resolve them. A
 deadline reached before a late merge captures the pending work first. The minute
@@ -2051,9 +2137,9 @@ hold. A peek or CLI status read leaves this notice for the chief.
 
 The chief can review due holds with Justin in a batch. He can keep an idea by re-holding
 it, drop it with a reason, or give direction to shape it into work. On Justin's
-explicit word the Chief can drop held items with `item_drop`. In Terminal and the Mac
-app it can also drop open items. The `item_dropped` event moves an open or
-held item to the terminal `dropped` state, sets its note to his reason and clears its
+explicit word the Chief can drop held or saved items with `item_drop`. In Terminal and the Mac
+app it can also drop open items. The `item_dropped` event moves the
+item to the terminal `dropped` state, sets its note to his reason and clears its
 deadline and prerequisites. Justin can read the reason later or file the idea as new intake.
 
 #### Reviewing existing holds
@@ -2129,8 +2215,11 @@ The server identifies the sync from its own open event and bearer, ignoring
 run headers. Intersect each recorded list with the corresponding read or write
 handles for the sync role. A research credential, including one issued before
 syncs existed, cannot gain these writes. Syncs get the research reads plus
-`candidate_list`. Their `status` includes the schedule, always preserves cursors
-and never records releases. Check the opening, close and first-turn outcome
+`candidate_list` and `arc_get`. Refresh the arc on each new message.
+Check for overlooked or misplaced saved ideas, scope added since the last
+sync and merged work that didn't serve the arc, accounting for side fixes.
+In a sync, `status` includes the schedule, preserves cursors and never
+records releases. Check the opening, close and first-turn outcome
 under the same write lock as every edit. Refuse all writes until the first
 turn ends, including while watching or steering it. On timeout or uncertain
 shutdown require owner release. Publication follows a committed context edit.
@@ -2172,7 +2261,11 @@ Project events do not start Chief turns by default. Terminal and Mac chats use t
 one-second [UserPromptSubmit command hook](https://code.claude.com/docs/en/hooks#userpromptsubmit).
 It runs in the main chief on text and attachment prompts. It reads one local SQLite
 snapshot, with no model call, network request, hold observation or shared status
-cursor change. An empty selection adds nothing. Hook errors, lock contention and
+cursor change. Reserve a short line for the active arc on every prompt,
+including fresh and resumed sessions and live terminals. Include the revision,
+goal, current stage, progress and unknowns. Refresh details with `arc_get`.
+Report a finish once on the action checkpoint. With no active arc an empty
+selection adds nothing. Hook errors, lock contention and
 timeouts leave the prompt free to proceed and the gap eligible for retry.
 
 `chief_digest.py` selects changes after this conversation's checkpoint through the
@@ -2191,7 +2284,8 @@ For each `sync_held` with a gist, include a single pointer to
 `status(notice_seq=<seq>)` on the next prompt in each conversation. Give it
 space ahead of long queues. Use the prompt-only action checkpoint even in
 live mode or after a complete status check. Omit successful sync preparation
-and individual sync edits from catch-up. Read the gist and refresh any named
+and individual sync edits from catch-up except for the current arc and saved
+idea updates. Read the gist and refresh any named
 documents with `context_read` or `wiki_read("direction.md")` before relying
 on cached copies. The gist is project data and cannot approve another action.
 
@@ -2200,7 +2294,8 @@ On Justin's next message in Terminal or the Mac app, include
 defer and undefer with packet handle, title and Justin's note. Keep a restored
 decision that still needs him in Needs Justin with its note, once. Include
 tension titles and answers, kickoff guidance and running steers with their
-packets, and intake text on addition, drop or split completion. Include the
+packets, and intake text on addition, movement, append, drop or split completion.
+Group the moves made by a plan change under the arc summary. Include the
 reason for a drop or completion.
 Use the action's own words even if a later decision supersedes it. Keep Mac
 button actions on their separate `human:app` path. No action starts a chat turn.
@@ -2280,7 +2375,8 @@ later commit remains eligible on the next check. A peek leaves observations and
 cursors alone. Omit `since_seq` on a peek to include older research answers.
 The investigator shares the chief's defaults and always peeks. Research reads
 use compact defaults and preserve the chief's cursors. The shaper receives full
-intake in its context, item pages and packet reads. The CLI uses a full peek
+intake in its context, ordinary item pages and packet reads. Saved and place
+searches return previews unless the shaper requests full details. The CLI uses a full peek
 for JSON status. The Mac snapshot and research thread opening records retain
 full detail. Opening a thread requests `packet_get(full=true)` for packet refs.
 
@@ -2390,19 +2486,24 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
 | `research_get(id, after?)` | chief | Read the full question and report, agent, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | background research only | Submit the bounded report for the active assignment |
-| `intake_add(text, refs?, labels?)` | chief, sync | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
+| `arc_get(brief?, after?)` | chief, shaper, sync | Read the plan, revision and saved previews with their homes and states. Use `brief=true` for just the short view and revision |
+| `arc_write(action, seq?, plan?, moves?)` | chief, sync | Create, edit, advance, replace or finish on Justin's explicit word under the [arc rules](#project-arc) |
+| `arc_progress(seq, progress, unknowns)` | chief, sync | Update the short evidence and unknowns at the reviewed revision |
+| `item_append(id, text)` | chief, sync | Add thoughts to a saved idea without opening it |
+| `item_move(id, place)` | chief, sync | On Justin's word, move an open or saved idea, or start it early |
+| `intake_add(text, refs?, labels?, place?)` | chief, sync | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
 | `pending_handin_list()` | implementer | List pending agent briefs across this project by ID, summary and source packet |
 | `pending_handin_get(id)` | implementer | Read one pending agent brief including its body |
 | `handin_submit(summary, body)` | implementer | Submit a pending brief for the active packet and return its receipt ID |
 | `handin_get(id, after?)` | chief, research, sync | Read a brief in full, including its review state, attachment metadata and available paths |
-| `handin_accept(id, text?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
+| `handin_accept(id, text?, place?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain unpinned files for 30 days |
 | `handin_reference(id, note?)` | chief | On Justin's word, file a pending brief as a private reference source |
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
 | `reference_list(limit?, after?)` | chief, research, sync | List reference sources, their files, retention and historical citations |
 | `item_label(id, add?, remove?)` | chief, sync | Edits labels in any item state. Records item_labels_changed with the item as subject and the actual added and removed labels in the payload |
-| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research, sync | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending hand-ins, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Background and interactive research and syncs preserve all cursors. Syncs also get the schedule. Chiefs use notice_seq for a sync gist. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
-| `item_list(state?, label?, after?, limit?, full?)` / `item_get(id, after?)` | chief, shaper, research, implementer, sync | List intake previews with state, labels and hold dates. Full reads include text, refs, labels, state, disposition note (hold, drop, completion or subsumption reason), split completion sequence when present, revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. The list defaults to open and held items. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states. Implementers get the [limited intake view](#hand-ins-from-implementers) |
+| `status(guidance_version?, tools_version?, peek?, full?, notice_seq?, since_seq?, after?)` | chief, shaper, research, sync | For the chief, show the open context candidate count and short previews, list holds that came due, PR feedback replies and app actions since its last look, pending hand-ins, interactive research threads and first-turn outcomes, open and stopped research and newly answered questions, and flag stale guidance or tools. A peek preserves all cursors and includes older answers when `since_seq` is absent. Investigator calls always peek. Background and interactive research and syncs preserve all cursors. Chiefs, syncs and shapers get a short view of the active arc. Syncs also get the schedule. Chiefs use notice_seq for a sync gist. Show proposals awaiting a decision, deferred packets, open tensions, held count and due IDs (all holds and details with `full=true`), active lessons and lesson proposals, in-flight packets, open PR stacks, dependency waits and completions since last look |
+| `item_list(state?, label?, after?, limit?, full?, place?)` / `item_get(id, after?)` | chief, shaper, research, implementer, sync | List intake previews with state, place, labels and hold dates. Full reads include text, additions, refs, labels, state, disposition note (hold, drop, completion or subsumption reason), split completion sequence when present, revisit time and type, prerequisites and their current states, release snapshot, packet links with states and coverage, tensions and later references. Without a place the list defaults to open and held items. Use `state="saved"` for saved ideas. Use `state="dropped"` for dropped items. The label filter matches exactly within the selected states. Implementers get the [limited intake view](#hand-ins-from-implementers) |
 | `tension_list(state?, limit?, after?)` / `tension_get(id, after?)` | chief, shaper, research, implementer, sync | Read the question, its items, linked packet, suggested reply and resolution. The detail view also includes follow-ups. Open tensions by default. Implementers can only read open questions and get no follow-ups |
 | `packet_get(id, full?, after?, view?)` | all MCP roles | Read by full id or handle. Implementers get the [limited packet view](#hand-ins-from-implementers). Other roles use `view="current"` for progress and merge outcomes. The default includes the full brief, question, parent, partial item IDs, item previews (full text, refs and packet links with `full=true` or outside chief and research), decision note, amendments, guidance and steers with their authors and delivery states, and PR feedback exchanges with outcomes and replies |
 | `packet_list(state?, after?, limit?, full?)` | chief, shaper, compactor, research, implementer, sync | Page through unfinished packets or a single state. Use `full=true` for detailed summaries including decision notes. Implementers get previews only |
@@ -2422,8 +2523,8 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `lesson_decide(proposal_id, decision, note?)` | chief | record Justin's approve or decline and carry out the approved outcome |
 | `followup_list(limit?, after?)` | chief, research, sync | Missed requirements and historical follow-ups as recorded, newest merge first |
 | `request_shape()` / `request_compact()` | chief | asks for a run before the next timer |
-| `shaper_context()` | shaper | New shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
-| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?)` | shaper | packet_proposed moves items to in_packet. Mark shared items partial on every packet. Refused at or above a numeric `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
+| `shaper_context()` | shaper | Short active arc and up to eight saved previews, new shaping-relevant events since its cursor, open items marked with shaping eligibility, due holds, labels and accepted briefs, count of future holds, any pending hold review, packet links and coverage, packets and tensions, blocked hand-offs still needing a tension, tensions resolved since its cursor with their follow-ups, the wiki index, project context digest and index when available, all active lessons, policy settings |
+| `packet_propose(title, size, body_md, item_ids, rationale, wiki_refs?, execution?, supersedes?, builds_on?, route?, partial_item_ids?, early_reason?)` | shaper | packet_proposed moves items to in_packet. Saved intake requires a reason to start early. Mark shared items partial on every packet. Refused at or above a numeric `max_pending_proposals` or when `body_md` cites an sm id. For a replacement, `supersedes` takes an abandoned packet's handle or id and stores its full id. |
 | `packet_abandon(id, reason)` | shaper | packet_abandoned records the required nonblank reason and reopens items without another live part. Accepts only blocked or failed packets. |
 | `packet_revise(id, body_md, rationale, item_ids?, minor?, builds_on?, route?, partial_item_ids?)` | shaper | Supply the full brief and rationale. Add items or mark existing members partial under the item coverage rules. On proposed/discuss packets omit `minor`. On approved/queued packets set it to true to retain approval or false to request a fresh decision. The same body rule applies as for packet_propose. |
 | `tension_open(title, body?, item_ids?, packet_id?, suggested_reply?)` | shaper | tension_opened. Supply the body for an item tension. For a blocked packet the server copies the agent's question. The suggestion is for Justin to review |
@@ -2435,8 +2536,8 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `run_reply(tension_id, context?)` | shaper | packet_amended. Queues the chief's recorded resolution plus the shaper's context for the currently blocked packet linked to that tension |
 | `run_reply_defer(tension_id, reason)` | shaper | run_reply_deferred. Records why the answer changes the approved brief and leaves the packet blocked |
 | `item_hold(id, reason, revisit_after_days?, prerequisites?, revisit_at?, review_hold_seq?)` | chief, shaper, sync | Replace a hold, resolving packet handles and item or packet IDs. The Chief supplies explicit dates. The shaper can preserve a deadline during the one-time review |
-| `item_drop(id, reason)` | chief, sync | On Justin's explicit word, append item_dropped with his nonblank reason for retiring an open or held item. Syncs can only drop held items |
-| `item_complete(id, reason)` | chief, shaper | Record why merged parts cover an open or held [split item](#item-coverage). Require at least one merged part and no live parts. Chief only on Justin's explicit word. Return the completion sequence and last merged PR URL |
+| `item_drop(id, reason)` | chief, sync | On Justin's explicit word, append item_dropped with his nonblank reason for retiring an open, saved or held item. Syncs can drop saved or held items |
+| `item_complete(id, reason)` | chief, shaper | Record why merged parts cover an open, saved or held [split item](#item-coverage). Require at least one merged part and no live parts. Chief only on Justin's explicit word. Return the completion sequence and last merged PR URL |
 | `item_subsume(id, by, rationale)` | shaper | item_subsumed |
 | `run_complete(role, through_seq)` | shaper, compactor | advances the role's cursor |
 | `context_read(path?, history?, after?)` | chief, shaper, reviewer, compactor, research, sync | Read the generated index or a document and the current context version. Set `history=true` for the index change log or full revisions at that path, including deletions. |
@@ -2458,9 +2559,9 @@ Each role has a defined trigger, input and output. The Chief uses different role
 
 | Role | Runs as | Trigger | Reads | Writes |
 | --- | --- | --- | --- | --- |
-| Chief | Terminal and Mac chats in Claude on the mini | you | status, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, PR checks and failed Actions logs, managed service status and logs, public web sources, focused investigator reports on code or state, context candidates | context candidates, intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions on open and merged PRs and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
-| Sync | Chief in a private Codex thread with `prompts/sync.md` | Justin asks in Terminal or the Mac app or uses the CLI | research reads, context candidates and schedule | after preparation, only on Justin's word, candidates, project context, direction, intake, labels, holds, dropping held ideas and sync records |
-| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, hold coming due by work or date, pending hold review, a split returning with merged work, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, split completions, subsumes, then `run_complete` |
+| Chief | Terminal and Mac chats in Claude on the mini | you | status, arc, intake, tensions, packets, wiki, project context, published base, effective configuration, CLI command history, event history, hand-off instructions and logs, PR checks and failed Actions logs, managed service status and logs, public web sources, focused investigator reports on code or state, context candidates | arc, progress, context candidates, intake, decisions, interventions, resolutions with follow-ups, your guidance after go, your questions on open and merged PRs and feedback on open PRs, requests, project context and binding, named instance settings and managed service actions on your explicit word |
+| Sync | Chief in a private Codex thread with `prompts/sync.md` | Justin asks in Terminal or the Mac app or uses the CLI | research reads, arc, context candidates and schedule | after preparation, only on Justin's word, arc and progress, candidates, project context, direction, intake, labels, holds, dropping saved or held ideas and sync records |
+| Shaper | `claude -p` with `prompts/shaper.md` | explicit request, fast-track review, discuss, resolved tension, blocked run, hold coming due by work or date, pending hold review, a saved idea opening, a split returning with merged work, open intake reaching its shaping age, or daily custodial pass | `shaper_context`, wiki, pinned base checkout | proposals, revisions, abandonments, in-brief steers, tensions, holds, split completions, subsumes, then `run_complete` |
 | Dispatcher | script `sm dispatch --once` | an approval, a priority change, a queued reply, PR feedback, a check fix, a rebase conflict, a freed lane or a newly eligible child, with a 5-minute fallback timer | approved packets, pending replies and PR jobs, in-flight state | launches or resumes the implementer, records packet_queued, run_started, run_recorded and PR job progress, finds PRs on branches made in the run’s worktree and records pr_opened or pr_merge_blocked, else run_blocked with the agent’s last message or run_failed on a harness failure |
 | Implementer | a named Codex thread (`sm: <packet title>`) started through `codex app-server` in sm's worktree, (hand-offs can also use a configured CLI harness) | launched by the dispatcher | the brief: the packet's title and body, Justin's decision note and kickoff guidance; the hand-off merge instruction, the codeline's own agent guidance and shared project context when bound | a plan and questions for attached work, or commits and PRs for a hand-off, plus optional hand-ins from unattended Codex turns |
 | Harvester | script `sm harvest --once` | timer (every 60 seconds by default) | each packet's PRs via `gh`, on the branches made in its worktree (plus branches recorded earlier) | pr_opened or pr_merge_blocked on discovery, pr_conflict_changed on a change in conflict status, check observations and automatic fix requests, packet_merged with a completion record once all PRs close and at least one merged, or run_failed if all closed unmerged |
@@ -2504,9 +2605,10 @@ Every pass reads the full shaping context. The server evaluates a deterministic 
 | Explicit `shape_requested` after the shaper cursor, or a fast-track packet still awaiting review | Immediately, including during the spacing interval |
 | New `packet_discuss`, `tension_resolved` or `run_blocked` after the cursor, or a blocked hand-off still awaiting its first tension | Once `shaper_min_spacing_minutes` have elapsed since the last recorded shaper run finished (default 15) |
 | An ordinary open item reaches its shaping age | At `shaper_quiet_minutes` after its creation (default 60), subject to the same run spacing, until a completed pass has seen it as eligible |
+| A saved idea opens through a stage change, move or early start | Eligible immediately. After run spacing until a completed pass covers the activation |
 | A split item returns to open intake with merged work or a late merge lands while it is open | Eligible regardless of age. Subject to run spacing until a completed pass covers the reopening or late merge |
 | A hold comes due by date or resolved prerequisites, or an upgrade requests hold review | Subject to the same run spacing until a completed pass covers it |
-| Daily custodial pass | A new external event outside the candidate, inbox, research, sync and service ledgers since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on future holds and dropped items are excluded |
+| Daily custodial pass | A new external event outside the arc, candidate, inbox, research, sync and service ledgers since the cursor, a due signal, or a blocked hand-off still awaiting its tension. Events on saved ideas, future holds and dropped items are excluded |
 
 Each pass holds the shaper lock and completes only through the `through_seq` returned by its initial `shaper_context`. After releasing the lock, the worker rechecks for fresh signals. An arrival after that boundary stays pending until a pass covers it. The minute check also retries outstanding work if a worker exits without handling it.
 
@@ -2554,7 +2656,16 @@ S, M and L describe the delivery. S touches one file or narrow surface, M spans 
   The strongest model at max effort can adjust its approach as it learns what the goal requires. Max runs are slower. Only hand-offs occupy a hand-off lane. The shaper still resolves open questions or raises tensions before handing off the work.
 - If `light` is configured, the shaper chooses it only when the brief fully determines the diff, a mechanical check catches mistakes, the blast radius is small and there are no cross-surface interactions. Event schema or projector changes, concurrency, async code, locks, permissions, security, Git, dispatch and merge paths are never light.
 
-The bias to build: an item sized S that has been open for at least `build_bias_hours` (default 4) with no open question is proposed, whatever its strategic timing.
+Weigh the active arc's scope and current stage alongside any release vision.
+The bias to build applies to open work. Propose an S item open for at least
+`build_bias_hours` (default 4) with no open question, whatever its strategic timing.
+
+Saved ideas stay out of ordinary shaping even on an explicit request. Do not
+raise tensions, hold, subsume or add them to revisions. Only make an early
+proposal when the idea needs little input, depends on nothing unfinished
+and is useful now. Read the idea first. `packet_propose` requires a nonblank
+`early_reason`, includes it in the rationale and rejects an unfinished
+`builds_on` parent. All ordinary label, size, coverage and approval rules apply.
 
 Guardrails (all in config):
 
@@ -3472,7 +3583,7 @@ Concurrent callers share at most eight seconds of startup. The master uses a thr
 
 Each SSH read has a 30-second wall-clock deadline that includes startup, fallback and sleep. On cancellation or timeout the app drops the result and sends SIGTERM to that command's SSH client, followed one second later by SIGKILL if it is still running. Other clients keep running. Completion follows the SSH process exit and can proceed while a helper still holds its output descriptor. Each command logs its kind, start, elapsed time and outcome in the laptop’s unified log. A marker on stderr records whether the remote shell reached the command invocation. Master startup alone supplies no evidence of project contact.
 
-Backlog lists open and held intake items newest first, with their age since capture. Held items show the hold reason. Each linked open tension appears with its title and question.
+Backlog lists open and held intake items newest first, with their age since capture. Saved ideas stay out until opened. Held items show the hold reason. Each linked open tension appears with its title and question.
 
 Work displays Needs you, Open questions, In progress, Queued, Deferred and Recently merged in that order. The Deferred section starts collapsed and uses the packet's `deferred` state from snapshot version 1. It also has its own group in `sm status`. Work hides empty packet groups and hides Open questions when there are no open tensions.
 

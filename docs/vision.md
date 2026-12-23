@@ -73,6 +73,8 @@ Only approved packets and Justin’s guidance authorize changes to a codeline. A
 
 ### Compaction policy is delegation timing
 
+**A project arc** can carry the goal, scope and order of work between conversations. The Chief keeps track of the current stage and evidence of progress. Ideas can wait for their stage or until after the arc without a date. Justin decides when to move on. A release vision still sets the bar for a release.
+
 Because the costly failure is delegating at the wrong time, shaping weighs readiness signals before proposing a packet. They are strong influences, not a gate that every packet must pass:
 
 - **Decision-complete.** Open questions only the human can answer stay in intake, and the shaper asks rather than guesses.
@@ -80,7 +82,7 @@ Because the costly failure is delegating at the wrong time, shaping weighs readi
 - **No conflict with in-flight work.** It doesn't collide with work already underway.
 - **Strategic timing.** It serves the current priority rather than being locally productive and globally a distraction.
 
-Shaping also has a bias to build. Without one, the system just waits for items to crystallize into a perfect packet. A small item, like a UI tweak, can simply be proposed after a few hours of inactivity, regardless of strategic timing.
+Shaping also has a bias to build. Without one, the system just waits for items to crystallize into a perfect packet. A small open item, like a UI tweak, can be proposed after a few hours of inactivity. Saved ideas stay quiet. The shaper can propose one early when it needs little input, depends on nothing unfinished and helps now. It explains why.
 
 When the human has to step in and redo or redirect something, the reason goes into a premature-delegation log. The shaper reads it before shaping the next batch, so its timing improves over time.
 
