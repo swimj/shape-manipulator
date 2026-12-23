@@ -4382,7 +4382,7 @@ checks. A Stop, timeout, error or crash never authorizes a handover.
 
 - The MCP servers and [private client service](#private-client-service) bind to loopback only. Keep the device registry, bearer grants and update positions separate from the project event stores.
 - During implementation the agent works in its packet worktree with write access to the codeline’s shared Git metadata, including refs and repository configuration. Unattended Codex hand-offs can use the temporary [implementer grant](#hand-ins-from-implementers). A new question after merge has only the private file reader. Neither path receives an instance role token.
-- `sm backup` runs SQLite's online backup nightly to a second location off the machine.
+- sm has no built-in off-machine backup. Each instance's event log in `state.db` lives only on the mini, and nothing can rebuild it if it's lost. This is an accepted risk for now.
 - `sm rebuild-index` and `sm verify` (replay the log and compare with the live index) catch projector bugs.
 - The mini must not sleep, and the launchd services must start at login after a reboot.
 
