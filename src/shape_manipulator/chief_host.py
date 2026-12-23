@@ -11,7 +11,7 @@ import shutil
 import signal
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stderr, suppress
+from contextlib import AsyncExitStack, ExitStack, nullcontext, redirect_stderr, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -298,17 +298,20 @@ class Conversation:
         raise HostError("Claude disconnected.")
 
 
-async def serve(launch: ChiefLaunch, conversation: Conversation, inputs):
+async def serve(launch: ChiefLaunch, conversation: Conversation, inputs, *, timings=None):
     uploads = chief_reads.session_uploads(launch.session.id)
     if uploads and str(uploads) in launch.settings["permissions"].get("additionalDirectories", ()):
         conversation.upload_session = launch.session.id
-    async with ClaudeSDKClient(options=options(launch, conversation.permission)) as client:
-        info = await client.get_server_info()
-        account = (info or {}).get("account") or {}
-        plan = account.get("subscriptionType")
-        if (account.get("apiProvider") != "firstParty" or account.get("apiKeySource") not in (None, "none")
-                or plan not in ("Claude Pro", "Claude Max", "Claude Team", "Claude Enterprise")):
-            raise HostError("No confirmed Claude subscription. Check the mini’s Claude Code login.")
+    async with AsyncExitStack() as stack:
+        with timings.measure("claude_start") if timings else nullcontext():
+            client = await stack.enter_async_context(ClaudeSDKClient(options=options(launch, conversation.permission)))
+        with timings.measure("subscription_check") if timings else nullcontext():
+            info = await client.get_server_info()
+            account = (info or {}).get("account") or {}
+            plan = account.get("subscriptionType")
+            if (account.get("apiProvider") != "firstParty" or account.get("apiKeySource") not in (None, "none")
+                    or plan not in ("Claude Pro", "Claude Max", "Claude Team", "Claude Enterprise")):
+                raise HostError("No confirmed Claude subscription. Check the mini’s Claude Code login.")
         conversation.emit("ready", session=launch.session.id, plan=plan)
         writer = ThreadPoolExecutor(max_workers=1)
         tasks = [asyncio.create_task(inputs(client)),

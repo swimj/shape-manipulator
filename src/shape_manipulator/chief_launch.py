@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -252,12 +252,16 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
 
 def record(cfg: Config, home: Path, session: Session, allow_bash: bool,
            publication: dict[str, str] | None, publish_error: Exception | None,
-           check: SessionCheck, *, hosted: bool = False) -> int | None:
+           check: SessionCheck, *, hosted: bool = False, timings=None) -> int | None:
     try:
-        data = build(cfg, home, session, allow_bash, publication, publish_error, check, hosted=hosted)
-        with closing(Store(cfg.db_path)) as store, store.transaction() as conn:
-            return conn.execute("INSERT INTO chief_launches(session_id, record) VALUES (?, ?)",
-                                (data["session_id"], dumps(data))).lastrowid
+        with timings.measure("diagnostics") if timings else nullcontext():
+            data = build(cfg, home, session, allow_bash, publication, publish_error, check, hosted=hosted)
+            with closing(Store(cfg.db_path)) as store, store.transaction() as conn:
+                launch_id = conn.execute("INSERT INTO chief_launches(session_id, record) VALUES (?, ?)",
+                                         (data["session_id"], dumps(data))).lastrowid
+        if timings:
+            timings.boot = cfg.db_path, launch_id
+        return launch_id
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         print("Could not record chief launch diagnostics.", file=sys.stderr)
         return None

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -161,7 +161,7 @@ def scratch(cfg: Config, home: Path, snapshot: dict[str, str] | None):
         yield root
 
 
-def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
+def refresh(cfg: Config, home: Path, *, wait: bool = True, timings=None) -> dict[str, str]:
     """Swap the published link only after the new checkout succeeds. Keep the preceding copy
     until the next replacement so a read already in progress can finish."""
     project = Project.from_config(cfg, home)
@@ -171,7 +171,8 @@ def refresh(cfg: Config, home: Path, *, wait: bool = True) -> dict[str, str]:
     if root.is_relative_to(repo) or repo.is_relative_to(root):
         raise ValueError(f"The chief copy and repo_path must be separate directories: {root}, {repo}")
     with locked(home, "chief-copy", wait=wait):
-        revision = project.fetch_base()
+        with timings.measure("fetch") if timings else nullcontext():
+            revision = project.fetch_base()
         checked_at = datetime.now(UTC).isoformat(timespec="seconds")
         _ensure_root(root)
         active = link.readlink() if link.is_symlink() else None
