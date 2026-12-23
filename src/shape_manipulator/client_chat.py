@@ -150,6 +150,7 @@ class Chat:
         return result
 
     def status(self) -> dict:
+        started = time.monotonic()
         reply = wire.query(self.home, "client_status", timeout=3)
         if reply is not None:
             if reply.get("type") != "status":
@@ -157,7 +158,7 @@ class Chat:
             if reply["running"]:
                 return self.public(reply)
         end = wire.stopped_status(self.home)
-        chief_timing.sample(self.home, "stopped_status", self.started)
+        chief_timing.sample(self.home, "stopped_status", started, service_start=self.started)
         response = {"type": "status", "running": False}
         if wire.is_uuid(end.get("stream")) and wire.is_uuid(end.get("session")):
             response.update(stream=end["stream"], session=end["session"])

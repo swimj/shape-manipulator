@@ -17,6 +17,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from . import chief_copy, chief_usage, inspection
+from .chief_timing import Timings
 from .config import Config
 from .dispatch import CommandError
 from .store import Store, dumps, now_iso
@@ -191,7 +192,7 @@ def _code_copy(home: Path, publication: dict[str, str] | None) -> dict:
 
 def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
           publication: dict[str, str] | None, publish_error: Exception | None,
-          check: SessionCheck = SessionCheck("not_checked"), *, hosted: bool = False) -> dict:
+          check: SessionCheck = SessionCheck("not_checked"), *, hosted: bool = False, timings: Timings | None = None) -> dict:
     cwd = chief_copy.launch_dir(home, allow_bash)
     launched_at = now_iso()
 
@@ -206,8 +207,18 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
     # A PATH entry can be relative to the child's working directory.
     search = os.environ.get("PATH", os.defpath)
     claude = shutil.which("claude", path=os.pathsep.join(str(cwd / entry) for entry in search.split(os.pathsep)))
-    output = _probe([claude, "--version"], cwd=cwd) if claude and cwd.is_dir() and not cwd.is_symlink() else ""
-    match = re.fullmatch(r"(\d{1,5}\.\d{1,5}\.\d{1,5})(?: \(Claude Code\))?", output)
+
+    def probe():
+        output = _probe([claude, "--version"], cwd=cwd) if claude and cwd.is_dir() and not cwd.is_symlink() else ""
+        match = re.fullmatch(r"(\d{1,5}\.\d{1,5}\.\d{1,5})(?: \(Claude Code\))?", output)
+        return (match[1] if match else "unknown"), [public(name) for name in _parents()]
+
+    if timings:
+        timings.defer_probes(probe)
+        claude_version, parents = "unknown", []
+    else:
+        claude_version, parents = probe()
+
     try:
         sm_version = version("shape-manipulator")
     except PackageNotFoundError:
@@ -241,26 +252,27 @@ def build(cfg: Config, home: Path, session: Session, allow_bash: bool,
         "running_session_check": {"status": check.status, "source": check.source},
         "sm": {"version": public(sm_version), "executable": public(os.path.abspath(sys.argv[0])),
                "package": public(str(Path(__file__).resolve().parent))},
-        "claude": {"executable": public(claude) if claude else None, "version": match[1] if match else "unknown"},
+        "claude": {"executable": public(claude) if claude else None, "version": claude_version},
         "instance": public(cfg.name), "instance_dir": public(str(home)), "working_directory": public(str(cwd)),
         "allow_bash": allow_bash, "channel_notices": not hosted and cfg.policy["chief_live_notices"],
         "publish": {"status": "failed" if publish_error else "succeeded" if publication else "not_attempted",
                     "error": _publish_error(publish_error) if publish_error else None},
-        "code_copy_at_launch": copy, "environment": env, "parent_processes": [public(name) for name in _parents()],
+        "code_copy_at_launch": copy, "environment": env, "parent_processes": parents,
+        **({"diagnostic_probes": "Version and parent processes pending or unavailable."} if timings else {}),
     }
 
 
 def record(cfg: Config, home: Path, session: Session, allow_bash: bool,
            publication: dict[str, str] | None, publish_error: Exception | None,
-           check: SessionCheck, *, hosted: bool = False, timings=None) -> int | None:
+           check: SessionCheck, *, hosted: bool = False, timings: Timings | None = None) -> int | None:
     try:
         with timings.measure("diagnostics") if timings else nullcontext():
-            data = build(cfg, home, session, allow_bash, publication, publish_error, check, hosted=hosted)
+            data = build(cfg, home, session, allow_bash, publication, publish_error, check, hosted=hosted, timings=timings)
             with closing(Store(cfg.db_path)) as store, store.transaction() as conn:
                 launch_id = conn.execute("INSERT INTO chief_launches(session_id, record) VALUES (?, ?)",
                                          (data["session_id"], dumps(data))).lastrowid
         if timings:
-            timings.boot = cfg.db_path, launch_id
+            timings.boot = cfg.db_path.absolute(), home, launch_id
         return launch_id
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         print("Could not record chief launch diagnostics.", file=sys.stderr)

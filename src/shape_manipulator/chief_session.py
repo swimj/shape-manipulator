@@ -529,12 +529,12 @@ class Session:
                     self.record_current()
                 timeout = cfg.policy["chief_idle_seconds"]
                 self.timeout = None if timeout == "off" else timeout
-                self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish)
+                self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish, timings=self.timings)
                 if args.resume:
                     with self.timings.measure("history_pin"):
                         self.history = await asyncio.to_thread(History.capture, stack, self.home, launch.session.id)
                 if not self.stopped.is_set():
-                    await chief_host.serve(launch, self.chat, self.drive, timings=self.timings)
+                    await chief_host.serve(launch, self.chat, self.drive)
             return 0
         except chief_host.HostError as exc:
             self.stop(str(exc))

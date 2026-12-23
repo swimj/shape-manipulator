@@ -3274,3 +3274,52 @@ def test_harvest_integrates_lesson_only_after_its_approved_item_merges(world, mo
     assert closed["id"] == lesson and closed["note"] == gh.prs[0]["url"]
     assert closed["closed_by"].startswith("harvester:")
     assert core.store.verify() == []
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_host_overlaps_runtime_with_fetch_and_joins_before_grants(world, monkeypatch, failed):
+    from shape_manipulator import chief_copy, chief_host, chief_timing
+
+    _, core, home, repo = world
+    monkeypatch.setenv("HOME", str(home.parent))
+    revision = git("rev-parse", "HEAD", cwd=repo).strip()
+    runtime, fetched, loaded = Event(), Event(), Event()
+    fetch = Project.fetch_base
+    build = cli.chief_launch_config
+
+    def load(timings):
+        runtime.set()
+        assert fetched.wait(5)
+        if failed:
+            raise RuntimeError("private import failure")
+        loaded.set()
+
+    def publish(project):
+        assert runtime.wait(5)
+        result = fetch(project)
+        fetched.set()
+        return result
+
+    def configure(*args, **kwargs):
+        assert loaded.is_set()
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(chief_host, "_load_runtime", load)
+    monkeypatch.setattr(Project, "fetch_base", publish)
+    monkeypatch.setattr(cli, "chief_launch_config", configure)
+    args = cli.build_parser().parse_args(["chief-host", "--serve"])
+    args._timings = chief_timing.Timings()
+    with ExitStack() as stack:
+        if failed:
+            with pytest.raises(chief_host.HostError, match="Could not prepare chief"):
+                chief_host.prepare(args, cli._prepare_chief, stack)
+            assert not (home / "mcp-chief-host.json").exists()
+        else:
+            launch, _ = chief_host.prepare(args, cli._prepare_chief, stack)
+            for path in (chief_copy.current(home), Path(launch.settings["env"]["SM_CHIEF_SCRATCH"])):
+                assert git("rev-parse", "HEAD", cwd=path).strip() == revision
+        args._timings.save()
+        record = core.chief_launch(CHIEF)
+        assert record["timings_ms"]["publish"] >= record["timings_ms"]["fetch"] > 0
+        assert "private import failure" not in json.dumps(record)
+    assert not list(home.glob(".chief-*/work"))

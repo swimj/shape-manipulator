@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import ExitStack, chdir
+from contextlib import ExitStack, chdir, closing
 from importlib.metadata import version
 from tempfile import TemporaryFile
 from uuid import uuid4
@@ -1113,7 +1113,7 @@ def test_other_user_cannot_take_over_or_upgrade(monkeypatch, tmp_path, hello):
 
 
 def test_crash_recovery_and_resume(detached, instance, monkeypatch):
-    _, home = instance
+    cfg, home = instance
     start, spawn = detached
     host, first = start()
     sid = first.read("ready")["session"]
@@ -1143,6 +1143,10 @@ def test_crash_recovery_and_resume(detached, instance, monkeypatch):
     second.read("ended")
     job, = jobs
     assert job.wait(timeout=10) == 0
+    core = cli._core(cfg)
+    with closing(core.store):
+        timings = core.chief_launch(Caller.for_role("chief"))["timings_ms"]
+        assert timings["host_connect"] >= timings["process_to_listener"]
 
 
 def test_login_job_kickstart(instance, monkeypatch):
@@ -1161,7 +1165,7 @@ def test_login_job_kickstart(instance, monkeypatch):
 
 @pytest.mark.parametrize("bad_account", [True, False])
 def test_detached_auth_failure_ends_host(detached, instance, monkeypatch, bad_account):
-    _, home = instance
+    cfg, home = instance
     if bad_account:
         monkeypatch.setenv("TEST_ACCOUNT", '{"apiProvider":"other"}')
     else:
@@ -1177,6 +1181,11 @@ def test_detached_auth_failure_ends_host(detached, instance, monkeypatch, bad_ac
     assert host.wait(timeout=10) == 1
     assert not (home / chief_attach.SOCKET).exists()
     assert status()["text"] == reason
+    core = cli._core(cfg)
+    with closing(core.store):
+        timings = core.chief_launch(Caller.for_role("chief"))["timings_ms"]
+        assert "subscription_check" in timings
+        assert ("process_to_ready" in timings) is not bad_account
 
 
 @pytest.mark.parametrize("line", [
@@ -1276,3 +1285,66 @@ def test_host_rechecks_references_and_keeps_chat_usable(detached, instance, bina
     client.through("end")
     client.send("stop")
     assert host.wait(timeout=10) == 0
+
+
+@pytest.mark.parametrize("failed", ["version", "parents"])
+def test_host_can_chat_while_diagnostic_probes_are_pending_or_failed(instance, detached, monkeypatch, failed):
+    cfg, home = instance
+    # Hold each probe past ready without relying on wall-clock thresholds.
+    monkeypatch.setenv("FAILED_PROBE", failed)
+    monkeypatch.setitem(globals(), "HOST", [sys.executable, "-c", """
+import os, time
+from shape_manipulator import chief_launch, cli, config
+home = config.home()
+def probe(argv, **kwargs):
+    version = "--version" in argv
+    if "agents" in argv:
+        return "[]"
+    if version == (os.environ["FAILED_PROBE"] == "version"):
+        (home / "waiting").touch()
+        for _ in range(500):
+            if (home / "release").exists():
+                break
+            time.sleep(.02)
+        return "private probe failure"
+    return "2.1.347" if version else f"{os.getppid()} 1 launchd"
+chief_launch._probe = probe
+raise SystemExit(cli.main())
+""", "chief-host"])
+    assert not status()["running"]
+    start, _ = detached
+    sid = str(uuid4())
+    host, client = start("--resume", sid)
+    assert client.read("ready")["session"] == sid
+    wait_for((home / "waiting").exists)
+    core = cli._core(cfg)
+    try:
+        def boot():
+            return core.chief_launch(Caller.for_role("chief"))
+
+        assert "pending" in boot()["diagnostic_probes"]
+        client.send("message", text="Bash")
+        client.through("end")
+        (home / "release").touch()
+        wait_for(lambda: "timings_ms" in boot())
+        record = boot()
+        assert "unavailable" in record["diagnostic_probes"]
+        assert record["claude"]["version"] == ("unknown" if failed == "version" else "2.1.347")
+        assert record["parent_processes"] == ([] if failed == "parents" else ["launchd"])
+        assert "private probe failure" not in json.dumps(record)
+        ms = record["timings_ms"]
+        assert all(type(v) is float and v >= 0 for v in ms.values())
+        assert {"stopped_status", "process_to_listener", "listener_to_selection", "initial_replay",
+                "config", "session_check", "session_lock", "workspace", "scratch", "read_socket",
+                "diagnostics", "diagnostic_probes", "sdk_import", "tool_schemas", "runtime_wait",
+                "launch_config", "mcp_config", "history_pin", "claude_start", "subscription_check"} <= ms.keys()
+        assert ms["process_to_ready"] >= ms["selection_to_ready"] >= ms["claude_start"]
+        assert "publish" not in ms and "fetch" not in ms
+        client.send("message", text="Bash")
+        client.through("end")
+        client.send("stop")
+        assert host.wait(timeout=10) == 0
+        assert boot() == record
+    finally:
+        (home / "release").touch()
+        core.store.close()

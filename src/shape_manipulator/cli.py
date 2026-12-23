@@ -738,12 +738,13 @@ def cmd_chief(args: argparse.Namespace) -> int:
         return _interactive(launch.argv())
 
 
-def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[ChiefLaunch, config.Config]:
+def _prepare_chief(args: argparse.Namespace, stack: ExitStack, *, runtime=None) -> int | tuple[ChiefLaunch, config.Config]:
     from . import agents, chief_copy, chief_launch
     from .chief_timing import Timings
     from .dispatch import CommandError
 
-    timings = getattr(args, "_timings", None) or Timings()
+    hosted_timings = getattr(args, "_timings", None) if getattr(args, "serve", False) else None
+    timings = hosted_timings or Timings()
     with timings.measure("config"):
         cfg = config.load()
     hosted = args.command == "chief-host"
@@ -753,6 +754,10 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
     snapshot = None
     launch_id = None
     if not args.dry_run:
+        def record(error=None):
+            return chief_launch.record(cfg, instance_dir, session, allow_bash, snapshot, error, check,
+                                       hosted=hosted, timings=hosted_timings)
+
         check = chief_launch.SessionCheck("not_checked")
         if session.resume_arg is not None:
             workspace = chief_copy.launch_dir(instance_dir, allow_bash)
@@ -760,7 +765,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
             with timings.measure("session_check"):
                 check = chief_launch.session_check(session.id, cwd, session.resume_arg)
             if check.status == "running":
-                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check, hosted=hosted, timings=timings)
+                record()
                 if hosted:
                     return _failure(args, 1, "Chief conversation is already running")
                 where = "in another terminal" if check.interactive else "in the background"
@@ -782,7 +787,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
                     stack.enter_context(agents.locked(instance_dir, f"chief-{uid}"))
             except config.LockBusy:
                 check = chief_launch.SessionCheck("running", "sm")
-                chief_launch.record(cfg, instance_dir, session, allow_bash, None, None, check, hosted=hosted, timings=timings)
+                record()
                 return _failure(args, 1, "Chief conversation is already running")
         publishing = False
         preparation_error = None
@@ -800,8 +805,7 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
                     snapshot = chief_copy.refresh(cfg, instance_dir, timings=timings)
         except (CommandError, OSError, ValueError) as exc:
             preparation_error = exc
-        launch_id = chief_launch.record(cfg, instance_dir, session, allow_bash, snapshot,
-                                       preparation_error if publishing else None, check, hosted=hosted, timings=timings)
+        launch_id = record(preparation_error if publishing else None)
         if preparation_error:
             return _failure(args, 1, preparation_error, "Could not start chief: ", "Could not prepare chief memory or checkout")
         if snapshot and args.command == "chief":
@@ -813,6 +817,10 @@ def _prepare_chief(args: argparse.Namespace, stack: ExitStack) -> int | tuple[Ch
                 scratch = stack.enter_context(chief_copy.scratch(cfg, instance_dir, snapshot))
             with timings.measure("read_socket"):
                 endpoint = stack.enter_context(chief_config.listen(instance_dir))
+        if runtime is not None:
+            # The fingerprint and grants must be built against the actual SDK tool definitions.
+            with timings.measure("runtime_wait"):
+                runtime.result()
         with timings.measure("launch_config"):
             launch = chief_launch_config(cfg, instance_dir, allow_bash, snapshot, session=session,
                                          launch_id=launch_id, prepare_uploads=not args.dry_run,
