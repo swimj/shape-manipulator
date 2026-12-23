@@ -124,6 +124,7 @@ final class ChiefChat: ObservableObject {
         let type: Kind
         var `protocol`: Int?
         var continuedFrom: String?
+        var deliberateStop: Bool?
         var id: String?
         var plan: String?
         var session: String?
@@ -180,6 +181,7 @@ final class ChiefChat: ObservableObject {
         let stream: String?
         let if_detached: Bool?
         let owner: String?
+        let deliberate_stop: Bool?
     }
 
     // The cursor always describes the blocks alongside it, including a partially
@@ -232,6 +234,14 @@ final class ChiefChat: ObservableObject {
     @Published private(set) var noConversation = false
     private var startAfterStop = false
     private var visible = false
+    private var foreground = true
+    private var sleeping = false
+    @Published private var resuming = false
+    @Published private var pauseReason: String?
+    private var resumeAttempts = 0
+    private var readySince: ContinuousClock.Instant?
+    private var lastResumeError: String?
+    private var waitingForDetach = false
     private var opening = false  // One explicit navigation, never carried into a retry.
     private var blocked = false
     private var requestedCursor = false
@@ -352,6 +362,7 @@ final class ChiefChat: ObservableObject {
             return
         }
         visible = true
+        resetAttempts()
         ifDetached = false
         blocked = false
         if usingService {
@@ -364,8 +375,7 @@ final class ChiefChat: ObservableObject {
         connect(["--attach"])
     }
 
-    // Only explicitly choosing Chief or Discuss can authorize a resume. A launch,
-    // restored destination, path change or transport retry can only reattach.
+    // Explicit navigation and the in-chat controls can reclaim another device's session.
     func reattach() {
         visible = true
         if ready {
@@ -374,6 +384,7 @@ final class ChiefChat: ObservableObject {
         }
         guard !running || retry != nil || (lookup != nil && !opening && !attached) else { return }
         restoreTranscript()
+        resetAttempts()
         blocked = false
         ifDetached = false
         takenOver = false
@@ -390,28 +401,93 @@ final class ChiefChat: ObservableObject {
         }
     }
 
-    func activate() {
+    func activate(foreground: Bool = true) {
         visible = true
+        self.foreground = foreground
         guard !opening, !running || retry != nil else { return }
         restoreTranscript()
         automatic()
     }
 
+    func deactivate() {
+        foreground = false
+        // Keep a live conversation, but don't let a pending lookup or timer launch one.
+        if !ready && !stopping && !opening {
+            closeStream()
+            running = false
+        }
+    }
+
     func wake() {
-        guard visible else { return }
+        if sleeping {
+            // Sleep closed the stream. If still in the background, leave
+            // activation free to discover the host when we return.
+            sleeping = false
+            running = false
+            opening = false
+        }
         automatic()
     }
 
     func sleep() {
+        sleeping = true
         if stopping { detach() }
         else { closeStream() }
     }
 
     private func automatic() {
-        guard visible, !blocked, !takenOver, stoppedSession == nil, !stopping else { return }
+        guard visible, foreground, !sleeping, !blocked, !takenOver, stoppedSession == nil, !stopping else { return }
         opening = false
+        pauseReason = nil
         if usingService { openService(.automatic) }
         else { findConversation(automatic: true) }
+    }
+
+    private func resetAttempts() {
+        resumeAttempts = 0
+        lastResumeError = nil
+        pauseReason = nil
+        waitingForDetach = false
+        delay = 1
+    }
+
+    private func pause(_ reason: String, occupied: Bool = false) {
+        closeStream()
+        opening = false
+        running = false
+        takenOver = occupied
+        pauseReason = reason
+    }
+
+    private func occupied(draining: Bool) {
+        // On a transport switch the old SSH relay can briefly still own the socket.
+        if draining && !waitingForDetach {
+            waitingForDetach = true
+            retryLater()
+        } else {
+            pause("Another device has control.", occupied: true)
+        }
+    }
+
+    // Only the mini can distinguish Stop from expiry, upgrade or a crash.
+    // Never substitute a local session for the pair checked under the host lock.
+    private func shouldResume(_ status: Status) -> Bool {
+        noConversation = status.session == nil && (usingService || defaults.string(forKey: connection.chiefSessionKey) == nil)
+        guard !noConversation else { pause("No previous conversation"); return false }
+        guard status.deliberate_stop == false,
+              let id = status.session, UUID(uuidString: id) != nil,
+              let stream = status.stream, UUID(uuidString: stream) != nil else {
+            pause(status.deliberate_stop == true ? "Stopped" : "The mini can’t confirm why Chief stopped.")
+            return false
+        }
+        guard visible, foreground, !sleeping else { pause("Stopped"); return false }
+        guard resumeAttempts < 3 else {
+            blocked = true
+            pause(lastResumeError ?? "Chief couldn’t stay connected after three attempts.")
+            return false
+        }
+        resumeAttempts += 1
+        return true
     }
 
     private func discover(stream: String? = nil, fromStart: Bool = false) {
@@ -426,6 +502,7 @@ final class ChiefChat: ObservableObject {
     private func findConversation(automatic: Bool) {
         guard !usingService else { return }
         closeStream()
+        noConversation = false
         running = true
         lookup = Task {
             do {
@@ -442,14 +519,17 @@ final class ChiefChat: ObservableObject {
                     // A just-closed SSH relay can still be draining. Wait for it
                     // to detach instead of taking another client's conversation.
                     if automatic && status.attached != false {
-                        retryLater()
+                        occupied(draining: true)
+                    } else if automatic && status.if_detached != true {
+                        pause("Update sm on the mini for safe automatic connection.")
                     } else {
-                        ifDetached = automatic && status.if_detached == true
+                        ifDetached = automatic
                         discover(stream: status.stream)
                     }
                 } else if automatic {
-                    running = false
-                    noConversation = defaults.string(forKey: connection.chiefSessionKey) == nil && status.session == nil
+                    guard shouldResume(status), let id = status.session, let stream = status.stream else { return }
+                    ifDetached = true
+                    connect(["--attach", "--resume", id, "--stream", stream, "--if-detached"], resuming: id)
                 } else {
                     let saved = defaults.string(forKey: connection.chiefSessionKey)
                         .flatMap(UUID.init(uuidString:))
@@ -481,6 +561,7 @@ final class ChiefChat: ObservableObject {
     private func connect(_ arguments: [String], resuming id: String? = nil, handover: Bool = false) {
         guard !usingService else { return }
         closeStream()
+        resuming = id != nil
         requestedCursor = arguments.contains("--stream")
         noConversation = false
         do {
@@ -571,8 +652,10 @@ final class ChiefChat: ObservableObject {
             visible = wasVisible
             return
         }
+        if resuming, let failure = connectionFailure { lastResumeError = failure.detail }
         closeStream()
         opening = false
+        guard foreground, visible, !sleeping else { running = false; return }
         running = true
         retry = Task { [delay] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
@@ -582,6 +665,9 @@ final class ChiefChat: ObservableObject {
     }
 
     private func closeStream() {
+        if let readySince, readySince.duration(to: .now) >= .seconds(30) { resetAttempts() }
+        readySince = nil
+        resuming = false
         if pendingSave != nil { saveTranscript() }
         if let priorCursor {
             cursor = priorCursor
@@ -628,6 +714,7 @@ final class ChiefChat: ObservableObject {
     func detach() {
         connectionFailure = nil
         if stopping { stoppedSession = session }
+        sleeping = false
         closeStream()
         visible = false
         opening = false
@@ -673,9 +760,13 @@ final class ChiefChat: ObservableObject {
 
     private func line(_ text: String) {
         // Diagnostic text from older relays can include internal identifiers.
-        display.append(.notice, text.replacingOccurrences(
+        display.append(.notice, Self.publicText(text))
+    }
+
+    private static func publicText(_ text: String) -> String {
+        text.replacingOccurrences(
             of: #"(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b"#,
-            with: "[hidden]", options: .regularExpression))
+            with: "[hidden]", options: .regularExpression)
     }
 
     private func receive(_ event: Event, from ssh: Process, handover: Bool) -> Bool {
@@ -764,7 +855,6 @@ final class ChiefChat: ObservableObject {
             cursor.session = event.session ?? session
             busy = working
             caughtUp = true
-            delay = 1
             subscribed = available
         case .absent, .ended, .takenOver:
             if event.type == .ended, startAfterStop, outstanding?.action == .stop {
@@ -788,6 +878,10 @@ final class ChiefChat: ObservableObject {
                 }
                 return false
             }
+            if event.type == .absent, resuming, ifDetached, event.reason != "attached" {
+                retryLater()
+                return false
+            }
             if event.type == .absent, requestedCursor, event.stream == nil, event.reason == nil,
                !handover, !stopping {
                 // The host changed between status and reattach. Recheck ownership.
@@ -797,6 +891,14 @@ final class ChiefChat: ObservableObject {
             if event.type == .ended, upgrade, caughtUp, !stopping {
                 cursor.sawUpgradeEnd = true
                 saveTranscript()
+            }
+            // An upgrade can replace the mini between the end frame and discovery.
+            // Only a fresh status with an explicit false flag permits a launch.
+            if !stopping, event.type == .ended || event.type == .absent,
+               event.deliberateStop == false || (upgrade && event.deliberateStop == nil && caughtUp) {
+                if !upgrade { lastResumeError = event.text.map(Self.publicText) }
+                retryLater()
+                return false
             }
             // Only the host's final acknowledgement authorizes the fresh
             // launch. A takeover, lost relay or navigation cancels the request.
@@ -809,6 +911,7 @@ final class ChiefChat: ObservableObject {
                 return false
             }
             takenOver = event.type == .takenOver || event.reason == "attached"
+            if event.deliberateStop == true { pauseReason = "Stopped" }
             // Keep the service takeover notice out of a partially streamed reply.
             if !upgrade, !(usingService && takenOver), let text = event.text { line(text) }
             return false
@@ -870,6 +973,9 @@ final class ChiefChat: ObservableObject {
             if event.seq == nil && !resetting {
                 if !usingService, !attached, requestedCursor, !handover, event.text == "Invalid chief host session cursor." {
                     discover(fromStart: true)
+                } else if resuming && ifDetached && event.text?.hasPrefix("Incompatible chief host protocol") != true {
+                    lastResumeError = Self.publicText(event.text ?? "Chief host error.")
+                    retryLater()
                 } else {
                     detach()
                     line(event.text ?? "Chief host error.")
@@ -895,11 +1001,31 @@ final class ChiefChat: ObservableObject {
         }
         if let replacement {
             if transcript.hasMessages, !replacement.hasMessages, !subscribed || loadingHistory { return true }
+            // Idle expiry can lose the entire live stream. Match the old reading
+            // position against redacted history, never splice a stale prefix into it.
+            if let id = transcript.readingBlock, replacement.readingBlock == nil,
+               let session, session == priorCursor?.session, cursor.stream != priorCursor?.stream,
+               let anchor = transcript.blocks.first(where: { $0.id == id }), anchor.kind != .notice {
+                if let match = replacement.blocks.last(where: {
+                    $0.kind == anchor.kind && $0.text == anchor.text && $0.tools == anchor.tools
+                }) {
+                    replacement.readingBlock = match.id
+                } else if hasEarlier && subscribed && replacement.blocks.count < transcript.blocks.count {
+                    loadEarlier(passive: true)
+                    return true
+                }
+            }
             transcript = replacement
             self.replacement = nil
             priorCursor = nil
         }
-        if subscribed && !stopping && !ready { ready = true }
+        if subscribed && !stopping && !ready {
+            ready = true
+            readySince = .now
+            waitingForDetach = false
+            resuming = false
+            delay = 1
+        }
         saveTranscript(streaming: event.type == .text || event.type == .tool)
         return true
     }
@@ -1018,18 +1144,23 @@ final class ChiefChat: ObservableObject {
         else { send(Request(type: "interrupt")) }
     }
 
+    var composerHint: String {
+        if let serviceProblem { return serviceProblem }
+        if running { return stateLabel }
+        if takenOver { return "Choose Take over to send from this Mac." }
+        if noConversation { return "Start a new conversation to send your draft." }
+        return "Choose Resume to continue this conversation."
+    }
+
     var stateLabel: String {
         if serviceProblem != nil { return "Chief chat unavailable" }
         if stopping { return "Stopping…" }
         if noConversation { return "No previous conversation" }
         if !running {
-            if takenOver {
-                return usingService ? "The phone or another device has control. Open Chief (⌘1) to take it back."
-                    : "Connected elsewhere"
-            }
-            return stoppedSession == nil ? "Open Chief (⌘1) to resume" : "Stopped · Open Chief (⌘1) to resume"
+            if takenOver { return "Another device has control." }
+            return pauseReason ?? "Stopped"
         }
-        if !ready { return "Connecting…" }
+        if !ready { return resuming || (retry != nil && resumeAttempts > 0) ? "Resuming…" : "Connecting…" }
         if deliveryProblem != nil && outstanding != nil { return "Check delivery" }
         if uploading || (outstanding?.action == .message && !attachments.isEmpty) { return "Uploading…" }
         if outstanding?.action == .message { return "Sending…" }
@@ -1090,12 +1221,14 @@ extension ChiefChat {
                     status = found
                     connectionFailure = nil
                     MiniContact.shared.record(connection, reached: true)
-                    if !found.running && (intent == .automatic || found.session == nil) {
-                        running = false
-                        opening = false
-                        lookup = nil
-                        noConversation = found.session == nil
-                        return
+                    if !found.running {
+                        if intent == .automatic && !shouldResume(found) { return }
+                        guard found.session != nil else {
+                            noConversation = true
+                            pause("No previous conversation")
+                            return
+                        }
+                        resuming = true
                     }
                 }
                 requestedCursor = !fromStart && status?.running == true && status?.stream == cursor.stream
@@ -1111,7 +1244,7 @@ extension ChiefChat {
                 if case ChatFailure.cursor = error, requestedCursor, !attached {
                     openService(.automatic, fromStart: true)
                 } else if case ChatFailure.occupied = error, status?.owner == "mac" {
-                    retryLater() // SSH may still be draining on a connection switch.
+                    occupied(draining: true)
                 } else {
                     serviceFailed(error, link)
                 }
@@ -1135,8 +1268,7 @@ extension ChiefChat {
         guard channel === link, !lostAccess(error, link) else { return }
         switch error {
         case ChatFailure.occupied:
-            detach()
-            takenOver = true
+            occupied(draining: false)
         case ChatFailure.changed, ChatFailure.lease:
             retryLater()
         case ChatFailure.host:
@@ -1532,7 +1664,7 @@ private struct ChiefComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !chat.ready {
-                Text("Sending is unavailable until the chief is ready.").font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: chat.composerHint).font(.caption).foregroundStyle(.secondary)
             }
             if !chat.attachments.isEmpty {
                 ChiefAttachmentStrip(chat: chat)
@@ -1610,6 +1742,7 @@ struct WorkspacePanes<Content: View>: View {
 }
 
 struct ChiefView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var sshContact = MiniContact.ssh
     @ObservedObject private var serviceContact = MiniContact.shared
     @ViewState private var height: CGFloat = .infinity
@@ -1622,18 +1755,18 @@ struct ChiefView: View {
         VStack(spacing: 10) {
             HStack {
                 if close != nil { Text("Chief").font(.headline) }
-                if chat.ready && chat.busy { ProgressView().controlSize(.small) }
+                if !reduceMotion && chat.running && !chat.stopping && (!chat.ready || chat.busy) {
+                    ProgressView().controlSize(.small)
+                }
                 VStack(alignment: .leading, spacing: 2) {
-                    if chat.ready || !chat.running || chat.stopping || chat.lastUpdated == nil {
-                        Text(chat.stateLabel).foregroundStyle(.secondary)
-                    }
+                    Text(verbatim: chat.stateLabel).foregroundStyle(.secondary)
                     if !chat.ready, let updated = chat.lastUpdated {
                         ReadStatus(updated: updated, unreachable: close == nil && contact.unreachable.contains(chat.connection),
                                    failure: chat.connectionFailure)
                     }
                     if let failure = chat.connectionFailure {
                         ReadProblem(failure: failure, saved: chat.lastUpdated != nil)
-                        if chat.lastUpdated == nil { Button("Retry") { chat.wake() } }
+                        if chat.running { Button("Retry") { chat.wake() } }
                     }
                 }
                 Spacer()
@@ -1645,6 +1778,8 @@ struct ChiefView: View {
                 } else if chat.noConversation {
                     Button("Start a new conversation") { chat.startNewConversation() }
                         .disabled(chat.outstanding != nil)
+                } else {
+                    Button(chat.takenOver ? "Take over" : "Resume") { chat.reattach() }
                 }
                 if chat.serviceProblem == nil && !chat.takenOver && !chat.noConversation {
                     Menu {
@@ -1706,7 +1841,10 @@ struct ChiefView: View {
                 ChiefComposer(chat: chat, heightLimit: height * (approving ? 0.2 : 0.4))
             }
         }.padding(.horizontal).padding(.vertical, 10)
-        .onAppear { chat.activate() }
+        .onAppear { chat.activate(foreground: NSApp.isActive) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            chat.deactivate()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             chat.activate()
         }

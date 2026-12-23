@@ -872,7 +872,6 @@ private struct Overview: View {
     }
 
     private func returnToPrimary() {
-        // Esc and Back restore the previous view without authorizing a host resume.
         let primary = workspace[connection].primary
         workspace[connection].show(primary)
     }
@@ -880,7 +879,6 @@ private struct Overview: View {
     private func show(_ destination: Destination) {
         guard !instance.isEmpty else { return }
         workspace[connection].show(destination)
-        // Restoring the Work pane never authorizes a host resume.
         if destination == .chief { chiefs.chat(for: connection).reattach() }
     }
 
@@ -951,13 +949,9 @@ private struct Overview: View {
     private var viewPicker: some ToolbarContent {
         ToolbarItem(placement: .automatic) {
             if view.isPrimary {
-                Picker("View", selection: Binding(get: { view }, set: show)) {
-                    Text("Chief").tag(Destination.chief)
-                    Text("Work").tag(Destination.work)
-                    Text("Inbox").tag(Destination.inbox)
-                }
-                .labelsHidden().pickerStyle(.segmented).fixedSize().help("Chief (⌘1), Work (⌘2) or Inbox (⌘3)")
-                .disabled(instance.isEmpty)
+                PrimaryPicker(selection: view, show: show)
+                    .fixedSize().help("Chief (⌘1), Work (⌘2) or Inbox (⌘3)")
+                    .disabled(instance.isEmpty)
             } else {
                 Button { returnToPrimary() } label: {
                     Label(view.rawValue, systemImage: "chevron.left").labelStyle(.titleAndIcon)
@@ -2773,5 +2767,35 @@ private struct DiffText: View {
             result.append(span)
         }
         return result
+    }
+}
+
+// SwiftUI Picker only reports changes. The native control sends its action
+// even when Justin clicks the selected Chief segment again.
+private struct PrimaryPicker: NSViewRepresentable {
+    private static let choices: [Destination] = [.chief, .work, .inbox]
+    @Environment(\.isEnabled) var enabled
+    let selection: Destination
+    let show: (Destination) -> Void
+
+    final class Coordinator: NSObject {
+        var show: ((Destination) -> Void)?
+        @objc func selectSegment(_ sender: NSSegmentedControl) {
+            guard choices.indices.contains(sender.selectedSegment) else { return }
+            show?(choices[sender.selectedSegment])
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        NSSegmentedControl(labels: Self.choices.map(\.rawValue), trackingMode: .selectOne,
+                           target: context.coordinator, action: #selector(Coordinator.selectSegment))
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.show = show
+        control.selectedSegment = Self.choices.firstIndex(of: selection) ?? -1
+        control.isEnabled = enabled
     }
 }

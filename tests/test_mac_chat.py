@@ -48,6 +48,9 @@ async def app(scope, receive, send):
     replay = headers.get(b"x-sm-replay") == b"1"
     with open("requests", "a") as log:
         print(op, "lookup" if replay else "request", file=log)
+    if op == "attach" and Path("unavailable").exists():
+        return await Response(b'{"error":"host_unavailable"}', status_code=503,
+                              media_type="application/json")(scope, receive, send)
     if op == "attach":
         async def stream(message):
             if (message["type"] == "http.response.body" and Path("drop").exists()
@@ -175,6 +178,24 @@ raise SystemExit(cli.main())
             send()
             wait("stopped")
             assert host.wait(timeout=10) == 0
+            end = home / wire.LAST_END
+            record = json.loads(end.read_bytes())
+            assert record["deliberate_stop"]
+            count = requests.read_text().count("attach request")
+            send()
+            wait("legacy")
+            del record["deliberate_stop"]
+            end.write_bytes(wire.encode(record))
+            send()
+            wait("failures")
+            assert requests.read_text().count("attach request") == count
+            end.write_bytes(wire.encode({**record, "deliberate_stop": False}))
+            (tmp_path / "unavailable").touch()
+            send()
+            wait("manual")
+            assert requests.read_text().count("attach request") == count + 3
+            (tmp_path / "unavailable").unlink()
+            end.write_bytes(wire.encode({**record, "deliberate_stop": True}))
             # Fake Claude doesn't write a transcript. Supply the resume boundary.
             cwd = str(home.resolve() / "chief-code")
             path = tmp_path / "config/projects" / re.sub(r"[^a-zA-Z0-9]", "-", cwd) / f"{sid}.jsonl"
@@ -193,7 +214,6 @@ raise SystemExit(cli.main())
             assert wire.query(home, "upgrade", sm_version="new")["reason"] == "upgrade"
             assert host.wait(timeout=10) == 0
             wait("upgrade")
-            send()
             host = serve(mini)
             wait("restart")
             assert host.wait(timeout=10) == 0
