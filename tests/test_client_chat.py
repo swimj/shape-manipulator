@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -459,6 +460,61 @@ def test_public_frames_redact_split_values_and_ignore_private_fields(mini):
     assert bridge.public({"type": "permission", "text": "cat /private/data", "input": "secret",
                           "reason": "Read /tmp/key", "result": "hidden"}) == {
         "type": "permission", "text": "cat [local path]", "reason": "Read [local path]"}
+    mac = client_chat.Chat(client_store.ClientStore(), b"", "demo", mac=True)
+    mac.cfg = cfg
+    prompt = mac.public({"type": "permission", "text": "cat /private/data " + cfg.tokens["chief"],
+                         "reason": "Read /tmp/key Bearer hidden", "input": "secret", "result": "hidden"})
+    assert prompt == {"type": "permission", "text": "cat /private/data [redacted]",
+                      "reason": "Read /tmp/key Bearer [redacted]"}
+
+
+def test_mac_receipts_block_late_requests_without_text_or_file_bytes(mini, tmp_path, binary):
+    host = serve(mini)
+    store = client_store.ClientStore()
+    with running(tmp_path) as client:
+        auth, device = grant(client, "Mac")
+        assert client.get("projects", headers=auth).json()["mac_chat"]
+        assert client.get(CHAT, headers={**auth, "X-Sm-Mini": "wrong"}).json() == {"error": "different_mini"}
+        mac = {**auth, "X-Sm-Mini": store.mini_id}
+        replay = {**mac, "X-Sm-Replay": "1"}
+        assert client.post(ATTACH, headers=replay, json={"mode": "start"}).status_code == 400
+        with attach(client, mac, "start") as chat:
+            sid = chat.through("ready")[-1]["session"]
+            text = "private input"
+            content = b"private contents"
+            files = [{"name": "data", "size": len(content)}]
+            missing = {"error": "request_not_received"}
+            for action, fields in [
+                ("message", {"text": text}), ("message", {"text": text, "files": files}),
+                ("permission", {"id": str(uuid4()), "allow": True}), ("interrupt", {}), ("stop", {}),
+            ]:
+                url = CHAT + "/" + action
+                request = {**chat.control, "request_id": str(uuid4()), **fields}
+                receipt = {k: v for k, v in request.items() if k not in ("lease", "text")}
+                if action == "message":
+                    receipt["text_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+                if "files" in fields:
+                    receipt["sha256"] = hashlib.sha256(content).hexdigest()
+                assert client.post(url, headers=mac, json=receipt).status_code == 400
+                assert client.post(url, headers={**mac, "X-Sm-Replay": "0"}, json=request).status_code == 400
+                assert client.post(url, headers=replay, json=receipt).json() == missing
+                if "files" in fields:
+                    upload = {**mac, "Content-Type": "application/octet-stream"}
+                    assert client.post(url, headers=upload, content=wire.encode(request) + content).json() == missing
+                    mismatch = {**receipt, "sha256": "0" * 64}
+                    assert client.post(url, headers=replay, json=mismatch).json() == {"error": "request_conflict"}
+                else:
+                    assert client.post(url, headers=mac, json=request).json() == missing
+            assert not list(chief_reads.session_uploads(sid).iterdir())
+            assert not binary.with_name("answer").exists()
+            url = CHAT + "/stop"
+            stop = {**chat.control, "request_id": "stop"}
+            assert client.post(url, headers=mac, json=stop).json() == DELIVERED
+            assert chat.read("ended")["session"] == sid
+        assert host.wait(timeout=8) == 0
+        assert client.post(url, headers=replay, json=stop).json() == DELIVERED
+        assert store.set_chat(device, False)
+        assert client.post(url, headers=replay, json=stop).status_code == 403
 
 
 def test_stalled_attachment_does_not_block_host_or_http(mini, monkeypatch):
