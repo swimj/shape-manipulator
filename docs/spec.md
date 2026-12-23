@@ -4158,6 +4158,48 @@ names without those paths or inline image bytes. The hourly `sm record-chief`
 job removes sm's upload copies after 30 days, including for stopped conversations
 recorded by this instance. It leaves terminal uploads and Claude transcripts alone.
 
+On a cold start, open the listener before importing the Claude SDK. Once
+the conversation is selected, load the SDK and register the cached tool
+schemas on a worker while checking the session and preparing the workspace.
+Join the worker before constructing the launch fingerprint or grants. Claude
+resolves allowed directories at startup. Publish the fetched base and pin
+the shell checkout to that commit before launch, even for a text-only
+conversation. Keep the history boundary ahead of Claude startup and require
+the subscription check before ready.
+
+The private `chief_launch` record for `chief-host --serve` includes
+`timings_ms`. Measure monotonic elapsed milliseconds with fixed step names.
+Omit steps that did not run. Keep these values out of chat frames, events
+and the fingerprint. Durations overlap and include the following intervals.
+
+- `process_to_listener` starts at sm CLI module entry and includes `host_import`.
+  `listener_to_selection` includes waiting for a client on a manual start.
+  `initial_replay` measures the first pre-ready attachment through queuing
+  `caught_up`. `history_pin` covers opening a resume transcript. Clients request
+  actual history pages separately. `selection_to_ready` and `process_to_ready`
+  end when the authenticated SDK client becomes available.
+- `config`, `session_check`, `session_lock`, `workspace`, `publish` (including
+  `fetch`), `diagnostics`, `scratch`, `read_socket`, `launch_config` and
+  `mcp_config` time preparation. `sdk_import` and `tool_schemas` run alongside it.
+  `runtime_wait` measures the remaining wait for both. `claude_start` covers SDK
+  initialization and `subscription_check` covers reading and validating the account.
+- For context, the instance keeps just the latest stopped status and successful
+  kickstart connection intervals in private, atomically replaced files.
+  `stopped_status` covers the local status query ending within 15 seconds
+  before process entry. For device status, `service_access` covers chat
+  authorization and project lookup. Concurrent clients can replace this sample.
+  `host_connect` covers a relay or service connection spanning process entry,
+  including launchd and socket retries. These samples cannot select a session,
+  authorize access or affect restarts. They exclude client network latency.
+
+Start the bounded Claude version and parent-process probes in the background
+when recording the launch. The hook gets its launch ID immediately. Until
+finalization, `diagnostic_probes` marks these details pending or unavailable.
+At ready, or on a failed attempt with a launch record, finish the probes
+and save their sanitized results, availability and timings once off the SDK
+event loop. Probe or storage failure leaves chat usable. A crash can leave
+a partial record. Keep the launch settings and checkout evidence unchanged.
+
 The host fingerprints the launch it gives the SDK. The fingerprint includes the sm,
 rendered guidance and chief tool versions, model, effort, starting permission mode, agent definitions,
 allowed tools, hooks, permissions, attachment grants, shell sandbox, MCP endpoint,
