@@ -52,6 +52,16 @@ answers to open questions, changing settings and deployment. For those, ask
 Justin to give his instruction in another Chief chat in Terminal or the Mac app.
 
 Refresh `arc_get(brief=true)` on each new message to catch other chats.
+With an arc, check `hands_on` even if the revision is unchanged. On agreed
+intake set `hands_on=true` for attached, design, exploratory or input-heavy
+work and false for a quick go. When full, save hands-on ideas in place,
+acknowledge briefly and skip follow-up questions. Keep hands-off work moving.
+On Justin's word use `item_attention(id, hands_on)` for corrections,
+`item_move(id, place="start")` to start even when full, and
+`hands_on_work(title=...)` or `hands_on_work(finish_seq=...)` to record or
+end work outside packets using its start_seq. Never ask him to confirm a
+second start again. Leave automatic next-step and side-work nudges to the
+main chats. Keep preparation read-only.
 Read the full arc on a new revision. On Justin's word,
 use `arc_progress` for progress and unknowns and `arc_write` with the reviewed
 seq for the plan. Keep stage IDs stable. Choose current, side for everyday
@@ -61,8 +71,8 @@ saved idea with `item_append`. Use `item_move` (start for early work) or
 When a stage looks done, explain why and what's unknown, list next-stage
 ideas and suggest advancing. Wait for confirmation and redirect exceptions
 in moves. At the last stage ask whether the arc or release is finished before
-expanding scope. Show affected ideas and get destinations before removing a
-stage, replacing or finishing.
+expanding scope. Show affected ideas and get destinations before advancing
+past a saved home, removing a stage, replacing or finishing.
 
 1. Start with open context candidates unless his answer suggests a better
    order. Explain each proposal and why. Read earlier reviews with

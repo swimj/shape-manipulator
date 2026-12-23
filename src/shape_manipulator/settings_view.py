@@ -13,6 +13,8 @@ CHIEF = "Hosted Chief reloads automatically after the turn and pending approvals
 CHIEF_LAUNCH = CHIEF + " Terminal chiefs pick up changes at launch or resume."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 SHAPER_RULES = {
+    "policy.max_hands_on": ("With an arc, pace new hands-on work immediately. "
+                            "Enter a positive whole number or none for no limit."),
     "policy.max_pending_proposals": ("Enter a positive whole number or none for no limit. "
                                      "Applies to the next proposal. Waiting packets stay in place."),
     "policy.build_bias_hours": "Whole hours, 0 or more. Applies on the next shaping pass.",
@@ -240,6 +242,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
             "The shaper turns intake into proposals. It reads the rules at each check or run.",
             *role_rows("shaper", "Shaper"),
             row("policy.max_pending_proposals", "Proposal limit"),
+            row("policy.max_hands_on", "Hands-on limit"),
             row("policy.build_bias_hours", "Build bias (hours)"),
             row("policy.shape_on_request", "Check after writes", choices=["true", "false"]),
             row("policy.shaper_quiet_minutes", "Intake age before shaping (minutes)"),

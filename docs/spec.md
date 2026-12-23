@@ -721,12 +721,12 @@ Each packet also has a **handle**, a short lowercase name people use for it (`k7
 
 | Ledger | Kinds | Written by |
 | --- | --- | --- |
-| arc | arc_changed, arc_progressed | Chief on Justin's word for the plan, independently for short progress and unknowns. Syncs act on his word after preparation |
+| arc | arc_changed, arc_progressed, hands_on_started, hands_on_finished | Chief on Justin's word for the plan, independently for short progress and unknowns. Syncs act on his word after preparation |
 | sync | sync_scheduled, sync_held, sync_skipped, sync_due | chief or sync for an appointment or held outcome, chief for a skip, `system:clock` when the appointment comes due |
 | candidate | candidate_added, candidate_edited, candidate_reviewed, candidate_merged | chief for notes and edits, on Justin's word for reviews and merges. Syncs act on his word |
 | inbox | handin_received, handin_dismissed, handin_referenced, handin_pin_changed | `outside:handoff`, `implementer:<run id>` or `harvester:<run id>` on submission, chief on Justin's word for review and pin changes, `human:app` for dismissal |
 | research | research_thread_opened, research_thread_mcp_changed, research_thread_finished, research_thread_closed, research_asked, research_started, research_reported, research_finished | chief or CLI opens and closes interactive threads and changes their personal MCP and app browser grants. The worker or recovery records the first turn’s outcome. For background research the chief asks, sm claims and finishes, and the assigned researcher submits the report. |
-| intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
+| intake | item_added, item_moved, item_appended, item_labels_changed, item_dropped | shaper for attention on open items, chief (including follow-ups from a resolved tension), sync on Justin's word or `human:app` for hand-in acceptance |
 | shaping | packet_proposed, packet_revised, packet_revised_after_go, packet_reproposed_after_go, packet_amended, run_reply_deferred, guidance_added, guidance_edited, guidance_withdrawn, run_steer_requested, tension_opened, tension_resolved, item_held, item_revisit_due, item_subsumed, item_completed | shaper and chief (only the chief resolves blocked-run tensions), sync for holds, `system:clock` for elapsed deadlines, `system:holds` for resolved prerequisites, `system:upgrade` for dating undated holds |
 | decision | packet_go, packet_no_go, packet_discuss, packet_deferred, packet_undeferred, packet_dismissed, packet_reprioritized, packet_routed | chief on Justin's word, or `human:app` on confirmation (discuss and routing are chief-only) |
 | dispatch | packet_queued, run_started, run_resumed, run_joined, kickoff_guidance_status, run_steering_opened, run_steering_closed, run_steer_sending, run_steer_result, pr_opened, pr_merge_blocked, pr_conflict_changed, pr_branch_created, pr_checks_changed, pr_check_fix_requested, pr_check_fix_progress, pr_check_fix_sending, pr_check_fix_delivered, pr_check_fix_cancelled, pr_check_fix_finished, pr_feedback_requested, pr_feedback_progress, pr_feedback_delivered, pr_feedback_finished, pr_rebase_requested, pr_restack_pending, pr_restacked, pr_restack_commented, pr_restack_authorized, run_blocked, run_failed, packet_abandoned, worktree_snapshot, worktree_removed, worktree_cleanup_failed, worktree_restored | `system:worktrees`, dispatcher, `sm attach` (run_joined, worktree_restored), harvester (pr_opened, pr_merge_blocked, pr_conflict_changed and run_failed), chief for PR feedback, chief, `human:app` or harvester for rebase requests, dispatcher and harvester for restacks and check fixes, shaper for a resolved closed-parent question, `sm merge-stack` for requested restacks, `sm link` (pr_opened), shaper (packet_abandoned) |
@@ -744,13 +744,14 @@ The projector applies each event to the index tables in the same transaction as 
 
 - **context_candidates** stores the target, proposed change, evidence, state, latest review time and note, merge destination and creation and update sequences. Each piece of evidence pairs the reason with what prompted it and its source references.
 - **chief_sync** holds the instance's next UTC appointment, whether the clock has recorded it as due, and the time of the last held sync. It is empty until the first schedule or outcome.
-- **project_arc** holds at most one row with the active plan, including its ID, ordered stages, current stage, progress and unknowns. Its revision is the sequence of the last change to the plan or saved inventory.
-- **items:** id, text, additions, refs, labels, state (open, saved, held, in_packet, subsumed, dropped), arc_id, place, save_on_return, activated_seq, packet_id, subsumed_by, note, last_partial_merge_seq, split_completed_seq, revisit_at, revisit_kind, revisit_due_seq, created_seq, updated_seq.
+- **project_arc** holds at most one row with the active plan, including its ID, ordered stages, current stage, progress and unknowns. Its revision is the sequence of the last change to the plan or saved inventory. It tracks the latest hands-on opening and the start and count of consecutive side merges separately.
+- **hands_on_sessions** stores each open non-packet session by starting sequence and title.
+- **items:** id, text, additions, refs, labels, state (open, saved, held, in_packet, subsumed, dropped), arc_id, place, hands_on, start_now, save_on_return, activated_seq, packet_id, subsumed_by, note, last_partial_merge_seq, split_completed_seq, revisit_at, revisit_kind, revisit_due_seq, created_seq, updated_seq.
 - **hold_prerequisites** stores the current hold's links in order, each with a target kind (item or packet) and canonical ID. A new disposition replaces the links.
 - **item_packets** records each item and packet pair, the proposal or revision sequence that linked them (`created_seq`), the `partial` flag and an optional `retired_seq` when later work replaced the link. The packet supplies its current state.
 - **research_questions** holds the question, refs, selected agent, run assignment, state, report and stop reason. It holds only the digest of the active credential.
 - **handins** holds each submitted summary, body, source label, refs, labels and creation sequence. The creation sequence links to the receipt's optional attachment metadata or originating packet and run. A pending row becomes accepted with its item ID, dismissed with its reason or a reference with an optional note. Each row tracks its pin, citing context revisions, attachment deadline and the sequence that set it.
-- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
+- **packets:** id, handle, title, size (S, M, L), body_md, item_ids, optional supersedes (abandoned packet id), optional builds_on (parent packet id), state (see lifecycle), execution, hands_on, route (default, a configured name, or pinned), implementer (explicit model and/or reasoning effort), merge_policy, run_id, model, reasoning_effort, service_tier (effective run settings), harness, worktree, thread_id, awaiting_turn, steer_turn_id, joined, question, stop_reason, base_branch, base_commit (current inherited commit of a stacked checkout), start_commit (original checkout), context_version (original kickoff), owned_branch, owned_remote (hash of its push destination), restack_job (pinned inputs and progress for rebase, feedback or check fix), check_fix (observed head, failures, pending checks, consecutive attempts, last diagnosis and attention), restack_note, restack_attention, feedback_outcome, feedback_reply, feedback_question (unresolved decision or failure), branch, pr_url, pr_state, pr_conflicting, pr_head (head SHA at PR discovery or after a verified push), created_seq, revised_seq, revision_kept_go, approved_seq, urgent, queue_seq, updated_seq. `revised_seq` records the latest brief revision and `revision_kept_go` marks a revision that retained approval. The projector records the sequence of `packet_go` in `approved_seq`, or the sequence of `packet_cleared` when a fast-lane packet's conditional go takes effect. `queue_seq` overrides that sequence for dispatch ordering.
 - **tensions:** id, title, body, item_ids, optional packet_id and blocked event sequence, optional suggested_reply, state (open, resolved), resolution.
 - **packet_amendments:** ordered replies on a packet, each tied to one stop, one resolved tension, and one continuation run. Each stores Justin's answer and the complete message for the agent.
 - **restack_comments** holds the PR URL and comment for each rebase sm performed until GitHub delivery is acknowledged. Harvest retries outstanding comments even after merge. A verified outside rebase has no comment.
@@ -809,7 +810,7 @@ Use `place` on `intake_add` and `handin_accept`.
 
 - `current` resolves to the current stage ID. This is the default with an
   active arc, including app acceptance, tension follow-ups, local lesson
-  intake and fast-track. `side` is for everyday fixes. Both use normal shaping.
+  intake and fast-track. `side` is for everyday fixes. Both follow hands-on pacing.
 - A later stage ID or `after` (beyond the arc) gives the item state `saved`.
   It has no deadline. It is absent from open intake, questions, ordinary
   shaping events, age checks, reminders and the Mac Backlog. Neither a daily
@@ -832,6 +833,45 @@ A whole merge or dismissal, split completion, subsumption or drop ends the
 fallback. A saved idea remains unresolved for [waits](#intake-holds).
 Only a drop or the usual work outcomes resolve those waits early.
 
+#### Hands-on work
+
+Only with an arc, judge how much of Justin's attention an idea needs.
+Attached work, design, exploration and substantial input count as hands-on.
+Work needing only a quick go is hands-off, regardless of size. Never track
+time or infer availability. Use `hands_on` on capture. The attached label
+implies true. The shaper can classify open intake with `item_attention`.
+The Chief can also correct saved ideas. Apply the judgment in an
+`item_added` or `item_moved` event with the resolved place and disposition.
+
+`arc_get` (both views), status and shaping context include `hands_on` with
+the live limit, active work, pending proposals and `may_propose`. Count
+attached packets and hand-offs marked for substantial input from go through
+approved, queued, running, blocked, PR open and merge blocked. A recovery
+counts again. Proposed and discuss packets reserve places. Deferred, failed
+and finished packets take none. Leave existing packets alone on upgrade or
+limit changes. On Justin's word record each non-packet session by title
+and finish it by starting sequence. Finishing the arc clears these sessions.
+
+At capacity, save new hands-on ideas quietly with the same home, even current
+or side. Acknowledge briefly. No proposal, tension, date, wake or question,
+even on a requested pass. Recheck at proposal, when adding hands-on scope to a hand-off and before
+opening a new intake question under the write lock. Leave
+existing work and the general proposal cap intact. Only independent hands-off
+work with a reason can come forward early without Justin asking. He can
+start any open or saved idea via `item_move(place="start")`. Make it eligible
+immediately and exempt that attempt from pacing until proposed. Accept go
+and the fast lane as usual without an extra confirmation. Dispatch, lanes
+and order are independent of pacing.
+
+When space opens, leave saved work in place. Reserve a `suggest_next` cue
+on the next user prompt across Terminal and hosted Chief chats. Include
+current stage evidence, a saved current idea when available and any failure
+behind the opening. Mention failed attached work if it may still need him.
+Suggest one step from the arc. After three consecutive merges entirely from
+side work while current intake waits, include the count and a waiting idea
+once per streak. The Chief mentions the evidence only if the arc seems to
+be losing ground. A non-side merge or plan edit resets the streak.
+
 #### Moving on
 
 When the stage looks done, explain the evidence, identify open unknowns,
@@ -840,13 +880,13 @@ confirmation. At the last stage, ask Justin whether the arc or the release
 it serves is finished. Keep further scope out unless he agrees.
 
 In the same transaction as the plan event, append an `item_moved` for each
-affected idea. Release arriving ideas to open intake, redirecting any he
+affected idea. Release arriving ideas to open intake subject to hands-on pacing, redirecting any he
 keeps back via `moves` from item ID to later stage or `after`. Record
 `activated_seq` when a saved item opens, including early starts. It becomes
 eligible immediately and wakes once after run spacing even if an earlier
 pass covered its capture. Leave other stages and holds alone.
 
-Before deleting a stage, reordering a home behind the current stage, finishing
+Before advancing past a saved home, deleting a stage, reordering a home behind the current stage, finishing
 or replacing the arc, show the displaced ideas including active early attempts.
 Justin chooses where each goes. Record agreed drops with a reason first.
 Require explicit `moves` for every displaced home, even if a replacement
@@ -2263,7 +2303,11 @@ It runs in the main chief on text and attachment prompts. It reads one local SQL
 snapshot, with no model call, network request, hold observation or shared status
 cursor change. Reserve a short line for the active arc on every prompt,
 including fresh and resumed sessions and live terminals. Include the revision,
-goal, current stage, progress and unknowns. Refresh details with `arc_get`.
+goal, current stage, progress, unknowns and hands-on capacity. Refresh details with `arc_get`.
+The prompt transaction reserves [hands-on cues](#hands-on-work) in
+`chief_arc_notices`, independently of status, sync preparation and replay.
+Only the claiming chat retries undelivered output until its transcript receipt.
+Seed these positions at upgrade so old completions stay quiet.
 Report a finish once on the action checkpoint. With no active arc an empty
 selection adds nothing. Hook errors, lock contention and
 timeouts leave the prompt free to proceed and the gap eligible for retry.
@@ -2486,17 +2530,19 @@ or restart repeat from the last completed checkpoint or zero if unknown.
 | `research_ask(question, refs?, agent?)` | chief | Queue Justin’s question with the named or default agent and return its ID and agent |
 | `research_get(id, after?)` | chief | Read the full question and report, agent, run state and stop reason |
 | `research_report(id, findings, sources, open_points, wiki_worthy)` | background research only | Submit the bounded report for the active assignment |
-| `arc_get(brief?, after?)` | chief, shaper, sync | Read the plan, revision and saved previews with their homes and states. Use `brief=true` for just the short view and revision |
+| `arc_get(brief?, after?)` | chief, shaper, sync | Read the plan, revision and saved previews with their homes and states. Both views include hands-on work. Use `brief=true` to omit scope and saved previews |
 | `arc_write(action, seq?, plan?, moves?)` | chief, sync | Create, edit, advance, replace or finish on Justin's explicit word under the [arc rules](#project-arc) |
 | `arc_progress(seq, progress, unknowns)` | chief, sync | Update the short evidence and unknowns at the reviewed revision |
+| `hands_on_work(title?, finish_seq?)` | chief, sync | On Justin's word start a named session or finish one by its starting sequence |
+| `item_attention(id, hands_on)` | chief, sync, shaper | Classify open intake and apply arc pacing. Chief and sync can correct saved ideas |
 | `item_append(id, text)` | chief, sync | Add thoughts to a saved idea without opening it |
 | `item_move(id, place)` | chief, sync | On Justin's word, move an open or saved idea, or start it early |
-| `intake_add(text, refs?, labels?, place?)` | chief, sync | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
+| `intake_add(text, refs?, labels?, place?, hands_on?)` | chief, sync | Records the idea and optional labels in item_added and returns the item id. The reserved label `attached` requires attached execution at shaping. |
 | `pending_handin_list()` | implementer | List pending agent briefs across this project by ID, summary and source packet |
 | `pending_handin_get(id)` | implementer | Read one pending agent brief including its body |
 | `handin_submit(summary, body)` | implementer | Submit a pending brief for the active packet and return its receipt ID |
 | `handin_get(id, after?)` | chief, research, sync | Read a brief in full, including its review state, attachment metadata and available paths |
-| `handin_accept(id, text?, place?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
+| `handin_accept(id, text?, place?, hands_on?)` | chief | Accept a pending brief on Justin's word and return the linked item ID |
 | `handin_dismiss(id, reason)` | chief | Close a pending brief with Justin's nonblank reason and retain unpinned files for 30 days |
 | `handin_reference(id, note?)` | chief | On Justin's word, file a pending brief as a private reference source |
 | `handin_pin(id, pinned)` | chief | On Justin's word, pin or unpin any hand-in |
@@ -2626,7 +2672,8 @@ Each `wiki_read` by that run records the content bytes it returned. Missing page
 zero bytes. The pass's event feed omits these measurements. Run totals count each delivery,
 including a second read of the same content.
 
-Choose an outcome per item or group of items.
+With an arc apply [hands-on pacing](#hands-on-work) before build bias
+or raising a new question. Choose an outcome per item or group of items.
 
 - **Propose a packet** when the available intake forms a coherent unit of work, even while details are settling. For distinct deliveries from one item, propose separate packets with [partial coverage](#item-coverage). Explain each delivery in its rationale and check the links for duplicate work.
 - **Complete a split item** when the merged deliveries cover the entire original request. Check the links, briefs and merge records. If scope is unclear, keep the idea open and raise a tension.
@@ -3975,7 +4022,7 @@ there are matches. Never prompt or clear matches as part of upgrade.
 | Next background question | `research_ask` reads `policy.research_agent` unless the chief names the agent. |
 | Service declaration | The server reads `service.runbook` on next use. Adding or clearing it changes the chief tool version. Hosted Chief automatically reloads changes when idle. Resume a terminal chief to update tools. Refresh LaunchAgents to install or retire the job. |
 | App diagnostics | The server rechecks approvals on each call. Adding or removing the declaration changes the chief tool version. Chief discovers tools on hosted or terminal resume. New research runs and threads pick up the current grant. |
-| Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
+| Next server call that uses the setting | `shaper_context` and proposal validation read the current routes and policy. Shaping uses `max_hands_on`, `max_pending_proposals`, `build_bias_hours` and `shaper_quiet_minutes`. Holds use `hold_revisit_days` and `hold_safety_net_days`. Lesson previews and new approvals use `lesson_issue_repo`. After a write the server checks `shape_on_request`, intake age and `shaper_min_spacing_minutes`. These policy reads fall back to startup values if sm cannot load the file. |
 | Next dispatch or worker check | Dispatch checks `handoff_lanes` when claiming work and resolves routes, implementer settings and merge policy at kickoff. The compactor checks its interval and pending threshold on each tick. |
 | Restart `sm serve` | The server loads its host, port, database path, role tokens and project settings for identity, repository access and base branch at startup. |
 | Refresh LaunchAgents | launchd reads `harvest_interval_seconds` and `shaper_custodial_interval_hours` from installed plists. Run `sm -i <project> install-launchd` or `sm upgrade --finish` to refresh them. Upgrading to a new release with `sm upgrade` also refreshes them. Restarting the server alone leaves the schedule unchanged. |
@@ -3987,8 +4034,9 @@ there are matches. Never prompt or clear matches as part of upgrade.
 - `[roles]`: long-lived bearer tokens for chief, shaper, reviewer and compactor, generated by `sm init <project>`, which also picks a free port
 - `[project]` holds the codeline's `name`, `repo_path` (local checkout), `github` (`owner/repo`), `base_branch` and `worktree_root`. Its `merge_policy` is `review` by default. Set it with `sm -i <project> config project.merge_policy auto` or `review`. The next hand-off reads the setting at kickoff. Upgrade pins `auto` for `sm-dev` when its policy is unset and its lane count is 1.
 - Use `sm -i <project> config project.context_path /absolute/path` to choose the [project context](#project-context) folder. Omit the path to read it or use `--clear` to restore the sibling default. Choose a separate folder per instance.
-- `[policy]`: `hold_revisit_days`, `hold_safety_net_days`, `build_bias_hours`, `max_pending_proposals`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
+- `[policy]`: `hold_revisit_days`, `hold_safety_net_days`, `build_bias_hours`, `max_pending_proposals`, `max_hands_on`, `shape_on_request`, `shaper_quiet_minutes`, `shaper_min_spacing_minutes`, `shaper_custodial_interval_hours` and compactor settings
 - Use `sm config`, Project Settings or the chief’s approved settings tool for the following rules. Single and batch edits share validation. Reject durations outside the supported date range. Loading existing fractional hours or minutes preserves them.
+  - `policy.max_hands_on` takes a positive whole number (default 1) or the TOML string `"none"` for no limit. The Chief can change it through normal settings approval. Read it at capture, shaping and prompt time without restarting.
   - `policy.max_pending_proposals` takes a positive whole number or `none` for no limit. Store an integer or the TOML string `"none"`. Use the same values in `config_view.policy` and `shaper_context.policy`.
   - `policy.build_bias_hours`, `policy.shaper_quiet_minutes` and `policy.shaper_min_spacing_minutes` take whole numbers starting at 0.
   - `policy.shape_on_request` takes `true` or `false`.

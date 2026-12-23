@@ -15,6 +15,7 @@ from dataclasses import replace
 from difflib import unified_diff
 from typing import TYPE_CHECKING, Any, Callable
 
+from . import arcs
 from .config import valid_route_name
 from .feedback_reply import CHECK_LIMIT, LIMIT_REASON
 from .ids import is_handle, short_handle
@@ -42,7 +43,14 @@ INDEX_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS project_arc (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
     plan        TEXT NOT NULL,           -- current snapshot with ordered, stable stage keys
-    seq         INTEGER NOT NULL         -- plan or saved inventory changed
+    seq         INTEGER NOT NULL,        -- plan or saved inventory changed
+    opening_seq INTEGER NOT NULL DEFAULT 0,
+    side_since  INTEGER NOT NULL DEFAULT 0,
+    side_count  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS hands_on_sessions (
+    seq         INTEGER PRIMARY KEY,
+    title       TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS context_candidates (
     id          TEXT PRIMARY KEY,
@@ -104,6 +112,8 @@ CREATE TABLE IF NOT EXISTS items (
     state       TEXT NOT NULL,           -- open | saved | held | in_packet | subsumed | dropped
     arc_id      TEXT,
     place       TEXT,                    -- stable stage key, after or side
+    hands_on    INTEGER,
+    start_now   INTEGER NOT NULL DEFAULT 0,
     save_on_return INTEGER NOT NULL DEFAULT 0,
     activated_seq INTEGER,               -- explicit early start or release, independent of capture age
     additions   TEXT NOT NULL DEFAULT '[]',
@@ -155,6 +165,7 @@ CREATE TABLE IF NOT EXISTS packets (
     start_commit  TEXT,                  -- original checkout, including unstacked runs
     context_version INTEGER,             -- context at run start, independent of later restacks
     state         TEXT NOT NULL,         -- see packet lifecycle in docs/spec.md
+    hands_on      INTEGER NOT NULL DEFAULT 0,
     execution     TEXT NOT NULL,         -- handoff | attached
     merge_policy  TEXT,                  -- policy delivered at hand-off kickoff
     urgent        INTEGER NOT NULL,
@@ -349,10 +360,11 @@ CREATE INDEX IF NOT EXISTS proposals_by_lesson ON lesson_proposals(lesson_id, st
 # Table -> primary key columns, in the order used for snapshots and clearing.
 # Bump when INDEX_SCHEMA or any handler changes what the index holds; stores
 # with an older version rebuild their index from the log on open.
-INDEX_VERSION = 48
+INDEX_VERSION = 49
 
 INDEX_TABLES: dict[str, str] = {
     "project_arc": "id",
+    "hands_on_sessions": "seq",
     "chief_sync": "id",
     "context_candidates": "id",
     "research_questions": "id",
@@ -418,6 +430,10 @@ def _on(*kinds: str) -> Callable[[Handler], Handler]:
 
 
 def _set_packet(conn: sqlite3.Connection, e: Event, **cols: Any) -> None:
+    if cols.get("state") in (*FINISHED_PACKET_STATES, "failed", "deferred"):
+        # A failure releases immediately. Later cleanup of that failure cannot release twice.
+        conn.execute(f"""UPDATE project_arc SET opening_seq=? WHERE EXISTS (
+            SELECT 1 FROM packets WHERE id=? AND {arcs.PACED_PACKET})""", (e.seq, e.subject))
     terminal = cols.get("state") in ("failed", "merged", "abandoned", "dismissed")
     if "check_fix" not in cols and (terminal or cols.get("pr_head")):
         # Findings describe one open head. Keep the diagnosis across later
@@ -488,7 +504,7 @@ def _link_items(conn: sqlite3.Connection, e: Event, added: list[str]) -> None:
             INSERT OR IGNORE INTO item_packets (item_id, packet_id, created_seq, partial)
             SELECT id, ?, ?, ? FROM items WHERE id = ?
         """, (e.subject, e.seq, item_id in partial, item_id))
-        _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject, split_completed_seq=None)
+        _set_item(conn, e, item_id, state="in_packet", packet_id=e.subject, split_completed_seq=None, start_now=0)
     # A revision can also split an existing member. Keep the original link sequence.
     for item_id in partial.difference(added):
         conn.execute("UPDATE item_packets SET partial = 1 WHERE item_id = ? AND packet_id = ?",
@@ -659,26 +675,50 @@ def _arc_progressed(conn: sqlite3.Connection, e: Event) -> None:
 @_on("arc_changed")
 def _arc(conn: sqlite3.Connection, e: Event) -> None:
     if e.payload.get("action") == "finish":
+        conn.execute("DELETE FROM hands_on_sessions")
         conn.execute("DELETE FROM project_arc")
     elif isinstance(plan := e.payload.get("plan"), dict):
-        conn.execute("INSERT OR REPLACE INTO project_arc VALUES (1, ?, ?)", (_json(plan), e.seq))
+        conn.execute("""
+            INSERT INTO project_arc(id, plan, seq) VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET plan=excluded.plan, seq=excluded.seq
+        """, (_json(plan), e.seq))
+        conn.execute("UPDATE project_arc SET side_since=0, side_count=0")
+        if e.payload.get("action") == "replace":
+            conn.execute("UPDATE project_arc SET opening_seq=0")
+
+
+@_on("hands_on_started")
+def _hands_on_started(conn: sqlite3.Connection, e: Event) -> None:
+    conn.execute("INSERT INTO hands_on_sessions VALUES (?, ?)", (e.seq, _str(e.payload.get("title"))))
+
+
+@_on("hands_on_finished")
+def _hands_on_finished(conn: sqlite3.Connection, e: Event) -> None:
+    if conn.execute("DELETE FROM hands_on_sessions WHERE seq=?", (_seq(e.payload.get("start_seq")),)).rowcount:
+        conn.execute("UPDATE project_arc SET opening_seq=?", (e.seq,))
 
 
 @_on("item_moved")
 def _item_moved(conn: sqlite3.Connection, e: Event) -> None:
     p = e.payload
     saved = p.get("saved") is True
-    active = not saved or p.get("start") is True
+    start = p.get("start") is True
+    active = not saved or start
     # A move can also redirect the fallback of an active delivery. Never
     # disturb a packet, hold sequence, release snapshot or deadline here.
     conn.execute("""
         UPDATE items SET arc_id=?, place=?, save_on_return=?,
             state=CASE WHEN state IN ('open','saved') THEN ? ELSE state END,
-            activated_seq=CASE WHEN state='saved' AND ? THEN ? WHEN NOT ? THEN NULL ELSE activated_seq END,
+            activated_seq=CASE WHEN NOT ? THEN NULL WHEN state='saved' OR (state='open' AND start_now=0 AND ?)
+                               THEN ? ELSE activated_seq END,
             updated_seq=CASE WHEN state IN ('open','saved') THEN ? ELSE updated_seq END
         WHERE id=?
     """, (_str(p.get("arc_id")) or None, _str(p.get("place")) or None, saved,
-          "open" if active else "saved", active, e.seq, active, e.seq, e.subject))
+          "open" if active else "saved", active, start, e.seq, e.seq, e.subject))
+    if type(p.get("hands_on")) is bool:
+        conn.execute("UPDATE items SET hands_on=? WHERE id=?", (p["hands_on"], e.subject))
+    if not p.get("plan_change"):
+        conn.execute("UPDATE items SET start_now=? WHERE id=?", (start, e.subject))
     conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
 
 
@@ -700,6 +740,8 @@ def _item_added(conn: sqlite3.Connection, e: Event) -> None:
          "saved" if p.get("saved") is True else "open", _str(p.get("arc_id")) or None,
          _str(p.get("place")) or None, p.get("saved") is True, e.seq, e.seq),
     )
+    if inserted.rowcount and type(p.get("hands_on")) is bool:
+        conn.execute("UPDATE items SET hands_on=? WHERE id=?", (p["hands_on"], e.subject))
     if inserted.rowcount and p.get("saved") is True:
         conn.execute("UPDATE project_arc SET seq=?", (e.seq,))
     if inserted.rowcount and isinstance(p.get("handin_id"), str):
@@ -765,6 +807,8 @@ def _packet_proposed(conn: sqlite3.Connection, e: Event) -> None:
             e.seq,
         ),
     )
+    if p.get("hands_on") is True:
+        conn.execute("UPDATE packets SET hands_on=1 WHERE id=?", (e.subject,))
     _packet_route(conn, e)
     _link_items(conn, e, item_ids)
 
@@ -784,6 +828,7 @@ def _packet_revised(conn: sqlite3.Connection, e: Event) -> None:
         item_ids=_json(json.loads(items) + added), revised_seq=e.seq, discussion_owner=None,
         approved_seq=None if e.kind == "packet_reproposed_after_go" else approved_seq,
         go_on_clear=go_on_clear if kept_go else 0,
+        **({"hands_on": 1} if p.get("hands_on") is True else {}),
         **({"builds_on": _str(p["builds_on"]) or None} if "builds_on" in p else {}),
     )
     _packet_route(conn, e)
@@ -966,7 +1011,7 @@ def _packet_go(conn: sqlite3.Connection, e: Event) -> None:
     _set_packet(conn, e, state="approved", approved_seq=e.seq, queue_seq=None,
                 decision_note=_str(e.payload.get("note")) or None)
     if e.payload.get("execution") in EXECUTIONS:
-        _set_packet(conn, e, execution=e.payload["execution"])
+        _set_packet(conn, e, execution=e.payload["execution"], hands_on=0)
 
 
 @_on("packet_cleared")
@@ -1325,6 +1370,16 @@ def _packet_merged(conn: sqlite3.Connection, e: Event) -> None:
             SELECT item_id FROM item_packets WHERE packet_id = ? AND partial = 1)
     """, (e.seq, e.subject))
     _set_packet(conn, e, state="merged")
+    # Count only wholly side deliveries in the current arc. Mixed work breaks the streak.
+    side = conn.execute("""
+        SELECT min(i.place IS 'side' AND i.arc_id IS json_extract(a.plan,'$.id'))
+        FROM project_arc a JOIN item_packets l ON l.packet_id=? JOIN items i ON i.id=l.item_id
+    """, (e.subject,)).fetchone()[0]
+    if side:
+        conn.execute("UPDATE project_arc SET side_since=CASE WHEN side_count=0 THEN ? ELSE side_since END,"
+                     " side_count=side_count+1", (e.seq,))
+    else:
+        conn.execute("UPDATE project_arc SET side_since=0, side_count=0")
     if pr_url:
         _set_packet(conn, e, pr_url=pr_url)
     conn.execute(

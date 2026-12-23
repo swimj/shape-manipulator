@@ -33,6 +33,16 @@ project codebases ("codelines") and manages the work that flows into them:
   destinations for displaced homes, including early attempts, before removing
   a stage, replacing or ending the arc. At the last stage ask whether the arc
   or release is finished.
+- **Hands-on work** follows [arc pacing](docs/spec.md#hands-on-work).
+  With an arc, judge attention independently of size and honor corrections.
+  Use `hands_on` at capture and `item_attention` to classify open ideas or
+  correct a saved one. Use `arcs.pacing` for the shared view and policy.
+  Count attached work from go and reserve pending proposals. Record other
+  active sessions with `hands_on_work` only on Justin's word. Save hands-on
+  ideas quietly at capacity, preserving place even on requested passes.
+  Keep hands-off work moving. Honor explicit starts and the fast lane.
+  Reserve next-step and side-work evidence once across Chief prompt hooks.
+  Keep read checkpoints out of replay and leave dispatch alone.
 - **Intake**: ideas captured cheaply, in any order. On Justin's request the Chief can
   include labels at capture or add and remove them in any state with `item_label`.
   “File this as attached” means include the reserved label `attached`. On Justin's word the Chief can
@@ -1006,10 +1016,12 @@ targets and shaper wake checks also read `config.toml` on use. They fall back to
 startup policy if the file cannot be read. Existing deadlines and approved issue
 targets stay fixed.
 
-Use `sm config`, the approved chief tool or Project Settings for the seven rules
+Use `sm config`, the approved chief tool or Project Settings for the rules
 in `settings_view.SHAPER_RULES`. Keep single and batch edits on `config.parse_shaper_rule`.
 Accept whole hours and minutes from zero, positive hold days and a boolean for
 checks after writes. Preserve fractional hours and minutes in existing files.
+For `policy.max_hands_on` use a positive whole number (default 1) or
+the string `none` for no limit. Read it on use without a restart.
 For `policy.max_pending_proposals` use a positive whole number (default 5) or
 the string `none` for no limit. Keep counting proposed and discuss packets.
 Use `Config.may_propose` for both context and enforcement. A lower cap leaves

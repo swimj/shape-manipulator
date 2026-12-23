@@ -53,6 +53,8 @@ SPEC_ROLES = {
     "arc_get": {"chief", "shaper", "sync"},
     "arc_write": {"chief"},
     "arc_progress": {"chief"},
+    "hands_on_work": {"chief"},
+    "item_attention": {"chief", "shaper"},
     "item_move": {"chief"},
     "item_append": {"chief"},
     "intake_add": {"chief"},
@@ -128,7 +130,7 @@ SPEC_ROLES = {
 }
 
 SYNC_WRITES = {
-    "arc_write", "arc_progress", "item_move", "item_append",
+    "arc_write", "arc_progress", "hands_on_work", "item_attention", "item_move", "item_append",
     "intake_add", "item_label", "item_hold", "item_drop", "direction_write", "context_write", "context_delete",
     "candidate_add", "candidate_edit", "candidate_review", "candidate_merge", "sync_schedule",
 }
@@ -140,6 +142,8 @@ for name, roles in SPEC_ROLES.items():
 EXAMPLE_ARGS = {
     "arc_get": {},
     "arc_write": {"action": "finish", "seq": 1},
+    "hands_on_work": {"title": "Design"},
+    "item_attention": {"id": "itm_test", "hands_on": True},
     "arc_progress": {"seq": 1, "progress": "Running", "unknowns": "Coverage"},
     "item_move": {"id": "itm_test", "place": "after"},
     "item_append": {"id": "itm_test", "text": "More"},

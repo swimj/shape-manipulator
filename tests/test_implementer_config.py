@@ -869,7 +869,8 @@ def test_settings_groups_cover_each_public_key_once(catalog, capsys):
         ["policy.chief_agent", "policy.chief_model", "policy.chief_effort", "policy.chief_permission_mode",
          "policy.chief_shell", "policy.chief_live_notices", "policy.chief_idle_seconds", "policy.sync_interval_days",
          "policy.hold_revisit_days", "policy.hold_safety_net_days", "timer_seconds.chief-usage"],
-        ["policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "policy.max_pending_proposals", "policy.build_bias_hours", "policy.shape_on_request",
+        ["policy.shaper_agent", "policy.shaper_model", "policy.shaper_effort", "policy.max_pending_proposals",
+         "policy.max_hands_on", "policy.build_bias_hours", "policy.shape_on_request",
          "policy.shaper_quiet_minutes", "policy.shaper_min_spacing_minutes", "policy.shaper_custodial_interval_hours",
          "timer_seconds.shaper-check"],
         ["service.runbook"],
@@ -1005,6 +1006,7 @@ def batch(revision, edits, *flags):
 
 
 SHAPER_EDITS = {
+    "policy.max_hands_on": "none",
     "policy.max_pending_proposals": "none",
     "policy.build_bias_hours": "0",
     "policy.shaper_quiet_minutes": "0",
@@ -1051,6 +1053,7 @@ def test_shaper_rules_across_instances(catalog, capsys):
 
 
 @pytest.mark.parametrize("key,value,expected", [
+    ("max_hands_on", "0", "positive whole number"),
     ("max_pending_proposals", "0", "none"),
     ("max_pending_proposals", "unlimited", "positive whole number"),
     ("max_pending_proposals", "1.5", "none"),
