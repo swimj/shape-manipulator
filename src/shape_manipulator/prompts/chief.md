@@ -309,7 +309,7 @@ to make an edit work without his say-so.
   three after the approved change.
   A one-question override uses that agent’s defaults. Queued questions keep
   their agent. Workers use new settings on their next run. For chief changes,
-  reopen Chief after an idle stop or relaunch or resume in Terminal. Use
+  the Mac resumes visible chat in the foreground after an idle stop. Relaunch or resume in Terminal. Use
   `sm runs` to check the recorded agent, model, effort and token usage.
 - For interactive research, read `research_thread_model` and `research_thread_effort`
   in `config_view.policy`. Use `args=["policy.research_thread_model", "MODEL"]`

@@ -21,8 +21,8 @@ func fixture(_ script: String) -> Process {
 }
 
 @MainActor
-func eventually(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(8)
+func eventually(timeout: Duration = .seconds(8), _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
     while !condition() {
         precondition(ContinuousClock.now < deadline, "Timed out waiting for chief")
         try await Task.sleep(for: .milliseconds(10))
@@ -108,7 +108,7 @@ func checkTranscriptScroll() async throws {
 if #available(macOS 15, *) { try await checkTranscriptScroll() }
 
 let absent = #"echo '{"type":"absent","running":false}'"#
-let available = #"echo '{"type":"status","running":true,"attached":false}'"#
+let available = #"echo '{"type":"status","running":true,"attached":false,"if_detached":true}'"#
 let first = fixture(#"""
 echo '{"type":"attached","protocol":3,"stream":"stream-one"}'
 echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
@@ -178,9 +178,9 @@ var attempts: [([String], Process)] = [
     (["--status"], fixture(#"echo '{"type":"status","running":false}'"#)),
     (["--attach"], first),
     (["--status"], fixture(available)),
-    (["--reattach", "--after", "3", "--stream", "stream-one"], reconnect),
+    (["--reattach", "--after", "3", "--stream", "stream-one", "--if-detached"], reconnect),
     (["--status"], fixture(available)),
-    (["--reattach", "--after", "9", "--stream", "stream-one"], wake),
+    (["--reattach", "--after", "9", "--stream", "stream-one", "--if-detached"], wake),
     (["--reattach", "--after", "12", "--stream", "stream-one"], reset),
     (["--attach", "--resume", sid], resume)
 ]
@@ -337,6 +337,7 @@ echo '{"type":"attached","protocol":3,"stream":"\(next)","continued_from":"\(old
 let oldCursor = ["--reattach", "--after", "4", "--stream", old]
 let upgradeAbsent = #"echo '{"type":"absent","reason":"upgrade","session":"\#(sid)","stream":"\#(old)"}'"#
 let upgradeEnd = #"echo '{"type":"ended","reason":"upgrade","session":"\#(sid)","stream":"\#(old)"}'"#
+let resumable = #"echo '{"type":"status","running":false,"deliberate_stop":false,"session":"\#(sid)","stream":"\#(old)"}'"#
 let guardedResume = ["--attach", "--resume", sid, "--stream", old]
 let discoverArgs = ["--reattach", "--after", "0"]
 
@@ -413,12 +414,13 @@ var pages = [
     read -r request || exit 0
     """),
     (["--status"], available),
-    (liveCursor, resumedHello + """
+    (liveCursor + ["--if-detached"], resumedHello + """
     echo '{"type":"caught_up","through":5,"ready":true,"busy":false,"session":"\(sid)"}'
     \(expectHistory(200))
     echo '{"type":"history","before":200,"next_before":100,"frames":[{"type":"text","text":"older"}]}'
     \(upgradeEnd)
     """),
+    (["--status"], "echo '\(stopped)'"),
     (liveCursor, upgradeAbsent),
     (guardedResume, nextHello + """
     echo '{"seq":1,"type":"ready","session":"\(sid)","before":1500}'
@@ -428,7 +430,7 @@ var pages = [
     read -r request || exit 0
     """),
     (["--status"], available),
-    (["--reattach", "--after", "1", "--stream", next], nextHello + """
+    (["--reattach", "--after", "1", "--stream", next, "--if-detached"], nextHello + """
     echo '{"type":"reset"}'
     echo '{"type":"ready","session":"\(sid)","before":1500}'
     echo '{"type":"user","text":"after upgrade"}'
@@ -495,6 +497,7 @@ var emptyUpgrade = [
     echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(sid)"}'
     echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
     """),
+    (["--status"], "echo '\(stopped)'"),
     (["--reattach", "--after", "1", "--stream", old], upgradeAbsent),
     (guardedResume, nextHello + """
     echo '{"seq":1,"type":"ready","session":"\(sid)","before":100}'
@@ -607,17 +610,17 @@ for script in ["exit 1", #"echo '{"type":"status","running":false,"session":"bad
     }
 }
 
-// A stopped host (even for an upgrade) requires another explicit open.
-// Only a witnessed end allows retaining the prefix across an upgrade.
+// Foreground reload and wake both resume automatically. Only a witnessed
+// end allows retaining the prefix across an upgrade.
 for asleep in [false, true] {
     var steps = [(discoverArgs, oldChat + (asleep ? "read -r request || exit 0" : upgradeEnd))]
-    if asleep { steps.append((["--status"], "echo '\(stopped)'")) }
-    steps.append((oldCursor, upgradeAbsent))
+    steps.append((["--status"], resumable))
+
     let history = asleep ? expectHistory(100) + """
     echo '{"type":"history","before":100,"next_before":0,"frames":[{"type":"user","text":"first"},{"type":"text","text":"old answer"}]}'
 
     """ : ""
-    steps.append((guardedResume, nextHello + """
+    steps.append((guardedResume + ["--if-detached"], nextHello + """
     echo '{"type":"caught_up","through":0,"ready":false,"busy":false,"session":"\(sid)"}'
     echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro","before":100}'
     \(history)
@@ -630,7 +633,7 @@ for asleep in [false, true] {
     read -r request || exit 0
     """))
     steps.append((["--status"], available))
-    steps.append((["--reattach", "--after", "5", "--stream", next], nextHello + """
+    steps.append((["--reattach", "--after", "5", "--stream", next, "--if-detached"], nextHello + """
     echo '{"type":"reset"}'
     echo '{"type":"ready","session":"\(sid)","plan":"Claude Pro","before":100}'
     echo '{"type":"user","text":"second"}'
@@ -652,9 +655,6 @@ for asleep in [false, true] {
         upgraded.sleep()
         upgraded.wake()
     }
-    try await eventually { !upgraded.running }
-    precondition(steps.first?.0 == oldCursor && upgraded.screen == before)
-    upgraded.reattach()
     try await eventually { steps.count == 2 && upgraded.ready }
     let prefix = asleep ? "You\nfirst\n\nChief\nold answer\n\nConnected · Claude Pro" : before
     let expected = prefix + "\n\nYou\nsecond\n\nChief\nnew answer"
@@ -697,7 +697,7 @@ for response in [
 var interrupted = [
     (discoverArgs, oldChat + "read -r request || exit 0"),
     (["--status"], available),
-    (oldCursor, """
+    (oldCursor + ["--if-detached"], """
     echo '{"type":"attached","protocol":3,"stream":"\(old)"}'
     echo '{"type":"reset"}'
     echo '{"type":"user","text":"partial replay"}'
@@ -727,6 +727,7 @@ var race = [
     echo "$request" | grep -q 'unsent'
     echo '{"type":"ended","reason":"upgrade","session":"\(sid)","stream":"\(old)"}'
     """),
+    (["--status"], "echo '\(stopped)'"),
     (oldCursor, upgradeAbsent),
     (guardedResume, nextHello + """
     echo '{"seq":1,"type":"ready","session":"\(sid)","plan":"Claude Pro"}'
@@ -738,7 +739,7 @@ var race = [
 ]
 let raced = ChiefChat(connection, defaults: defaults) { _, args in
     let (expected, script) = race.removeFirst()
-    precondition(args == expected + ["--keepalive"])
+    precondition(args == relayArgs(expected))
     return fixture(script)
 }
 raced.reattach()
@@ -976,7 +977,7 @@ var dropped = [
     dd bs=1 count=3 >/dev/null 2>&1
     """),
     (["--status"], available),
-    (oldCursor, """
+    (oldCursor + ["--if-detached"], """
     echo '{"type":"attached","protocol":3,"stream":"\(old)","session":"\(sid)"}'
     echo '{"type":"caught_up","through":4,"ready":true,"busy":false,"session":"\(sid)"}'
     read -r request
@@ -1099,7 +1100,7 @@ func checkOfflineChat() async throws {
     let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as! Int
     precondition(mode == 0o600)
 
-    // A stopped host, including an upgrade, cannot be started by activation or wake.
+    // An older mini without deliberate_stop always waits for explicit Resume.
     var probes = 0
     let idle = ChiefChat(project, defaults: defaults, store: store) { _, args in
         precondition(args == ["--status"])
@@ -1118,8 +1119,8 @@ func checkOfflineChat() async throws {
     // The host can have been replaced while offline. Start this stream at
     // zero and never combine the old transcript with another conversation.
     var replacement = [
-        (["--status"], #"echo '{"type":"status","running":true,"attached":false,"stream":"\#(next)"}'"#),
-        (["--reattach", "--after", "0", "--stream", next], """
+        (["--status"], #"echo '{"type":"status","running":true,"attached":false,"if_detached":true,"stream":"\#(next)"}'"#),
+        (["--reattach", "--after", "0", "--stream", next, "--if-detached"], """
         echo '{"type":"attached","protocol":3,"stream":"\(next)","session":"\(next)"}'
         echo '{"type":"user","seq":1,"text":"Other conversation"}'
         echo '{"type":"caught_up","through":1,"ready":true,"busy":false,"session":"\(next)"}'
@@ -1202,6 +1203,80 @@ func checkAutomaticOwnership() async throws {
     precondition(calls == 2 && neverStarted.noConversation)
 }
 try await checkAutomaticOwnership()
+
+@MainActor
+func checkAutomaticResume() async throws {
+    let project = Connection(host: "mini", instance: "resume")
+    let auto = guardedResume + ["--if-detached"]
+    let manual = #"echo '{"type":"status","running":false,"deliberate_stop":true,"session":"\#(sid)","stream":"\#(old)"}'"#
+    for _ in 0..<2 {
+        let cold = ChiefChat(project, defaults: defaults) { _, args in
+            precondition(args == ["--status"])
+            return fixture(manual)
+        }
+        cold.activate()
+        try await eventually { !cold.running }
+        precondition(cold.stateLabel == "Stopped" && cold.composerHint.contains("Resume"))
+        cold.detach()
+    }
+
+    var steps = [
+        (["--status"], resumable),
+        (auto, oldChat + "read -r request || exit 0"),
+        (["--status"], resumable),
+        (auto, """
+        echo '{"type":"attached","protocol":3,"stream":"\(next)","session":"\(sid)"}'
+        echo '{"type":"caught_up","through":0,"ready":false,"busy":false,"session":"\(sid)"}'
+        echo '{"seq":1,"type":"ready","session":"\(sid)","before":100}'
+        \(expectHistory(100))
+        echo '{"type":"history","before":100,"next_before":0,"frames":[{"type":"user","text":"first"},{"type":"text","text":"old answer"}]}'
+        read -r request || exit 0
+        """),
+        (["--status"], resumable),
+        (auto, #"echo '{"type":"absent","running":true,"reason":"attached"}'"#)
+    ]
+    let chat = ChiefChat(project, defaults: defaults) { _, args in
+        let (expected, script) = steps.removeFirst()
+        precondition(args == relayArgs(expected))
+        return fixture(script)
+    }
+    chat.activate(foreground: false)
+    chat.wake()
+    precondition(steps.count == 6 && !chat.running)
+    chat.activate()
+    try await eventually { chat.ready }
+    chat.draft = "unsent"
+    chat.transcript.readingBlock = chat.transcript.blocks[1].id
+    chat.detach()
+    chat.activate() // Back to the same pane after detached expiry.
+    try await eventually { chat.ready }
+    precondition(chat.draft == "unsent" && chat.transcript.readingBlock == chat.transcript.blocks.first?.id)
+    chat.deactivate()
+    chat.sleep()
+    chat.wake()
+    precondition(!chat.running && steps.count == 2)
+    chat.activate()
+    try await eventually { chat.takenOver }
+    precondition(steps.isEmpty && chat.composerHint.contains("Take over"))
+
+    // A handshake and caught_up alone are not a successful launch.
+    var attempts = 0
+    let failing = ChiefChat(project, defaults: defaults) { _, args in
+        if args == ["--status"] { return fixture(resumable) }
+        attempts += 1
+        precondition(args == relayArgs(auto) && attempts <= 3)
+        return fixture(resumedHello + """
+        echo '{"type":"caught_up","through":0,"ready":false,"busy":false}'
+        echo '{"type":"ended","deliberate_stop":false,"text":"Subscription unavailable."}'
+        """)
+    }
+    failing.activate()
+    try await eventually(timeout: .seconds(15)) { !failing.running }
+    failing.wake()
+    failing.activate()
+    precondition(attempts == 3 && failing.stateLabel == "Subscription unavailable." && !failing.running)
+}
+try await checkAutomaticResume()
 
 // Work and ⌘1 share the same relay and composer. No packet reference goes
 // across the pipe until submitted, even if opening it resumes a stopped host.

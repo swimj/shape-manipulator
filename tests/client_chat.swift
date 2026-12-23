@@ -171,6 +171,32 @@ chat.wake()
 chat.activate()
 precondition(!chat.running)
 sync("stopped")
+// A newly opened project has no local Stop flag. Both an explicit Stop
+// and a legacy status require a deliberate resume.
+let cold = ChiefChat(project, defaults: defaults, store: cache) { _, _ in fatalError("Unexpected SSH") }
+cold.activate(foreground: false)
+cold.wake()
+precondition(!cold.running)
+cold.activate()
+try await until { !cold.running }
+precondition(cold.stateLabel == "Stopped" && !cold.noConversation)
+sync("legacy")
+cold.wake()
+try await until { !cold.running }
+precondition(cold.stateLabel.contains("can’t confirm"))
+cold.deactivate()
+cold.sleep()
+cold.wake()
+precondition(!cold.running)
+sync("failures")
+cold.activate()
+try await until { !cold.running }
+precondition(cold.stateLabel.contains("Chief host"))
+cold.activate()
+cold.wake()
+precondition(!cold.running)
+cold.detach()
+sync("manual")
 chat.reattach()
 try await until { chat.ready && !chat.loadingHistory }
 precondition(chat.session == sessionID && chat.hasEarlier)
@@ -186,9 +212,8 @@ precondition(chat.transcript.blocks.filter { $0.kind == .user }.map(\.text) == h
 chat.transcript.readingBlock = chat.transcript.blocks[2].id
 let beforeUpgrade = chat.transcript.readingBlock
 signal("history")
-try await until { !chat.running }
-sync("upgrade")
-chat.reattach()
+try await until { !chat.ready }
+signal("upgrade")
 try await until { chat.ready }
 precondition(chat.session == sessionID && chat.transcript.readingBlock == beforeUpgrade)
 precondition(chat.transcript.blocks.filter { $0.kind == .user }.map(\.text) == history)

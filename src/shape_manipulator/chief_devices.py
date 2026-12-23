@@ -24,7 +24,7 @@ def valid_open(data: dict) -> bool:
         return data.keys() == {"mode"}
     if not wire.is_uuid(data.get("stream")):
         return False
-    if mode == "resume":
+    if mode in ("resume", "auto_resume"):
         return data.keys() == {"mode", "stream", "session"} and wire.is_uuid(data["session"])
     after = data.get("after", 0)
     return (mode in ("follow", "takeover", "reconnect") and data.keys() <= {"mode", "stream", "after"}
@@ -84,7 +84,9 @@ class Devices:
             return None
         host = self.host
         mode, stream = data["mode"], data.get("stream")
-        existing = mode not in ("start", "resume")
+        existing = mode not in ("start", "resume", "auto_resume")
+        if mode == "auto_resume" and host.writer:
+            return {"outcome": "occupied"}
         if host.started.is_set() != existing:
             return None
         if existing:
@@ -95,8 +97,10 @@ class Devices:
             if (host.writer and self.grant != frame["grant"] and mode != "takeover"
                     and (mode == "reconnect" or self.remaining())):
                 return {"outcome": "occupied"}
-        elif mode == "resume":
+        elif mode in ("resume", "auto_resume"):
             end = wire.last_conversation(host.home)
+            if mode == "auto_resume" and end.get("deliberate_stop") is not False:
+                return None
             if end.get("stream") != stream or end.get("session") != data["session"]:
                 return None
             if not wire.handover(end, stream, data["session"]):
@@ -153,7 +157,7 @@ class Devices:
         self.receipts[key] = UNKNOWN
         self.activity()
         if kind == "stop":
-            host.stop("Chief host stopped.")
+            host.stop("Chief host stopped.", deliberate=True)
             result = "delivered"
         elif not host.client:
             result = "not_ready"

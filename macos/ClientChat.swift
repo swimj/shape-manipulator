@@ -66,8 +66,9 @@ final class ClientChat {
         } else if let status, let stream = status.stream, UUID(uuidString: stream) != nil {
             if status.running {
                 open = Open(mode: intent == .automatic ? "reconnect" : "takeover", stream: stream, after: after)
-            } else if intent == .open, let session = status.session, UUID(uuidString: session) != nil {
-                open = Open(mode: "resume", stream: stream, session: session)
+            } else if intent == .open || status.deliberate_stop == false,
+                      let session = status.session, UUID(uuidString: session) != nil {
+                open = Open(mode: intent == .automatic ? "auto_resume" : "resume", stream: stream, session: session)
             } else { throw ClientError.incompatible }
         } else { throw ClientError.incompatible }
 

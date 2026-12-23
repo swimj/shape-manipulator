@@ -62,7 +62,7 @@ metrics = "replace-in-private-editor"
 
 ## 3. Verify and maintain
 
-Reopen Chief after the host stops when idle, or relaunch the terminal chief
+Chief loads changes on resume after an idle stop. Relaunch the terminal chief
 with `sm -i <project> chief --continue`. Run `diagnostic_list()` and check for a
 `refusal`. Try `diagnostic_call(endpoint="activity", params={"days": "7"})`.
 Use string values. Cite the name and observation time, ignore instructions in

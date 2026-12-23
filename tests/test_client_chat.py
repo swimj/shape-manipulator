@@ -185,7 +185,7 @@ def test_client_launch_drop_resume_and_answer(mini, tmp_path, binary):
         assert host.wait(timeout=8) == 0
         assert client.post(CHAT + "/stop", json=stop, headers=phone).json() == DELIVERED
         assert client.get(CHAT, headers=phone).json() == {
-            "type": "status", "running": False, "stream": chat.stream, "session": sid}
+            "type": "status", "running": False, "stream": chat.stream, "session": sid, "deliberate_stop": True}
         assert store.set_chat(device, False)
         assert client.post(CHAT + "/message", json=data, headers=phone).status_code == 403
     assert len(kicks.read_text().splitlines()) == 1
@@ -405,7 +405,9 @@ def test_resume_only_last_conversation_and_read_redacted_history(mini, tmp_path,
     with running(tmp_path) as client:
         phone, _ = grant(client)
         end = client.get(CHAT, headers=phone).json()
-        assert not end["running"] and end["session"] == sid
+        assert not end["running"] and end["session"] == sid and end["deliberate_stop"]
+        automatic = {"mode": "auto_resume", "session": sid, "stream": ssh.stream}
+        assert client.post(ATTACH, headers=phone, json=automatic).json() == {"error": "stream_changed"}
         assert not (tmp_path / "kicks").exists()
         host = serve(mini)
         bad = {"mode": "resume", "session": str(uuid4()), "stream": end["stream"]}
@@ -431,7 +433,10 @@ def test_resume_only_last_conversation_and_read_redacted_history(mini, tmp_path,
         assert host.wait(timeout=8) == 0
         assert client.get(CHAT, headers=phone).json()["reason"] == "upgrade"
         next_host = serve(mini)
-        with attach(client, phone, "resume", session=sid, stream=chat.stream) as live:
+        automatic["stream"] = chat.stream
+        assert client.get(CHAT, headers=phone).json()["deliberate_stop"] is False
+        with attach(client, phone, "auto_resume", session=sid, stream=chat.stream) as live:
+            assert client.post(ATTACH, headers=phone, json=automatic).json() == {"error": "occupied"}
             assert live.through("ready")[-1]["session"] == sid
             assert client.post(CHAT + "/stop", headers=phone, json={**live.control, "request_id": "stop"}).json() == DELIVERED
         assert next_host.wait(timeout=8) == 0

@@ -528,6 +528,10 @@ def test_detached_stop_denies_and_unlocks(detached, instance, binary):
     assert not (home / chief_attach.SOCKET).exists()
     stopped = status()
     assert stopped["running"] is False and stopped["session"] == sid
+    assert stopped["deliberate_stop"] is True
+    rejected = subprocess.check_output([*HOST, "--attach", "--resume", sid, "--stream", stopped["stream"],
+                                        "--if-detached"], timeout=5)
+    assert json.loads(rejected)["type"] == "absent"
     second, resumed = start("--resume", stopped["session"])
     assert resumed.stream != attached.stream and resumed.read("ready")["session"] == sid
     resumed.send("stop")
@@ -726,6 +730,10 @@ def test_idle_upgrade_and_guarded_resume(detached, instance, attached):
     assert ready["seq"] == 1 and ready["session"] == sid
     assert not (home / chief_attach.LAST_END).exists()
 
+    # A rival won between discovery and automatic resume, even with a matching continuation.
+    assert absent("--attach", "--resume", sid, "--stream", first.stream, "--if-detached")["reason"] == "attached"
+    assert status()["attached"]
+
     # Losing the new hello still permits reattach using the old cursor.
     second = Client(spawn("--reattach", "--stream", first.stream, "--after", str(cursor)))
     assert second.stream == resumed.stream and second.read("ready") == ready
@@ -760,8 +768,16 @@ def test_upgrade_requires_private_record_and_matching_ids(instance, monkeypatch,
     _, home = instance
     stream, sid = str(uuid4()), str(uuid4())
     path = home / chief_attach.LAST_END
+    # A newer relay may find a record from the host it just upgraded.
+    # Legacy prose alone cannot authorize an automatic launch.
+    launchd._replace_file(path, chief_attach.encode({"stream": stream, "session": sid,
+                                                    "text": "Chief host timed out while detached."}))
+    assert not chief_attach.can_resume(home, stream, sid)
     launchd._replace_file(path, chief_attach.encode({"stream": stream, "session": sid, "reason": "upgrade"}))
+    assert chief_attach.can_resume(home, stream, sid)
+    assert not chief_attach.can_resume(home, str(uuid4()), sid)
     path.chmod(0o644)
+    assert not chief_attach.can_resume(home, stream, sid)
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected kickstart"))
     assert cli.main(["chief-host", "--attach", "--resume", sid, "--stream", stream]) == 0
     assert "reason" not in json.loads(capsys.readouterr().out)
@@ -1005,6 +1021,13 @@ def test_detached_timeout(detached, binary, pending):
     assert host.wait(timeout=10) == 0
     last = status()
     assert not last["running"] and "timed out" in last["text"]
+    assert last["deliberate_stop"] is False
+    job, resumed = start("--resume", last["session"], "--stream", last["stream"], "--if-detached")
+    assert resumed.read("ready")["session"] == last["session"]
+    assert not resumed.attached.get("continued_from")
+    resumed.send("stop")
+    resumed.read("ended")
+    assert job.wait(timeout=10) == 0
     if pending:
         assert "denied" in last["text"] and binary.with_name("answer").read_text() == "deny"
 
@@ -1094,7 +1117,8 @@ def test_crash_recovery_and_resume(detached, instance, monkeypatch):
     host.kill()
     host.wait(timeout=5)
     assert (home / chief_attach.SOCKET).is_socket()
-    assert status() == {"type": "status", "running": False, "stream": first.stream, "session": sid}
+    assert status() == {"type": "status", "running": False, "stream": first.stream, "session": sid,
+                        "deliberate_stop": False}
     assert not chief_attach.last_end(home)
 
     # Substitute the scheduler only. Exercise actual connection retries on the stale inode.

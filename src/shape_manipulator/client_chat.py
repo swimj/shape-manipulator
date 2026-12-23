@@ -42,7 +42,7 @@ FIELDS = {
     "error": ("text", "busy"),
     "end": (),
     "taken_over": ("text", "owner"),
-    "ended": ("stream", "session", "reason", "text"),
+    "ended": ("stream", "session", "reason", "text", "deliberate_stop"),
 }
 
 
@@ -159,6 +159,8 @@ class Chat:
         response = {"type": "status", "running": False}
         if wire.is_uuid(end.get("stream")) and wire.is_uuid(end.get("session")):
             response.update(stream=end["stream"], session=end["session"])
+            if "deliberate_stop" in end:
+                response["deliberate_stop"] = end["deliberate_stop"]
             if end.get("reason") == "upgrade":
                 response["reason"] = "upgrade"
         return response
@@ -167,6 +169,8 @@ class Chat:
         if not chief_devices.valid_open(data):
             raise WriteRefused(400, "invalid_request")
         start = data["mode"] in ("start", "resume")
+        if data["mode"] == "auto_resume":
+            start = wire.can_resume(self.home, data["stream"], data["session"])
         try:
             reader, writer = await _connect(self.home, start)
         except (OSError, subprocess.SubprocessError):

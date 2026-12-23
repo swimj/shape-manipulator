@@ -783,7 +783,7 @@ routes under the config lock before one atomic write. Keep rejected drafts
 and display the public error. Report service saves and restarts separately.
 The project picker flags drafts and More views
 shows the selected project's save status. The chief host stops when idle if launch settings changed.
-Reopen Chief to resume with the new settings. Terminal chats pick them up on launch or resume. Timers and other
+Chief resumes with the new settings. Terminal chats pick them up on launch or resume. Timers and other
 policy outside the CLI edit list stay read-only.
 
 The Mac app's **Chief** chat view uses the selected connection without a
@@ -804,22 +804,25 @@ changes packets or refreshes after a decision. Only Discuss adds another referen
 The hosted chief reads the full packet and related items and offers an independent
 view in light of recent reviews. Discussing a proposal grants no decision authority.
 
-When Chief is visible, restoration, activation, wake, connection changes and
-retries check for a running host. Never take control from another device
-automatically. Back off up to 15 seconds. Stop and takeover suppress retries.
-Only choosing Chief explicitly (including ⌘1 or Discuss) can resume a stopped host.
+With either chat visible in the foreground, check on restoration, activation,
+wake and connection changes. Reconnect or resume the mini’s last hosted pair
+only with an explicit `deliberate_stop: false` for a stopped host. Record Stop
+on either transport in the private end record and return it in both status
+responses. Never displace a writer automatically. After Stop, an unknown stop
+or three unsuccessful launches, show Resume. For another owner show Take over.
+Clicking Chief even when selected, ⌘1 and Discuss remain explicit opens.
 
 For HTTPS require verified pairing, `mac_chat` and chat permission. Pass
 `X-Sm-Mini`. Use `reconnect` for automatic attachment and `takeover` on
 deliberate open. Use only the last hosted session and stream pair from
-discovery for `resume`. Keep the phone's path filtering and redact credentials
+discovery for `resume` and `auto_resume`. Keep the phone's path filtering and redact credentials
 everywhere. Use passive history for catch-up. Only renew on user interaction.
 Save a compact private receipt before a message, upload, answer, interrupt or
 stop. After a lost reply only use `X-Sm-Replay: 1`. Keep text and file bytes
 out of the receipt. A user echo alone cannot confirm service delivery.
 
-For SSH use `chief-host --status` and `--if-detached` when advertised for
-automatic reattachment. Warn if a send lost its echo. For explicit opens try
+For SSH use `chief-host --status` and require `--if-detached` for automatic
+reattachment and automatic `--attach --resume <session> --stream <stream>`. Warn if a send lost its echo. For explicit opens try
 `--reattach` first. If absent, use the saved conversation UUID or the last hosted
 `session` from `--status`. After Stop reopen that specific conversation.
 Only Start a new conversation uses `--attach` without `--resume` or HTTPS `start`. Confirm a
@@ -827,7 +830,7 @@ fresh start from a running chat, warn about active turns and approvals, send
 `stop` and wait for `ended`. Cancel the launch on disconnect or takeover.
 
 Use `--after` or HTTPS `after` with the last complete sequence for the same stream. Commit a reset
-only after `caught_up`. When explicitly reopening after a matching upgrade end,
+only after `caught_up`. When resuming after a matching upgrade end,
 pass both UUIDs to `--attach --resume`. Keep a prefix only if the client saw the
 end and the successor confirms the same conversation and `continued_from`.
 Otherwise reload the new stream cleanly. If replay leaves a resumed chat empty,
@@ -1032,7 +1035,7 @@ delayed original can't execute.
 
 Follow [Chief chat over HTTPS](docs/spec.md#chief-chat-over-https).
 Use the existing GUI host for both transports. Keep SSH protocol 3.
-Discovery and reconnect never launch. Only start or resume can kickstart.
+Discovery and reconnect never launch. Only start, resume or auto_resume can kickstart.
 Match a resume to the last hosted conversation. Keep the device stream
 separate from updates and poll its original grant each second. A 60-second
 activity lease protects the host writer against ordinary foreground opens.
@@ -1379,7 +1382,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   and a per-UUID lock with the terminal chief. It appends the hosted guidance to the
   `claude_code` preset. Its private `mcp-chief-host.json` supplies `X-SM-Surface: hosted`
   so `status` and `chief_reload` match the launch prompt. The header grants no access.
-  Keep both chief MCP files protected. A hosted chief explains how to reopen Chief after an idle stop
+  Keep both chief MCP files protected. A hosted chief explains how Chief resumes after an idle stop
   when needed and never asks Justin to run a terminal command.
   Keep stdout for JSON lines. Strip Anthropic key, token, endpoint and Claude OAuth
   overrides before any Claude probes. Require the first-party subscription and
