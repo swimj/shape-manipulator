@@ -14,6 +14,8 @@ struct ProjectSettings: View {
     @ViewState private var confirming = false
     @ViewState private var failure: ReadFailure?
     @ObservedObject private var contact = MiniContact.shared
+    @ObservedObject private var transport = ReadTransport.shared
+    private var blocked: String? { transport.blocked(connection.instance, .settings) }
     private var unreachable: Bool { contact.unreachable.contains(connection) }
     @ViewState private var attempt = 0
     @ViewState private var catalog: ModelCatalog?
@@ -58,12 +60,16 @@ struct ProjectSettings: View {
                 ReadProblem(failure: failure, saved: settings != nil).padding(.horizontal)
             }
             Divider()
+            if let blocked, draft?.saving != true {
+                Text(verbatim: blocked).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).padding(8)
+            }
             if let draft {
                 HStack {
                     if draft.saving {
                         ProgressView("Saving…").controlSize(.small)
                     } else {
-                        Text("Unsaved changes (\(draft.edits.count))").fontWeight(.semibold)
+                        Text(transport.unfinished(connection.instance, .settings) == nil ?
+                             "Unsaved changes (\(draft.edits.count))" : "Checking save…").fontWeight(.semibold)
                     }
                     Spacer()
                     if !draft.saving, !stale, read?.live != true || unreachable || !ready {
@@ -71,7 +77,7 @@ struct ProjectSettings: View {
                     }
                     Button("Discard") { drafts[connection] = nil }
                     Button("Save…") { confirming = true }
-                        .buttonStyle(.borderedProminent).disabled(!ready || unreachable || read?.canSave(draft) != true)
+                        .buttonStyle(.borderedProminent).disabled(blocked != nil || !ready || unreachable || read?.canSave(draft) != true)
                 }.padding().disabled(draft.saving)
                 if stale {
                     Text("Settings changed on the mini. Discard this draft to review the reloaded values.")
@@ -226,7 +232,8 @@ struct ProjectSettings: View {
             }
         }
         .sheet(isPresented: $confirming) {
-            ConfirmSettings(instance: connection.instance, draft: current, canSave: ready && !unreachable && read?.canSave(current) == true) { restart in
+            ConfirmSettings(instance: connection.instance, draft: current, blocked: blocked,
+                            canSave: ready && !unreachable && read?.canSave(current) == true) { restart in
                 save(current, restart: restart)
             }
         }
@@ -237,7 +244,7 @@ struct ProjectSettings: View {
     }
 
     private func save(_ current: SettingsDraft, restart: Bool) {
-        guard ready, !unreachable, draft?.saving == false, read?.canSave(current) == true else { return }
+        guard blocked == nil, ready, !unreachable, draft?.saving == false, read?.canSave(current) == true else { return }
         read?.invalidate()
         confirming = false
         drafts[connection]?.saving = true
@@ -246,8 +253,15 @@ struct ProjectSettings: View {
             do {
                 try await connection.save(current, restart: restart)
             } catch {
+                if let id = transport.unfinished(connection.instance, .settings) {
+                    // Keep the draft until the receipt arrives. The transport
+                    // reports the uncertainty and any eventual result.
+                    drafts[connection]?.pendingSave = id
+                    drafts[connection]?.saving = false
+                    return
+                }
                 let message = error is TransportFailure
-                    ? ReadTransport.shared.actionWarning + "The mini didn’t confirm the save. Check settings before trying again."
+                    ? "The mini didn’t confirm the save. Check settings before trying again."
                     : error.localizedDescription
                 drafts[connection]?.saving = false
                 drafts[connection]?.failure = message
@@ -274,6 +288,7 @@ private struct ChangeSummary: View {
 private struct ConfirmSettings: View {
     let instance: String
     let draft: SettingsDraft
+    let blocked: String?
     let canSave: Bool
     let save: (Bool) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -293,13 +308,14 @@ private struct ConfirmSettings: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 320)
+            if let blocked { Text(verbatim: blocked).font(.callout).textSelection(.enabled) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if !canSave {
                     Text("Review current settings before saving.").font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Save") { save(restart) }.keyboardShortcut(.defaultAction).disabled(!canSave)
+                Button("Save") { save(restart) }.keyboardShortcut(.defaultAction).disabled(!canSave || blocked != nil)
             }
         }.padding(24).frame(width: 480)
     }

@@ -105,11 +105,16 @@ final class ClientUpdates {
         let data = try await service.get(["projects"])
         guard var baseline = try? JSONDecoder().decode(ProjectList.self, from: data),
               baseline.valid else { throw ClientError.incompatible }
+        try transport.baseline(data, from: service)
         let start = reload ? baseline.cursor : checkpoint.list.cursor
         var replay = start != baseline.cursor
         if !replay { try await apply(baseline, baseline: true) }
         try await service.updates(after: start) { event in
             if event.name == "reload" { throw Reload() }
+            if event.name == "access" {
+                try self.transport.permissions(event.data, from: service)
+                return
+            }
             guard event.name == "changes",
                   let projects = try? JSONDecoder().decode([ProjectPosition].self, from: event.data)
             else { throw ClientError.incompatible }

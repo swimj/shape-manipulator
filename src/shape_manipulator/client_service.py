@@ -372,9 +372,13 @@ def application(bind: Settings) -> Router:
             return JSONResponse({"service": "sm-client", "version": 1, "mini_id": store.mini_id}, headers=NO_STORE)
         if phone:
             digest = client_phone.credential(request)
-            session = digest and await asyncio.to_thread(store.session, digest)
-            if not session:
-                return _error(401, "unauthorized")
+        else:
+            headers = request.headers.getlist("authorization")
+            digest = bearer_hash(headers[0]) if len(headers) == 1 else None
+        session = digest and await asyncio.to_thread(store.session, digest)
+        if not session:
+            return _error(401, "unauthorized")
+        if phone:
             if request.method == "POST":
                 if request.headers.getlist("x-sm-device") != [session["device_id"]]:
                     return _error(401, "unauthorized")
@@ -387,12 +391,6 @@ def application(bind: Settings) -> Router:
                     return response
             if path == "/v1/push" or path.startswith("/v1/push/"):
                 return await notifications(request, path, session["device_id"])
-        else:
-            headers = request.headers.getlist("authorization")
-            digest = bearer_hash(headers[0]) if len(headers) == 1 else None
-            session = digest and await asyncio.to_thread(store.session, digest)
-            if not session:
-                return _error(401, "unauthorized")
         if match := client_chat.PATH.fullmatch(path):
             return await chat(request, digest, *match.groups(), phone=phone)
         if request.method == "POST" and (match := client_writes.PATH.fullmatch(path)):
@@ -400,10 +398,15 @@ def application(bind: Settings) -> Router:
                 return _error(400, "invalid_parameters")
             device = await asyncio.to_thread(store.writer, digest)
             data = await _json(request, 64 * 1024)
-            if phone and ("mini_id" in data or not (match[2] or match[3])
-                          or (match[3] and data.get("action") == "dismiss" and not str(data.get("reason", "")).strip())
-                          or (match[2] and data.get("action") not in client_phone.PACKET_ACTIONS)):
-                return _error(400, "invalid_request")
+            if phone:
+                if "mini_id" in data or not (match[2] or match[3]):
+                    return _error(400, "invalid_request")
+                if match[2] and data.get("action") not in client_phone.PACKET_ACTIONS:
+                    return _error(400, "invalid_request")
+                if match[3] and data.get("action") == "dismiss":
+                    reason = data.get("reason")
+                    if not isinstance(reason, str) or not reason.strip():
+                        return _error(400, "invalid_request")
             replay = "x-sm-replay" in request.headers
             if replay and not phone and request.headers.getlist("x-sm-replay") != ["1"]:
                 return _error(400, "invalid_request")

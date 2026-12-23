@@ -53,27 +53,33 @@ final class ReadStore: Sendable {
     func save<Value>(_ read: SavedRead<Value>, as kind: Kind, for connection: Connection) {
         queue.async { [self] in
             do {
-                let files = FileManager.default
-                let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-                try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: attributes)
-                try files.setAttributes(attributes, ofItemAtPath: directory.path)
-                let data = try JSONEncoder().encode(read)
-                // mkstemp creates the file with mode 0600 before any private data is written.
-                var temporary = Array(directory.appending(path: ".read.XXXXXX").path.utf8CString)
-                let fd = mkstemp(&temporary)
-                guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-                defer { unlink(temporary) }
-                let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                try file.write(contentsOf: data)
-                try file.close()
-                guard rename(temporary, path(kind, for: connection).path) == 0 else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
+                try writePrivate(JSONEncoder().encode(read), to: path(kind, for: connection))
             } catch {
                 // Disk failure must not invalidate a successful live read.
                 NSLog("Could not update the %@ cache.", kind.rawValue)
             }
         }
+    }
+}
+
+// Recovery records must reach disk before their requests can leave this Mac.
+func writePrivate(_ data: Data, to url: URL, durable: Bool = false) throws {
+    let directory = url.deletingLastPathComponent()
+    let files = FileManager.default
+    let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+    try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: attributes)
+    try files.setAttributes(attributes, ofItemAtPath: directory.path)
+    // mkstemp creates the file with mode 0600 before any private data is written.
+    var temporary = Array(directory.appending(path: ".private.XXXXXX").path.utf8CString)
+    let fd = mkstemp(&temporary)
+    guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+    defer { unlink(temporary) }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    try file.write(contentsOf: data)
+    if durable { try file.synchronize() }
+    try file.close()
+    guard rename(temporary, url.path) == 0 else {
+        throw CocoaError(.fileWriteUnknown)
     }
 }
 

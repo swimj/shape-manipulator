@@ -5,6 +5,7 @@ import Security
 
 enum ClientError: LocalizedError {
     case address, incompatible, invalidCode, revoked, keychain, store, signOut, differentMini, redirect, unavailable
+    case update, unchecked
 
     var errorDescription: String? {
         switch self {
@@ -15,7 +16,9 @@ enum ClientError: LocalizedError {
         case .keychain: return "Couldn’t read the sign-in from Keychain. Retry in Preferences and allow access, or sign in again."
         case .store: return "Couldn’t save the sign-in in Keychain. Check sm client devices, revoke the unused device and pair again."
         case .signOut: return "Couldn’t remove the sign-in. Allow Keychain access and try again."
-        case .differentMini: return "This SSH host is linked to another mini. Check the address or use a separate SSH host."
+        case .differentMini: return "The SSH host and service address don’t match the same mini. Check both addresses. Use a separate SSH host for a different mini."
+        case .update: return "Update sm on the mini and restart the client service to make changes from this Mac."
+        case .unchecked: return "Can’t verify the mini over SSH. Check the SSH connection and retry in Preferences before making changes."
         case .redirect: return "The service redirected the request. Enter the mini’s exact HTTPS address."
         case .unavailable: return "The mini couldn’t load this project. Try again or check sm on the mini."
         }
@@ -149,20 +152,28 @@ final class ClientService: Sendable {
         token.range(of: #"\Asm-device\.[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) != nil
     }
 
-    static func pair(_ endpoint: ServiceEndpoint, code: String) async throws -> Pairing {
-        struct Health: Decodable { let service: String; let version: Int }
+    static func identity(_ endpoint: ServiceEndpoint) async throws -> String {
+        struct Health: Decodable { let service: String; let version: Int; let mini_id: String? }
         let service = ClientService(endpoint: endpoint, token: "")
         defer { service.stop() }
         let health = try await service.data(endpoint.request(["health"]), for: .health)
         guard let api = try? JSONDecoder().decode(Health.self, from: health),
               api.service == "sm-client", api.version == 1 else { throw ClientError.incompatible }
+        guard let id = api.mini_id, id.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil
+        else { throw ClientError.update }
+        return id
+    }
+
+    static func pair(_ endpoint: ServiceEndpoint, code: String) async throws -> Pairing {
+        let service = ClientService(endpoint: endpoint, token: "")
+        defer { service.stop() }
         var request = try endpoint.request(["pair"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["code": code])
         let body = try await service.data(request, for: .pair)
         guard let result = try? JSONDecoder().decode(Pairing.self, from: body),
-              validToken(result.token), !result.device_id.isEmpty,
+              validToken(result.token), result.device_id.range(of: #"\A[0-9a-f]{24}\z"#, options: .regularExpression) != nil,
               !result.device_id.contains(result.token), result.mini_id?.contains(result.token) != true else {
             throw ClientError.incompatible
         }
@@ -181,8 +192,43 @@ final class ClientService: Sendable {
         return result
     }
 
+    func validate(_ change: PendingChange) throws {
+        _ = try endpoint.request(change.path)
+        guard change.body.count <= 64 * 1024, change.body.range(of: Data(token.utf8)) == nil else {
+            throw ConnectionError.message("Check the size and remove any credentials from this change. Nothing sent.")
+        }
+    }
+
+    func post(_ change: PendingChange, replay: Bool) async -> ChangeReply {
+        do {
+            var request = try authorized(change.path)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if replay { request.setValue("1", forHTTPHeaderField: "X-Sm-Replay") }
+            request.httpBody = change.body
+            // Rebase and restart can wait for active work. A timeout, however
+            // late, still needs a receipt before we can say what happened.
+            #if SM_CLIENT_TESTS
+            request.timeoutInterval = 1
+            #else
+            if change.waitsForWork { request.timeoutInterval = 3600 }
+            #endif
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .lost }
+            switch http.statusCode {
+            case 300..<400: return .redirect
+            case 401: return .revoked
+            case 403: return .forbidden
+            default: break
+            }
+            guard http.mimeType == "application/json", data.range(of: Data(token.utf8)) == nil else { return .lost }
+            return ChangeReply.decode(data, status: http.statusCode, target: change.target)
+        } catch { return .lost }
+    }
+
     func updates(after cursor: String, receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         var request = try authorized(["updates"])
+        request.setValue("1", forHTTPHeaderField: "X-Sm-Access")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue(cursor, forHTTPHeaderField: "Last-Event-ID")
         let (bytes, response) = try await session.bytes(for: request)
@@ -283,13 +329,19 @@ enum ServiceFailure {
 }
 
 // This is the entire preferences entry. The SSH host remains the local identity
-// for saved reads, navigation and writes, even when the service is selected.
+// for saved reads and navigation even when the service is selected.
 struct ServiceAccount: Codable, Equatable {
     var address = ""
     var miniID: String?
     var deviceID: String?
     var enabled = false
     var revoked = false
+    var verifiedFor: String?
+    var mismatch: Bool?
+
+    func verified(_ host: String) -> Bool {
+        miniID != nil && mismatch != true && verifiedFor == host + " " + address
+    }
 
     static func load(_ host: String, defaults: UserDefaults = .standard) -> Self {
         guard let data = defaults.data(forKey: "clientService/" + host) else { return Self() }
@@ -344,7 +396,13 @@ actor DeviceKeychain: DeviceCredentials {
     }
 }
 
-// Reads choose their route here. A selected service with a locked Keychain
+struct DeviceAccess: Decodable, Equatable {
+    let device_id: String
+    var can_write: Bool
+    let can_chat: Bool
+}
+
+// Reads and confirmed changes choose their route here. A selected service with a locked Keychain
 // or revoked token is a stopped service, never permission to invoke SSH.
 @MainActor
 final class ReadTransport: ObservableObject {
@@ -352,21 +410,63 @@ final class ReadTransport: ObservableObject {
     private(set) var host: String?
     @Published private(set) var account = ServiceAccount()
     @Published private(set) var problem: ClientError?
+    @Published private(set) var verificationIssue: ClientError?
+    @Published private(set) var access: DeviceAccess?
+    @Published private(set) var notices: [ChangeNotice] = []
+    @Published private(set) var pending: [PendingChange] = []
+    @Published private var journalError: String?
+    private let changeDirectory: URL
+    private var journal: ChangeJournal?
+    private var sending = Set<UUID>()
+    private var retry: Task<Void, Never>?
     private var opening: Task<ClientService, Error>?
     private var client: ClientService?
     private var revision = 0
     private(set) var histories: [Connection: Int] = [:]
     private let defaults: UserDefaults
     private let credentials: any DeviceCredentials
+    private let sshIdentity: (String) async throws -> String
 
-    init(defaults: UserDefaults = .standard, credentials: any DeviceCredentials = DeviceKeychain()) {
+    init(defaults: UserDefaults = .standard, credentials: any DeviceCredentials = DeviceKeychain(),
+         changeDirectory: URL = ChangeJournal.root,
+         sshIdentity: @escaping (String) async throws -> String = Connection.miniID) {
         self.defaults = defaults
         self.credentials = credentials
+        self.sshIdentity = sshIdentity
+        self.changeDirectory = changeDirectory
     }
 
     var enabled: Bool { account.enabled }
     var active: Bool { enabled && problem == nil }
-    var actionWarning: String { enabled ? "Changes still need SSH. Check the SSH host and connection. " : "" }
+    var writeProblem: String? {
+        guard enabled else { return nil }
+        if let reason = problem ?? verificationIssue { return reason.localizedDescription }
+        guard let host, account.verified(host), let access else { return "Waiting for the mini to confirm access." }
+        if !access.can_write {
+            return "Read-only. Go can start agents on the mini. To allow changes, run this on the mini.\nsm client grant-write \(access.device_id)"
+        }
+        return journalError
+    }
+
+    func blocked(_ project: String, _ target: ChangeTarget) -> String? {
+        if let writeProblem { return writeProblem }
+        if let id = unfinished(project, target) {
+            if let notice = notices.first(where: { $0.id == id }) { return notice.text }
+            return "Waiting for the outcome of the previous change."
+        }
+        return nil
+    }
+
+    func unfinished(_ project: String, _ target: ChangeTarget) -> UUID? {
+        pending.first { $0.project == project && $0.target == target }?.id
+    }
+
+    private func compare(_ host: String, _ endpoint: ServiceEndpoint, previous: ServiceAccount) async throws -> String {
+        let id = try await ClientService.identity(endpoint)
+        guard previous.miniID == nil || previous.miniID == id else { throw ClientError.differentMini }
+        guard try await sshIdentity(host) == id else { throw ClientError.differentMini }
+        return id
+    }
 
     func signIn(host: String, address: String, code: String) async throws -> ServiceAccount {
         guard Connection.validHost(host) else { throw ConnectionError.message("Enter the SSH host for this mini.") }
@@ -374,10 +474,12 @@ final class ReadTransport: ObservableObject {
         let previous = ServiceAccount.load(host, defaults: defaults)
         guard previous.address.isEmpty || previous.address == endpoint.address
                 || (previous.deviceID == nil && previous.miniID != nil) else { throw ClientError.differentMini }
+        let id = try await compare(host, endpoint, previous: previous)
         let pairing = try await ClientService.pair(endpoint, code: code.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard previous.miniID == nil || previous.miniID == pairing.mini_id else { throw ClientError.differentMini }
+        guard pairing.mini_id == id else { throw ClientError.differentMini }
         try await credentials.save(pairing.token, host: host, endpoint: endpoint)
-        return ServiceAccount(address: endpoint.address, miniID: pairing.mini_id, deviceID: pairing.device_id, enabled: true)
+        return ServiceAccount(address: endpoint.address, miniID: id, deviceID: pairing.device_id, enabled: true,
+                              verifiedFor: host + " " + endpoint.address)
     }
 
     func signOut(host: String) async throws -> ServiceAccount {
@@ -394,10 +496,38 @@ final class ReadTransport: ObservableObject {
         opening = nil
         self.host = host
         self.account = account
+        access = nil
+        verificationIssue = nil
+        retry?.cancel()
+        retry = nil
+        journal = nil
+        journalError = nil
+        pending = []
+        notices = []
+        sending = []
         problem = account.revoked && account.enabled ? .revoked : nil
         guard active else { return }
-        opening = Task {
+        opening = Task { [revision] in
             let endpoint = try ServiceEndpoint(account.address)
+            if !account.verified(host) {
+                do {
+                    let id = try await compare(host, endpoint, previous: account)
+                    guard revision == self.revision else { throw CancellationError() }
+                    self.account.miniID = id
+                    self.account.verifiedFor = host + " " + endpoint.address
+                    self.account.mismatch = nil
+                    self.account.save(host, defaults: defaults)
+                } catch {
+                    guard revision == self.revision else { throw CancellationError() }
+                    if error as? ClientError == .differentMini || account.mismatch == true {
+                        self.account.mismatch = true
+                        self.account.save(host, defaults: defaults)
+                        throw ClientError.differentMini
+                    }
+                    // An existing sign-in may still read during an SSH outage or upgrade.
+                    verificationIssue = error as? ClientError ?? .unchecked
+                }
+            }
             let token = try await credentials.read(host, endpoint)
             try Task.checkCancellation()
             return ClientService(endpoint: endpoint, token: token)
@@ -428,6 +558,11 @@ final class ReadTransport: ObservableObject {
     func stop(_ reason: ClientError, for service: ClientService) {
         guard service === client, let host else { return }
         problem = reason
+        access = nil
+        if reason == .differentMini {
+            account.mismatch = true
+            account.save(host, defaults: defaults)
+        }
         if reason == .revoked {
             account.revoked = true
             account.save(host, defaults: defaults)
@@ -436,6 +571,131 @@ final class ReadTransport: ObservableObject {
         client = nil
         opening = nil
         service.stop()
+    }
+
+    func baseline(_ data: Data, from service: ClientService) throws {
+        struct Capabilities: Decodable { let mini_id: String?; let receipt_only: Bool? }
+        guard service === client else { throw CancellationError() }
+        let api = try? JSONDecoder().decode(Capabilities.self, from: data)
+        if let id = api?.mini_id, let pinned = account.miniID, id != pinned { throw ClientError.differentMini }
+        guard api?.receipt_only == true, api?.mini_id != nil else {
+            access = nil
+            verificationIssue = .update
+            return
+        }
+        if let host, account.verified(host) { verificationIssue = nil }
+        try permissions(data, from: service)
+    }
+
+    func permissions(_ data: Data, from service: ClientService) throws {
+        guard service === client else { throw CancellationError() }
+        guard let current = try? JSONDecoder().decode(DeviceAccess.self, from: data),
+              current.device_id == account.deviceID,
+              current.device_id.range(of: #"\A[0-9a-f]{24}\z"#, options: .regularExpression) != nil
+        else { throw ClientError.incompatible }
+        access = current
+        guard let host, account.verified(host) else { return }
+        if journal == nil {
+            let store = ChangeJournal(root: changeDirectory, host: host, account: account)
+            do {
+                pending = try store.load()
+                journal = store
+                journalError = nil
+                if !current.can_write {
+                    notices = pending.map { ChangeNotice(id: $0.id, text: "\($0.label) · Outcome unknown. Restore write access to check the receipt.") }
+                }
+            } catch {
+                journalError = "Can’t read unfinished changes on this Mac. Check Application Support and reconnect."
+            }
+        }
+        recover()
+    }
+
+    // nil is reserved for a deliberately selected SSH route. Once the service
+    // is selected every failure, including a stopped session, stays here.
+    func change(_ connection: Connection, target: ChangeTarget, body: ChangeBody) async throws -> ChangeReply? {
+        guard let service = try await service(on: connection.host) else { return nil }
+        if let problem = blocked(connection.instance, target) { throw ConnectionError.message(problem) }
+        guard service === client, let journal, let id = account.miniID else { throw CancellationError() }
+        var body = body
+        body.mini_id = id
+        let change = PendingChange(id: body.request_id, project: connection.instance, target: target,
+                                   body: try JSONEncoder().encode(body),
+                                   waitsForWork: body.action == "rebase" || body.restart == true)
+        try service.validate(change)
+        do { try journal.save(change) } catch {
+            throw ConnectionError.message("Can’t save a recovery copy on this Mac. Nothing sent.")
+        }
+        pending.append(change)
+        return try await deliver(change, service: service, replay: false)
+    }
+
+    private func recover() {
+        guard writeProblem == nil, let service = client else { return }
+        for change in pending where !sending.contains(change.id) {
+            guard !notices.contains(where: { $0.id == change.id && $0.needsReview }) else { continue }
+            Task {
+                guard service === client, writeProblem == nil, pending.contains(where: { $0.id == change.id }) else { return }
+                _ = try? await deliver(change, service: service, replay: true)
+            }
+        }
+    }
+
+    private func deliver(_ change: PendingChange, service: ClientService, replay: Bool) async throws -> ChangeReply {
+        let id = change.id
+        guard sending.insert(id).inserted else { throw CancellationError() }
+        defer { if service === client { sending.remove(id) } }
+        var reply = await service.post(change, replay: replay)
+        if !replay, case .lost = reply, service === client, writeProblem == nil {
+            reply = await service.post(change, replay: true)
+        }
+        let unknown = "The outcome is unknown. Only the receipt will be checked when connected with write access."
+        guard service === client else { throw ConnectionError.message(unknown) }
+        func report(_ message: String, needsReview: Bool = false, saved: Bool = false) {
+            notices.removeAll { $0.id == id }
+            notices.append(ChangeNotice(id: id, text: "\(change.label) · \(message)", needsReview: needsReview, saved: saved))
+        }
+        switch reply {
+        case .success(let message, _):
+            finish(id)
+            if replay || change.target == .settings { report(message, saved: change.target == .settings) }
+            return reply
+        case .refused(let message):
+            finish(id)
+            if replay { report(message) }
+            throw ConnectionError.message(message)
+        case .unknown(let message):
+            report(message, needsReview: true)
+            throw ConnectionError.message(message)
+        case .revoked: stop(.revoked, for: service)
+        case .redirect: stop(.redirect, for: service)
+        case .forbidden: access?.can_write = false
+        case .lost:
+            if retry == nil {
+                retry = Task {
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    retry = nil
+                    recover()
+                }
+            }
+        }
+        if !replay || !notices.contains(where: { $0.id == id }) { report(unknown) }
+        throw ConnectionError.message(unknown)
+    }
+
+    private func finish(_ id: UUID) {
+        do {
+            try journal?.remove(id)
+            pending.removeAll { $0.id == id }
+            notices.removeAll { $0.id == id }
+        } catch {
+            journalError = "Couldn’t clear the recovery copy on this Mac. Check Application Support and reconnect."
+        }
+    }
+
+    func dismiss(_ notice: ChangeNotice) {
+        if notice.needsReview { finish(notice.id) }
+        notices.removeAll { $0.id == notice.id }
     }
 
     func reset(_ connection: Connection) { histories[connection, default: 0] += 1 }
