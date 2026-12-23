@@ -147,7 +147,13 @@ final class ClientUpdates {
                 reload = checkpoint.list.cursor.isEmpty
                 inbox.stop()
                 contact(false)
-                disconnected(ReadFailure(transport.problem.map { $0 as Error } ?? TransportFailure.service))
+                if let problem = transport.problem {
+                    disconnected(ReadFailure(problem))
+                } else {
+                    // Opening and iterating URLSession.AsyncBytes can both fail.
+                    let failure = error as? TransportFailure ?? ServiceFailure(error).transport(for: transport.account.address)
+                    disconnected(ReadFailure(failure))
+                }
                 guard transport.active else { return }
                 do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
                 backoff = min(backoff * 2, 15)

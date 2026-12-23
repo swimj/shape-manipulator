@@ -598,7 +598,11 @@ Follow [the Mac read contract](docs/spec.md#native-mac-client). Use
 `macos/ClientService.swift` for pairing, login Keychain access and the read
 transport. SSH is the default. Bind a pairing to its SSH host, exact
 Tailscale HTTPS origin and optional `mini_id`. Use the same host and
-instance keys for both transports. Selecting SSH keeps the sign-in. Sign
+instance keys for both transports. Normalize bare `.ts.net` hostnames to HTTPS
+before checking the origin. Keep safe, specific service transport failures
+through sign-in, reads and stream retries. Use CFNetwork’s URL-specific
+proxy choice only for a hint. Never run a proxy script for diagnostics,
+change routing or display raw network errors. Selecting SSH keeps the sign-in. Sign
 Out deletes it. Keep codes and credentials out of preferences, arguments,
 URLs, logs and saved reads. Refuse redirects. Keychain access can prompt
 after an ad-hoc update. On denial offer Retry Keychain. On 401 stop reads

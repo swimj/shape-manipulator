@@ -37,7 +37,7 @@ struct ProjectSettings: View {
             HStack {
                 Text(verbatim: connection.instance).font(.headline)
                 if let saved = read?.latest, !unreachable {
-                    ReadStatus(updated: saved.fetchedAt, failure: failure)
+                    ReadStatus(updated: saved.fetchedAt, failure: serviceFailure ?? failure)
                 }
                 Spacer()
                 if ready && (loadingCatalog || loadingResearch) {
@@ -52,7 +52,7 @@ struct ProjectSettings: View {
                 }.disabled((settings == nil && failure == nil && serviceFailure == nil) || draft?.saving == true)
             }.padding()
             if unreachable, let saved = read?.latest {
-                ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: failure).padding(.bottom, 8)
+                ReadStatus(updated: saved.fetchedAt, unreachable: true, failure: serviceFailure ?? failure).padding(.bottom, 8)
             }
             if let failure = serviceFailure ?? failure {
                 ReadProblem(failure: failure, saved: settings != nil).padding(.horizontal)

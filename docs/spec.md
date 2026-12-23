@@ -2835,8 +2835,11 @@ host for another mini. Switching modes preserves the sign-in, project,
 navigation, saved views, Inbox history, cleared IDs and banner coverage.
 Sign Out removes the local credential and explicitly selects SSH.
 
-Accept only the Tailscale Serve HTTPS origin on port 443. Check v1 health
-before exchanging the code. Keep the token in a generic password item in
+Accept a bare Tailscale Serve hostname or its HTTPS origin on port 443.
+Trim surrounding whitespace, fold case and save `https://` plus the lowercase
+`.ts.net` hostname, omitting an optional `:443` and trailing slash. Refuse other
+schemes, credentials, paths, queries and fragments. Check v1 health before
+exchanging the code. Keep the token in a generic password item in
 the login Keychain scoped to the SSH host and exact origin. Use the default
 per-app access controls. An ad-hoc update can prompt for access again.
 Load once per session off the UI thread. On denial pause and offer Retry
@@ -2847,6 +2850,22 @@ request stops all service reads, including across launches, until a fresh
 sign-in. Never fall back automatically. SSH still handles confirmed packet
 actions, hand-in reviews, settings saves and Chief chat. Keep the same
 freshness checks and explain the SSH requirement on transport failure.
+
+Show connection failures in Preferences during sign-in and in read details
+for project requests and live updates. Give a specific next step for name
+lookup, timeout, failed or lost connections, offline networking, certificate
+and TLS errors. On HTTP 502–504 report the status, explain that a server
+answered but the service behind it may be stopped and suggest `sm client status`
+on the mini. A project read returning 503 with `project_unavailable` remains
+a project error. Count connection failures as missed contact, including
+an unexpected end of the update stream. Use fixed messages with a general
+fallback. Never display or log raw network errors or proxy credentials.
+
+For each connection failure, ask CFNetwork which route the system settings
+select for the service URL. Respect exceptions. For a proxy or automatic
+configuration, mention a possible proxy issue and suggest a `*.ts.net`
+exception. Never fetch or run a configuration script for this hint. Leave
+system proxy routing and certificate verification intact.
 
 In service mode use the [read API](#read-api) for every project and one
 [update stream](#one-resumable-update-stream) even with the window closed.

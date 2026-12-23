@@ -1013,13 +1013,28 @@ first sign-in associates that host's saved projects and SSH actions with the
 mini you pair. Use a different host or alias for a different mini.
 
 1. Run `sm client pair Laptop` in a private terminal on that mini.
-2. In **Preferences**, enter the service address, such as
-   `https://mini.example-tailnet.ts.net`. Paste the one-use code within five
-   minutes and choose **Sign In**. The address takes no path or query.
+2. In **Preferences**, enter the service hostname, such as
+   `mini.example-tailnet.ts.net`. The app adds `https://` if you leave it off.
+   Only port 443 is supported. Leave out paths and queries. Paste the one-use
+   code within five minutes and choose **Sign In**.
 3. Check **Reading via client service** and the project menu. The service
    supplies all projects, saved views, hand-in details and model choices.
    A read-only pairing is enough. Decisions, hand-in reviews, settings saves
    and Chief chat still need SSH.
+
+If sign-in fails, Preferences shows what to check. For a saved view, hover
+over **Updated** for details about a failed read or a dropped update stream.
+For a name lookup failure, check the hostname and Tailscale DNS. For a timeout
+or lost connection, check that both Macs are online and connected to Tailscale.
+For HTTPS errors, check the hostname, the laptop’s clock and the certificate
+served by Tailscale Serve. An HTTP 502, 503 or 504 means a server answered
+but the client service behind it may be stopped. Run `sm client status` on
+the mini. A problem loading one project is reported separately.
+
+The app uses the Mac’s system proxy settings. If a proxy may apply to this
+address, the message suggests trying `*.ts.net` in the laptop’s proxy
+exceptions. The hint alone doesn’t establish the cause. The app leaves
+those settings alone.
 
 Use **Read using** and **Apply** to switch between the client service and
 SSH without losing the sign-in, selection, saved views or Inbox history.
