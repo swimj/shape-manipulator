@@ -20,13 +20,14 @@ from typing import Any, Iterator
 from . import chief_events, holds, projector
 
 LEDGER_KINDS: dict[str, frozenset[str]] = {
+    "arc": frozenset({"arc_changed", "arc_progressed"}),
     "candidate": frozenset({"candidate_added", "candidate_edited", "candidate_reviewed", "candidate_merged"}),
     "sync": frozenset({"sync_scheduled", "sync_held", "sync_skipped", "sync_due"}),
     "research": frozenset({"research_thread_opened", "research_thread_closed", "research_thread_finished",
                            "research_thread_mcp_changed",
                            "research_asked", "research_started", "research_reported", "research_finished"}),
     "inbox": frozenset({"handin_received", "handin_dismissed", "handin_referenced", "handin_pin_changed"}),
-    "intake": frozenset({"item_added", "item_labels_changed", "item_dropped"}),
+    "intake": frozenset({"item_added", "item_moved", "item_appended", "item_labels_changed", "item_dropped"}),
     "shaping": frozenset(
         {
             "packet_proposed",
