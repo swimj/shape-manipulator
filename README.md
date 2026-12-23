@@ -25,7 +25,7 @@ An exact name wins. Run `sm instances` to see the full names.
 
 `sm -i <project> install-launchd` installs the server and timers. The hourly chief recorder adds tokens, estimated cost and code reads to `sm -i <project> runs` while the session is open. See [Operating the LaunchAgents](ops/launchd/README.md) for login, inspection, and upgrade steps.
 
-The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports Chief chat, packet decisions, hand-in reviews and [Lock Screen notifications](#iphone-notifications). The Mac app can use the service for reads and live updates. The Mac uses SSH for changes and Chief chat.
+The optional [private client service](#private-client-service) lets paired devices read every project. The [iPhone web app](#iphone-home-screen-app) shows what needs you and supports Chief chat, packet decisions, hand-in reviews and [Lock Screen notifications](#iphone-notifications). The Mac app can use the service for reads, live updates, packet decisions, hand-in reviews and settings saves. Mac Chief chat uses SSH.
 
 The terminal chief (`sm -i <project> chief`) starts in `<instance>/chief-code/.shell/`
 with links to the chief's writable `memory/` and the read-only published checkout at `current/`.
@@ -987,10 +987,13 @@ After confirmation a client can send a [packet decision, hand-in review
 or settings batch](docs/spec.md#confirmed-changes). Send the reviewed
 snapshot sequence for a packet or the public revision for settings. A stale
 view requires a refresh and another confirmation. Only pending hand-ins can
-be reviewed. Dismissal through this service needs a reason.
+be reviewed. A dismissal reason is optional on the Mac and required on the phone.
 
 Use a fresh random UUID as `request_id` for each confirmation. After a lost
-reply, retry the identical request from the same device. Results are
+reply, look up the receipt from the same device with the identical request
+and `X-Sm-Replay: 1`. Check for `receipt_only: true` in the native project
+list first. If the original never arrived, the lookup reserves the ID against
+late delivery. Review again before confirming a new request. Results are
 available for 30 days. An expired ID returns `410 request_expired` and can
 never trigger the change again. Check `saved` and `restart` separately.
 If a restart failed or the outcome is uncertain, check the project on the
@@ -1049,21 +1052,32 @@ ssh my-mini '"$HOME/.local/bin/sm" -i csa snapshot'
 
 Open **Preferences** (⌘,), enter the same SSH host and click **Apply**. Choose an instance from the **Project** menu or the project name at the top left. Press **Ctrl-Tab** for the next project or **Ctrl-Shift-Tab** for the previous one. Both shortcuts wrap around in menu order outside text editors and sheets. The app remembers the project list so you can switch projects offline.
 
-For live reads, set up the [private client service](#private-client-service) and
+For live updates and changes over HTTPS, set up the [private client service](#private-client-service) and
 its [Tailscale Service](#private-https-from-another-device) on the **same mini**.
-Keep the SSH host in Preferences. The first sign-in associates that host's
-saved projects and SSH actions with the mini you pair. Use a different host
-or alias for a different mini.
+Keep the SSH host in Preferences. The Mac compares the service’s ID with
+`sm client mini-id` over SSH before sending the code or linking saved data.
+Use a different host or alias for a different mini.
 
 1. Run `sm client pair Laptop` in a private terminal on that mini.
 2. In **Preferences**, enter the Tailscale Service hostname, such as
    `sm.example-tailnet.ts.net`. The app adds `https://` if you leave it off.
    Only port 443 is supported. Leave out paths and queries. Paste the one-use
    code within five minutes and choose **Sign In**.
-3. Check **Reading via client service** and the project menu. The service
-   supplies all projects, saved views, hand-in details and model choices.
-   A read-only pairing is enough. Decisions, hand-in reviews, settings saves
-   and Chief chat still need SSH.
+3. Check **Using client service** and the project menu. A read-only pairing
+   covers all projects, hand-in details and model choices. Preferences shows
+   both write and chat permissions. **Chief chat on the Mac always uses SSH**,
+   even with chat permission.
+4. To enable packet decisions, hand-in reviews and settings saves, including
+   resets and the optional server restart, match the device ID in Preferences
+   with `sm client devices` on the mini. Run the displayed
+   `sm client grant-write DEVICE_ID` there. **Go can start agents on the mini.**
+   Granting or removing access takes effect while the app is running.
+
+An existing sign-in gets the same check after updating. If SSH is unavailable
+for that check, you can still read. Choose **Retry check** in Preferences once
+SSH works. A mismatch stops the service for that host. Once verified, the
+same host and address can use the service during SSH outages. If the mini
+lacks support, update sm on the mini and restart the client service.
 
 If sign-in fails, Preferences shows what to check. For a saved view, hover
 over **Updated** for details about a failed read or a dropped update stream.
@@ -1078,7 +1092,7 @@ If a proxy may apply to the Service URL, the app suggests trying a
 [`*.ts.net` proxy exception](#private-https-from-another-device). The hint
 alone doesn't establish the cause. The app leaves those settings alone.
 
-Use **Read using** and **Apply** to switch between the client service and
+Use **Connection** and **Apply** to switch reads and changes between the client service and
 SSH without losing the sign-in, selection, saved views or Inbox history.
 The app never switches automatically. **Sign Out** deletes the Keychain
 item and selects SSH. To invalidate a device on the mini, find its ID with
@@ -1097,6 +1111,14 @@ Short SSH commands across projects share one connection to that host. The app ma
 Work, the open packet, Backlog, Merges, Recent activity, Wiki and Project Settings show their last successful reads immediately, even after quitting and reopening the app. The app refreshes quietly. **Updated** shows the time of the saved copy and includes the date for older days. After about three minutes of failed connections while your Mac is awake, **Can’t reach the mini** appears for the affected project. It clears as soon as the app makes contact. Hover over the time for details. If there’s no saved copy, you can retry a failed load immediately.
 
 Packet decisions, hand-in reviews and Settings saves wait for a current read. Look beside a disabled action for the reason. The private copies live in `~/Library/Application Support/Shape Manipulator/ReadCache` on this Mac.
+
+Before sending a confirmed change through the service, the Mac saves a private
+recovery copy in `PendingChanges` beside the read cache. If the reply goes
+missing, even across a relaunch, the app checks only for a receipt. It never
+queues changes offline or switches to SSH on failure. If the mini never
+received the change, review the latest view and confirm again. If the result
+is unknown, check the mini before acting. The service reports the settings
+save and server restart separately. The app never repeats an uncertain restart.
 
 Use the toolbar or View menu for Chief (**⌘1**), Work (**⌘2**) and Inbox (**⌘3**). Each fills the window.
 The **More views** menu (•••) opens Backlog (⌘4), Merges (⌘5), Wiki, Recent activity and

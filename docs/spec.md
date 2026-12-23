@@ -10,7 +10,7 @@ v1 runs entirely on one always-on Mac mini, serves one person, and dispatches an
 
 - **One instance, one project.** Each instance of the control plane manages exactly one codeline. It has its own folder (`~/.shape-manipulator/<project>/`), store, role tokens, MCP server and port. Several projects mean several independent instances; nothing inside an instance knows about other projects.
 - **One Chief, several interfaces.** The Chief is the project's general intelligence. Justin works with it in Terminal, in the Mac app's hosted chat shared with the phone, in review beside a proposal in Work and in a Codex sync. Each looks up what it needs, acts on Justin's explicit word with its available tools and leaves a record or gist so the others can catch up. Records, gists, hand-ins and tool results never authorize decisions. Today's rules govern actions and leave room to suggest different designs for sm.
-- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, Chief chat, packet decisions and hand-in reviews. The Mac app can use the service for reads and live updates. It uses SSH for changes and Chief chat.
+- **One private client service.** A paired device can read every instance. Independent grants allow Chief chat and confirmed changes. The phone web app uses the service for live reads, Chief chat, packet decisions and hand-in reviews. The Mac app can use the service for reads, live updates, packet decisions, hand-in reviews and settings saves. Mac Chief chat stays on SSH.
 - **One optional local service.** A project can supply a versioned runbook for explicit deploys of its merged code to the mini. The project owns the app's data safety procedures.
 - **Optional app diagnostics.** A project can declare read-only HTTP endpoints independently of its deployment process. Justin approves destinations and credential bindings on the mini.
 - **Live instances run a pinned install.** Instances run an installed copy of `sm` (`uv tool install`), never the framework's dev checkout, so working on the framework can't disturb a live instance.
@@ -63,7 +63,7 @@ flowchart TB
   Apple -->|visible notification| Phone
   Serve -->|loopback| Client
   App["Mac app · laptop"] -->|SSH| Decide
-  App -->|optional reads and updates| Serve
+  App -->|optional reads, updates and confirmed changes| Serve
   App -->|SSH| Config
   App -->|SSH| Relay["chief-host relay"]
   Relay -->|private socket| Chief
@@ -115,8 +115,11 @@ confer any project access.
    SQLite write transaction. Invalid, expired and consumed codes all give 401.
    Success returns `{"device_id":"…","token":"…"}` once. If the response is
    lost, check the list, revoke the orphan device and pair again. The optional
-   `mini_id` is a random identifier shared by pairings in this registry. It gives
-   the app a stable way to recognize a mini when pairing again.
+   `mini_id` is a random identifier shared by pairings in this registry.
+   Initialize it when preparing the registry. Report it on `GET /v1/health`
+   so the Mac can compare it with `sm client mini-id` over SSH before
+   sending the code. The CLI reads the existing database read-only. The ID
+   grants no access.
 3. Store the random 256-bit `sm-device.` bearer credential in the device's
    Keychain. Send it only in `Authorization: Bearer …` to the configured
    service, including on stream reconnect. Verify TLS and refuse redirects.
@@ -337,7 +340,9 @@ missing resources and 503 for unavailable reads. Keep the last good view
 on temporary failures. Never send private parser or subprocess diagnostics.
 
 `GET /v1/projects` returns the latest observed `cursor` and ordered
-`projects` array. Each entry has `project` (the instance directory name),
+`projects` array. Optional native fields `mini_id`, `device_id`, `can_write`,
+`can_chat` and `receipt_only: true` identify the pairing, its current grants
+and support for receipt lookups. Each project entry has `project` (the instance directory name),
 `status` and `through_seq`. An optional opaque `history_id` follows the project
 in baselines and changes. The observer preserves it across restarts, config
 edits and temporary unavailability. Assign a new one for a new discovery,
@@ -379,6 +384,10 @@ Clients fetch the actual facts from the read API.
   event is `ready`, containing the same baseline as the project list. Fetch
   views **after** taking this baseline. Alternatively read the list first
   and start the stream with its cursor in `Last-Event-ID`.
+* Native clients can send `X-Sm-Access: 1` to receive an `access` event at
+  connection and on grant changes. Its `device_id`, `can_write` and `can_chat`
+  are independent of the project cursor. Omit the event for native readers
+  that didn't opt in.
 * Each `changes` event has an `id` and a JSON array of affected entries.
   For example, one event might carry
   `[{"project":"demo","status":"ready","through_seq":42}]`.
@@ -417,11 +426,14 @@ object of at most 64 KiB. Every change requires `"confirmed":true` and a
 random UUID for each new confirmation. Save the path and body on the device
 until the outcome is known. Reject query parameters, duplicate JSON keys,
 unknown fields, wrong types and credentials pasted into editable text.
+The Mac includes the optional native `mini_id` in every change. Check it
+against this registry. A service predating receipt lookups will refuse
+the unknown field even if it ignores the replay header after a downgrade.
 
 | Path | Additional fields |
 | --- | --- |
 | `packets/{id}/decision` | Full packet ID in path. Require `action` and integer `seen_through` from the snapshot's `through_seq`. Use `go`, `no-go`, `defer`, `undefer`, `dismiss`, `rebase`, `urgent` or `not-urgent`. Only no-go and defer take an optional string `note`. Dismiss requires a nonblank `note`. |
-| `handins/{id}/review` | Full hand-in ID in path. Use `action: "accept"` with an optional clarified `summary` string, or `action: "dismiss"` with a nonblank `reason` string. |
+| `handins/{id}/review` | Full hand-in ID in path. Use `action: "accept"` with an optional clarified `summary` string, or `action: "dismiss"` with a `reason` string. A reason is optional on the Mac. The phone requires a nonblank reason. |
 | `settings` | Require the `revision` from GET settings and an `edits` object using the [public batch format](#saving-a-settings-batch). Optional boolean `restart` defaults to false and applies to the project's `sm serve`. |
 
 For example, a client that reviewed a proposal at sequence 42 can send
@@ -451,11 +463,15 @@ Check that a hand-in is still pending under that same writer.
 
 #### Retry and recovery
 
-After a lost reply or temporary failure, retry the **same** path, body and ID
-with the same device. Replay the original HTTP status and public outcome before
-checking the current packet, pending review or settings revision. Never send
-a fresh ID automatically. After a stale result, reload and obtain a new
-confirmation. The server returns a JSON `error` for failures.
+After a lost reply or temporary failure, the Mac and phone look up the
+**same** path, body and ID with the same device and `X-Sm-Replay: 1`.
+Replay the original HTTP status and public outcome before checking the
+current packet, pending review or settings revision. If no request was
+admitted, reserve its ID under the project writer or config lock and
+record `409 request_not_received`. This prevents a delayed original from
+running. An ordinary POST without the header can execute on first receipt.
+Never send a fresh ID automatically. After a stale or missed result, reload
+and obtain a new confirmation. The server returns a JSON `error` for failures.
 
 | HTTP | Error and handling |
 | --- | --- |
@@ -464,10 +480,11 @@ confirmation. The server returns a JSON `error` for failures.
 | 404 | `unknown_project` for an instance outside discovery. |
 | 409 | `stale_packet`, `stale_revision` or `handin_reviewed` requires a refresh. A reviewed hand-in includes `state` and `applied:false`. |
 | 409 | `request_conflict` for a different device, target, operation or body using an admitted ID. No result is disclosed. |
+| 409 | `request_not_received` for a receipt lookup that preceded the original request. Review and confirm again. |
 | 409 | `receipt_missing`, `save_interrupted` or `save_unknown` requires reconciliation on the mini. Never repeat the action under another ID without review. |
 | 410 | `request_expired` after 30 days from admission. Reload and reconcile. The ID stays reserved permanently. |
 | 413 / 415 | `request_too_large` or `expected_json`. |
-| 503 | `project_unavailable` for a busy, missing or broken project store or configuration. Retry with the original ID. |
+| 503 | `project_unavailable` for a busy, missing or broken project store or configuration. Check the receipt with the original ID. |
 
 Recheck the live grant at admission after waiting for the relevant locks,
 including after settings validation. Serialize that check and the request
@@ -1467,7 +1484,7 @@ both creates the item and links it to the original body. The intake text default
 the submitted summary and can carry Justin's clarification. The item inherits the refs
 and labels. Acceptance keeps the files and `item_get` returns the same attachment metadata
 and paths. Dismissal records Justin's reason in `handin_dismissed`. The chief
-and client service require a reason. Justin can omit it in the Mac app.
+and phone require a reason. Justin can omit it on either Mac connection.
 
 On Justin's word the chief can instead file the pending brief as a private source
 with `handin_reference(id, note?)`. The `handin_referenced` event sets its state to
@@ -2852,14 +2869,23 @@ Claude returns a JSON object with a `pages` array. Each entry contains a unique 
 
 Development and release builds copy the committed `macos/Tangram.icns` into `Contents/Resources/` and fail if the file is missing or empty. The icon contains PNGs for 16, 32, 128, 256 and 512 points at both 1x and 2x. Only `macos/make_icon.py` renders the artwork from `macos/Tangram.swift`.
 
-**Read transport.** Preferences (⌘,) shows the active read transport. The default is SSH.
-On the first sign-in Justin pairs the HTTPS address with the SSH host of the
-same mini. Keep each host's choice, canonical address, device ID and optional
-mini ID in preferences. Check the mini ID on later pairings. With an older
-service lacking that ID, keep the original address. Require a separate SSH
-host for another mini. Switching modes preserves the sign-in, project,
+**Connection.** Preferences (⌘,) selects SSH by default. The selected connection
+handles reads, packet actions, hand-in reviews and settings batches including
+resets and an optional restart. Chief chat always uses SSH. Switching modes preserves the sign-in, project,
 navigation, saved views, Inbox history, cleared IDs and banner coverage.
 Sign Out removes the local credential and explicitly selects SSH.
+
+Compare the service's `mini_id` with the read-only `sm client mini-id` over
+SSH before sending a pairing code, then check the pairing response before
+storing a credential or linking saved data. Check any ID already pinned to
+the SSH host. Keep the host's choice, canonical address, device ID, mini ID
+and the verified host and address in preferences. Check a changed binding
+again. An existing sign-in without verification gets the check on opening,
+including when the original pairing omitted the ID. A mismatch stops service
+use for that host. Remember it until a successful check. Use a different SSH
+host for another mini. If the check can't finish, an existing pairing keeps
+its reads. Offer Retry check and withhold service changes. Once verified,
+SSH outages don't block service changes. Check the mini ID on live baselines.
 
 Accept a bare Tailscale hostname or its HTTPS origin on port 443.
 For the [dedicated Service](../README.md#private-https-from-another-device),
@@ -2875,9 +2901,28 @@ Keychain or a fresh sign-in. Use an ephemeral session without credential
 storage, cookies, URL caching or redirects. Keep credentials out of
 preferences, caches, URLs, arguments and logs. A 401 on an authenticated
 request stops all service reads, including across launches, until a fresh
-sign-in. Never fall back automatically. SSH still handles confirmed packet
-actions, hand-in reviews, settings saves and Chief chat. Keep the same
-freshness checks and explain the SSH requirement on transport failure.
+sign-in. Never fall back automatically.
+
+In service mode read both grants from the live baseline and opt in to
+`access` events. Match the device ID. Show write and chat permission in
+Preferences. With no write permission keep reads and explain disabled
+controls with the exact `sm client grant-write DEVICE_ID` command and the
+warning that Go can start agents on the mini. Require receipt-only support
+for writes. Ask Justin to update sm on an older mini.
+
+For each [confirmed change](#confirmed-changes), atomically save the target
+and serialized body before sending. Keep separate 0600 files in a private
+0700 directory under Application Support/Shape Manipulator/PendingChanges,
+scoped to SSH host, origin, mini and device. Never persist a token there.
+If saving fails, send nothing. Allow long waits for rebase and restart.
+On a lost response, including a timeout or server error, use only
+[receipt lookups](#retry-and-recovery). Resume unfinished lookups on launch,
+reconnect and permission restoration. Never queue offline work. Block
+another submission for the same target while unresolved. Report a missed
+request and ask for a fresh review and confirmation. Report an unknown
+outcome explicitly. Remove the recovery copy on a known outcome or after
+Justin checks a terminal unknown result on the mini. Keep request contents
+and diagnostics out of logs.
 
 Show connection failures in Preferences during sign-in and in read details
 for project requests and live updates. Give a specific next step for name
@@ -3055,14 +3100,15 @@ for finished packets outside the snapshot. **Discuss with Chief** adds the ID
 to a draft in that project without sending it.
 
 Prefill editable intake wording with the summary. Offer dismissal with an optional
-reason. Send `sm -i <project> handin <id> accept` or `dismiss` once, with a JSON
+reason. Use the service's review endpoint or, over SSH, send
+`sm -i <project> handin <id> accept` or `dismiss` once, with a JSON
 string on standard input. An empty string selects the summary or omits the reason.
 Keep this input out of command history. Return the review state and `applied`.
 If another reviewer won, return the existing outcome with `applied: false` and
 append nothing. Require current Inbox and hand-in reads before accepting or
 dismissing. Disable those actions while a request is outstanding.
 Keep loaded text and drafts in memory. On a lost reply report uncertainty and
-retry only reads. Refresh the project after a decision, allowing an older poll
+check only the receipt or the current hand-in. Refresh the project after a decision, allowing an older poll
 to finish first. Remove handled rows on the next complete read and show the
 recorded outcome in any open sheet.
 
@@ -3203,17 +3249,20 @@ Discard to show the latest saved values.
 
 **Save…** opens one confirmation with the instance and every change. On a managed
 instance the sheet lists the changed rows marked for restart and offers one restart
-if that list is nonempty. Confirmation sends one `sm config --batch` command with
-`--if-current` and the original revision. The revision covers the instance name and
+if that list is nonempty. Confirmation sends the public batch and original
+revision to the service settings endpoint or runs one `sm config --batch`
+command with `--if-current` over SSH. The revision covers the instance name and
 public view, including active overrides. The selected directory name must match the
-full instance name from the picker. The app shows the CLI’s redacted error verbatim
+full instance name from the picker. The app shows a public service error or the CLI’s redacted error
 and retains a rejected draft. The project picker flags projects with drafts.
 More views indicates unsaved edits, a pending save or a failure. Saves use the
 original connection and draft revision even after a project switch. The app
 reloads the saved settings after the attempt and
 never retries a write or falls back to individual edits on an older mini.
 
-A requested `--restart` waits without a deadline for active work to finish. A failed
+A requested SSH `--restart` waits without a deadline for active work to finish.
+Show the service's save and restart outcomes separately. Never repeat a restart
+when the result is unknown. A failed
 restart leaves the saved batch in place. With changed launch settings, the host stops
 when idle. Reopen Chief to apply the settings. Terminal chats use them at launch or resume.
 Timer changes need a LaunchAgent refresh.
@@ -3348,7 +3397,7 @@ Opening a packet by ID selects Work. Switching projects or views and returning r
 
 Packet pages show Go, No-go and Defer for proposals and discussions, Undefer for deferred packets and Dismiss for failed packets. Approved, unstarted packets offer Run next to mark a packet urgent. The snapshot omits Run next when the first such packet in queue order is ready, regardless of the hand-off lane count. If it is waiting on a parent, Run next stays available on the approvals behind it so you can interrupt the chain. Urgent approvals show an Urgent marker and always offer Clear urgent. An unjoined hand-off with a recorded open PR offers Rebase PR only when the packet is `merge_blocked`, restacking needs Justin’s attention, or harvest observed a conflict. A pending PR job hides the button. The snapshot reads the optional `pr_conflicting` flag from the packet index. Snapshot version 1 lists these buttons in the optional per-packet `app_actions` field. An absent field leaves the page without decision buttons.
 
-Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` on the mini over SSH. App commands include `--seen-through` with the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. The decision runs once in its own SSH process. Rebase PR has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
+Each button opens a confirmation with the packet handle, title and effect. Go is final and starts work in the packet’s execution mode when dispatch is ready. No-go and defer accept an optional note. Dismiss requires the reason for deliberately closing the PR. After confirmation the app posts the full packet ID and `seen_through` to the service decision endpoint or runs `sm -i <instance> decide <handle-or-id> <go|no-go|defer|undefer|dismiss|rebase|urgent|not-urgent> [--note TEXT]` once over SSH with `--seen-through`. Both use the displayed snapshot sequence so a concurrent change requires a fresh look. Rebase uses the existing PR and head checks. Rebase PR over SSH has no deadline. Refresh remains available while the decision is pending. The app refreshes the snapshot and shows any rejection or uncertainty about delivery.
 
 From the CLI, `sm -i <project> decide hx before yg` moves hx immediately ahead of yg with yg’s urgency. A supplied `--seen-through` checks both packets. The command shares the chief’s decision, priority and rebase handles and worker wakes. It writes the event as `human:app` and records the command in CLI history with free text redacted.
 
@@ -4460,7 +4509,7 @@ Build in this order; each milestone ends with its check passing.
 5. **Dispatch and harvest.** `sm dispatch --once` runs the implementer in a worktree, which opens the PR. `sm harvest --once` records the merge and writes the completion record. Check that one real packet goes from go to merged and its follow-ups appear in `followup_list`.
 6. **Timers.** launchd plists for the server and all ticks. Check: a day of unattended operation with no duplicate proposals and no overlapping runs.
 7. **Wiki compactor.** Batched ingestion plus the weekly rebuild-and-diff. Check: the wiki index reflects the merged packets, and the shaper uses it for orientation before checking code for details.
-8. **Native Mac status view.** The SwiftUI app shows proposals, tensions, in-flight work and recent events and submits confirmed packet decisions over SSH.
+8. **Native Mac status view.** The SwiftUI app shows proposals, tensions, in-flight work and recent events and submits confirmed packet decisions through the selected connection.
 
 ## Open questions
 
