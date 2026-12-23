@@ -63,6 +63,8 @@ def public_policy_value(cfg: config.Config, key: str) -> int | float | bool | st
         return public_identifier(cfg, value)
     if key == "max_pending_proposals" and value == "none":
         return value
+    if key == "chief_idle_seconds" and value == "off":
+        return value
     return value if type(value) in (int, float, bool) else "[redacted]"
 
 

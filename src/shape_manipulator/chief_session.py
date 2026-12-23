@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from uuid import uuid4
 
-from . import chief_attach as wire, chief_guidance, chief_host, config, launchd, upgrade_pending
+from . import chief_attach as wire, chief_guidance, chief_host, chief_supervision, config, launchd, upgrade_pending
 from .chief_devices import Devices, LEASE_SECONDS
 from .chief_history import History
 
@@ -54,6 +54,8 @@ class Session:
         self.end = {}
         self.reason = ""
         self.deliberate_stop = False
+        self.expired = False
+        self.attempts = 0
         self.conversation_id = None
         self.chat: chief_host.Conversation | None = None
         self.history: History | None = None
@@ -61,7 +63,38 @@ class Session:
         self.loop = asyncio.get_running_loop()
         self.idle_since: float | None = None
         self.timer: asyncio.TimerHandle | None = None
-        self.timeout = 0
+        self.timeout = None
+
+    def begin(self, resume: str | None, *, last: dict, attempts: int = 0):
+        """Select once, under the lifetime lock, with or without an attached writer."""
+        if resume and wire.handover(last, last.get("stream"), resume):
+            self.continued_from = last["stream"]
+        self.attempts = attempts
+        self.conversation_id = resume
+        if resume:
+            self.record_current()
+        else:
+            (self.home / wire.CURRENT).unlink(missing_ok=True)
+        (self.home / wire.LAST_END).unlink(missing_ok=True)
+        self.started.set()
+
+    def background_start(self):
+        last = wire.last_end(self.home)
+        if ("kick_at" in last and 0 < last.get("attempts", 0) <= wire.MAX_RESTARTS
+                and wire.resumable(last) and last.get("reason") != "idle"):
+            self.begin(last["session"], last=last, attempts=last["attempts"])
+
+    def record_current(self):
+        # A crash permits a guarded resume but never confirms display continuity.
+        current = {"stream": self.stream, "session": self.conversation_id, "deliberate_stop": False}
+        if self.attempts:
+            current["attempts"] = self.attempts
+        launchd._replace_file(self.home / wire.CURRENT, wire.encode(current))
+
+    def stable(self):
+        if not self.stopped.is_set():
+            self.attempts = 0
+            self.record_current()
 
     def stop(self, reason: str, *, deliberate: bool = False):
         if not self.stopped.is_set():
@@ -69,6 +102,9 @@ class Session:
             self.deliberate_stop = deliberate
             self.stopped.set()
             self.recheck.set()
+            if deliberate:
+                # Commit Stop before acknowledging it, even if teardown is interrupted.
+                self.record_end(0)
             if self.chat and reason != "upgrade":
                 self.chat.deny_pending()
 
@@ -128,18 +164,29 @@ class Session:
     def record_end(self, code: int):
         self.end = {"stream": self.stream, "session": self.conversation_id, "text": self.reason,
                     "deliberate_stop": self.deliberate_stop}
-        if self.reason == "upgrade":
+        if self.expired:
+            self.end["reason"] = "idle"
+        elif self.reason == "upgrade":
             if code:
                 self.end["text"] = "Chief host failed to shut down for reload."
             else:
                 self.end.update(reason="upgrade", text="Chief host stopped for reload.")
+        if self.attempts and not self.deliberate_stop and "reason" not in self.end:
+            self.end["attempts"] = self.attempts
+            if self.attempts >= wire.MAX_RESTARTS:
+                chief_supervision.failed(self.end, self.end["text"])
         try:
             launchd._replace_file(self.home / wire.LAST_END, wire.encode(self.end))
             with suppress(OSError):
                 (self.home / wire.CURRENT).unlink(missing_ok=True)
         except OSError:
-            if self.end.pop("reason", None):
+            if self.end.get("reason") == "upgrade":
+                del self.end["reason"]
                 self.end["text"] = "Could not record the chief host handover."
+            if self.deliberate_stop or self.expired:
+                # A full disk must not turn a requested stop into crash recovery.
+                with suppress(OSError):
+                    (self.home / wire.CURRENT).unlink(missing_ok=True)
 
     def matches(self, hello: dict) -> bool:
         stream = hello["stream"]
@@ -155,27 +202,29 @@ class Session:
                 or (hello["existing"] and stream == self.stream))
 
     def check_idle(self):
-        # A turn gets unlimited compute time, but not unlimited time waiting for Justin.
         eligible = self.client is not None and self.writer is None and (not self.chat.busy or self.pending)
         if eligible and self.idle_since is None:
             self.idle_since = self.loop.time()
-            self.timer = self.loop.call_later(self.timeout, self.expire)
-        elif not eligible and self.timer:
-            self.timer.cancel()
+            if self.timeout:
+                self.timer = self.loop.call_later(self.timeout, self.expire)
+        elif not eligible:
+            if self.timer:
+                self.timer.cancel()
             self.idle_since = self.timer = None
 
     def expire(self):
         # Claude can start a background turn before its first visible output.
         self.check_idle()
-        if self.idle_since is None:
+        if self.idle_since is None or self.stopped.is_set():
             return
+        self.expired = True
         self.stop("Chief host timed out while detached." if not self.pending else
                   "Chief host timed out while detached. Pending permissions denied.")
 
     def status(self):
         idle = self.loop.time() - self.idle_since if self.idle_since is not None else 0
         return {"type": "status", "running": self.started.is_set(), "sm_version": self.sm_version,
-                "session": self.conversation_id, "if_detached": True,
+                "session": self.conversation_id, "if_detached": True, "ready": self.client is not None,
                 "stream": self.stream, "attached": self.writer is not None, "idle_seconds": int(idle),
                 "busy": bool(self.chat and self.chat.busy), "pending": len(self.pending)}
 
@@ -385,12 +434,9 @@ class Session:
                 writer.write(wire.encode({"type": "error", "text": "Invalid chief host session cursor."}))
                 return
             if not self.started.is_set():
-                # Only an upgrade confirms continuity of the old display cursor.
-                if stream and wire.handover(wire.last_end(self.home), stream, hello["resume"]):
-                    self.continued_from = stream
-                (self.home / wire.LAST_END).unlink(missing_ok=True)
-                self.conversation_id = hello["resume"]
-                self.started.set()
+                # A client can win before the supervisor reserves an attempt.
+                last = wire.last_conversation(self.home)
+                self.begin(hello["resume"], last=last, attempts=last.get("attempts", 0) + 1 if automatic else 0)
             elif hello["resume"] and hello["resume"] != self.conversation_id:
                 writer.write(wire.encode({"type": "error", "text": "The chief host is running another conversation."}))
                 return
@@ -402,7 +448,7 @@ class Session:
             self.writer, self.live = writer, False
             self.devices.assign(grant, automatic=automatic)
             self.check_idle()
-            await self.catch_up(writer, after, known_stream=stream == self.stream)
+            await self.catch_up(writer, after, known_stream=stream is not None)
             if grant:
                 # Output only. All device commands carry the lease on separate connections.
                 await reader.read(1)
@@ -450,6 +496,8 @@ class Session:
     def drive(self, client):
         # Bind synchronously in the same event-loop turn that publishes ready.
         self.client = client
+        if self.attempts:
+            self.loop.call_later(chief_supervision.STABLE_SECONDS, self.stable)
         self.check_idle()
         return self.reconcile()
 
@@ -465,10 +513,10 @@ class Session:
                 launch, cfg = await asyncio.to_thread(chief_host.prepare, args, builder, stack)
                 self.launch = launch
                 self.conversation_id = launch.session.id
-                # A crash permits a guarded resume but never confirms display continuity.
-                launchd._replace_file(self.home / wire.CURRENT, wire.encode(
-                    {"stream": self.stream, "session": self.conversation_id, "deliberate_stop": False}))
-                self.timeout = cfg.policy["chief_idle_seconds"]
+                if not args.resume and not self.stopped.is_set():
+                    self.record_current()
+                timeout = cfg.policy["chief_idle_seconds"]
+                self.timeout = None if timeout == "off" else timeout
                 self.chat = chief_host.Conversation(cfg.tokens.values(), self.publish)
                 if args.resume:
                     self.history = await asyncio.to_thread(History.capture, stack, self.home, launch.session.id)
@@ -494,6 +542,9 @@ async def run(home: Path, args, builder) -> int:
         try:
             path.chmod(0o600)
             session = Session(home, transcript)
+            # Queue racing relays before consuming a guarded handover.
+            sock.listen()
+            session.background_start()
             session.loop.add_signal_handler(signal.SIGTERM, session.stop, "Chief host was terminated.")
             server = await asyncio.start_unix_server(session.handle, sock=sock, limit=wire.FRAME_LIMIT)
             try:

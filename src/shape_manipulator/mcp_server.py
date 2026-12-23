@@ -1015,7 +1015,7 @@ def registered_tools() -> list[Tool]:
 
 def http_app(core: Core, cfg: Config):
     """Stateless MCP tool requests and the interactive chief's standalone SSE stream."""
-    from . import chief_attach, handoff_socket
+    from . import chief_attach, chief_supervision, handoff_socket
 
     security = TransportSecuritySettings(
         allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
@@ -1056,7 +1056,8 @@ def http_app(core: Core, cfg: Config):
                 await asyncio.to_thread(project_context.sync, core.store, home, cfg.project, "settings")
             except Exception:
                 log.exception("Project context publication failed. Retry with sm context publish.")
-        async with mcp_lifespan(app) as state, handoff_socket.listen(core.store, home, cfg.name):
+        async with (mcp_lifespan(app) as state, handoff_socket.listen(core.store, home, cfg.name),
+                    chief_supervision.supervise(home)):
             yield state
 
     app.router.lifespan_context = lifespan

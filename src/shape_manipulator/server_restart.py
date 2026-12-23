@@ -43,7 +43,7 @@ def _upgrade_chief(home: Path) -> None:
         if reply is None or reply.get("type") == "current":
             return
         if reply.get("type") == "ended" and reply.get("reason") == "upgrade":
-            print(f"{home.name}: idle chief host stopped. The Mac app will resume the conversation on the new version.", flush=True)
+            print(f"{home.name}: idle Chief is reloading in the background.", flush=True)
             return
         reason = reply.get("reason")
         if (reply.get("type") != "refused"

@@ -18,7 +18,9 @@ import pytest
 from PIL import Image
 
 from shape_manipulator import chief_attach as wire, chief_reads, chief_uploads, cli, client_service, client_store, launchd
+from shape_manipulator import chief_supervision
 from test_chief_host import Client, binary, detached, instance, wait_for
+from test_chief_supervision import installed, ready
 from test_client_service import command, login, running
 from test_client_writes import unread_reply
 
@@ -83,7 +85,7 @@ class Stream:
         assert response.status_code == 200, response.read()
         assert response.headers["cache-control"] == "no-store"
         self.lines = response.iter_lines()
-        hello = self.read("attached")
+        self.hello = hello = self.read("attached")
         self.control = {key: hello[key] for key in ("stream", "lease")}
         self.stream = hello["stream"]
 
@@ -440,6 +442,42 @@ def test_resume_only_last_conversation_and_read_redacted_history(mini, tmp_path,
             assert live.through("ready")[-1]["session"] == sid
             assert client.post(CHAT + "/stop", headers=phone, json={**live.control, "request_id": "stop"}).json() == DELIVERED
         assert next_host.wait(timeout=8) == 0
+
+
+def test_background_reload_beats_automatic_device_resume(mini, installed, tmp_path, detached):
+    _, home, _ = mini
+    host, mac = detached[0]()
+    sid = mac.read("ready")["session"]
+    assert wire.query(home, "upgrade", sm_version="next")["reason"] == "upgrade"
+    assert mac.read("ended")["stream"] == mac.stream
+    assert host.wait(timeout=8) == 0
+    with running(tmp_path) as client:
+        phone, _ = grant(client)
+        old = client.get(CHAT, headers=phone).json()
+        assert old["restarting"] and old["reason"] == "upgrade"
+        request = {"mode": "auto_resume", "session": sid, "stream": old["stream"]}
+        chief_supervision.check(home)
+        new = ready(home)
+        with attach(client, phone, **request) as live:
+            assert live.stream == new["stream"] and live.hello["continued_from"] == mac.stream
+            assert [f["type"] for f in live.through("caught_up")] == ["ready", "caught_up"]
+            assert client.get(CHAT, headers=phone).json()["protected_seconds"] == 0
+            assert client.post(ATTACH, headers=phone, json=request).json() == {"error": "occupied"}
+            assert client.post(CHAT + "/stop", headers=phone, json={
+                **live.control, "request_id": "stop"}).json() == DELIVERED
+            assert live.read("ended")["deliberate_stop"]
+        assert installed[0].wait(timeout=8) == 0
+        chief_supervision.check(home)
+        assert len(installed) == 1
+        # A failed automatic launch still needs deliberate recovery on a fresh device.
+        failure = {**wire.last_end(home), "deliberate_stop": False}
+        chief_supervision.failed(failure, "No confirmed Claude subscription.")
+        launchd._replace_file(home / wire.LAST_END, wire.encode(failure))
+        stopped = client.get(CHAT, headers=phone).json()
+        assert stopped["reason"] == "failed" and stopped["text"] == failure["text"]
+        assert client.post(ATTACH, headers=phone, json={
+            **request, "stream": stopped["stream"]}).json() == {"error": "stream_changed"}
+        assert not (tmp_path / "kicks").exists()
 
 
 def test_public_frames_redact_split_values_and_ignore_private_fields(mini):

@@ -9,7 +9,7 @@ from pathlib import Path
 from . import adapters, config, inspection, research
 
 # The parser and the editor share these canonical keys.
-CHIEF = "The host stops when idle. Changes apply when Chief resumes."
+CHIEF = "Hosted Chief reloads automatically after the turn and pending approvals finish."
 CHIEF_LAUNCH = CHIEF + " Terminal chiefs pick up changes at launch or resume."
 LAUNCHD = "Refresh LaunchAgents with sm install-launchd."
 SHAPER_RULES = {
@@ -28,7 +28,7 @@ EDITABLE = {
     "project.context_path": ("Absolute path outside the instance and checkout. Defaults to <repo_path>-context. "
                              "Saving publishes there and updates an existing binding immediately."),
     "service.runbook": ("Path from the repository root. The server reads it on next use. "
-                        "Chief loads the tools on resume after an idle stop. Relaunch terminal chiefs. "
+                        "Hosted Chief reloads the tools when idle. Relaunch terminal chiefs. "
                         "Run sm install-launchd to add or retire the job."),
     "policy.worktree_limit": "Keep this many recent unarchived worktrees. Enter off to disable all automatic removal.",
     "policy.handoff_lanes": "When dispatch next claims work. Active turns finish.",
@@ -36,7 +36,7 @@ EDITABLE = {
     "policy.chief_shell": CHIEF_LAUNCH,
     "policy.chief_live_notices": ("Default off. At the next terminal launch or resume, true lets project events "
                                   "start turns. Mac Chief always catches up with your messages."),
-    "policy.chief_idle_seconds": CHIEF,
+    "policy.chief_idle_seconds": "Enter off to stay running or positive seconds to stop while detached. " + CHIEF,
     **{key: (CHIEF_LAUNCH if role == "chief" else "At the next run.") for key, (role, _) in config.ROLE_KEYS.items()},
     "policy.research_model": "At the next run. A model change uses its default unless you also set effort.",
     "policy.research_agent": "On the next research question. Queued questions keep their agent.",
@@ -224,7 +224,7 @@ def settings_view(cfg: config.Config, home: Path) -> dict:
         ),
         group(
             "Chief",
-            "The chief helps you plan work. Changes apply on hosted resume or terminal launch.",
+            "The chief helps you plan work. Hosted chats reload when idle. Terminal chats update at launch.",
             *role_rows("chief", "Chief"),
             row("policy.chief_permission_mode", "Starting permission mode", choices=list(config.CHIEF_PERMISSION_MODES)),
             row("policy.chief_shell", "Shell access", choices=["true", "false"]),

@@ -155,7 +155,7 @@ class Chat:
                 raise WriteRefused(503, "host_unavailable")
             if reply["running"]:
                 return self.public(reply)
-        end = wire.last_conversation(self.home)
+        end = wire.stopped_status(self.home)
         response = {"type": "status", "running": False}
         if wire.is_uuid(end.get("stream")) and wire.is_uuid(end.get("session")):
             response.update(stream=end["stream"], session=end["session"])
@@ -163,6 +163,11 @@ class Chat:
                 response["deliberate_stop"] = end["deliberate_stop"]
             if end.get("reason") == "upgrade":
                 response["reason"] = "upgrade"
+            elif end.get("reason") == "failed":
+                response["reason"] = "failed"
+                response["text"] = self.public({"type": "error", "text": end.get("text", "Chief stopped.")})["text"]
+            if end.get("restarting"):
+                response["restarting"] = True
         return response
 
     async def attach(self, data: dict):

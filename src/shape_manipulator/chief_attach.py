@@ -25,6 +25,7 @@ LAST_END = "chief-end.json"
 CURRENT = "chief-current.json"
 FRAME_LIMIT = 1024 * 1024
 PROTOCOL = 3
+MAX_RESTARTS = 3
 PROTOCOL_ERROR = "Incompatible chief host protocol. Update the app and sm on the mini."
 
 
@@ -108,7 +109,9 @@ def last_end(home: Path) -> dict:
 
 def last_conversation(home: Path) -> dict:
     """A crash leaves the launch identity but never authorizes an upgrade handover."""
-    return last_end(home) or _record(home / CURRENT)
+    # Never skip a bad end record to resurrect an older launch after Stop.
+    end = last_end(home)
+    return end if end or (home / LAST_END).exists() else _record(home / CURRENT)
 
 
 def _record(path: Path) -> dict:
@@ -123,6 +126,9 @@ def _record(path: Path) -> dict:
     except FileNotFoundError:
         return {}
     record = {k: end[k] for k in ("stream", "session", "text", "reason") if isinstance(end.get(k), str)}
+    for field in ("attempts", "kick_at"):
+        if type(end.get(field)) is int and end[field] > 0:
+            record[field] = end[field]
     if isinstance(end.get("deliberate_stop"), bool):
         record["deliberate_stop"] = end["deliberate_stop"]
     elif "deliberate_stop" not in end and record.get("reason") == "upgrade":
@@ -137,14 +143,31 @@ def absent(home: Path, stream: str | None) -> dict:
     return {"type": "absent", "running": False, **(last if stream == last.get("stream") else {})}
 
 
+def resumable(last: dict) -> bool:
+    return (last.get("deliberate_stop") is False and last.get("reason") != "failed"
+            and is_uuid(last.get("stream")) and is_uuid(last.get("session")))
+
+
 def can_resume(home: Path, stream: str, session: str) -> bool:
     last = last_conversation(home)
-    return (last.get("deliberate_stop") is False and last.get("stream") == stream
-            and last.get("session") == session and is_uuid(stream) and is_uuid(session))
+    return (resumable(last) and last["stream"] == stream and last["session"] == session
+            and last.get("attempts", 0) < MAX_RESTARTS)
+
+
+def supervised(home: Path, last: dict) -> bool:
+    return resumable(last) and last.get("reason") != "idle" and launchd.job_installed(home, "chief-host")
+
+
+def stopped_status(home: Path) -> dict:
+    last = last_conversation(home)
+    if supervised(home, last):
+        last["restarting"] = True
+    last.pop("kick_at", None)
+    return {"type": "status", "running": False, **last}
 
 
 def handover(end: dict, stream: str, session: str) -> bool:
-    return (end.get("reason") == "upgrade" and end.get("stream") == stream
+    return (end.get("reason") == "upgrade" and end.get("deliberate_stop") is not True and end.get("stream") == stream
             and end.get("session") == session and is_uuid(stream) and is_uuid(session))
 
 
@@ -191,9 +214,7 @@ def connect(home: Path, sock: socket.socket, start: bool) -> bool:
                 raise TimeoutError
             if now >= next_kick:
                 # A job just finishing may still be registered as running. Never use -k.
-                target = f"gui/{os.getuid()}/{launchd.job_label(home, 'chief-host')}"
-                subprocess.run(["launchctl", "kickstart", target], check=True, timeout=5,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                launchd.kick_chief(home)
                 next_kick = now + 2
             time.sleep(0.05)
 
@@ -337,7 +358,7 @@ def run(args) -> int:
         if args.status:
             reply = query(home, "status")
             if reply is None or (reply.get("type") == "status" and not reply["running"]):
-                reply = {"type": "status", "running": False, **last_conversation(home)}
+                reply = stopped_status(home)
             if reply.get("type") != "status":
                 raise ConnectionError
             if reply.get("running") and "sm_version" not in reply and is_uuid(reply.get("session")):

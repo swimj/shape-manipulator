@@ -169,6 +169,8 @@ for line in sys.stdin:
         send(type="control_response", response={"subtype":"success", "request_id":frame["request_id"],
              "response":{"account":account}})
     elif frame["type"] == "user":
+        if os.environ.get("TEST_CAPTURE_TOOLS"):
+            Path(__file__).with_name("user").touch()
         send(type="system", subtype="init", session_id=sid, apiKeySource=os.environ.get("TEST_SOURCE", "none"))
         text = frame["message"]["content"]
         if isinstance(text, list):
@@ -392,7 +394,8 @@ def detached(instance, binary):
 
         def start(*options):
             host = spawn("--serve")
-            wait_for(lambda: (home / chief_attach.SOCKET).is_socket() or host.poll() is not None)
+            # A killed predecessor leaves a socket inode until the new listener binds.
+            wait_for(lambda: chief_attach.query(home, "status") or host.poll() is not None)
             assert host.poll() is None, host.communicate()
             client = Client(spawn("--attach", *options))
             client.read("caught_up")
@@ -1004,7 +1007,7 @@ def test_relay_reports_incompatible_handshake(response, capsys):
 @pytest.mark.parametrize("pending", [True, False])
 def test_detached_timeout(detached, binary, pending):
     assert cli.main(["config", "policy.chief_idle_seconds", "0"]) == 1
-    assert config.load().policy["chief_idle_seconds"] == 43200
+    assert config.load().policy["chief_idle_seconds"] == "off"
     assert cli.main(["config", "policy.chief_idle_seconds", "1"]) == 0
     start, _ = detached
     host, attached = start()
