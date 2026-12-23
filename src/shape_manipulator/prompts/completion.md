@@ -19,12 +19,17 @@ Write the completion record as JSON matching your output schema.
   Lead with what he can do now. Mention anything surprising. Checks appear
   separately. Make it understandable without opening the packet. Aim for
   about 300 characters and finish each sentence. Use plain text.
-- `concerns`: one entry per distinct concern. Include every missed requirement
-  under Justin's latest guidance, reported acceptance failure or consequential
-  choice he should know about. Combine overlapping evidence of the same problem.
-  Skip pending hand checks, optional ideas and small deviations. Use [] for
-  routine merges. A truncated or unavailable diff alone cannot establish a gap.
-  If delivery is uncertain, say "unclear" in `changes`.
+- `concerns`: use [] unless Justin would likely notice the problem in normal use,
+  there's a realistic risk of data loss or privacy exposure, or it will keep
+  impeding work. A missed requirement under his latest guidance counts when
+  it changes what he can do. A disappearing plan or a missing promised export
+  qualifies. A test must fail repeatedly or hold up work. Skip a one-off failure
+  that passed on rerun, rare edge cases, contrived reproductions, tidy-ups,
+  suggestions and pending hand checks. State smaller gaps or choices plainly
+  in `changes` or `decisions`. If a diff leaves delivery uncertain, say "unclear"
+  in `changes`. Combine evidence of the same problem into one entry.
+  Lead with impact and likelihood. If you can't explain why Justin would care,
+  leave it out of `concerns`.
   - `summary` gives the reason in one short plain sentence (280 characters at most).
   - `body` is a self-contained hand-in explaining the expectation or choice,
     evidence from the merge and impact on Justin. Keep it under 32 KiB.

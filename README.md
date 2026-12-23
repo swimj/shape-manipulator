@@ -452,15 +452,20 @@ chief. The Mac **Inbox** is the feed of notices across projects. You can also
 accept or dismiss a pending hand-in there.
 
 When a PR merges, sm checks the result against the brief and your guidance.
-Each missed requirement, reported acceptance failure or consequential choice
-gets one hand-in. If the implementer already sent one about it, sm links that
-brief and keeps your decision. Otherwise sm files a brief with the packet,
+Implementers and merge reviewers flag problems you'd likely notice in normal
+use, realistic risks to your data or privacy, and recurring obstacles to work.
+A missed requirement counts when it changes what you can do. Smaller gaps
+and choices stay in the merge record. If the implementer already reported
+a concern for this packet, sm links that brief and keeps your decision.
+Otherwise sm files a brief with the packet,
 PR and explanation. Only acceptance creates intake. Manual checks and optional
 ideas stay in Merges.
 
-An unattended Codex hand-off can check for related intake, packets and open
-questions and submit up to three hand-ins across its runs. Briefs sm files at
-merge are separate from that limit. Look for the source packet and its PR in
+An unattended Codex hand-off checks intake, packets, open questions and
+pending briefs from implementers and merge reviews across the project.
+It cites a match in the PR or reply and can submit up to three new hand-ins
+across its runs. Briefs sm files at merge are separate from that limit.
+Look for the source packet and its PR in
 the Mac Inbox or `sm status`. Questions that block the work still wait for your answer.
 
 ### Hand a thread’s findings to the chief
@@ -684,7 +689,9 @@ When a check fails on a hand-off PR after the agent finishes, sm waits for the
 remaining checks and sends the failures and available logs to the original Codex
 thread. The agent fixes problems caused by its PR and pushes to the same branch.
 A review PR stays open for you. On an auto PR the agent merges after checks pass.
-For an unrelated failure, the agent looks for existing work and submits a hand-in if it finds none. An uncertain diagnosis leaves the PR alone.
+For an unrelated test failure, the agent sends a new brief only if the failure
+repeats or held up work and there's no existing report. An uncertain diagnosis
+leaves the PR alone.
 
 **Work** and `sm status` show failures, queued and running fixes and the diagnosis.
 Attached work, threads you joined and PRs without a resumable Codex hand-off show

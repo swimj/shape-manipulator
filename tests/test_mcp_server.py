@@ -173,7 +173,8 @@ def test_undeclared_service_tools_are_hidden_and_refused(server):
     cfg, core = server
     service = {"service_status", "service_logs", "service_deploy", "service_restart", "service_rollback"}
     tools = call(cfg, "shaper", "__list__")
-    assert {t.name for t in tools.tools} == set(HANDLES) - service - {"diagnostic_list", "diagnostic_call", "handin_submit"}
+    assert {t.name for t in tools.tools} == set(HANDLES) - service - {
+        "diagnostic_list", "diagnostic_call", "handin_submit", "pending_handin_list", "pending_handin_get"}
     before = core.store.max_seq()
     for name in service:
         result = call(cfg, "chief", name)

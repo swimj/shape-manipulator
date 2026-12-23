@@ -191,7 +191,7 @@ def build_server(core: Core, cfg: Config) -> MCPServer:
             if "research" in scopes or "implementer" in scopes or "sync" in scopes:
                 handles = {name: spec for name, spec in handles.items() if name in scopes}
             else:
-                handles.pop("handin_submit", None)
+                handles = {name: spec for name, spec in handles.items() if spec.roles != ("implementer",)}
                 if "chief" not in scopes:
                     handles = {name: spec for name, spec in handles.items() if not name.startswith("diagnostic_")}
             version = chief_guidance.tools_version(settings)
@@ -455,6 +455,16 @@ def registered_tools() -> list[Tool]:
         """Capture an idea with optional refs and labels. Use the reserved label "attached" to
         require attached execution when shaping this item. Other labels are free-form metadata. [chief, sync]"""
         return await call(ctx, "intake_add", text=text, refs=refs, labels=labels)
+
+    @registry.add_tool
+    async def pending_handin_list(ctx: Context) -> list[dict[str, Any]]:
+        """List pending implementer and merge review summaries. [implementer]"""
+        return await call(ctx, "pending_handin_list")
+
+    @registry.add_tool
+    async def pending_handin_get(ctx: Context, id: str) -> dict[str, Any]:
+        """Read one pending implementer or merge review brief. [implementer]"""
+        return await call(ctx, "pending_handin_get", id=id)
 
     @registry.add_tool
     async def handin_submit(ctx: Context, summary: str, body: str) -> dict[str, str]:

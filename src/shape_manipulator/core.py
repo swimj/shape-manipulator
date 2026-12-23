@@ -1082,6 +1082,19 @@ class Core:
         ev = self.store.append("item_added", actor=caller.actor, subject=item_id, payload=payload)
         return {"id": item_id, "seq": ev.seq}
 
+    @handle("implementer")
+    def pending_handin_list(self, caller: Caller) -> list[dict[str, Any]]:
+        return _rows(self.store.query(
+            f"SELECT id, summary, source_packet FROM {handins.PENDING_AGENT_BRIEFS} ORDER BY created_seq"))
+
+    @handle("implementer")
+    def pending_handin_get(self, caller: Caller, id: str) -> dict[str, Any]:
+        row = _row(self.store.query_one(
+            f"SELECT id, summary, body, source_packet FROM {handins.PENDING_AGENT_BRIEFS} WHERE id=?", (id,)))
+        if row is None:
+            raise HandleError(f"no pending agent hand-in {id!r}")
+        return row
+
     @handle("implementer", writes=True)
     def handin_submit(self, caller: Caller, summary: str, body: str) -> dict[str, str]:
         """The grant check holds BEGIN IMMEDIATE through retry, limit and append."""

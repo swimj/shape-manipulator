@@ -458,8 +458,8 @@ def test_broken_or_changed_thread_gets_a_restricted_recent_seed(world, codex, mo
     assert store.events(kinds=["packet_merged"])[-1].payload["completion_thread"]["id"] == replacement.thread
 
 
-@pytest.mark.parametrize("extra", [{}, {"hand_checks": []}])
-def test_completion_seeds_after_a_thread_without_concerns(world, codex, extra):
+@pytest.mark.parametrize("extra", [{}, {"hand_checks": []}, {"hand_checks": [], "concerns": []}])
+def test_completion_seeds_after_a_thread_with_old_instructions(world, codex, extra):
     cfg, core, home, _ = world
     store, gh = core.store, FakeGh()
     cfg.policy["completion_agent"] = "codex"
@@ -475,12 +475,14 @@ def test_completion_seeds_after_a_thread_without_concerns(world, codex, extra):
     turn, = codex.turns
     assert not turn.resumed and not turn.start["ephemeral"]
     assert old["summary"] in turn.turn["toolOutput"]["output"]
+    assert "impact and likelihood" in turn.start["developerInstructions"]
     assert "hand_checks" in turn.start["developerInstructions"]
     assert "hand_checks" in turn.turn["outputSchema"]["required"]
     store.rebuild_index()
     first, second = store.events(kinds=["packet_merged"])
     assert first.payload["completion"] == old
     assert second.payload["completion"]["hand_checks"] == COMPLETION["hand_checks"]
+    assert second.payload["completion"]["concerns"] == []
     historical, = core.followup_list(Caller.for_role("chief"))
     assert historical["follow_ups"] == old["follow_ups"]
     assert not store.events(kinds=["handin_received"]) and len(store.events(kinds=["item_added"])) == 1

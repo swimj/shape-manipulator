@@ -14,6 +14,9 @@ from .store import Store, utc_iso
 # time horizon, since the number and size of merges vary by project.
 COMPACT_LIMIT = 48_000
 TOKEN_KEYS = ("input_tokens", "cache_read_tokens", "output_tokens")
+# Codex can replay the original developer instructions on the first resume.
+# Bump when a saved thread must not carry older guidance into the next merge.
+INSTRUCTIONS_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,7 @@ class Memory:
             fields["completion_thread"] = {
                 "id": result.thread_id, "turn_id": result.turn_id,
                 "model": self.model, "through_seq": self.through,
+                "instructions_version": INSTRUCTIONS_VERSION,
                 "totals": {k: self.conversation.previous_usage.get(k, 0) + result.usage[k] for k in TOKEN_KEYS},
             }
         text = " ".join(data.get("idea", "").split())
@@ -53,13 +57,13 @@ def _checkpoint(store: Store, model: str) -> dict:
     # an older thread. Its picture of the project would have a gap.
     last = store.query_one("SELECT seq, payload FROM events WHERE kind='packet_merged' ORDER BY seq DESC LIMIT 1")
     payload = json.loads(last["payload"]) if last else {}
-    # Codex can replay the original developer instructions on the first resume
-    # even with the new turn schema. Seed once for threads without structured concerns.
     record = payload.get("completion")
     if not isinstance(record, dict) or "concerns" not in record:
         return {}
     prior = payload.get("completion_thread")
     if not isinstance(prior, dict) or prior.get("model") != model:
+        return {}
+    if prior.get("instructions_version") != INSTRUCTIONS_VERSION:
         return {}
     if not all(isinstance(prior.get(k), str) and prior[k] for k in ("id", "turn_id")):
         return {}

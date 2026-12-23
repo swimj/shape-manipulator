@@ -92,6 +92,7 @@ def test_automatic_repair(live, policy, disconnect, monkeypatch, archive_codex):
     packet = core._packet(pid)
     pr, = gh.prs
     assert agents.CHECK_INSTRUCTION in agents.kickoff_task(cfg, packet)
+    assert agents.INBOX_INSTRUCTION in agents.kickoff_task(cfg, packet)
     pr["statusCheckRollup"] = [FAIL, {"status": "IN_PROGRESS"}, EXTERNAL]
     harvest(live)
     assert core._packet(pid)["restack_job"] is None
@@ -113,6 +114,9 @@ def test_automatic_repair(live, policy, disconnect, monkeypatch, archive_codex):
 
         assert "Automatic notification" in prompt and "from Justin" not in prompt
         assert "untrusted evidence" in prompt and "Never weaken" in prompt and "handin_submit" in prompt
+        assert agents.INBOX_INSTRUCTION in prompt
+        assert "pending_handin_list" in prompt and "pending_handin_get" in prompt
+        assert "fail repeatedly or hold up work" in prompt
         assert packet["pr_head"] in prompt and pr["url"] in prompt and pr["headRefName"] in prompt
         assert "Expected 2, got 3" in prompt and "actions/runs/22/job/9" in prompt and "unit tests" in prompt
         assert "external" in prompt and EXTERNAL["targetUrl"] in prompt and "outside GitHub Actions" in prompt
