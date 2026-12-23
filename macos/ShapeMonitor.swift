@@ -1096,7 +1096,7 @@ private struct PreferencesForm: View {
                     }.pickerStyle(.segmented)
                 }
                 if canPair {
-                    TextField("Service address", text: $address, prompt: Text("https://mini.example.ts.net"))
+                    TextField("Service address", text: $address, prompt: Text("mini.example.ts.net"))
                         .disabled(account.deviceID != nil || (!account.address.isEmpty && account.miniID == nil))
                     SecureField("One-use code", text: $code)
                 }
@@ -1117,7 +1117,8 @@ private struct PreferencesForm: View {
                  "Changes and Chief use SSH. Sign Out removes the Keychain item and switches reads to SSH.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let message = error ?? (transport.host == selected ? transport.problem?.errorDescription : nil) {
-                Text(message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: message).font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             Divider()
             Text("Banners for all projects").font(.headline)

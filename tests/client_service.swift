@@ -43,17 +43,77 @@ let merges = MergesModel(store: store)
 var banners: [Banner] = []
 inbox.deliver = { banners += $0 }
 
-for invalid in ["http://mini.example.ts.net", "https://joe@mini.ts.net", "https://mini.ts.net/another",
-                "https://mini.ts.net.evil", "https://mini.ts.net:8443", "https://mini.ts.net?code=secret"] {
+for scheme in ["", "https://"] {
+    for suffix in ["", "/", ":443", ":443/"] {
+        let parsed = try ServiceEndpoint("  \(scheme)SM.Example.TS.NET\(suffix) \n")
+        precondition(parsed.address == "https://sm.example.ts.net")
+    }
+    for invalid in ["joe@mini.ts.net", "joe:pass@mini.ts.net", "mini.ts.net/another", "mini.ts.net//",
+                    "mini.ts.net.evil", "mini.ts.net:8443", "mini.ts.net?code=secret", "mini.ts.net#fragment",
+                    "ts.net", "example.com", "-mini.ts.net", "mini..ts.net", "mini.ts.net:", "//mini.ts.net"] {
+        precondition((try? ServiceEndpoint(scheme + invalid)) == nil)
+    }
+}
+for invalid in ["http://mini.example.ts.net", "ftp://mini.ts.net", "ssh:mini.ts.net", "https:/mini.ts.net"] {
     precondition((try? ServiceEndpoint(invalid)) == nil)
 }
+
+func testFailures() {
+    let origin = "https://sm.example.ts.net"
+    let secret = "one-use-secret sm-device.secret proxy-user:proxy-password"
+    let cases: [(URLError.Code, String)] = [
+        (.cannotFindHost, "DNS"), (.dnsLookupFailed, "DNS"), (.timedOut, "timed out"),
+        (.cannotConnectToHost, "open a connection"), (.networkConnectionLost, "dropped"),
+        (.notConnectedToInternet, "offline"), (.serverCertificateHasBadDate, "certificate"),
+        (.serverCertificateUntrusted, "certificate"), (.serverCertificateHasUnknownRoot, "certificate"),
+        (.serverCertificateNotYetValid, "certificate"), (.clientCertificateRequired, "certificate"),
+        (.clientCertificateRejected, "certificate"), (.secureConnectionFailed, "secure HTTPS"),
+        (.appTransportSecurityRequiresSecureConnection, "secure HTTPS"), (.unknown, "Can’t reach")
+    ]
+    for (code, reason) in cases {
+        let error = NSError(domain: NSURLErrorDomain, code: code.rawValue, userInfo: [NSLocalizedDescriptionKey: secret])
+        let failure = ServiceFailure(error).transport(for: origin, proxySettings: nil)
+        let read = ReadFailure(failure)
+        precondition(read.transport && read.message(saved: true) == nil && read.message(saved: false) == read.detail)
+        precondition(read.detail.contains(reason) && !read.detail.contains("secret") && !read.detail.contains("proxy"), "Expected \(reason) for \(code.rawValue)")
+    }
+
+    // Let CFNetwork apply exceptions to the actual HTTPS URL with synthetic settings.
+    let manual: [String: Any] = ["HTTPSEnable": 1, "HTTPSProxy": "proxy.example", "HTTPSPort": 8080]
+    let automatic: [String: Any] = ["ProxyAutoConfigEnable": 1,
+        "ProxyAutoConfigURLString": "https://proxy-user:proxy-password@proxy.invalid/config.pac"]
+    for status in 502...504 {
+        let failure = ServiceFailure.gateway(status)
+        for settings in [manual, automatic] {
+            let message = failure.transport(for: origin, proxySettings: settings as CFDictionary).detail
+            precondition(message.contains("HTTP \(status)") && message.contains("sm client status"))
+            precondition(message.contains("proxy may") && message.contains("*.ts.net"))
+            precondition(!message.contains("proxy-user") && !message.contains("proxy-password"))
+        }
+    }
+    let timeout = ServiceFailure.network(.timedOut)
+    for exception in ["*.ts.net", "sm.example.ts.net", "other.ts.net"] {
+        for var settings in [manual, automatic] {
+            settings["ExceptionsList"] = [exception]
+            let detail = timeout.transport(for: origin, proxySettings: settings as CFDictionary).detail
+            precondition(detail.contains("*.ts.net") == (exception == "other.ts.net"))
+        }
+    }
+    let other = NSError(domain: "fixture", code: URLError.timedOut.rawValue, userInfo: [NSLocalizedDescriptionKey: secret])
+    let fallback = ServiceFailure(other).transport(for: origin, proxySettings: nil)
+    precondition(fallback.detail.contains("Can’t reach") && !fallback.detail.contains("secret"))
+    precondition(!timeout.transport(for: origin, proxySettings: [:] as CFDictionary).detail.contains("proxy"))
+}
+testFailures()
 let endpoint = try ServiceEndpoint("HTTPS://MINI.EXAMPLE.TS.NET:443/")
 let url = try endpoint.request(["projects", "a% ?#b", "wiki"]).url!
 precondition(url.absoluteString == "https://mini.example.ts.net/v1/projects/a%25%20%3F%23b/wiki")
 do {
     _ = try await route.signIn(host: a.host, address: address, code: "unused")
     fatalError("accepted unreachable address")
-} catch is TransportFailure {}
+} catch let failure as TransportFailure {
+    precondition(failure.serviceRead && failure.localizedDescription.contains("open a connection"))
+}
 signal("unreachable")
 _ = readLine()
 do {
@@ -62,6 +122,12 @@ do {
 } catch ClientError.incompatible {}
 signal("incompatible")
 let code = readLine()!
+do {
+    _ = try await route.signIn(host: a.host, address: address, code: "gateway-test")
+    fatalError("accepted gateway response")
+} catch let failure as TransportFailure {
+    precondition(failure.localizedDescription.contains("HTTP 502") && !failure.detail.contains("gateway-test"))
+}
 do {
     _ = try await route.signIn(host: a.host, address: address, code: "expired")
     fatalError("accepted invalid code")
@@ -82,6 +148,16 @@ await vault.deny(false)
 route.select(a.host, account: account)
 let client = try await route.service(on: a.host)!
 do { _ = try await client.get(["redirect"]); fatalError("followed a redirect") } catch ClientError.redirect {}
+do {
+    _ = try await client.get(["unavailable"])
+    fatalError("accepted unavailable project")
+} catch ClientError.unavailable {}
+do {
+    _ = try await client.get(["gateway"])
+    fatalError("accepted JSON gateway response")
+} catch let failure as TransportFailure {
+    precondition(failure.serviceRead && failure.detail.contains("HTTP 503") && failure.detail.contains("sm client status"))
+}
 let names = try await a.instances()
 precondition(names == ["alpha", "beta", "odd %?#"])
 let odd = try await Connection(host: a.host, instance: names.last!).read()
@@ -123,13 +199,24 @@ var cache = LiveSnapshotCache(store: store)
 cache.record(snapshot, for: a)
 cache.record(try await b.read(), for: b, background: true)
 var changes: [UpdateCheckpoint.Batch] = []
-var disconnected = 0
+var disconnected: [ReadFailure] = []
 @MainActor
 func stream() -> Task<Void, Never> {
     let updates = ClientUpdates(host: a.host, inbox: inbox, store: store, transport: route)
     updates.updated = { changes.append($0) }
-    updates.disconnected = { _ in disconnected += 1 }
+    updates.disconnected = { disconnected.append($0) }
     return Task { await updates.follow() }
+}
+// The fixture first returns a gateway reply, then ends a valid stream cleanly.
+for expected in ["HTTP 504", "dropped"] {
+    let attempt = stream()
+    try await until { !disconnected.isEmpty }
+    attempt.cancel()
+    await attempt.value
+    let failure = disconnected.removeFirst()
+    precondition(route.active && failure.transport && failure.detail.contains(expected))
+    precondition(failure.message(saved: true) == nil && failure.message(saved: false) == failure.detail)
+    changes.removeAll()
 }
 let live = stream()
 try await until { inbox.verified([a, b]) && changes.count == 1 }
@@ -145,7 +232,7 @@ precondition(next.through_seq > snapshot.through_seq)
 signal("seen")
 try await until { changes.last?.changed == ["alpha"] }
 signal("config")
-try await until { disconnected > 0 && inbox.verified([a, b]) &&
+try await until { !disconnected.isEmpty && inbox.verified([a, b]) &&
     inbox.items(for: [b]).contains { $0.notice.line.contains("q-2") } }
 precondition(!inbox.items(for: [b]).contains { $0.id == arrival.id } && banners.count == 1)
 live.cancel()

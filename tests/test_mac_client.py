@@ -23,7 +23,7 @@ SERVER = r"""
 import json
 import uvicorn
 from pathlib import Path
-from starlette.responses import RedirectResponse, JSONResponse
+from starlette.responses import RedirectResponse, JSONResponse, Response
 from shape_manipulator import client_service as service
 service.settings_view.catalog_view = lambda *_: {"models": {"fixture": {}}}
 service.settings_view.research_catalog = lambda *_: {"codex": {"models": {"fixture": {}}}}
@@ -35,6 +35,19 @@ async def app(scope, receive, send):
         cursor = dict(scope["headers"]).get(b"last-event-id", b"").decode()
         with open("requests", "a") as log:
             print(json.dumps([scope["method"], scope["path"], cursor]), file=log)
+        if scope["path"] == "/v1/pair" and not Path("paired-once").exists():
+            Path("paired-once").touch()
+            return await Response("gateway-test", status_code=502)(scope, receive, send)
+        if scope["path"] in ("/v1/gateway", "/v1/unavailable"):
+            error = "project_unavailable" if scope["path"].endswith("unavailable") else "gateway"
+            return await JSONResponse({"error": error}, status_code=503)(scope, receive, send)
+        if scope["path"] == "/v1/updates":
+            if not Path("gateway").exists():
+                Path("gateway").touch()
+                return await Response(status_code=504)(scope, receive, send)
+            if not Path("closed").exists():
+                Path("closed").touch()
+                return await Response(": ping\n\n", media_type="text/event-stream")(scope, receive, send)
         if scope["path"] == "/v1/redirect":
             return await RedirectResponse("/v1/sink")(scope, receive, send)
         if scope["path"] == "/v1/health" and Path("old").exists():

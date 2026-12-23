@@ -1,3 +1,4 @@
+import CFNetwork
 import Combine
 import Foundation
 import Security
@@ -7,7 +8,7 @@ enum ClientError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .address: return "Enter the mini’s HTTPS address ending in .ts.net, without a path."
+        case .address: return "Enter the mini’s .ts.net hostname or HTTPS address without a path or query."
         case .incompatible: return "This address didn’t return a compatible sm client service. Check the address and update sm on the mini."
         case .invalidCode: return "The code is invalid, expired or already used. Run sm client pair again."
         case .revoked: return "The mini no longer accepts this Mac. Sign in again in Preferences."
@@ -40,9 +41,10 @@ struct ServiceEndpoint: Sendable {
             return
         }
         #endif
-        guard value.range(of: #"\Ahttps://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net(?::443)?/?\z"#,
+        let origin = value.hasPrefix("https://") ? value : "https://" + value
+        guard origin.range(of: #"\Ahttps://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net(?::443)?/?\z"#,
                           options: .regularExpression) != nil,
-              let host = URL(string: value)?.host, host.count <= 253 else { throw ClientError.address }
+              let host = URL(string: origin)?.host, host.count <= 253 else { throw ClientError.address }
         address = "https://" + host
     }
 
@@ -107,7 +109,8 @@ final class ClientService: Sendable {
 
     private enum Operation { case health, pair, projects, read, updates }
 
-    private func check(_ response: URLResponse, for operation: Operation) throws {
+    private func check(_ response: URLResponse, for operation: Operation, body: Data = Data()) throws {
+        struct ServiceError: Decodable { let error: String }
         guard let http = response as? HTTPURLResponse else { throw ClientError.incompatible }
         switch http.statusCode {
         case 200:
@@ -117,8 +120,12 @@ final class ClientService: Sendable {
         case 300..<400: throw ClientError.redirect
         case 401 where operation == .health: throw ClientError.incompatible
         case 401: throw operation == .pair ? ClientError.invalidCode : ClientError.revoked
-        case 503 where operation == .read && http.mimeType == "application/json": throw ClientError.unavailable
-        case 502...504: throw TransportFailure.service
+        case 502...504:
+            if http.statusCode == 503, operation == .read, http.mimeType == "application/json",
+               (try? JSONDecoder().decode(ServiceError.self, from: body))?.error == "project_unavailable" {
+                throw ClientError.unavailable
+            }
+            throw ServiceFailure.gateway(http.statusCode).transport(for: endpoint.address)
         case 404 where operation == .read: throw ClientError.unavailable
         default: throw ClientError.incompatible
         }
@@ -131,10 +138,10 @@ final class ClientService: Sendable {
             (data, response) = try await session.data(for: request)
         } catch {
             try Task.checkCancellation()
-            throw TransportFailure.service
+            throw ServiceFailure(error).transport(for: endpoint.address)
         }
         try Task.checkCancellation()
-        try check(response, for: operation)
+        try check(response, for: operation, body: data)
         return data
     }
 
@@ -203,12 +210,76 @@ final class ClientService: Sendable {
                 line.removeAll(keepingCapacity: true)
             }
         }
-        throw TransportFailure.service // Includes an orderly close on revoke. Reopen to check for 401.
+        // A revoke can close the stream cleanly. Reopen to check for 401.
+        throw ServiceFailure.network(.networkConnectionLost).transport(for: endpoint.address)
     }
 }
 
-extension TransportFailure {
-    static let service = TransportFailure(detail: "Can’t reach the client service. Check the HTTPS address and Tailscale connection.", serviceRead: true)
+// Only the URL error code or HTTP status can reach the message. System
+// descriptions, response bodies and proxy dictionaries can contain secrets.
+enum ServiceFailure {
+    case network(URLError.Code)
+    case gateway(Int)
+
+    init(_ error: Error) {
+        let nsError = error as NSError
+        self = .network(nsError.domain == NSURLErrorDomain ? URLError.Code(rawValue: nsError.code) : .unknown)
+    }
+
+    private var message: String {
+        switch self {
+        case .gateway(let status):
+            return "A server replied (HTTP \(status)), but the client service behind it may be stopped. Run sm client status on the mini."
+        case .network(.cannotFindHost), .network(.dnsLookupFailed):
+            return "Couldn’t find the mini’s hostname. Check the spelling and Tailscale DNS."
+        case .network(.timedOut):
+            return "The client service timed out. Check that the mini is awake and connected to Tailscale."
+        case .network(.cannotConnectToHost):
+            return "Couldn’t open a connection to the mini. Check that Tailscale Serve is running."
+        case .network(.networkConnectionLost):
+            return "The connection to the client service dropped. Check the Tailscale connection and try again."
+        case .network(.notConnectedToInternet):
+            return "This Mac is offline. Reconnect to the network and Tailscale."
+        case .network(.serverCertificateHasBadDate), .network(.serverCertificateUntrusted),
+             .network(.serverCertificateHasUnknownRoot), .network(.serverCertificateNotYetValid),
+             .network(.clientCertificateRejected), .network(.clientCertificateRequired):
+            return "HTTPS certificate verification failed. Check the hostname, this Mac’s clock and the mini’s certificate."
+        case .network(.secureConnectionFailed), .network(.appTransportSecurityRequiresSecureConnection):
+            return "Couldn’t establish a secure HTTPS connection. Check the mini’s Tailscale Serve HTTPS setup."
+        default:
+            return "Can’t reach the client service. Check the address and Tailscale connection."
+        }
+    }
+
+    private func proxyMayApply(to url: URL, settings: CFDictionary) -> Bool {
+        func firstRoute(_ settings: CFDictionary) -> String? {
+            let routes = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as NSArray
+            return (routes.firstObject as? NSDictionary)?[kCFProxyTypeKey] as? String
+        }
+
+        guard let type = firstRoute(settings), type != kCFProxyTypeNone as String else { return false }
+        // CFNetwork can return a PAC script even for an excepted hostname.
+        // Ask its manual HTTPS matcher about those exceptions in isolation.
+        // Neither lookup executes a script or changes URLSession routing.
+        if type == kCFProxyTypeAutoConfigurationURL as String || type == kCFProxyTypeAutoConfigurationJavaScript as String,
+           let exceptions = (settings as NSDictionary)[kCFNetworkProxiesExceptionsList] {
+            let probe: [String: Any] = [kCFNetworkProxiesHTTPSEnable as String: 1,
+                                        kCFNetworkProxiesHTTPSProxy as String: "proxy.invalid",
+                                        kCFNetworkProxiesHTTPSPort as String: 443,
+                                        kCFNetworkProxiesExceptionsList as String: exceptions]
+            return firstRoute(probe as CFDictionary) != kCFProxyTypeNone as String
+        }
+        return true
+    }
+
+    func transport(for address: String,
+                   proxySettings: CFDictionary? = CFNetworkCopySystemProxySettings()?.takeRetainedValue()) -> TransportFailure {
+        var detail = message
+        if let proxySettings, let url = URL(string: address), proxyMayApply(to: url, settings: proxySettings) {
+            detail += " A system proxy may interfere. Try adding *.ts.net to the proxy exceptions."
+        }
+        return TransportFailure(detail: detail, serviceRead: true)
+    }
 }
 
 // This is the entire preferences entry. The SSH host remains the local identity
