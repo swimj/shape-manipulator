@@ -1270,7 +1270,11 @@ progress notifications and native steering on the same app-server. Keep that
 server alive through terminal exit even if the first turn ends during handover.
 If completion wins before the reservation, confirm that ownership has ended
 before resuming locally. A terminal disconnect during the first turn leaves the
-worker in control.
+worker in control. Until the worker receives `turn/completed` for that turn, it
+acknowledges the terminal's `thread/unsubscribe` for the owned thread locally.
+This keeps the shared app-server connection subscribed even if the terminal
+exits as soon as it displays the final message. Forward unsubscribe requests
+for other threads or after the first turn ends.
 
 For idle or released threads, join runs
 `codex resume --no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search <thread-id>`.

@@ -1828,9 +1828,11 @@ handling and sidebar placement need a manual check. The terminal fallback is
 `codex resume --remote unix://<socket> -C <checkout> <id>`. Permission overrides
 on a remote resume fail. The owner verifies `on-request`, manual review, live
 search, the active profile and the tool inventory before handover. Codex pins
-the executing turn's policy. The worker declines pending approvals when a terminal
-disconnects. The local Responses fixture in `tests/test_research_turn.py` exercises
-both live steering and native approval prompts. For an idle or released thread,
+the executing turn's policy. Acknowledge `thread/unsubscribe` for the owned
+thread locally until the worker receives `turn/completed` for its first turn.
+The worker declines pending approvals when a terminal disconnects. The local
+Responses fixture in `tests/test_research_turn.py` exercises live steering, exit
+after the final message and native approval prompts. For an idle or released thread,
 join resumes at the recorded checkout with
 `--no-daemon -c notify=[] -c 'approvals_reviewer="user"' -C <checkout> -a on-request --search`.
 When the opening lacks `join_policy`, keep the saved profile and `-a never`
