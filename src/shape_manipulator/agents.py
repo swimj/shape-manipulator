@@ -152,6 +152,10 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
     as_of = utc_iso(now)
     if next(holds.pending(store, as_of), None):
         return True
+    # A previous pass (even an explicit one) could cover the original capture.
+    # A stage release or early start has its own eligibility boundary.
+    if store.query_one("SELECT 1 FROM items WHERE state='open' AND activated_seq > ? LIMIT 1", (cursor,)):
+        return True
     if store.query_one("SELECT 1 FROM items WHERE revisit_due_seq > ? LIMIT 1", (cursor,)):
         return True
     # Harvest can also discover a merged PR directly on a failed part,
@@ -180,7 +184,8 @@ def should_shape(store: Store, policy: dict[str, Any], *, now: datetime | None =
             previous_cutoff = intake_created_cutoff(start, policy)
     return store.query_one("""
         SELECT 1 FROM items i JOIN events e ON e.seq = i.created_seq
-        WHERE i.state = 'open' AND i.last_partial_merge_seq IS NULL AND i.created_seq > ? AND e.ts <= ?
+        WHERE i.state = 'open' AND i.last_partial_merge_seq IS NULL AND i.activated_seq IS NULL
+          AND i.created_seq > ? AND e.ts <= ?
           AND (i.created_seq > ? OR e.ts > ?)
           AND json_extract(e.payload, '$.fast_track') IS NOT 1
           AND NOT EXISTS (SELECT 1 FROM shaper_intake_reads r WHERE r.completed = 1
@@ -212,10 +217,14 @@ def wake_after(core: Core, cfg: Config, name: str, kwargs: dict[str, Any], resul
     from . import launchd
 
     instance_dir = cfg.instance_dir or cfg.db_path.parent
+    if (name in ("intake_add", "handin_accept") and result.get("saved")
+            or name == "item_move" and result.get("state") == "saved"):
+        return
     if not HANDLES[name].writes or name in (
         "open_sync_thread", "open_research_thread", "close_research_thread", "research_thread_allow", "research_thread_remove",
         "research_thread_browser",
         "research_ask", "research_report", "handin_submit",
+        "arc_progress", "item_append",
         "candidate_add", "candidate_edit", "candidate_review", "candidate_merge",
         "sync_schedule", "sync_set_interval", "context_bind", "service_deploy", "service_restart", "service_rollback",
     ):

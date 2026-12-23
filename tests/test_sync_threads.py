@@ -124,6 +124,9 @@ def test_sync_grant_and_gate(instance, codex):
     item = core.intake_add(CHIEF, "Reminder", labels=["experiment"])["id"]
     core.item_hold(CHIEF, item, "Review", revisit_after_days=1)
     candidate = core.candidate_add(CHIEF, "direction", "Weekly", "Learn", "Discussion")["id"]
+    plan = {"goal": "Take walks", "in_scope": "Trails", "out_of_scope": "Gear", "current": "map",
+            "stages": [{"id": "map", "name": "Map"}, {"id": "walk", "name": "Walk"}]}
+    core.arc_write(CHIEF, "create", plan=plan)
     receive_handin(store, "unseen", "outside", b"new", [], [])
     now += timedelta(days=2)
     with rt.prepare(cfg, store, CHIEF.actor, "Sync", [], [], idle=False, sync=True) as (event, _, _):
@@ -138,7 +141,7 @@ def test_sync_grant_and_gate(instance, codex):
         verifier = mcp_server.RoleTokenVerifier(cfg, core)
         sync = verifier.caller(key, run_id="made-up")
         assert sync.role == "sync" and sync.actor == f"human:sync:{thread}"
-        assert sync.tool_grant == set(research.read_handles(cfg)) | {"candidate_list"} | SYNC_WRITES
+        assert sync.tool_grant == set(research.read_handles(cfg)) | {"candidate_list", "arc_get"} | SYNC_WRITES
         assert set(layer["mcp_servers"][rt.READ_SERVER]["enabled_tools"]) == sync.tool_grant
         with pytest.raises(HandleError, match="fixed"):
             core.research_thread_allow(CHIEF, thread, "outside")
@@ -150,6 +153,8 @@ def test_sync_grant_and_gate(instance, codex):
             assert payload(call(cfg, key, "candidate_list"))[0]["id"] == candidate
             status = payload(call(cfg, key, "status", {"peek": False}))
             assert status["sync"] == held
+            assert status["arc"]["current"] == "map"
+            assert payload(call(cfg, key, "arc_get"))["arc"]["goal"] == "Take walks"
             assert status["held_items"] == [{"id": item, "labels": ["experiment"], "due": True}]
             assert status["handin_inbox"][0]["new_since_last_look"]
             for name in SYNC_WRITES:
@@ -169,6 +174,15 @@ def test_sync_grant_and_gate(instance, codex):
             def write(name, **args):
                 return payload(call(cfg, key, name, args, run_id="spoofed"))
 
+            saved = write("intake_add", text="Bring lunch", place="walk")["id"]
+            write("item_append", id=saved, text="For everyone")
+            seq = write("arc_get")["seq"]
+            seq = write("arc_progress", seq=seq, progress="Mapped", unknowns="Distance")["seq"]
+            write("arc_write", action="advance", seq=seq)
+            assert core.status(CHIEF, peek=True)["arc"]["current"] == "walk"
+            assert core.item_get(CHIEF, saved)["state"] == "open"
+            write("item_move", id=saved, place="after")
+            write("item_drop", id=saved, reason="Going after lunch")
             idea = write("intake_add", text="Try walks")["id"]
             assert call(cfg, key, "item_drop", {"id": idea, "reason": "still open"}).is_error
             write("item_label", id=idea, add=["walk"])

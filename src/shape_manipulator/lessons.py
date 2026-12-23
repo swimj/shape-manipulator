@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from importlib.resources import files
 from pathlib import Path
 
+from . import arcs
 from .ids import new_id
 from .store import LEDGER_KINDS, Store
 
@@ -141,7 +142,8 @@ def _record_decision(store: Store, p: dict, actor: str, decision: str, note: str
     if "item_id" in payload:
         text = f"{p['issue_title']}\n\n{p['draft']}" if p["outcome"] == SM else p["draft"]
         store.append("item_added", subject=payload["item_id"], actor=actor,
-                     payload={"text": text, "refs": [f"lesson:{p['lesson_id']}"]})
+                     payload={"text": text, "refs": [f"lesson:{p['lesson_id']}"],
+                              **arcs.capture(store.conn)})
     elif p["outcome"] == "drop":
         store.append("lesson_dropped", subject=p["packet_id"], actor=actor,
                      payload={"lesson_id": p["lesson_id"], "note": p["draft"]})

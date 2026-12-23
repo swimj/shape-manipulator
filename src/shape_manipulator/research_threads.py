@@ -366,7 +366,7 @@ def prepare(cfg: Config, store: Store, actor: str, title: str, refs: list[str], 
     reads = research.read_handles(cfg)
     writes = []
     if sync:
-        reads.append("candidate_list")
+        reads.extend(("candidate_list", "arc_get"))
         writes = [name for name, spec in available_handles(cfg).items() if spec.writes and "sync" in spec.roles]
     tools = reads + writes
     with ExitStack() as resources:

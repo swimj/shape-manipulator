@@ -450,11 +450,45 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "chief_reload", tools_version=tools_version)
 
     @registry.add_tool
+    async def arc_get(ctx: Context, brief: bool = False, after: int | str = 0) -> dict:
+        """Read the current arc, revision seq and saved previews including early attempts.
+        brief=true gives just the summary and seq. Chiefs follow next_after. [chief, sync, shaper]"""
+        return await call(ctx, "arc_get", brief=brief, after=after)
+
+    @registry.add_tool
+    async def arc_write(ctx: Context, action: str, seq: int = 0, plan: dict[str, Any] | None = None,
+                        moves: dict[str, str] | None = None) -> dict:
+        """Only on Justin's word. Use arc_get seq except on create. For create/edit/replace give plan
+        with goal, in_scope, out_of_scope (text), ordered stages [{id,name}] with stable lowercase keys,
+        and current (ID). Omit plan for advance (next stage) or finish. Show affected ideas first.
+        Map their IDs in moves to current, later stage ID, after, side or (at finish) open. Required for
+        displaced homes. Advance releases the arriving stage except redirects in moves. [chief, sync]"""
+        return await call(ctx, "arc_write", action=action, seq=seq, plan=plan, moves=moves)
+
+    @registry.add_tool
+    async def arc_progress(ctx: Context, seq: int, progress: str, unknowns: str) -> dict:
+        """Update only evidence of progress and open unknowns (400 chars each) at arc_get seq.
+        During sync wait for Justin's word. [chief, sync]"""
+        return await call(ctx, "arc_progress", seq=seq, progress=progress, unknowns=unknowns)
+
+    @registry.add_tool
+    async def item_append(ctx: Context, id: str, text: str) -> dict:
+        """Append thoughts to a saved idea. Keep its original words and leave it saved. [chief, sync]"""
+        return await call(ctx, "item_append", id=id, text=text)
+
+    @registry.add_tool
+    async def item_move(ctx: Context, id: str, place: str) -> dict:
+        """On Justin's word move open or saved intake to current, a later stage ID, after or side.
+        Use start to begin early and keep its home on rejection or abandonment. [chief, sync]"""
+        return await call(ctx, "item_move", id=id, place=place)
+
+    @registry.add_tool
     async def intake_add(ctx: Context, text: str, refs: list[str] | None = None,
-                         labels: list[str] | None = None) -> dict[str, Any]:
-        """Capture an idea with optional refs and labels. Use the reserved label "attached" to
+                         labels: list[str] | None = None, place: str | None = None) -> dict[str, Any]:
+        """With an arc choose current (default), side, a later stage ID or after. The latter two stay saved.
+        Capture an idea with optional refs and labels. Use the reserved label "attached" to
         require attached execution when shaping this item. Other labels are free-form metadata. [chief, sync]"""
-        return await call(ctx, "intake_add", text=text, refs=refs, labels=labels)
+        return await call(ctx, "intake_add", text=text, refs=refs, labels=labels, place=place)
 
     @registry.add_tool
     async def pending_handin_list(ctx: Context) -> list[dict[str, Any]]:
@@ -482,10 +516,10 @@ def registered_tools() -> list[Tool]:
         return await call(ctx, "handin_get", after=after, id=id)
 
     @registry.add_tool
-    async def handin_accept(ctx: Context, id: str, text: str | None = None) -> dict[str, Any]:
+    async def handin_accept(ctx: Context, id: str, text: str | None = None, place: str | None = None) -> dict[str, Any]:
         """On Justin's decision, accept a pending hand-in and return the new intake item id.
-        Supply text for a clarified summary. The item retains the body, refs, labels and attachments. [chief]"""
-        return await call(ctx, "handin_accept", id=id, text=text)
+        Choose place as in intake_add. Supply text for a clarified summary. The item retains the body, refs, labels and attachments. [chief]"""
+        return await call(ctx, "handin_accept", id=id, text=text, place=place)
 
     @registry.add_tool
     async def handin_dismiss(ctx: Context, id: str, reason: str) -> dict[str, Any]:
@@ -675,13 +709,15 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def item_list(ctx: Context, state: str | None = None, label: str | None = None,
-                        after: int | str = 0, limit: int = DEFAULT_ROWS, full: bool = False) -> dict[str, Any]:
-        """Oldest first, returns items, total and next_after. Keep filters and pass next_after as after
-        until null (limit 1-50). Defaults to open and held. Choose open, held, in_packet, subsumed or
+                        after: int | str = 0, limit: int = DEFAULT_ROWS, full: bool = False,
+                        place: str | None = None) -> dict[str, Any]:
+        """For the active arc filter by place (stage ID, current, later, side or after) across states.
+        Use state=saved for saved ideas. Oldest first, returns items, total and next_after. Keep filters and pass next_after as after
+        until null (limit 1-50). Without place defaults to open and held. Choose open, held, in_packet, subsumed or
         dropped and/or match a label exactly. Text previews mark truncated fields. Read item_get before
         judging overlap. full=true includes text, refs, notes, holds, tensions and packet_links
-        (default for shaper). [chief, shaper, research]"""
-        return await call(ctx, "item_list", state=state, label=label, after=after, limit=limit, full=full)
+        (default for shaper except saved or place searches). [chief, shaper, research, sync]"""
+        return await call(ctx, "item_list", state=state, label=label, after=after, limit=limit, full=full, place=place)
 
     @registry.add_tool
     async def item_get(ctx: Context, id: str,
@@ -816,8 +852,10 @@ def registered_tools() -> list[Tool]:
         builds_on: str | None = None,
         route: str = "default",
         partial_item_ids: list[str] | None = None,
+        early_reason: str | None = None,
     ) -> dict[str, Any]:
         """Propose a work packet (size S, M or L) built from open or held items.
+        For a saved idea require early_reason explaining immediate value, independence and little input.
         To split one item across distinct deliveries, include its ID in both item_ids and
         partial_item_ids on every packet and say which part this one covers in rationale.
         Keep the last part partial too. Only share an in_packet item with live,
@@ -833,7 +871,7 @@ def registered_tools() -> list[Tool]:
         return await call(
             ctx, "packet_propose", title=title, size=size, body_md=body_md, item_ids=item_ids,
             rationale=rationale, wiki_refs=wiki_refs, execution=execution, supersedes=supersedes, builds_on=builds_on,
-            route=route, partial_item_ids=partial_item_ids,
+            route=route, partial_item_ids=partial_item_ids, early_reason=early_reason,
         )
 
     @registry.add_tool
@@ -915,7 +953,7 @@ def registered_tools() -> list[Tool]:
 
     @registry.add_tool
     async def item_complete(ctx: Context, id: str, reason: str) -> dict[str, Any]:
-        """Finish an open or held split item when the merged parts cover the entire request.
+        """Finish an open, saved or held split item when the merged parts cover the entire request.
         Check packet_links first. Give a short reason. Requires a merged part and no live parts.
         This releases waits and integrates linked lessons. Chief only on Justin's explicit word. [chief, shaper]"""
         return await call(ctx, "item_complete", id=id, reason=reason)
@@ -923,7 +961,7 @@ def registered_tools() -> list[Tool]:
     @registry.add_tool
     async def item_drop(ctx: Context, id: str, reason: str) -> dict[str, Any]:
         """Permanently drop intake on Justin's explicit word, recording his reason.
-        The chief can drop open or held ideas. A sync can only drop held ideas. [chief, sync]"""
+        Both may drop saved or held ideas. Only the chief may drop open ideas. [chief, sync]"""
         return await call(ctx, "item_drop", id=id, reason=reason)
 
     @registry.add_tool
