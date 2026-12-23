@@ -624,11 +624,14 @@ Out deletes it. Keep codes and credentials out of preferences, arguments,
 URLs, logs and saved reads. Refuse redirects. Keychain access can prompt
 after an ad-hoc update. On denial offer Retry Keychain. On 401 stop reads
 until another sign-in. Never switch automatically. Reads, packet decisions,
-hand-in reviews and settings saves with resets and an optional restart use
-the selected connection. Chief chat stays on SSH. In service mode check
+hand-in reviews, settings saves with resets and an optional restart and
+Chief chat all use the selected connection. In service mode check
 live write and chat grants on the project list and opt in to stream access
 events. Show both in Preferences. Give readers the exact grant-write command
 with their device ID and warn that Go can start agents on the mini.
+For chat show `sm client grant-chat DEVICE_ID` with the real ID and explain
+that this Mac can ask Chief to run commands in every project. Revoking chat
+closes the stream and preserves the draft. Keep writes independent.
 
 Use `macos/ClientChanges.swift` for the recovery journal and typed outcomes.
 Require receipt-only support and include the verified mini ID. Commit the
@@ -778,13 +781,14 @@ shows the selected project's save status. The chief host stops when idle if laun
 Reopen Chief to resume with the new settings. Terminal chats pick them up on launch or resume. Timers and other
 policy outside the CLI edit list stay read-only.
 
-The Mac app's experimental **Chief** chat view opens a dedicated SSH relay with
-no turn deadline. `macos/ChiefChat.swift` keeps one chat per SSH host and instance.
+The Mac app's **Chief** chat view uses the selected connection without a
+turn deadline. `macos/ChiefChat.swift` keeps one chat per SSH host and instance
+across transport changes. Use `macos/ClientChat.swift` for HTTPS.
 Save the redacted blocks, live tail, session and stream UUIDs, sequence, retained
 prefix length and history cursor together with `ReadStore`. Show the saved screen
 immediately. Keep drafts, files and the visible block in memory. Clear the file on
 a new conversation or a change to the per-connection UUID in user defaults.
-IDs stay hidden. Work and ⌘1 share one Chief view and relay. Only detach when
+IDs stay hidden. Work and ⌘1 share one Chief view and stream. Detach when
 the pane disappears, the project changes, the window closes or the Mac sleeps.
 Hidden chats do no polling.
 
@@ -795,19 +799,29 @@ changes packets or refreshes after a decision. Only Discuss adds another referen
 The hosted chief reads the full packet and related items and offers an independent
 view in light of recent reviews. Discussing a proposal grants no decision authority.
 
-When Chief is visible, restoration, activation, wake, path changes and transport
-retries use `chief-host --status` and only reattach to a running, detached host.
-Back off up to 15 seconds. Use `--if-detached` when advertised to check ownership
-at attachment. Stop and takeover suppress automatic reconnects. Never queue sends
-or retry a write. Warn if a send lost its echo.
-Only choosing Chief explicitly (including ⌘1 or Discuss) can resume a stopped host. Try
+When Chief is visible, restoration, activation, wake, connection changes and
+retries check for a running host. Never take control from another device
+automatically. Back off up to 15 seconds. Stop and takeover suppress retries.
+Only choosing Chief explicitly (including ⌘1 or Discuss) can resume a stopped host.
+
+For HTTPS require verified pairing, `mac_chat` and chat permission. Pass
+`X-Sm-Mini`. Use `reconnect` for automatic attachment and `takeover` on
+deliberate open. Use only the last hosted session and stream pair from
+discovery for `resume`. Keep the phone's path filtering and redact credentials
+everywhere. Use passive history for catch-up. Only renew on user interaction.
+Save a compact private receipt before a message, upload, answer, interrupt or
+stop. After a lost reply only use `X-Sm-Replay: 1`. Keep text and file bytes
+out of the receipt. A user echo alone cannot confirm service delivery.
+
+For SSH use `chief-host --status` and `--if-detached` when advertised for
+automatic reattachment. Warn if a send lost its echo. For explicit opens try
 `--reattach` first. If absent, use the saved conversation UUID or the last hosted
 `session` from `--status`. After Stop reopen that specific conversation.
-Only Start a new conversation uses `--attach` without `--resume`. Confirm a
+Only Start a new conversation uses `--attach` without `--resume` or HTTPS `start`. Confirm a
 fresh start from a running chat, warn about active turns and approvals, send
 `stop` and wait for `ended`. Cancel the launch on disconnect or takeover.
 
-Use `--after` with the last complete sequence for the same stream. Commit a reset
+Use `--after` or HTTPS `after` with the last complete sequence for the same stream. Commit a reset
 only after `caught_up`. When explicitly reopening after a matching upgrade end,
 pass both UUIDs to `--attach --resume`. Keep a prefix only if the client saw the
 end and the successor confirms the same conversation and `continued_from`.
@@ -828,7 +842,7 @@ Sending resets it to one line.
 Use the paperclip, drop files on the field or paste files or images.
 `macos/ChiefAttachments.swift` prepares removable chips and keeps the selected
 bytes in memory with the draft. Check the limit of 10 files, 10 MiB each and
-20 MiB total before sending. Keep the draft until the host echoes an upload.
+20 MiB total before sending. Keep the draft until the SSH echo or positive service receipt.
 
 Use the service's slim snapshot with `selected_packet` or set `SM_SNAPSHOT_SLIM=1` over SSH. Pass the open
 packet ID as `SM_SNAPSHOT_PACKET` so a no-go leaves a read-only
@@ -1345,7 +1359,7 @@ removing the checkout and archiving the thread so cleanup can retry on its own.
   frame, Claude exit or error, or idle timeout ends the host and denies pending
   requests. The timeout applies after `policy.chief_idle_seconds` (default 43200)
   detached and idle or waiting for permission. A working turn has no deadline.
-- **Chief chat uploads.** The app's `upload` header and length-delimited bytes
+- **Chief chat uploads.** Over SSH the app's `upload` header and length-delimited bytes
   share the chat SSH process. The relay uses the attached stream's conversation
   UUID from host status and writes unique `sm-<random hex>-<safe name>` files
   with exclusive creation and mode 0600 in `~/.claude/uploads/<session-id>/`.
