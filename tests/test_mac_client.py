@@ -106,10 +106,10 @@ uvicorn.run(app, host=bind.host, port=bind.port, access_log=False, log_level="er
 
 
 @contextmanager
-def running(path):
+def running(path, script=SERVER):
     bind = client_service.settings()
     with (path / "server.log").open("ab") as log:
-        server = subprocess.Popen([sys.executable, "-c", SERVER], cwd=path, stdout=log, stderr=log)
+        server = subprocess.Popen([sys.executable, "-c", script], cwd=path, stdout=log, stderr=log)
         try:
             for _ in range(200):
                 if client_service.healthy(bind):
@@ -130,9 +130,10 @@ def add_notice(cfg, subject):
 
 
 @contextmanager
-def swift_client(tmp_path, test):
+def swift_client(tmp_path, test, *, extra=()):
     script = tmp_path / "client.swift"
     files = "Snapshot ClientService ClientChanges ReadStore Workspace Inbox ClientUpdates Merges Banners SnapshotRefresh".split()
+    files.extend(extra)
     script.write_text("".join((ROOT / "macos" / f"{name}.swift").read_text() for name in files)
                       + Path(__file__).with_name("client_fixture.swift").read_text()
                       + Path(__file__).with_name(test).read_text())
