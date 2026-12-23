@@ -1151,9 +1151,13 @@ private struct PreferencesForm: View {
             Text(canPair ? "Run sm client pair Laptop on this SSH host. Sign In checks that both addresses reach the same mini before sending the code." :
                  "Sign Out removes the Keychain item and selects SSH.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("The selected connection handles reads, packet decisions, hand-in reviews and settings saves, including server restarts. Chief chat always uses SSH.")
+            Text("The selected connection handles Chief chat, reads, packet decisions, hand-in reviews and settings saves, including server restarts.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let message = error ?? (transport.host == selected ? transport.writeProblem : nil) {
+                Text(verbatim: message).font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if transport.host == selected, let message = transport.chatProblem, message != transport.writeProblem {
                 Text(verbatim: message).font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }

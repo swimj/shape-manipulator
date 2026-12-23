@@ -17,12 +17,21 @@ enum ClientError: LocalizedError {
         case .store: return "Couldn’t save the sign-in in Keychain. Check sm client devices, revoke the unused device and pair again."
         case .signOut: return "Couldn’t remove the sign-in. Allow Keychain access and try again."
         case .differentMini: return "The SSH host and service address don’t match the same mini. Check both addresses. Use a separate SSH host for a different mini."
-        case .update: return "Update sm on the mini and restart the client service to make changes from this Mac."
-        case .unchecked: return "Can’t verify the mini over SSH. Check the SSH connection and retry in Preferences before making changes."
+        case .update: return "Update sm on the mini and restart the client service to use Chief chat and make changes."
+        case .unchecked: return "Can’t verify the mini over SSH. Check the SSH connection and retry in Preferences before using Chief chat or making changes."
         case .redirect: return "The service redirected the request. Enter the mini’s exact HTTPS address."
         case .unavailable: return "The mini couldn’t load this project. Try again or check sm on the mini."
         }
     }
+}
+
+enum ChatFailure: String, Error {
+    case forbidden = "chat_forbidden", changed = "stream_changed", occupied
+    case cursor = "invalid_cursor", lease = "lease_lost", host = "host_unavailable"
+    case missed = "request_not_received", unknown = "delivery_unknown", expired = "request_expired"
+    case conflict = "request_conflict", busy, gone = "permission_gone", starting = "not_ready"
+    case files = "invalid_attachments", upload = "invalid_upload", uploading = "upload_busy"
+    case invalid = "invalid_request", large = "request_too_large"
 }
 
 // Never accept a URL supplied by a response, including a same-origin redirect.
@@ -231,8 +240,62 @@ final class ClientService: Sendable {
         request.setValue("1", forHTTPHeaderField: "X-Sm-Access")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue(cursor, forHTTPHeaderField: "Last-Event-ID")
+        try await events(request, receive: receive)
+    }
+
+    func chatRequest(_ project: String, mini: String, action: String? = nil, body: Data? = nil,
+                     upload: Bool = false, replay: Bool = false) throws -> URLRequest {
+        let path = ["projects", project, "chat"] + (action.map { [$0] } ?? [])
+        var request = try authorized(path)
+        request.setValue(mini, forHTTPHeaderField: "X-Sm-Mini")
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue(upload ? "application/octet-stream" : "application/json", forHTTPHeaderField: "Content-Type")
+            if upload { request.timeoutInterval = 90 } // 60s upload plus host admission
+            if replay { request.setValue("1", forHTTPHeaderField: "X-Sm-Replay") }
+            if action == "attach" { request.setValue("text/event-stream", forHTTPHeaderField: "Accept") }
+        }
+        return request
+    }
+
+    private func checkChat(_ response: URLResponse, _ data: Data) throws {
+        struct Failure: Decodable { let error: String }
+        guard let http = response as? HTTPURLResponse, data.range(of: Data(token.utf8)) == nil else {
+            throw ClientError.incompatible
+        }
+        if (400...599).contains(http.statusCode), http.statusCode != 401,
+           let code = try? JSONDecoder().decode(Failure.self, from: data).error {
+            if code == "different_mini" { throw ClientError.differentMini }
+            if let failure = ChatFailure(rawValue: code) { throw failure }
+        }
+        try check(response, for: .read, body: data)
+    }
+
+    func chatData(_ request: URLRequest) async throws -> Data {
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await session.data(for: request) }
+        catch {
+            try Task.checkCancellation()
+            throw ServiceFailure(error).transport(for: endpoint.address)
+        }
+        try Task.checkCancellation()
+        try checkChat(response, data)
+        return data
+    }
+
+    func events(_ request: URLRequest, receive: @MainActor (ServiceEvent) async throws -> Void) async throws {
         let (bytes, response) = try await session.bytes(for: request)
         defer { bytes.task.cancel() }
+        if request.httpMethod == "POST", (response as? HTTPURLResponse)?.statusCode != 200 {
+            var body = Data()
+            for try await byte in bytes {
+                guard body.count < 4096 else { break }
+                body.append(byte)
+            }
+            try checkChat(response, body)
+        }
         try check(response, for: .updates)
         try Task.checkCancellation()
         var event = ServiceEvent()
@@ -399,10 +462,10 @@ actor DeviceKeychain: DeviceCredentials {
 struct DeviceAccess: Decodable, Equatable {
     let device_id: String
     var can_write: Bool
-    let can_chat: Bool
+    var can_chat: Bool
 }
 
-// Reads and confirmed changes choose their route here. A selected service with a locked Keychain
+// Reads, chat and confirmed changes choose their route here. A selected service with a locked Keychain
 // or revoked token is a stopped service, never permission to invoke SSH.
 @MainActor
 final class ReadTransport: ObservableObject {
@@ -421,6 +484,8 @@ final class ReadTransport: ObservableObject {
     private var retry: Task<Void, Never>?
     private var opening: Task<ClientService, Error>?
     private var client: ClientService?
+    private var supportsChat = false
+    let chatChanged = PassthroughSubject<Void, Never>()
     private var revision = 0
     private(set) var histories: [Connection: Int] = [:]
     private let defaults: UserDefaults
@@ -438,6 +503,29 @@ final class ReadTransport: ObservableObject {
 
     var enabled: Bool { account.enabled }
     var active: Bool { enabled && problem == nil }
+    var chatProblem: String? {
+        guard enabled else { return nil }
+        if let reason = problem ?? verificationIssue { return reason.localizedDescription }
+        guard let host, account.verified(host), let access else { return "Waiting for the mini to confirm chat access." }
+        guard supportsChat else { return "Update sm on the mini and restart the client service to use Chief chat." }
+        guard access.can_chat else {
+            return "Chat lets this Mac ask Chief to run commands in every project. To allow chat, run this on the mini.\nsm client grant-chat \(access.device_id)"
+        }
+        return nil
+    }
+
+    func chatService(on selected: String) -> (ClientService, String, URL)? {
+        guard enabled, host == selected, chatProblem == nil, let client, let mini = account.miniID else { return nil }
+        let root = changeDirectory.appending(path: "Chief", directoryHint: .isDirectory)
+        return (client, mini, ChangeJournal(root: root, host: selected, account: account).directory)
+    }
+
+    func chatDenied(_ service: ClientService) {
+        guard client === service else { return }
+        access?.can_chat = false
+        chatChanged.send()
+    }
+
     var writeProblem: String? {
         guard enabled else { return nil }
         if let reason = problem ?? verificationIssue { return reason.localizedDescription }
@@ -497,6 +585,7 @@ final class ReadTransport: ObservableObject {
         self.host = host
         self.account = account
         access = nil
+        supportsChat = false
         verificationIssue = nil
         retry?.cancel()
         retry = nil
@@ -506,6 +595,7 @@ final class ReadTransport: ObservableObject {
         notices = []
         sending = []
         problem = account.revoked && account.enabled ? .revoked : nil
+        chatChanged.send()
         guard active else { return }
         opening = Task { [revision] in
             let endpoint = try ServiceEndpoint(account.address)
@@ -551,6 +641,7 @@ final class ReadTransport: ObservableObject {
         } catch {
             let reason = error as? ClientError ?? .keychain
             problem = reason
+            chatChanged.send()
             throw reason
         }
     }
@@ -571,16 +662,19 @@ final class ReadTransport: ObservableObject {
         client = nil
         opening = nil
         service.stop()
+        chatChanged.send()
     }
 
     func baseline(_ data: Data, from service: ClientService) throws {
-        struct Capabilities: Decodable { let mini_id: String?; let receipt_only: Bool? }
+        struct Capabilities: Decodable { let mini_id: String?; let receipt_only, mac_chat: Bool? }
         guard service === client else { throw CancellationError() }
         let api = try? JSONDecoder().decode(Capabilities.self, from: data)
         if let id = api?.mini_id, let pinned = account.miniID, id != pinned { throw ClientError.differentMini }
+        supportsChat = api?.mac_chat == true && api?.receipt_only == true && api?.mini_id != nil
         guard api?.receipt_only == true, api?.mini_id != nil else {
             access = nil
             verificationIssue = .update
+            chatChanged.send()
             return
         }
         if let host, account.verified(host) { verificationIssue = nil }
@@ -594,6 +688,7 @@ final class ReadTransport: ObservableObject {
               current.device_id.range(of: #"\A[0-9a-f]{24}\z"#, options: .regularExpression) != nil
         else { throw ClientError.incompatible }
         access = current
+        chatChanged.send()
         guard let host, account.verified(host) else { return }
         if journal == nil {
             let store = ChangeJournal(root: changeDirectory, host: host, account: account)

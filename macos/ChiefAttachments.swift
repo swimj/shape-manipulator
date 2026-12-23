@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ImageIO
 
-// Capture the bytes once. The chip, the size check and the eventual SSH write
+// Capture the bytes once. The chip, the size check and the eventual upload
 // must describe the same file even if the original changes or disappears.
 struct ChiefAttachment: Identifiable {
     struct Header: Encodable {
