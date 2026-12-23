@@ -65,6 +65,12 @@ def tool_calls():
 
 @pytest.fixture
 def provider(instance, codex_config, tool_calls, request):
+    with local_provider(instance, codex_config, tool_calls, getattr(request, "param", "Findings789")) as controls:
+        yield controls
+
+
+@contextmanager
+def local_provider(instance, codex_config, tool_calls, final_answer="Findings789", *, complete=None):
     """Keep the first response in flight until the test decides its outcome."""
     cfg, core = instance
     requests = []
@@ -118,13 +124,16 @@ def provider(instance, codex_config, tool_calls, request):
                          "name": "list_mcp_resources", "call_id": "call_1", "arguments": "{}"})
                 else:
                     release.wait(25)
-                    message("final_answer", getattr(request, "param", "Findings789"))
+                    message("final_answer", final_answer)
+                    if complete is not None:
+                        complete.wait()  # Also released on teardown if the terminal fails.
                 emit(type="response.completed", response={"id": f"resp_{n}", "usage": {
                     "input_tokens": 100, "output_tokens": 50, "total_tokens": 150}})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         codex_config.parent.mkdir()
         codex_config.write_text(f"""
+check_for_update_on_startup = false
 model_provider = "fixture"
 notify = ["/usr/bin/touch", "{codex_config.parent}/notify-ran"]
 [model_providers.fixture]
@@ -143,6 +152,8 @@ stream_max_retries = 0
         finally:
             progress.set()
             release.set()
+            if complete is not None:
+                complete.set()
             for row in rt.list_threads(core.store, cfg.name):
                 if row["state"] == "open":
                     core.close_research_thread(CHIEF, row["thread_id"])
@@ -401,6 +412,26 @@ def test_terminal_disconnect_leaves_turn_with_owner(instance, provider):
     outcome, = core.store.events(kinds=[rt.FINISHED])
     assert outcome.payload["state"] == "finished"
     assert len(requests) == 2
+
+
+@CODEX
+def test_terminal_exits_between_final_message_and_turn_completion(instance, codex_config):
+    _, core = instance
+    complete = threading.Event()
+    with local_provider(instance, codex_config, {}, complete=complete) as (requests, progress, release):
+        result = core.open_research_thread(CHIEF, TITLE, FRAMING)
+        progress.set()
+        with terminal(result["join_command"]) as (expect, _):
+            expect(b"esc to interrupt")
+            release.set()
+            expect(b"Findings789")
+        # Exit sends thread/unsubscribe. Only now let the provider end the response.
+        assert not core.store.events(kinds=[rt.FINISHED])
+        complete.set()
+        wait_for(lambda: core.store.events(kinds=[rt.FINISHED]))
+        outcome, = core.store.events(kinds=[rt.FINISHED])
+        assert outcome.subject == result["thread_id"] and outcome.payload["state"] == "finished"
+        assert len(requests) == 2
 
 
 def network_request():

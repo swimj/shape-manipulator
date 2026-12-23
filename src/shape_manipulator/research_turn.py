@@ -162,7 +162,7 @@ class Owner:
         else:
             self.app.send({"id": request_id, "error": {"code": -32601, "message": "Unattended research"}})
 
-    def attach(self, client: ServerConnection, line: str | None) -> None:
+    def attach(self, client: ServerConnection, line: str | None, *, first_turn_running: bool) -> None:
         if line is None:
             if client is self.terminal:
                 self.terminal = None
@@ -207,6 +207,13 @@ class Owner:
             self.joined = True
             _send(client, {"jsonrpc": "2.0", "id": message["id"], "result": self.initialized})
         elif client is self.terminal and method != "initialized":
+            # The TUI unsubscribes on exit. Forwarding that on our shared stdio
+            # connection would cut off the owner's turn/completed notification.
+            if (first_turn_running and method == "thread/unsubscribe"
+                    and (message.get("params") or {}).get("threadId") == self.event.subject):
+                if "id" in message:
+                    _send(client, {"jsonrpc": "2.0", "id": message["id"], "result": {"status": "unsubscribed"}})
+                return
             # Each TUI starts its IDs afresh. Late replies must never satisfy
             # an owner's preflight request or a subsequent terminal's request.
             if method and "id" in message:
@@ -243,7 +250,7 @@ class Owner:
             if not msg:
                 continue
             if isinstance(msg.get("client"), ServerConnection):
-                self.attach(msg["client"], msg["line"])
+                self.attach(msg["client"], msg["line"], first_turn_running=not done)
                 continue
             method = msg.get("method")
             if method == "__closed__":
