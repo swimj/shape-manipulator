@@ -125,6 +125,7 @@ def provider(instance, codex_config, tool_calls, request):
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         codex_config.parent.mkdir()
         codex_config.write_text(f"""
+check_for_update_on_startup = false
 model_provider = "fixture"
 notify = ["/usr/bin/touch", "{codex_config.parent}/notify-ran"]
 [model_providers.fixture]
